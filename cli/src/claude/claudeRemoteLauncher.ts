@@ -773,6 +773,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                 logger.debug('[claudeRemoteLauncher][async-debug] ready event suppressed (pending input exists)');
                             }
                         },
+                        onSteerTargetChange: (target) => {
+                            this.steerTarget = target
+                                ? { target, modeHash, signal: controller.signal }
+                                : null;
+                            session.client.updateAgentState((state) => ({ ...state, steeringActive: target !== null }));
+                        },
                         signal: controller.signal,
                     });
 
