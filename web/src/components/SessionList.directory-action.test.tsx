@@ -110,6 +110,19 @@ function renderSessionList(
     )
 }
 
+/**
+ * The fork renders two pinned tiers -- "In progress" (jobs/working/pending) and
+ * "Active sessions" (connected but quiet). Upstream has only the first, so its
+ * tests assert placement by the absence of the second. Assert real containment
+ * instead: which tier a row actually lands in.
+ */
+function sectionContains(title: string, rowName: string): boolean {
+    const section = screen.getByTitle(title).parentElement
+    if (!section) return false
+    return [...section.querySelectorAll('[role="button"]')]
+        .some(el => (el.textContent ?? '').includes(rowName))
+}
+
 describe('SessionList directory action', () => {
     it('reopens a locked list session and preserves its lock through a user rename', async () => {
         const renameSession = vi.fn(async () => {})
@@ -1327,8 +1340,10 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
-        expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.getByText(/^pending \(1\)$/i)).toBeInTheDocument()
+        // #1717 moved prompt-parked rows out of "In progress" and into the
+        // Blocked section above it. This test's point is unchanged — operator
+        // action still outranks Jobs — but it now outranks it harder.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
         expect(screen.queryByText(/^Jobs \(/i)).toBeNull()
         expect(screen.getByRole('button', { name: /Needs approval/ })).toBeInTheDocument()
     })
@@ -1377,12 +1392,22 @@ describe('SessionList collapse behavior', () => {
 
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
         expect(screen.getByText(/Running \(1\)/)).toBeInTheDocument()
-        expect(screen.getByText(/pending \(1\)/)).toBeInTheDocument()
+        // #1717 parks prompt-waiting rows in the Blocked section above
+        // "In progress" rather than a pending bucket inside it -- the same
+        // adaptation the fork already made to "puts pending operator action
+        // ahead of Jobs". Upstream has no Blocked section and expects a
+        // "pending (n)" bucket here.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
+        expect(sectionContains('In progress', 'Pending task')).toBe(false)
+        expect(screen.getByRole('button', { name: /Pending task/ })).toBeInTheDocument()
         expect(screen.queryByText(/Idle \(/)).toBeNull()
-        // Quiet active stays under its project directory, not an Idle pin bucket.
+        // Quiet active is still not an "Idle" pin bucket -- in the fork it goes
+        // to the "Active sessions" tier. Upstream has no such tier and keeps it
+        // under the project, so it asserts the project panel here. With both of
+        // /work/hapi's rows floated the fork leaves an action-only group header
+        // and no panel at all, which is why getProjectPanel() cannot be used.
         expect(screen.getByTitle('/work/hapi')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /Quiet task/ })).toBeInTheDocument()
-        expect(getProjectPanel().getAttribute('data-open')).toBe('true')
+        expect(sectionContains('Active sessions', 'Quiet task')).toBe(true)
     })
 
     it('keeps new-session-in-directory actions for projects whose rows all floated', () => {
@@ -1500,12 +1525,15 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
+        // The point of #1404 holds in the fork's two-tier layout: a quiet
+        // connected socket is never "in progress". Upstream keeps it in the
+        // project group because it has no second tier; the fork floats it to
+        // "Active sessions". Either way it must not sit in "In progress".
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.queryByTitle('Active sessions')).toBeNull()
-        expect(screen.getByRole('button', { name: /Quiet task/ })).toBeInTheDocument()
-        expect(getProjectPanel().getAttribute('data-open')).toBe('true')
-        // Quiet connected stays under the project; working floats.
-        expect(screen.getByRole('button', { name: /Running task/ })).toBeInTheDocument()
+        expect(sectionContains('In progress', 'Running task')).toBe(true)
+        expect(sectionContains('In progress', 'Quiet task')).toBe(false)
+        expect(sectionContains('Active sessions', 'Quiet task')).toBe(true)
+        expect(sectionContains('Active sessions', 'Running task')).toBe(false)
     })
 
     it('keeps the running section open while searching even when collapsed', () => {
@@ -2696,8 +2724,17 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         expect(clearButton.className).toMatch(/min-h-\[48px\]/)
         expect(clearButton.className).toMatch(/min-w-\[48px\]/)
 
-
-        expect(screen.queryByTestId('session-list-search-date-embedded')).toBeNull()
+        // Layout A (operator 2026-10-15): the calendar sits INSIDE the expanded
+        // field, immediately left of the clear end-cap, so clear stays furthest
+        // right. Upstream has no embedded date filter and expects the input
+        // directly before clear. The #2019 point -- a 48px end-cap at the END of
+        // the field -- is asserted above and still holds.
+        const fieldChildren = Array.from(clearButton.parentElement?.children ?? [])
+        expect(fieldChildren.at(-1)).toBe(clearButton)
+        expect(fieldChildren.at(-2)).toBe(
+            screen.getByTestId('session-list-search-date-embedded').parentElement
+        )
+        expect(fieldChildren.indexOf(input)).toBeLessThan(fieldChildren.indexOf(clearButton))
     })
 
     it('keeps the embedded calendar when expanded search enables date filtering', () => {
