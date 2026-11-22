@@ -75,8 +75,7 @@ vi.mock('@/components/ui/ConfirmDialog', () => ({
 function mount() { render(<I18nProvider><HappyUserMessage /></I18nProvider>) }
 async function requestFork() {
     fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-    expect(onFork).not.toHaveBeenCalled()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
 }
 

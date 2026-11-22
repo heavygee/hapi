@@ -192,6 +192,7 @@ export function HappyUserMessage() {
                                 />
                             </div>
                         ) : null}
+                        {hasText ? <UserBubbleContent text={visibleText} /> : null}
                         {hasAttachments ? <MessageAttachments attachments={attachments} /> : null}
                     </div>
                     {showStatus && (
