@@ -6,6 +6,8 @@ import { createConfiguration, getConfiguration } from '../../configuration'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
+import { MachineTagConflictError } from '../../store/machines'
+import { hashRunnerProof } from '../../utils/runnerProof'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
@@ -526,6 +528,10 @@ describe('cli autoBridgeTransientModelErrors namespace gate', () => {
 })
 
 describe('cli HTTP gzip compression', () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111'
+    const sourceId = '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
+    const targetId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+
     it('compresses large /cli responses with gzip and honors q=0 refusal', async () => {
         const sessionId = '33333333-3333-4333-8333-333333333333'
         const messages = Array.from({ length: 40 }, (_, index) => ({
