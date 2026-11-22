@@ -119,7 +119,7 @@ function renderSessionList(
 function sectionContains(title: string, rowName: string): boolean {
     const section = screen.getByTitle(title).parentElement
     if (!section) return false
-    return [...section.querySelectorAll('[role="button"]')]
+    return [...section.querySelectorAll('[role="button"], button')]
         .some(el => (el.textContent ?? '').includes(rowName))
 }
 
