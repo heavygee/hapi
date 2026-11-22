@@ -5,7 +5,7 @@ import { getSessionAttentionLabelKey } from '@/lib/sessionAttention'
 import { useTranslation } from '@/lib/use-translation'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
-import { LoaderIcon } from '@/components/icons'
+import { HandIcon, LoaderIcon, MessageIcon } from '@/components/icons'
 
 const ATTENTION_DOT_CLASS: Record<Exclude<SessionAttention['kind'], 'background'>, string> = {
     permission: 'bg-amber-500 animate-pulse',
@@ -56,17 +56,18 @@ export function SessionAttentionIndicator(props: {
     pendingRequestId?: string
 }) {
     const { t } = useTranslation()
-    const dot = props.attention.kind === 'background' ? (
+    const kind = props.attention.kind
+    const dot = props.target ?? (kind === 'background' ? (
         <SessionSpinner background />
     ) : (
-        props.attention.kind === 'unread' ? (
+        kind === 'unread' ? (
             <span
                 className={`inline-flex h-2 w-2 shrink-0 rounded-full ${ATTENTION_DOT_CLASS.unread}`}
             />
         ) : (
-            <SessionRequestIcon kind={props.attention.kind} requestId={props.pendingRequestId} />
+            <SessionRequestIcon kind={kind} requestId={props.pendingRequestId} />
         )
-    )
+    ))
 
     return (
         <HoverTooltip
