@@ -73,6 +73,43 @@ function getSessionPath(label: string) {
     return element
 }
 
+function toggleGroupHeader(header: Element) {
+    fireEvent.mouseDown(header, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(header, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.click(header)
+}
+
+function renderSessionList(
+    sessions: SessionSummary[],
+    selectedSessionId: string | null = 'session-running',
+    machineLabelsById: Record<string, string> = {}
+) {
+    return (
+        <QueryClientProvider client={new QueryClient({
+            defaultOptions: {
+                queries: { retry: false },
+                mutations: { retry: false },
+            }
+        })}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={selectedSessionId}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={null}
+                        machineLabelsById={machineLabelsById}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
 describe('SessionList directory action', () => {
     it('reopens a locked list session and preserves its lock through a user rename', async () => {
         const renameSession = vi.fn(async () => {})
@@ -301,7 +338,7 @@ describe('SessionList time filter', () => {
         const searchControl = searchButton.parentElement
         // #2039: collapsed search must not shrink under neighbors (overlap);
         // header wraps trailing actions instead.
-        expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
+        expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1.5', 'shrink-0', 'max-w-full')
         expect(searchControl?.parentElement?.className.split(/\s+/)).not.toContain('min-w-0')
         expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
         expect(screen.getByTestId('session-list-header-actions')).toBeInTheDocument()
@@ -834,36 +871,6 @@ describe('SessionList selection', () => {
 })
 
 describe('SessionList collapse behavior', () => {
-    function renderSessionList(
-        sessions: SessionSummary[],
-        selectedSessionId: string | null = 'session-running',
-        machineLabelsById: Record<string, string> = {}
-    ) {
-        return (
-            <QueryClientProvider client={new QueryClient({
-                defaultOptions: {
-                    queries: { retry: false },
-                    mutations: { retry: false },
-                }
-            })}>
-                <ToastProvider>
-                    <I18nProvider>
-                        <SessionList
-                            sessions={sessions}
-                            selectedSessionId={selectedSessionId}
-                            onSelect={vi.fn()}
-                            onNewSession={vi.fn()}
-                            onRefresh={vi.fn()}
-                            isLoading={false}
-                            renderHeader={false}
-                            api={null}
-                            machineLabelsById={machineLabelsById}
-                        />
-                    </I18nProvider>
-                </ToastProvider>
-            </QueryClientProvider>
-        )
-    }
 
     function getProjectPanel(): Element {
         const header = screen.getByTitle('/work/hapi')
