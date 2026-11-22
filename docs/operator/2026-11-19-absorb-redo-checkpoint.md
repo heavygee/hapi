@@ -256,3 +256,21 @@ expect to push commits that are not yours.
    do this naturally; verify it, since the serving tip lost the feature).
 8. Stale comment: `hub/src/store/index.ts:165` claims "Soup tip keeps
    SCHEMA_VERSION=23"; actual is **35**. Fix while in there.
+
+## Justified single-parent drift (as of 2026-11-22)
+
+`hapi-sentinel-check --single-parent 9a4822484` exits 1 with exactly one DRIFT.
+Recorded here so a future run does not read it as a fresh resolution error —
+the check reports drift and leaves the judgement to the operator, which is the
+point of it.
+
+- `web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx`
+  (upstream-only, 45 diff lines). Wrapped its five `render()` calls in a
+  `QueryClientProvider`. The merged `MessageActions` carries the fork's
+  session-pins feature, which reads through react-query; upstream's component
+  does not, so upstream's bare render has no client to find in THIS tree and
+  every case failed with "No QueryClient set". Same options as the sibling
+  `UserMessage.test.tsx` already uses.
+
+Anything beyond this single entry is new and should be treated as a resolution
+error until shown otherwise.
