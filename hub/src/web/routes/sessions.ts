@@ -58,6 +58,7 @@ import {
     MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES,
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
+import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
@@ -1230,6 +1231,9 @@ export function createSessionsRoutes(
                     error: error.message,
                     code: 'session_uncontrollable'
                 }, 409)
+            }
+            if (error instanceof ArchiveCleanupError) {
+                return c.json({ error: error.message, code: error.code }, error.status)
             }
             const message = error instanceof Error ? error.message : String(error)
             // #1910 / #2020: WORKING peers still refuse stop confirmation —
