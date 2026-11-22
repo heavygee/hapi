@@ -328,21 +328,6 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             }
         }
 
-        // githubPrAwareness: env > file > false (opt-in). tiann/hapi#1162.
-        let githubPrAwareness = false
-        if (process.env.HAPI_GITHUB_PR_AWARENESS !== undefined) {
-            const raw = process.env.HAPI_GITHUB_PR_AWARENESS.trim().toLowerCase()
-            githubPrAwareness = raw === '1' || raw === 'true' || raw === 'yes'
-            sources.githubPrAwareness = 'env'
-            if (settings.githubPrAwareness === undefined) {
-                settings.githubPrAwareness = githubPrAwareness
-                needsSave = true
-            }
-        } else if (settings.githubPrAwareness !== undefined) {
-            githubPrAwareness = Boolean(settings.githubPrAwareness)
-            sources.githubPrAwareness = 'file'
-        }
-
         return {
             settings,
             write: needsSave,
