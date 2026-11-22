@@ -57,7 +57,7 @@ import { EventPublisher, type SyncEventListener } from './eventPublisher'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
-import { selectForkTranscriptPrefix } from './forkTranscript'
+import { selectForkTranscriptPrefix } from './forkBoundary'
 import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
@@ -7307,61 +7307,6 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 await this.writePiResumeAttempt(session.id, session.namespace, null, true).catch(() => {})
             }
         }
-    }
-
-    async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
-        await this.sessionCache.setSessionExternalRefs(sessionId, externalRefs)
-    }
-
-    async mutateSessionExternalRefs(
-        sessionId: string,
-        mutate: (current: ExternalRef[]) => ExternalRef[]
-    ): Promise<ExternalRef[]> {
-        return await this.sessionCache.mutateSessionExternalRefs(sessionId, mutate)
-    }
-
-    async acknowledgeModelError(sessionId: string, atTs: number): Promise<void> {
-        await this.sessionCache.acknowledgeModelError(sessionId, atTs)
-    }
-
-
-    async bridgeModelError(sessionId: string): Promise<{ ok: boolean; reason?: string }> {
-        const session = this.sessionCache.refreshSession(sessionId)
-            ?? this.sessionCache.getSession(sessionId)
-        if (!session) {
-            throw new Error('Session not found')
-        }
-
-        const err = session.metadata?.lastModelError
-        if (!err) {
-            throw new Error('No model error to bridge')
-        }
-        if (!err.transient) {
-            throw new Error('Model error is not transient')
-        }
-        if (err.bridgedForAtTs === err.atTs) {
-            throw new Error('Model error was already bridged')
-        }
-        if (err.retriedAndFailed) {
-            throw new Error('Bridge already failed for this error')
-        }
-
-        const result = await this.rpcGateway.bridgeModelError(sessionId, {
-            atTs: err.atTs,
-            kind: err.kind,
-            rawSnippet: err.rawSnippet,
-            lastUserMessage: err.lastUserMessage,
-            priorAssistantClaimsDone: err.priorAssistantClaimsDone,
-            transient: err.transient,
-            bridgedForAtTs: err.bridgedForAtTs,
-            retriedAndFailed: err.retriedAndFailed
-        })
-
-        if (result.ok) {
-            await this.sessionCache.markModelErrorBridged(sessionId, err.atTs)
-        }
-
-        return result
     }
 
     private async writePtyResumeAttempt(
