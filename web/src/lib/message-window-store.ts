@@ -729,11 +729,36 @@ function dropSupersededReasoningSnapshots(messages: DecryptedMessage[]): Decrypt
         getReasoningStreamId(message.content) === null || survivors.has(message.id))
 }
 
+/** Pick the dropped Agent/Task tool calls that spawned sidechain rows still in
+ *  the window. The tracer can only attach sidechain rows to their parent card,
+ *  so trimming the parent away hides every row of a long subagent run and can
+ *  leave the tail showing a single message. */
+function findDroppedSubagentParents(
+    kept: DecryptedMessage[],
+    dropped: DecryptedMessage[]
+): DecryptedMessage[] {
+    if (dropped.length === 0) return []
+    const parentToolUseIds = new Set<string>()
+    for (const message of kept) {
+        const normalized = normalizeDecryptedMessage(message)
+        if (normalized?.isSidechain && normalized.parentToolUseId) {
+            parentToolUseIds.add(normalized.parentToolUseId)
+        }
+    }
+    if (parentToolUseIds.size === 0) return []
+    return dropped.filter((message) => {
+        const normalized = normalizeDecryptedMessage(message)
+        return normalized?.role === 'agent' && normalized.content.some((content) => (
+            content.type === 'tool-call' && parentToolUseIds.has(content.id)
+        ))
+    })
+}
+
 function trimPreservingQueued(
     incoming: DecryptedMessage[],
     regularLimit: number,
     mode: 'append' | 'prepend'
-): { kept: DecryptedMessage[]; dropped: DecryptedMessage[] } {
+): { kept: DecryptedMessage[]; dropped: DecryptedMessage[]; oldest: MessagePosition | null } {
     const messages = dropSupersededReasoningSnapshots(incoming)
     const queued = messages.filter(isQueuedForInvocation)
     const queuedIds = new Set(queued.map((message) => message.id))
@@ -742,9 +767,18 @@ function trimPreservingQueued(
     const regular = nonQueued.filter((message) => !isCodexAgentRunMessage(message))
     const regularTrim = sliceForTrim(regular, Math.max(0, regularLimit - queued.length), mode)
     const agentRunTrim = sliceForTrim(agentRuns, AGENT_RUN_WINDOW_SIZE, mode)
+    const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
+    const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
+    const parentIds = new Set(parents.map((message) => message.id))
     return {
-        kept: mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued),
-        dropped: [...regularTrim.dropped, ...agentRunTrim.dropped]
+        kept: parents.length > 0 ? mergeMessages(kept, parents) : kept,
+        dropped: [
+            ...regularTrim.dropped.filter((message) => !parentIds.has(message.id)),
+            ...agentRunTrim.dropped
+        ],
+        // Pinned parents sit outside the contiguous window; paging older must
+        // resume from the window edge, not from them, or the gap is skipped.
+        oldest: derivePosition(kept, 'oldest')
     }
 }
 
@@ -887,7 +921,7 @@ function applyLatestResponse(
         : previous.messages
     const authoritative = mergeMessages(preserved, retainedResponseMessages)
     const incoming = mergeMessages(authoritative, concurrentServerRows)
-    const { kept, dropped } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
@@ -897,10 +931,15 @@ function applyLatestResponse(
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     const oldest = dropped.length > 0
-        ? derivePosition(kept, 'oldest')
+        ? oldestKept
         : options.replaceServerRows
             ? responseOldest
-            : responseOldest ?? previousOldest
+            // An upsert keeps rows older than the response page, so the
+            // older-paging cursor must stay on whichever side is older
+            // instead of jumping to the response page's own bound.
+            : (responseOldest && previousOldest
+                ? (comparePosition(responseOldest, previousOldest) <= 0 ? responseOldest : previousOldest)
+                : responseOldest ?? previousOldest)
     return buildState(previous, {
         messages: kept,
         readThroughRevision: Math.max(previous.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
@@ -913,6 +952,10 @@ function applyLatestResponse(
         newestPositionSeq: newest?.seq ?? null,
         tailRevision: previous.tailRevision + 1,
         requiresLatestReset: false,
+        // An authoritative latest window replaces the context entirely.
+        ...(options.replaceServerRows
+            ? { contextNewestAt: null, contextNewestSeq: null, hasMoreNewer: false }
+            : {}),
         isLoadingMore: options.replaceServerRows ? false : previous.isLoadingMore,
         olderGeneration: options.replaceServerRows
             ? previous.olderGeneration + 1
@@ -1007,7 +1050,23 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
         const canIncrement = initialCursor !== null
             && initial.epoch !== null
             && !initial.requiresLatestReset
-            && !preferLatestOnActivation
+            // A pending gap recovery must run its cursor catch-up even when a
+            // cached activation asked for a direct latest page: the activation
+            // shortcut fetches only the newest rows and leaves the interval
+            // between the cached tail and the page unreachable below the
+            // advanced newest cursor.
+            && (!preferLatestOnActivation || pendingGapRecovery)
+
+        if (canIncrement && preferLatestOnActivation) {
+            // The recovery's catch-up + latest-page reconciliation subsumes
+            // the cached-activation refresh. Defer the activation shortcut for
+            // this run: left set, it would force-break the catch-up loop after
+            // its first chunk.
+            updateState(sessionId, (previous) => {
+                if (previous.syncGeneration !== generation) return previous
+                return buildState(previous, { preferLatestOnActivation: false })
+            })
+        }
 
         if (!canIncrement) {
             const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
@@ -1018,7 +1077,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             const isColdWindow = !initial.requiresLatestReset
                 && !preferLatestOnActivation
                 && initialCursor === null
-            const latestPageSize = initial.requiresLatestReset
+            const latestPageSize = initial.requiresLatestReset || pendingGapRecovery
                 ? PAGE_SIZE
                 : preferLatestOnActivation
                     ? CACHED_REENTRY_PAGE_SIZE
@@ -1034,16 +1093,23 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
                 const next = applyLatestResponse(previous, response, {
+                    // Gap recovery reconciles by id so already-loaded history
+                    // outside the latest page survives; only a structural
+                    // reset, a server reset verdict, or an epoch change (a
+                    // remote rewind whose messages-invalidated event was
+                    // missed can have deleted held rows) may replace rows.
                     replaceServerRows: initial.requiresLatestReset
-                        || preferLatestOnActivation
-                        || response.page.reset,
+                        || response.page.reset
+                        || (initial.epoch !== null && response.page.epoch !== initial.epoch)
+                        || (preferLatestOnActivation && !pendingGapRecovery),
                     requestBaseline
                 })
                 if (!context) {
-                    return buildState(next, { preferLatestOnActivation: false })
+                    return buildState(next, { preferLatestOnActivation: false, pendingGapRecovery: false })
                 }
                 return buildState(mergeIntoWindow(next, context.messages, { mode: 'prepend' }), {
                     preferLatestOnActivation: false,
+                    pendingGapRecovery: false,
                     hasMore: context.page.hasMore,
                     oldestPositionAt: context.page.nextBeforeAt,
                     oldestPositionSeq: context.page.nextBeforeSeq
@@ -1093,8 +1159,6 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 })
                 if (merged.requiresLatestReset) {
                     return buildState(merged, {
-                        readThroughRevision: Math.max(merged.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
-                            ...merged.messages.map(message => message.contentRevision ?? 0)),
                         epoch: response.page.epoch,
                         warning: null
                     })
@@ -1104,6 +1168,8 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     ? (comparePosition(nextAfter, currentNewest) >= 0 ? nextAfter : currentNewest)
                     : nextAfter ?? currentNewest
                 return buildState(merged, {
+                    readThroughRevision: Math.max(merged.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
+                        ...merged.messages.map(message => message.contentRevision ?? 0)),
                     epoch: response.page.epoch,
                     newestPositionAt: newest?.at ?? null,
                     newestPositionSeq: newest?.seq ?? null,
@@ -1610,6 +1676,7 @@ export async function loadMessageContext(
         return false
     }
 
+    const requestBaseline = new Map(initial.messages.map((message) => [message.id, message]))
     const generation = initial.olderGeneration + 1
     updateState(sessionId, (previous) => buildState(previous, {
         olderGeneration: generation,
@@ -1627,6 +1694,10 @@ export async function loadMessageContext(
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
                 return buildState(previous, {
+                    // The cached window may predate appends or a rewind. Force
+                    // the next tail sync to replace it instead of leaving a
+                    // stale suffix rendered behind the dismissed jump.
+                    requiresLatestReset: previous.messages.length > 0 || previous.requiresLatestReset,
                     isLoadingMore: false,
                     warning: null
                 })
@@ -1639,6 +1710,7 @@ export async function loadMessageContext(
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
                 return buildState(previous, {
+                    requiresLatestReset: previous.messages.length > 0 || previous.requiresLatestReset,
                     isLoadingMore: false,
                     warning: 'The searched message is no longer available'
                 })
@@ -1653,7 +1725,13 @@ export async function loadMessageContext(
             const preservedLocalMessages = previous.messages.filter((message) => (
                 optimisticMessage(message) || isQueuedForInvocation(message)
             ))
-            const merged = mergeMessages(preservedLocalMessages, retained)
+            const concurrentMessages = previous.messages.filter((message) => (
+                requestBaseline.get(message.id) !== message
+            ))
+            const merged = mergeMessages(
+                mergeMessages(preservedLocalMessages, retained),
+                concurrentMessages
+            )
             const { kept } = trimPreservingQueued(merged, OLDER_LOAD_WINDOW_SIZE, 'prepend')
             applied = true
             // The window stops well short of the head. Keep newestPosition* on
