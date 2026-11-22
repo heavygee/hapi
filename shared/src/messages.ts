@@ -949,7 +949,18 @@ export function matchNotifySummaryLine(line: string): NotifySummaryLineMatch | n
         if (tokenStart > 0 && before[tokenStart - 1] === '`') continue
         const end = findJsonObjectEnd(trimmedEnd, braceIdx)
         if (end < 0) continue
-        if (trimmedEnd[end + 1] === '`') continue
+        // What follows the payload decides whether this is a footer at all.
+        // An example always CLOSES its delimiter after the payload — that one
+        // rule covers every quoting style (backtick, quote, paren, bracket) —
+        // and prose separated by whitespace is trailing content. Neither is a
+        // footer, so neither is stripped. A word character welded straight
+        // onto the brace still is one (`...}Shell finished.`), which is the
+        // shape the glued-prose handling in stripNotifySummaryFooter exists
+        // for; the fork dropped upstream's `endsWith('}')` precondition
+        // because it made that shape unmatchable and rendered raw JSON to the
+        // reader. Checking the delimiter instead of the line end keeps both.
+        const after = trimmedEnd.slice(end + 1)
+        if (after.length > 0 && /^[\s`"'\)\]>]/.test(after)) continue
         const jsonPart = trimmedEnd.slice(braceIdx, end + 1)
         try {
             if (isObject(JSON.parse(jsonPart))) {

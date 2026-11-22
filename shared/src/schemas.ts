@@ -227,7 +227,41 @@ export const ExternalRefSchema = z.discriminatedUnion('kind', [
 export type ExternalRef = z.infer<typeof ExternalRefSchema>
 export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
 export const MAX_EXTERNAL_REFS = 32
+
+/**
+ * Array boundary: at most one github_pr with role primary; bounded count; no
+ * two refs sharing an identity.
+ *
+ * The identity key is prefixed with `ref.kind` rather than being
+ * `githubPrIdentityKey` alone. Upstream's version calls that helper directly on
+ * every element, which was right when `github_pr` was the only kind — the
+ * helper hardcodes a `github_pr:` prefix. The fork's union also carries
+ * `github_issue` with the same repo/number/url shape, so the unprefixed key
+ * makes issue #5 and PR #5 in one repo collide and rejects a legitimate pair as
+ * a duplicate.
+ */
 export const ExternalRefsSchema = z.array(ExternalRefSchema)
+    .max(MAX_EXTERNAL_REFS, `at most ${MAX_EXTERNAL_REFS} external refs are allowed`)
+    .superRefine((refs, ctx) => {
+    if (refs.filter((ref) => ref.kind === 'github_pr' && ref.role === 'primary').length > 1) {
+        ctx.addIssue({
+            code: 'custom',
+            message: 'at most one primary GitHub PR is allowed'
+        })
+    }
+    const identities = new Set<string>()
+    refs.forEach((ref, index) => {
+        const key = `${ref.kind}|${githubPrIdentityKey(ref.repo, ref.number, ref.url)}`
+        if (identities.has(key)) {
+            ctx.addIssue({
+                code: 'custom',
+                path: [index],
+                message: 'duplicate external ref identity'
+            })
+        }
+        identities.add(key)
+    })
+})
 export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 /**

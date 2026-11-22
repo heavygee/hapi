@@ -4,9 +4,13 @@ import {
     buildGithubPrExternalRef,
     formatGithubPrChipLabel,
     getPrimaryGithubPrRef,
+    githubPrChipStatusFromEmoji,
     parseGithubPrInput,
+    preserveGithubPrStatusCache,
+    primaryGithubPrNeedingStatus,
     resolveGithubPrChipDisplay,
-    upsertGithubPrIntoExternalRefs
+    upsertGithubPrIntoExternalRefs,
+    withGithubPrChipStatus
 } from './externalRefs'
 import { DEFAULT_PR_CHIP_DISPLAY, mergePrChipDisplayProfile } from './prChipDisplay'
 
