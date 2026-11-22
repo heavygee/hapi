@@ -3843,12 +3843,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             || source.metadata?.capabilities?.conversationHistory?.forkLatestCompleted !== true)) {
             return { type: 'error', message: 'No verified completed turn is available for this session' }
         }
-        // Upstream forks an archived Codex session here via
-        // forkArchivedCodexSession, which needs the ForkArchivedCodex machine
-        // capability, metadata.codexArchivedFork and setArchivedForkAttempt --
-        // a subsystem this fork has never carried. Refuse rather than import
-        // the call site without its machinery.
-        if (!source.active) return { type: 'error', message: 'Forking an archived session is not supported on this hub' }
+        if (!source.active) return this.forkArchivedCodexSession(source, namespace, messageLocalId)
         try {
             this.assertConversationHistoryIdle(source, (Boolean(messageLocalId) || latestCompleted) && this.resolveFlavor(source) === 'codex')
         } catch (error) {
@@ -5844,6 +5839,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             }
         }
 
+        if (this.archivedForkPending(access.sessionId, namespace)) {
+            return { type: 'error', message: 'Archived fork is pending; retry that fork before resuming', code: 'resume_unavailable' }
+        }
+
         const session = access.session
         const metadata = session.metadata
         if (metadata?.codexRuntime?.kind === 'attached') {
@@ -6287,6 +6286,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
 
         let initialSession = access.session
+        if (initialSession.metadata?.codexResumePending) {
+            if (!await this.reconcileCodexResume(initialSession)) return { type: 'error', message: 'Codex resume startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
+            initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
+        }
         if (await this.recoverInactiveReservedClear(initialSession, namespace)) {
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
@@ -6556,6 +6559,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
             if (spawnResult.type !== 'success') {
                 clearResumePeerMint(access.sessionId)
+                if (flavor === 'codex' && resumeToken) {
+                    if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
+                    else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
+                }
                 if (requiresPiNativeReady) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
