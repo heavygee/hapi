@@ -6,6 +6,37 @@ import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 import { fanOutImportAcrossOnlineMachines, mergeImportSessionsById } from './transcriptImport'
+import { importLocalTranscript } from './localSessions/importLocalTranscript'
+import { fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './localSessions/fetchLocalTranscripts'
+import { CODEX_LOCAL_SESSION_SOURCE } from './localSessions/sources'
+// The block below RE-EXPORTS these so this module stays the single Codex route
+// surface; a re-export does not bind them in this module's own scope, which is
+// why the body needs its own import as well.
+import {
+    appendScriptLog,
+    CODEX_DESKTOP_NOT_FOUND_ERROR,
+    collectImportCandidates,
+    DIRECT_IMPORT_COMMAND,
+    emitImportedMessageEvents,
+    getCodexDesktopStatus,
+    getCodexImportIds,
+    getDarwinCodexOpenArgs,
+    getDirectImportRouteContext,
+    getRestartScriptPath,
+    getRestartScriptWorkspace,
+    isImportCandidateReusable,
+    launchRestartScript,
+    listDuplicateCodexSessionGroups,
+    mergeDuplicateCodexSessionGroups,
+    normalizeComparableContent,
+    stableSerialize,
+    type CodexDesktopStatusResponse,
+    type CodexDuplicateSessionGroup,
+    type CodexDuplicateSessionsResponse,
+    type CodexMergeDuplicateSessionsResponse,
+    type ImportCandidate,
+    type ScriptLaunchResponse
+} from './codexExtras'
 
 // Sidecar capabilities (desktop restart, duplicate merge, script logs, compare
 // helpers) moved out of the import path; re-exported so this module stays the
@@ -242,6 +273,42 @@ function buildImportedSessionMetadata(
         ? existingMetadata.codexSessionId
         : data.id
 
+    return {
+        ...(existingMetadata ?? {}),
+        path,
+        host,
+        os: osValue,
+        name: data.title,
+        summary: summaryText
+            ? {
+                text: summaryText,
+                updatedAt: now
+            }
+            : existingMetadata?.summary,
+        flavor: 'codex',
+        codexSessionId: currentCodexSessionId,
+        codexSourceSessionId: typeof existingMetadata?.codexSourceSessionId === 'string'
+            ? existingMetadata.codexSourceSessionId
+            : data.id,
+        ...(permissionMode ? { preferredPermissionMode: permissionMode } : {}),
+        ...(machineId ? { machineId } : {}),
+        lifecycleState: typeof existingMetadata?.lifecycleState === 'string'
+            ? existingMetadata.lifecycleState
+            : 'imported',
+        lifecycleStateSince: typeof existingMetadata?.lifecycleStateSince === 'number'
+            ? existingMetadata.lifecycleStateSince
+            : now
+    }
+}
+
+/**
+ * Map a normalized transcript summary onto the web Codex summary shape: the
+ * flavor-only display fields arrive nested in `extra` and are flattened, and
+ * the normalization-only keys (flavor/launch/messageCount) are dropped.
+ */
+function toWebCodexSessionSummary(summary: LocalTranscriptSummary): CodexLocalSessionSummary {
+    const extra = summary.extra ?? {}
+    const field = (key: string): string | null => (typeof extra[key] === 'string' ? extra[key] as string : null)
     return {
         id: summary.id,
         title: summary.title,
