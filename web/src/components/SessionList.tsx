@@ -918,7 +918,13 @@ export function getPreviousSessionVisibleCount(current: number, step: number): n
 // sessions sort by creation time only (manual pins still float) and groups
 // sort by their newest creation time — updates and activity never move
 // anything, a group only moves when a new session is created inside it.
-export function groupSessionsByDirectory(sessions: SessionSummary[], fixedOrder = false): SessionGroup[] {
+export function groupSessionsByDirectory(
+    sessions: SessionSummary[],
+    fixedOrderOrView: boolean | Pick<SessionListView, 'sort' | 'activeFirst'> = false
+): SessionGroup[] {
+    const fixedOrder = fixedOrderOrView === true
+    const viewOrder = typeof fixedOrderOrView === 'object' ? fixedOrderOrView : null
+    const viewCompare = viewOrder ? createSessionComparator(viewOrder) : null
     const groups = new Map<string, { directory: string; machineId: string | null; sessions: SessionSummary[] }>()
 
     sessions.forEach(session => {
@@ -943,6 +949,9 @@ export function groupSessionsByDirectory(sessions: SessionSummary[], fixedOrder 
             const sortedSessions = [...group.sessions].sort((a, b) => {
                 // Project pins stay first inside the folder (#1457 / intra-group only).
                 if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+                if (viewCompare) {
+                    return viewCompare(a, b)
+                }
                 if (fixedOrder) {
                     return compareSessionsByOrderKeyDesc(a, b)
                 }
@@ -978,6 +987,9 @@ export function groupSessionsByDirectory(sessions: SessionSummary[], fixedOrder 
         .sort((a, b) => {
             if (a.hasPinnedSession !== b.hasPinnedSession) {
                 return a.hasPinnedSession ? -1 : 1
+            }
+            if (viewCompare) {
+                return viewCompare(a.sessions[0]!, b.sessions[0]!)
             }
             if (fixedOrder) {
                 return compareDescWithKeyTiebreak(

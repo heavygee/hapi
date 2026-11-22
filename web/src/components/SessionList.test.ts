@@ -1272,6 +1272,12 @@ describe('shouldShowOpenSessionTick', () => {
         expect(shouldLabelGroupMachine(null, 'machine-a', true)).toBe(true)
     })
 
+    const sessions = [
+        makeSession({ id: 'here', metadata: { path: '/p', machineId: 'machine-a' } }),
+        makeSession({ id: 'elsewhere', metadata: { path: '/p', machineId: 'machine-b' } }),
+        makeSession({ id: 'nomachine', metadata: { path: '/p' } })
+    ]
+
     it('returns every session when no machine is selected', () => {
         expect(filterSessionsByMachine(sessions, null).map(s => s.id))
             .toEqual(['here', 'elsewhere', 'nomachine'])
@@ -1642,7 +1648,7 @@ describe('shouldShowOpenSessionTick', () => {
     })
 
     it('separates keepalive-only sessions from quiet-but-ready ones', () => {
-        const buckets = bucketRunningSessions([idle, quiet], true)
+        const buckets = bucketRunningSessions([idle, quiet], 'all')
 
         expect(buckets.idle.map((s) => s.id)).toEqual(['idle-1'])
         expect(buckets.active.map((s) => s.id)).toEqual(['quiet-1'])
@@ -1653,7 +1659,7 @@ describe('shouldShowOpenSessionTick', () => {
 
     it('moves a session out of idle once it is working again', () => {
         const woken = { ...idle, thinking: true }
-        const buckets = bucketRunningSessions([woken, quiet], true)
+        const buckets = bucketRunningSessions([woken, quiet], 'all')
 
         expect(buckets.idle).toHaveLength(0)
         expect(buckets.working.map((s) => s.id)).toEqual(['idle-1'])
@@ -1662,15 +1668,15 @@ describe('shouldShowOpenSessionTick', () => {
     it('keeps real work ahead of the idle mark', () => {
         // An idle-marked session that picked up a background task or a pending
         // request belongs in its work bucket, not in idle.
-        expect(bucketRunningSessions([{ ...idle, backgroundTaskCount: 1 }], true).working).toHaveLength(1)
-        expect(bucketRunningSessions([{ ...idle, pendingRequestsCount: 1 }], true).pending).toHaveLength(1)
+        expect(bucketRunningSessions([{ ...idle, backgroundTaskCount: 1 }], 'all').working).toHaveLength(1)
+        expect(bucketRunningSessions([{ ...idle, pendingRequestsCount: 1 }], 'all').pending).toHaveLength(1)
     })
 
     it('ignores disconnected and pinned sessions', () => {
         const buckets = bucketRunningSessions([
             { ...idle, active: false },
             { ...idle, id: 'idle-pinned', pinned: true }
-        ], true)
+        ], 'all')
 
         expect(buckets.idle).toHaveLength(0)
     })
