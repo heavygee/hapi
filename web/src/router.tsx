@@ -1419,7 +1419,7 @@ function SessionPage() {
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
-    const { outline, log, messageId, messageQuery } = useSearch({ from: '/sessions/$sessionId' })
+    const { outline, log, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
@@ -1984,6 +1984,8 @@ function SessionPage() {
             onSuppressSendErrorRestore={suppressSendErrorRestore}
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
+            initialPendingRequestId={pendingRequestId}
+            onInitialPendingRequestConsumed={handleInitialPendingRequestConsumed}
             initialSessionLogOpen={log}
             onInitialSessionLogConsumed={handleInitialSessionLogConsumed}
             initialTargetMessageId={effectiveInitialMessageId}
@@ -2094,7 +2096,7 @@ function NewSessionPage() {
     const queryClient = useQueryClient()
     const { machines, isLoading: machinesLoading, error: machinesError } = useMachines(api, true)
     const { t } = useTranslation()
-    const { addToast } = useToast()
+    const addToast = useAddToast()
     const { directory: initialDirectory, machineId: initialMachineId, shareTransferId, briefingId } = newSessionRoute.useSearch()
 
     const briefing = useMemo(() => briefingId ? peekBoardSpawnBriefing(briefingId) : null, [briefingId])
@@ -2383,9 +2385,13 @@ const sessionsIndexRoute = createRoute({
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
-    validateSearch: (search: Record<string, unknown>): { outline?: boolean; log?: boolean; messageId?: string; messageQuery?: string } => {
+    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; log?: boolean; messageId?: string; messageQuery?: string; pendingRequestId?: string } => {
         const outline = search.outline === true || search.outline === 'true'
+        const sidebar = search.sidebar === 'hidden' ? 'hidden' as const : undefined
         const log = search.log === true || search.log === 'true'
+        const pendingRequestId = typeof search.pendingRequestId === 'string' && search.pendingRequestId.trim()
+            ? search.pendingRequestId.trim()
+            : undefined
         const messageId = typeof search.messageId === 'string' && search.messageId.length > 0
             ? search.messageId
             : undefined
@@ -2394,9 +2400,11 @@ const sessionDetailRoute = createRoute({
             : undefined
         return {
             ...(outline ? { outline: true } : {}),
+            ...(sidebar ? { sidebar } : {}),
             ...(log ? { log: true } : {}),
             ...(messageId ? { messageId } : {}),
-            ...(messageQuery ? { messageQuery } : {})
+            ...(messageQuery ? { messageQuery } : {}),
+            ...(pendingRequestId ? { pendingRequestId } : {})
         }
     },
     component: SessionDetailRoute,

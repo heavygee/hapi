@@ -68,6 +68,8 @@ export type SessionSummaryMetadata = {
     flavor?: string | null
     worktree?: WorktreeMetadata
     agentSessionId?: string
+    /** Native Claude transcript id when flavor is claude (not the flattened agentSessionId). */
+    claudeSessionId?: string
     codexImportedAt?: number | null
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
@@ -275,6 +277,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         flavor: metadata.flavor ?? null,
         worktree: metadata.worktree,
         agentSessionId: getSummaryAgentSessionId(metadata),
+        claudeSessionId: metadata.claudeSessionId ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,
