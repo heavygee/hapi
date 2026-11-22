@@ -808,7 +808,6 @@ function SessionChatInner(props: SessionChatProps) {
     const [outlineOpen, setOutlineOpen] = useState(props.initialOutlineOpen ?? false)
     const [sessionLogOpen, setSessionLogOpen] = useState(props.initialSessionLogOpen ?? false)
     const [flowOpen, setFlowOpen] = useState(false)
-    const [terminalVisible, setTerminalVisible] = useState(false)
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
         props.initialPendingRequestId

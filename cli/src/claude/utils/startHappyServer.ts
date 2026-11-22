@@ -185,6 +185,7 @@ function createHapiMcpServer(
     skillLookup: StartHappyServerOptions['skillLookup'],
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
+    enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -1191,24 +1192,6 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         }
     };
 
-    // An explicit enabledTools allowlist that omits link_pr must genuinely
-    // exclude it, not merely hide it from the advertised toolNames -- that was
-    // the regression c8805b5a5 fixed, and this file no longer passes the
-    // enabledTools set into createHapiMcpServer, so the gate is applied here.
-    const linkPrMode: LinkPrMode = !enabledTools.has('link_pr')
-        ? false
-        : options.enableLinkPr === undefined
-            ? 'dynamic'
-            : options.enableLinkPr;
-    const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
-    const syncLinkPrVisibility = async (): Promise<void> => {
-        if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
-        const enabled = await fetchGithubPrAwarenessEnabled();
-        for (const sync of linkPrVisibilitySyncers) {
-            sync(enabled);
-        }
-    };
-
     const createMcpTransport = () => {
         const { mcp, setLinkPrVisible } = createHapiMcpServer(
             client,
@@ -1218,6 +1201,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             options.skillLookup,
             enableDisplayLinks,
             options.workingDirectory,
+            enabledTools,
             options.onChangeTitle
         );
         if (setLinkPrVisible) {

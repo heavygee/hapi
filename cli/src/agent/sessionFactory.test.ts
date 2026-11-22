@@ -5,17 +5,29 @@ const {
     getSessionMock,
     getOrCreateSessionMock,
     getOrCreateMachineMock,
+    getMachineMock,
+    confirmMachineTagMock,
     sessionSyncClientMock,
     notifyRunnerSessionStartedMock,
     readSettingsMock,
+    readRunnerStateMock,
+    isProcessAliveMock,
+    spawnHappyCLIMock,
+    getHapiRunnerProcessIdentityMock,
     getProcessStartMarkerMock
 } = vi.hoisted(() => ({
     getSessionMock: vi.fn(),
     getOrCreateSessionMock: vi.fn(),
     getOrCreateMachineMock: vi.fn(),
+    getMachineMock: vi.fn(async (_id?: string): Promise<{ id: string } | null> => null),
+    confirmMachineTagMock: vi.fn(async () => {}),
     sessionSyncClientMock: vi.fn(),
     notifyRunnerSessionStartedMock: vi.fn(async () => ({})),
     readSettingsMock: vi.fn(),
+    readRunnerStateMock: vi.fn(async (): Promise<{ pid: number; hubReadyAt?: number; startTime?: string } | null> => ({ pid: 4242, hubReadyAt: 1 })),
+    isProcessAliveMock: vi.fn(() => true),
+    spawnHappyCLIMock: vi.fn(() => ({ unref: vi.fn(), on: vi.fn(), pid: 1 })),
+    getHapiRunnerProcessIdentityMock: vi.fn((): 'runner' | 'foreign' | 'unknown' | 'dead' => 'runner'),
     getProcessStartMarkerMock: vi.fn<(pid: number) => string | null>(() => null)
 }))
 
