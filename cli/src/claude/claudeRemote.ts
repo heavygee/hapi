@@ -3,10 +3,13 @@ import { query, type QueryOptions as Options, type SDKMessage, type SDKSystemMes
 import { claudeCheckSession } from "./utils/claudeCheckSession";
 import { getLiveAgentKind } from "./utils/getLiveAgentKind";
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { parseSpecialCommand } from "@/parsers/specialCommands";
 import { logger } from "@/lib";
 import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
 import { getProjectPath } from "./utils/path";
+import { findLatestCompactSummary } from "./utils/compactSummaryLookup";
 import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { getSystemPrompt } from "./utils/systemPrompt";
 import { PermissionResult } from "./sdk/types";
@@ -17,6 +20,9 @@ import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableErr
 import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 
 export { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
+
+/** An effort change must not hang the turn; fall back to a restart instead. */
+const EFFORT_APPLY_TIMEOUT_MS = 5_000;
 
 export interface CompactSummaryPayload {
     summary: string;
@@ -74,16 +80,24 @@ export async function claudeRemote(opts: {
     canCallTool: (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal }) => Promise<PermissionResult>,
     /** Session modes used to spawn Claude before the first fork child prompt. */
     bootstrapMode?: EnhancedMode,
+    /** Receives mid-turn permission mode changes so Claude's native mode can follow them. */
+    setPermissionModeListener?: (listener: ((mode: PermissionMode) => void) | null) => void,
+    /** Receives a live effort applier; it resolves false when Claude must restart instead. */
+    setEffortApplier?: (applier: ((effort: string | null) => Promise<boolean>) | null) => void,
+    /** Claude refused or fell back from a requested mode; `mode` is the one it actually runs. */
+    onPermissionModeRejected?: (mode: PermissionMode, reason: string) => void,
 
     // Dynamic parameters
     nextMessage: () => Promise<{ message: string, mode: EnhancedMode } | null>,
-    onReady: (completionEvent?: string) => void | Promise<void>,
+    onReady: (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => void | Promise<void>,
     isAborted: (toolCallId: string) => boolean,
 
     // Callbacks
     onSessionFound: (id: string, extras?: { forkedFrom?: string }) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
+    onContextUsage?: (usage: { model?: string, maxTokens?: number }) => void,
+    onAccountIdentity?: (accountIdentity: string | null) => void,
     onFirstResult?: (initialMessage: string) => void,
     /**
      * The delivered input finished at the SDK boundary although onReady is
@@ -93,7 +107,9 @@ export async function claudeRemote(opts: {
     /** The native prompt uuid of a just-submitted user message (queue batches only). */
     onInputSubmitted?: (nativePromptUuid: string) => void,
     onCompletionEvent?: (message: string) => void,
-    onSessionReset?: () => void
+    onSessionReset?: () => void,
+    /** Open while a plain (non-command) turn runs; null otherwise. */
+    onSteerTargetChange?: (target: ClaudeSteerTarget | null) => void
 }) {
     const debugPrefix = '[claudeRemote][async-debug]';
 
@@ -170,6 +186,12 @@ export async function claudeRemote(opts: {
     // reported, so an unseen or successful status keeps the success path.
     let isCompactCommand = false;
     let compactFailure: string | null = null;
+    // Owns all mutable state from command enqueue through its result. Null
+    // means no manual compact turn can claim stream status or boundaries.
+    const compactState: { active: ActiveCompact | null } = { active: null };
+    // The local transcript is keyed by the live session id (updated on init),
+    // not opts.sessionId which can be stale for forked sessions.
+    let currentSessionId = startFrom;
     let awaitingForkInit = forkSession;
     // A resume-at spawn (fork-at-message child, or a rewind restart) must start
     // query() immediately: the native truncation materializes once the new
@@ -527,7 +549,6 @@ export async function claudeRemote(opts: {
     });
 
     let nextMessageFetchInFlight = false;
-    let inputEnded = false;
     let nextMessageFetchSeq = 0;
     let streamMessageSeq = 0;
     let resultSeq = 0;
@@ -555,6 +576,13 @@ export async function claudeRemote(opts: {
                         `${debugPrefix} nextMessage resolved null fetchId=${fetchId} elapsedMs=${Date.now() - startedAt}; input ended`
                     );
                     return;
+                }
+                const nextSpecialCommand = parseSpecialCommand(next.message);
+                if (nextSpecialCommand.type === 'compact') {
+                    // /compact can arrive on any turn, not just the initial
+                    // one — arm the compaction tracking here too so later
+                    // turns get the same summary/token completion output.
+                    beginCompactCommand();
                 }
                 mode = next.mode;
                 specialCommand = nextSpecialCommand;
