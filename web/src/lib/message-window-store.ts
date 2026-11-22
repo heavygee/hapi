@@ -61,6 +61,9 @@ export type MessageWindowState = {
     // cursor is invalid. Consumers must treat that window as provisional
     // until the next tail reconciliation completes.
     requiresLatestReset: boolean
+    // Gap-recovery pending: the next tail sync must catch up the missed
+    // interval and then reconcile an authoritative latest page as an upsert.
+    pendingGapRecovery: boolean
     /**
      * A search/context window stops short of the session head. True while
      * newer messages exist between the loaded window and that head, so the

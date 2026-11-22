@@ -32,7 +32,8 @@ import {
     subscribeMessageWindow,
     syncTailMessages,
     updateMessageStatus,
-    recoverWindowAfterGapResume
+    recoverWindowAfterGapResume,
+    setMessageWindowTargetLock
 } from '@/lib/message-window-store'
 
 const touchedSessions = new Set<string>()
@@ -240,8 +241,11 @@ function beforeResponse(
     }
 }
 
-function createApi(getMessages: ApiClient['getMessages']): ApiClient {
-    return { getMessages } as ApiClient
+function createApi(
+    getMessages: ApiClient['getMessages'],
+    getMessageContext: ApiClient['getMessageContext'] = async () => null
+): ApiClient {
+    return { getMessages, getMessageContext } as unknown as ApiClient
 }
 
 function contextResponse(
