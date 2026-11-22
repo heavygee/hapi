@@ -42,7 +42,7 @@ import { ProjectGroupActionMenu } from '@/components/ProjectGroupActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
-import { SessionPrChip, formatGithubPrChipDetailParts, resolveGithubPrChipDisplay } from '@/components/SessionPrChip'
+import { SessionPrChip, formatGithubPrChipDetailParts } from '@/components/SessionPrChip'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { CopyIcon, CheckIcon, InfoIcon, MarkAllReadIcon, ArchiveIcon, LoaderIcon, PinOffIcon } from '@/components/icons'
 import { safeCopyToClipboard } from '@/lib/clipboard'
@@ -80,11 +80,7 @@ import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
 import { usePinInProgressSessions, type PinInProgressMode } from '@/hooks/usePinInProgressSessions'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { useFixedSessionOrder } from '@/hooks/useFixedSessionOrder'
-import {
-    compareDescWithKeyTiebreak,
-    compareSessionsByOrderKeyDesc,
-    getSessionOrderKey
-} from '@/lib/sessionOrder'
+import { getSessionOrderKey } from '@/lib/sessionOrder'
 import { createSessionComparator, filterSessionsByStatus, getSessionSortKey } from '@/lib/sessionListOrder'
 import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread } from '@/lib/sessionAttention'
 import { hasAgentForegroundWork, hasRunningAttachedJob } from '@/lib/sessionInProgress'
@@ -1530,14 +1526,9 @@ export function SessionListSearch(props: {
     const hasDateRange = hasDateFilter && Boolean(props.customStart && props.customEnd)
     const showDateFilter = props.showDateFilter !== false && hasDateFilter
 
-    const [datePickerOpen, setDatePickerOpen] = useState(false)
-    const dateButtonRef = useRef<HTMLButtonElement>(null)
-    const hasDateFilter = props.customStart !== undefined
         && props.customEnd !== undefined
         && props.sessionActivityDates !== undefined
         && props.onDateRangeChange !== undefined
-    const hasDateRange = hasDateFilter && Boolean(props.customStart && props.customEnd)
-    const showDateFilter = props.showDateFilter !== false && hasDateFilter
 
     useEffect(() => {
         if (props.expanded) {
@@ -2785,7 +2776,6 @@ export function SessionList(props: {
     // listView.status (persisted, backs the Settings "Active sessions only"
     // toggle) — #2002 wants a temporary scan, not another write path onto
     // that saved preference.
-    const [showScratchlistOnly, setShowScratchlistOnly] = useState(false)
     const [showActiveOnly, setShowActiveOnly] = useState(false)
     const [showWorkingOnly, setShowWorkingOnly] = useState(false)
     const {
@@ -2848,7 +2838,6 @@ export function SessionList(props: {
     // jsdom reports clientWidth 0; the row observer publishes the stubbed width.
     const [toolbarRowBoxPx, setToolbarRowBoxPx] = useState(0)
     const [searchMaxPx, setSearchMaxPx] = useState(0)
-    const [toolbarSlotWidths, setToolbarSlotWidths] = useState<Record<string, number>>({})
     // Search expand unmounts the actions box; callback ref re-observes on collapse.
     const setHeaderActionsNode = useCallback((node: HTMLDivElement | null) => {
         headerActionsRef.current = node
@@ -2886,14 +2875,6 @@ export function SessionList(props: {
         actionsObserverRef.current = ro
         publishActions(node.clientWidth || node.getBoundingClientRect().width)
     }, [])
-    const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
-    const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
-    const [contentSearchLoading, setContentSearchLoading] = useState(false)
-    const [contentSearchError, setContentSearchError] = useState(false)
-    const [searchExpanded, setSearchExpanded] = useState(false)
-    const [customStart, setCustomStart] = useState('')
-    const [customEnd, setCustomEnd] = useState('')
-    const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
     const [, setCodexImportedSessionsVersion] = useState(0)
     const normalizedQuery = normalizeSearch(searchQuery)
     const timeRange = getSessionTimeRange(customStart, customEnd)
@@ -2908,7 +2889,6 @@ export function SessionList(props: {
         && !contentSearchLoading
         && !contentSearchError
         && contentSearchResponse?.hasPotentiallyIncompleteResults === true
-    const isFiltering = isSearchFiltering
         || listView.unreadOnly
         || showWorkingOnly
         || showScratchlistOnly
@@ -4291,16 +4271,6 @@ export function SessionList(props: {
                             searchMode={searchMode}
                             onSearchModeChange={setSearchMode}
                             showDateFilter={false}
-                            customStart={customStart}
-                            customEnd={customEnd}
-                            sessionActivityDates={sessionActivityDates}
-                            onDateRangeChange={(start, end) => {
-                                setCustomStart(start)
-                                setCustomEnd(end)
-                            }}
-                            showDateFilter={false}
-                            searchMode={searchMode}
-                            onSearchModeChange={setSearchMode}
                             searchMatchMode={searchMatchMode}
                             onSearchMatchModeChange={setSearchMatchMode}
                             chromeMinPx={searchQuery.length > 0 ? searchChromePx : 0}
@@ -4377,8 +4347,6 @@ export function SessionList(props: {
                                             onBlockedChange={setShowBlockedOnly}
                                             activeOnly={showActiveOnly}
                                             onActiveChange={setShowActiveOnly}
-                                            workingOnly={showWorkingOnly}
-                                            onWorkingChange={setShowWorkingOnly}
                                             customStart={customStart}
                                             customEnd={customEnd}
                                             sessionActivityDates={sessionActivityDates}
