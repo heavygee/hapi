@@ -222,6 +222,7 @@ function createApp(session: Session, opts?: {
         clearConversation: opts?.clearConversation,
         implementCodexPlan: opts?.implementCodexPlan,
         rewindConversation: opts?.rewindConversation ?? (async () => ({ type: 'success' })),
+        linkIssue: opts?.linkIssue ?? (async () => {}),
         deleteSession: opts?.deleteSession ?? (async () => {}),
         deleteArchivedSessions: opts?.deleteArchivedSessions ?? (async () => {}),
         getPrimaryAttachedJob: (_id: string) => null,
