@@ -30,7 +30,6 @@ import type {
     MessageContextResponse,
     MessagesResponse,
     ClaudeImportSessionsResponse,
-    ClaudeLocalSessionsResponse,
     OpencodeImportSessionsResponse,
     OpencodeLocalSessionsResponse,
     PermissionMode,

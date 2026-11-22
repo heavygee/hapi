@@ -4,7 +4,6 @@ import {
     AttachedJobUpsertSchema,
     BridgeModelErrorRequestSchema,
     SessionReadStateRequestSchema,
-    AcknowledgeModelErrorRequestSchema,
     CursorMigrateToAcpRequestSchema,
     DeleteUploadRequestSchema,
     ForkConversationRequestSchema,
@@ -49,7 +48,6 @@ import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { SessionArchiveUncontrollableError, type SyncEngine, type Session } from '../../sync/syncEngine'
 import { bodyLimit } from 'hono/body-limit'
-import type { SyncEngine, Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'

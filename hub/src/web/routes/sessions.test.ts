@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
+import { SessionArchiveUncontrollableError } from '../../sync/syncEngine'
+import { parseIssueUrl } from '@hapi/protocol/schemas'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
@@ -67,6 +69,9 @@ function createApp(session: Session, opts?: {
     archiveSession?: (sessionId: string) => Promise<void>
     acknowledgeModelError?: (sessionId: string, eventId: string) => Promise<void>
     getCursorChatStoreStatus?: SyncEngine['getCursorChatStoreStatus']
+    deleteSession?: (sessionId: string) => Promise<void>
+    deleteArchivedSessions?: (sessionIds: string[], namespace: string) => Promise<void>
+    linkIssue?: SyncEngine['linkIssue']
     setSessionExternalRefs?: SyncEngine['setSessionExternalRefs']
     mutateSessionExternalRefs?: SyncEngine['mutateSessionExternalRefs']
     githubPrAwarenessEnabled?: boolean

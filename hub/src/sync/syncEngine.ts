@@ -57,9 +57,8 @@ import { EventPublisher, type SyncEventListener } from './eventPublisher'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
-import { selectForkTranscriptPrefix } from './forkBoundary'
+import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { RpcGateway, RpcTargetMissingError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse, RunnerStopRpcError } from './rpcGateway'
 import { ArchiveCleanupError } from './archiveCleanupError'
@@ -5086,6 +5085,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
     async renameSession(sessionId: string, name: string | undefined, titleLocked?: boolean): Promise<void> {
         await this.sessionCache.renameSession(sessionId, name, titleLocked)
+    }
+
+    async linkIssue(sessionId: string, ref: ExternalRef): Promise<void> {
+        await this.sessionCache.linkIssue(sessionId, ref)
     }
 
     async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
