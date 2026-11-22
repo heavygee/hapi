@@ -944,50 +944,9 @@ export class RpcGateway {
         }
     }
 
-    async runnerSelfUpgrade(machineId: string, offer: unknown): Promise<unknown> {
-        // Upgrades can take minutes (npm install / artifact download).
-        return await this.machineRpc(machineId, RPC_METHODS.RunnerSelfUpgrade, { offer }, 10 * 60_000)
-    }
 
-    async listClaudeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<ListClaudeSessionsRpcResponse> {
-        const result = await this.machineRpc(machineId, RPC_METHODS.ListClaudeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
-        return ListClaudeSessionsRpcResponseSchema.parse(result)
-    }
 
-    async listCursorImportableSessionsForMachine(
-        machineId: string,
-        candidateWorkspacePaths?: string[],
-        limit?: number
-    ): Promise<ListCursorImportableSessionsRpcResponse> {
-        const result = await this.machineRpc(
-            machineId,
-            RPC_METHODS.ListCursorImportableSessions,
-            { candidateWorkspacePaths, limit },
-            MODEL_LIST_RPC_TIMEOUT_MS
-        )
-        return ListCursorImportableSessionsRpcResponseSchema.parse(result)
-    }
 
-    async prepareCursorImportForMachine(
-        machineId: string,
-        uuid: string,
-        workspacePath?: string | null
-    ): Promise<PrepareCursorImportRpcResponse> {
-        const result = await this.machineRpc(
-            machineId,
-            RPC_METHODS.PrepareCursorImport,
-            { uuid, workspacePath: workspacePath ?? null },
-            MODEL_LIST_RPC_TIMEOUT_MS
-        )
-        return PrepareCursorImportRpcResponseSchema.parse(result)
-    }
 
-    hasLiveHandler(method: string): boolean {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
-        if (!socketId) {
-            return false
-        }
-        return this.io.of('/cli').sockets.has(socketId)
-    }
 
 }

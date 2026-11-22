@@ -148,7 +148,6 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             apnsTeamId: 'default',
             apnsBundleId: 'default',
             apnsEnv: 'default',
-            githubPrAwareness: 'default',
         }
         // telegramBotToken: env > file > null
         let telegramBotToken: string | null = null
@@ -360,7 +359,6 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
                     corsOrigins,
                     githubPrAwareness,
                     ...push,
-                    githubPrAwareness,
                 },
                 sources,
                 savedToFile: needsSave,

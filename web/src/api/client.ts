@@ -516,13 +516,6 @@ export class ApiClient {
         })
     }
 
-    async getClaudeSessions(cwd?: string | null, machineId?: string | null): Promise<ClaudeLocalSessionsResponse> {
-        const params = new URLSearchParams()
-        if (cwd?.trim()) params.set('cwd', cwd.trim())
-        if (machineId?.trim()) params.set('machineId', machineId.trim())
-        const query = params.size ? `?${params.toString()}` : ''
-        return await this.request<ClaudeLocalSessionsResponse>(`/api/claude/sessions${query}`)
-    }
 
     async getClaudeStatus(): Promise<ClaudeStatusResponse> {
         return await this.request<ClaudeStatusResponse>('/api/claude/status')
@@ -1562,15 +1555,6 @@ export class ApiClient {
         })
     }
 
-    async setSessionExternalRefs(
-        sessionId: string,
-        externalRefs: import('@/types/api').ExternalRef[]
-    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
-        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs`, {
-            method: 'PUT',
-            body: JSON.stringify({ externalRefs })
-        })
-    }
 
     async upsertSessionExternalRef(
         sessionId: string,
