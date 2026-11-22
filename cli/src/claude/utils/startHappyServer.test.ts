@@ -280,7 +280,13 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-id',
+                message: 'hello',
+                deliveryMode,
+                wake: false,
+                authenticatedSourceSessionId: 'parent-id',
+            })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -1230,6 +1236,8 @@ describe('startHappyServer peer tools kill switch', () => {
         // when peer tools are off.
         expect(toolNames).toEqual([
             'change_title',
+            'set_voice_mode',
+            'link_issue',
             'link_pr',
             'display_image',
             'display_video',
@@ -1259,7 +1267,7 @@ describe('startHappyServer peer tools kill switch', () => {
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(enabled)
         const sessionClient = {
             sessionId: 'linkpr-session',
-            getMetadata: () => ({ name: 'S', path: sandboxDir, flavor: 'codex' }),
+            getMetadata: () => ({ name: 'S', path: '/tmp', flavor: 'codex' }),
             updateMetadata: vi.fn(),
             sendAgentMessage: vi.fn(),
             sendClaudeSessionMessage: vi.fn()

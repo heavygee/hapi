@@ -191,10 +191,9 @@ function createHapiMcpServer(
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
 } {
-    const registerTool = (name: HapiMcpToolName, config: any, handler: any): void => {
-        if (enabledTools.has(name)) {
-            mcp.registerTool<any, any>(name, config, handler);
-        }
+    const registerTool = (name: HapiMcpToolName, config: any, handler: any): any => {
+        if (!enabledTools.has(name)) return undefined;
+        return mcp.registerTool<any, any>(name, config, handler);
     };
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
@@ -418,7 +417,7 @@ function createHapiMcpServer(
         return media;
     }
     if (enableChangeTitle) {
-        mcp.registerTool<any, any>('change_title', {
+        registerTool('change_title', {
             description: 'Change the title of the current HAPI chat session. Call once when the user\'s primary objective is clear; use a concise task title.',
             title: 'Change Chat Title',
             inputSchema: changeTitleInputSchema,
@@ -459,7 +458,7 @@ function createHapiMcpServer(
         });
     }
 
-    mcp.registerTool<any, any>('set_voice_mode', {
+    registerTool('set_voice_mode', {
         description: 'Mark whether this HAPI session is bound to a voice relay. When enabled, this session answers in short, answer-first, one-packet-at-a-time turns instead of screen-shaped structure (no headings/lists/tables). Call once when you start or stop relaying for voice — not inherited by spawned or pinged peer sessions, and takes effect on the next resume rather than mid-turn.',
         title: 'Set Voice Mode',
         inputSchema: setVoiceModeInputSchema,
@@ -481,7 +480,7 @@ function createHapiMcpServer(
     const linkIssueInputSchema: z.ZodTypeAny = z.object({
         url: z.string().describe('GitHub issue URL (https://github.com/<owner>/<repo>/issues/<n>) or the [host:]<owner>/<repo>#<n> shorthand'),
     });
-    mcp.registerTool<any, any>('link_issue', {
+    registerTool('link_issue', {
         description: 'Attach a GitHub issue reference to the current HAPI session (self-session only). Shows as a chip on the session row/detail. Re-linking the same issue refreshes it rather than duplicating.',
         title: 'Link GitHub Issue',
         inputSchema: linkIssueInputSchema,
@@ -509,8 +508,8 @@ function createHapiMcpServer(
         };
     });
 
-mcp.registerTool<any, any>('display_image', {
-        description: `Display a local image file to the human user inline in the current HAPI chat session. ${DISPLAY_IMAGE_PROMPT_CURSOR}`,
+registerTool('display_image', {
+        description: DISPLAY_IMAGE_TOOL_DESCRIPTION,
         title: 'Display Image',
         inputSchema: displayImageInputSchema,
         // Proactive, no user-stated trigger — see change_title's _meta comment above.
@@ -545,8 +544,8 @@ mcp.registerTool<any, any>('display_image', {
         }
     });
 
-    mcp.registerTool<any, any>('display_video', {
-        description: `Display a local mp4 or webm file inline in the current HAPI chat session. ${DISPLAY_VIDEO_PROMPT_CURSOR}`,
+    registerTool('display_video', {
+        description: DISPLAY_VIDEO_TOOL_DESCRIPTION,
         title: 'Display Video',
         inputSchema: displayVideoInputSchema,
         // Proactive, no user-stated trigger — see change_title's _meta comment above.
@@ -581,8 +580,8 @@ mcp.registerTool<any, any>('display_image', {
         }
     });
 
-    mcp.registerTool<any, any>('display_media', {
-        description: `Send a local image, video, audio, or other file to the current HAPI chat session. Recognized media is shown inline; other files use a download card. ${DISPLAY_MEDIA_PROMPT_CURSOR}`,
+    registerTool('display_media', {
+        description: DISPLAY_MEDIA_TOOL_DESCRIPTION,
         title: 'Display Media',
         inputSchema: displayMediaInputSchema,
         // Proactive, no user-stated trigger — see change_title's _meta comment above.
@@ -607,7 +606,7 @@ mcp.registerTool<any, any>('display_image', {
     });
 
     if (enableDisplayLinks) {
-        mcp.registerTool<any, any>('display_links', {
+        registerTool('display_links', {
             description: `Paint clickable http(s) URL cards into the current HAPI chat without a fake user turn. Cursor-only: other flavors type URLs fine. ${DISPLAY_LINKS_PROMPT_CURSOR}`,
             title: 'Display Links',
             inputSchema: displayLinksInputSchema,
@@ -645,7 +644,7 @@ mcp.registerTool<any, any>('display_image', {
             }
         });
     }
-    mcp.registerTool<any, any>(SESSION_JOB_TOOL_NAME, {
+    registerTool(SESSION_JOB_TOOL_NAME, {
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
         inputSchema: sessionJobInputSchema,
@@ -659,7 +658,7 @@ mcp.registerTool<any, any>('display_image', {
     });
 
     if (!peerToolsDisabled) {
-        mcp.registerTool<any, any>('ping_peer', {
+        registerTool('ping_peer', {
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
@@ -704,7 +703,7 @@ mcp.registerTool<any, any>('display_image', {
             }
         });
 
-    mcp.registerTool<any, any>('archive_peer', {
+    registerTool('archive_peer', {
         description: ARCHIVE_PEER_TOOL_DESCRIPTION,
         title: 'Archive Peer Session',
         inputSchema: archivePeerInputSchema,
@@ -743,7 +742,7 @@ mcp.registerTool<any, any>('display_image', {
         }
     });
 
-mcp.registerTool<any, any>('spawn_peer', {
+registerTool('spawn_peer', {
         description: SPAWN_PEER_TOOL_DESCRIPTION,
         title: 'Spawn Peer Session',
         inputSchema: spawnPeerInputSchema,
@@ -812,7 +811,7 @@ mcp.registerTool<any, any>('spawn_peer', {
         }
     });
 
-    mcp.registerTool<any, any>('inspect_peer', {
+    registerTool('inspect_peer', {
         description: INSPECT_PEER_TOOL_DESCRIPTION,
         title: 'Inspect Peer Session',
         inputSchema: inspectPeerInputSchema,
@@ -854,7 +853,7 @@ mcp.registerTool<any, any>('spawn_peer', {
 
 
     if (!peerToolsDisabled) {
-    mcp.registerTool<any, any>('list_peers', {
+    registerTool('list_peers', {
         description: 'List peer HAPI sessions on the same hub/namespace (id prefix, active, flavor, name). Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. Prefer this over shelling `hapi ping-peer --list`. Then call inspect_peer / ping_peer with a listed id, search_peers for keyword inventory beyond the recency window, or spawn_peer to create a new peer with a remit.',
         title: 'List Peer Sessions',
         inputSchema: listPeersInputSchema,
@@ -901,7 +900,7 @@ mcp.registerTool<any, any>('spawn_peer', {
         }
     });
 
-    mcp.registerTool<any, any>('search_peers', {
+    registerTool('search_peers', {
         description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a|i flavor title` then one row per hit (full UUID; a=active i=idle; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
         title: 'Search Peer Sessions',
         inputSchema: searchPeersInputSchema,
@@ -950,7 +949,7 @@ mcp.registerTool<any, any>('spawn_peer', {
     });
     }
 
-    mcp.registerTool<any, any>('search_content', {
+    registerTool('search_content', {
         description: SEARCH_CONTENT_DESCRIPTION,
         title: 'Search Session Transcripts',
         inputSchema: searchContentInputSchema,
@@ -996,7 +995,7 @@ mcp.registerTool<any, any>('spawn_peer', {
 
 
     if (skillLookup) {
-        mcp.registerTool<any, any>('skill_lookup', {
+        registerTool('skill_lookup', {
             description: 'Load a HAPI skill by exact name. When a user message starts with $name, call this tool with that name before acting.',
             title: 'Look Up Skill',
             inputSchema: skillLookupInputSchema,
@@ -1048,7 +1047,7 @@ mcp.registerTool<any, any>('spawn_peer', {
             role: z.enum(['primary', 'secondary']).optional().describe('Defaults to primary'),
         });
 
-        const linkPrTool = mcp.registerTool<any, any>('link_pr', {
+        const linkPrTool = registerTool('link_pr', {
             description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
             title: 'Link Pull Request',
             inputSchema: linkPrInputSchema,
@@ -1114,7 +1113,7 @@ mcp.registerTool<any, any>('spawn_peer', {
                 }
             }
         });
-        if (enableLinkPr === 'dynamic') {
+        if (enableLinkPr === 'dynamic' && linkPrTool) {
             linkPrTool.disable();
             // MCP SDK 1.25.1 enable()/disable() always emit tools/list_changed —
             // even when the flag is unchanged. Guard to avoid list→notify→list loops.
