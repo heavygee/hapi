@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { STOCK_PEER_SPAWN_DEFAULTS } from '@hapi/protocol/peerSpawnDefaults'
+import { SESSION_START_TIMEOUT_MS_MAX } from '@hapi/protocol'
 import type { WebAppEnv } from '../middleware/auth'
 import { createHubSettingsRoutes } from './hubSettings'
+import { getSettingsFile, updateSettings } from '../../config/settings'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { writeSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInChat'
@@ -41,6 +43,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -57,6 +60,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -65,6 +69,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -83,6 +88,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -99,6 +105,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -121,6 +128,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: {
                 agent: 'cursor',
@@ -162,6 +170,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await clear.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: {
                 agent: 'codex',
@@ -235,6 +244,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -256,6 +266,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -269,6 +280,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -285,6 +297,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -293,6 +306,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -310,6 +324,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: 60_000
         })
@@ -318,6 +333,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: 60_000
         })
@@ -330,6 +346,7 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await cleared.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
