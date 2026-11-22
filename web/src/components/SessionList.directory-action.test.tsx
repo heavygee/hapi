@@ -123,6 +123,15 @@ function sectionContains(title: string, rowName: string): boolean {
         .some(el => (el.textContent ?? '').includes(rowName))
 }
 
+/**
+ * An older hub with no fork-preview route. useForkFlow treats a 404 as "fall
+ * back to the legacy confirm dialog"; omitting forkPreview entirely instead
+ * throws a TypeError that reads as a retryable connect failure.
+ */
+function noPreviewRoute() {
+    return vi.fn(async () => { throw new ApiError('HTTP 404 Not Found', 404) })
+}
+
 describe('SessionList directory action', () => {
     it('reopens a locked list session and preserves its lock through a user rename', async () => {
         const renameSession = vi.fn(async () => {})
@@ -2854,15 +2863,15 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         })
         renderWithProviders(<SessionList sessions={[session]} selectedSessionId={session.id} onSelect={onSelect}
             onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
-            api={{ forkConversation } as unknown as ApiClient} />)
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
 
         fireEvent.contextMenu(screen.getByRole('button', { name: /Source session/ }))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
-        const dialog = screen.getByRole('dialog')
+        const dialog = await screen.findByRole('dialog')
         expect(within(dialog).getByRole('heading', { name: 'Fork session' })).toBeInTheDocument()
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
-        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('source-session'))
+        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('source-session', undefined))
         expect(onSelect).toHaveBeenCalledWith('child-session')
     })
 
@@ -2883,11 +2892,11 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         })
         renderWithProviders(<SessionList sessions={[session]} selectedSessionId={session.id} onSelect={onSelect}
             onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
-            api={{ forkConversation } as unknown as ApiClient} />)
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
 
         fireEvent.contextMenu(screen.getByRole('button', { name: /Source session/ }))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
-        const dialog = screen.getByRole('dialog')
+        const dialog = await screen.findByRole('dialog')
         expect(within(dialog).getByRole('heading', { name: 'Fork session' })).toBeInTheDocument()
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
@@ -2912,15 +2921,15 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         })
         renderWithProviders(<SessionList sessions={[session]} selectedSessionId={null} onSelect={onSelect}
             onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
-            api={{ forkConversation } as unknown as ApiClient} />)
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
 
         fireEvent.click(screen.getByTitle('/work/archived'))
         fireEvent.contextMenu(screen.getByRole('button', { name: /Archived source/ }))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
-        const dialog = screen.getByRole('dialog')
+        const dialog = await screen.findByRole('dialog')
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
-        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('archived-source'))
+        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('archived-source', undefined))
         expect(onSelect).toHaveBeenCalledWith('archived-child')
     })
 
@@ -2939,11 +2948,11 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         })
         renderWithProviders(<SessionList sessions={[session]} selectedSessionId={null} onSelect={onSelect}
             onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
-            api={{ forkConversation } as unknown as ApiClient} />)
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
 
         fireEvent.contextMenu(screen.getByRole('button', { name: /Failing source/ }))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
-        const dialog = screen.getByRole('dialog')
+        const dialog = await screen.findByRole('dialog')
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
         await waitFor(() => expect(within(dialog).getByText('fork failed')).toBeInTheDocument())
