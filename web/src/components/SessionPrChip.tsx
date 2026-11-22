@@ -1,17 +1,19 @@
 import { useId } from 'react'
-import type { ExternalRef, GithubPrExternalRef, GithubPrStatus } from '@/types/api'
-import { getPrimaryGithubPrRef, githubPrStatusEmoji, DEFAULT_PR_CHIP_DISPLAY, formatGithubPrChipLabel, resolveGithubPrChipDisplay, type PrChipDisplayProfile, type PrChipTone, type ResolvedPrChipDisplay } from '@hapi/protocol'
+import type { ExternalRef, GithubPrExternalRef } from '@/types/api'
+import {
+    DEFAULT_PR_CHIP_DISPLAY,
+    formatGithubPrChipLabel,
+    getPrimaryGithubPrRef,
+    resolveGithubPrChipDisplay,
+    type PrChipDisplayProfile,
+    type PrChipTone,
+    type ResolvedPrChipDisplay
+} from '@hapi/protocol'
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
-import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { FueDot } from '@/components/Fue'
-
-type RelativeTimeTFunc = (key: string, params?: Record<string, string | number>) => string
-
-/** Chip cache older than this is treated as honesty-❓ (muted tone).
- *  Default 3h — Meta refreshes hourly; see config/pr-chip-states.yaml staleMs. */
-export const GITHUB_PR_CHIP_STALE_MS = 3 * 60 * 60 * 1000
+import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
@@ -43,91 +45,31 @@ export type SessionPrChipProps = {
     className?: string
     /** Injectable clock for tests (ms since epoch). */
     nowMs?: number
+    /** Estate-overridable display profile (from GET /api/features). */
+    displayProfile?: PrChipDisplayProfile
+    /**
+     * When false, render a non-interactive glyph (for nesting inside a row
+     * `<button>`). The session action menu still carries the GitHub link.
+     */
+    interactive?: boolean
 }
 
-export type GithubPrChipDisplay = {
-    /** Status used for emoji + tone (unknown when cache is stale). */
-    status: GithubPrStatus | undefined
-    stale: boolean
-}
+export { formatGithubPrChipLabel, resolveGithubPrChipDisplay }
 
-// `GithubPrExternalRef.status` is a plain string at the wire level now —
-// the shared schema stopped enforcing this fork's own chip-status
-// vocabulary (operator decision, hapi#238 schema reconciliation: a project
-// with its own PR-workflow status values must be able to write them without
-// the wire schema rejecting the whole ref). This chip's own emoji/tone
-// display is still this project's business, so it narrows to the known
-// subset here and falls back to the neutral "uncached" display — matching
-// the existing `!ref.status` early-return below — for anything else, rather
-// than assuming the wire value is always one of these.
-const KNOWN_GITHUB_PR_STATUSES = new Set<GithubPrStatus>(
-    ['unknown', 'pending', 'clean', 'needs_work', 'needs_operator', 'pre_pr', 'merged', 'complete']
-)
-
-function toKnownGithubPrStatus(status: string | undefined): GithubPrStatus | undefined {
-    return status !== undefined && KNOWN_GITHUB_PR_STATUSES.has(status as GithubPrStatus)
-        ? (status as GithubPrStatus)
-        : undefined
-}
-
-/**
- * Resolve display status from cached `externalRefs` fields.
- * Never live-queries GitHub — when `statusCheckedAt` is older than staleMs
- * (default 3h), mute to `unknown` / ❓.
- */
-export function resolveGithubPrChipDisplay(
-    ref: GithubPrExternalRef,
-    nowMs: number = Date.now(),
-    staleMs: number = GITHUB_PR_CHIP_STALE_MS
-): GithubPrChipDisplay {
-    const knownStatus = toKnownGithubPrStatus(ref.status)
-    if (!knownStatus) return { status: undefined, stale: false }
-    if (
-        typeof ref.statusCheckedAt === 'number'
-        && nowMs - ref.statusCheckedAt > staleMs
-    ) {
-        return { status: 'unknown', stale: true }
-    }
-    return { status: knownStatus, stale: false }
-}
-
-/** Pulse on the existing PR chip while Meta hold is latched (not a new FUE id). */
-export function isGithubPrHoldPulse(display: GithubPrChipDisplay): boolean {
-    return display.status === 'needs_operator' && !display.stale
-}
-
-/**
- * Compact chip glyph: status emoji only (or `PR` when uncached).
- * Full `repo#N` + status copy lives in the tooltip / action-menu header.
- */
-export function formatGithubPrChipLabel(
-    ref: GithubPrExternalRef,
-    nowMs?: number
-): string {
-    const { status } = resolveGithubPrChipDisplay(ref, nowMs ?? Date.now())
-    const emoji = githubPrStatusEmoji(status)
-    if (emoji) return emoji
-    return 'PR'
-}
-
-function statusToneClass(status: GithubPrStatus | undefined): string {
-    switch (status) {
-        case 'clean':
+function toneClass(tone: PrChipTone | undefined): string {
+    switch (tone) {
+        case 'ok':
             return 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
         case 'needs_work':
             return 'border-amber-500/50 text-amber-800 dark:text-amber-200'
-        case 'needs_operator':
-            return 'border-rose-500/70 text-rose-800 dark:text-rose-200'
         case 'pending':
             return 'border-sky-500/40 text-sky-700 dark:text-sky-300'
         case 'merged':
             return 'border-violet-500/40 text-violet-700 dark:text-violet-300'
-        case 'complete':
-            return 'border-stone-500/40 text-stone-700 dark:text-stone-300'
-        case 'pre_pr':
-            return 'border-[var(--app-border)] text-[var(--app-muted-fg)]'
         case 'unknown':
             return 'border-dashed border-[var(--app-border)] text-[var(--app-muted-fg)]'
+        case 'muted':
+            return 'border-[var(--app-border)] text-[var(--app-muted-fg)]'
         default:
             return 'border-[var(--app-border)] text-[var(--app-link)]'
     }
@@ -135,35 +77,58 @@ function statusToneClass(status: GithubPrStatus | undefined): string {
 
 /**
  * Glyph + status body shared by chip tooltip and session action menus.
+ * Tooltip uses `formatGithubPrChipTitle`; menus render glyph separately then body.
  */
+/**
+ * Pulse the existing PR chip while an operator hold is latched (deliberately
+ * not a new FUE id).
+ *
+ * Reads BOTH channels. The fork's shell tooling (scripts/tooling/lib/
+ * pr-emoji-core.sh, pr-hold-core.sh) writes the latch as `status:
+ * 'needs_operator'`, which is what every ref on disk carries today; upstream's
+ * chip model carries project-specific vocabulary on the opaque `estateCode`
+ * instead, which is where this is heading. Reading only `estateCode` would
+ * silently stop the pulse until every producer migrated, and reading only
+ * `status` would miss it afterwards.
+ */
+export function isGithubPrHoldPulse(
+    ref: GithubPrExternalRef,
+    display: ResolvedPrChipDisplay
+): boolean {
+    return (ref.estateCode === 'needs_operator' || ref.status === 'needs_operator')
+        && !display.stale
+}
+
 export function formatGithubPrChipDetailParts(
     ref: GithubPrExternalRef,
-    display: GithubPrChipDisplay,
-    t: RelativeTimeTFunc,
-    nowMs?: number
+    display: ResolvedPrChipDisplay,
+    t: TFunc
 ): { glyph: string; detail: string } {
-    const glyph = formatGithubPrChipLabel(ref, nowMs)
+    const glyph = formatGithubPrChipLabel(ref, display)
     const identity = `${ref.repo}#${ref.number}`
-    if (!ref.status && !display.status) return { glyph, detail: identity }
+    if (!display.hasSnapshot) return { glyph, detail: identity }
     const relative = typeof ref.statusCheckedAt === 'number'
         ? formatRelativeTime(ref.statusCheckedAt, t)
         : null
-    const checked = relative ? ` · checked ${relative}` : ''
-    const staleHours = Math.round(GITHUB_PR_CHIP_STALE_MS / (60 * 60 * 1000))
-    const staleNote = display.stale ? ` · stale (>${staleHours}h)` : ''
-    const shown = display.status ?? ref.status
-    const action = !display.stale && ref.statusAction ? ` — ${ref.statusAction}` : ''
+    const checked = relative
+        ? ` · ${t('session.item.prChecked', { time: relative })}`
+        : ''
+    const staleNote = display.stale ? ` · ${t('session.item.prStale')}` : ''
+    const shown = localizePrStatusLabel(display.label, t)
+        ?? display.label
+        ?? ref.estateCode
+        ?? t('session.item.prLinked')
+    const action = !display.stale && display.action ? ` — ${display.action}` : ''
     return { glyph, detail: `${identity} · ${shown}${checked}${staleNote}${action}` }
 }
 
 /** Same string as chip mouseover tooltip: `glyph owner/repo#N · status…`. */
 export function formatGithubPrChipTitle(
     ref: GithubPrExternalRef,
-    display: GithubPrChipDisplay,
-    t: RelativeTimeTFunc,
-    nowMs?: number
+    display: ResolvedPrChipDisplay,
+    t: TFunc
 ): string {
-    const { glyph, detail } = formatGithubPrChipDetailParts(ref, display, t, nowMs)
+    const { glyph, detail } = formatGithubPrChipDetailParts(ref, display, t)
     return `${glyph} ${detail}`
 }
 
@@ -183,56 +148,78 @@ export function SessionPrChip(props: SessionPrChipProps) {
     const primary = getPrimaryGithubPrRef(props.refs)
     if (!primary) return null
 
-    const nowMs = props.nowMs ?? Date.now()
-    const display = resolveGithubPrChipDisplay(primary, nowMs)
-    const glyph = formatGithubPrChipLabel(primary, nowMs)
-    const detail = formatGithubPrChipTitle(primary, display, t, nowMs)
-    const holdPulse = isGithubPrHoldPulse(display)
+    const display = resolveGithubPrChipDisplay(primary, profile, nowMs)
+    const glyph = formatGithubPrChipLabel(primary, display)
+    const detail = formatGithubPrChipTitle(primary, display, t)
+    const interactive = props.interactive !== false
+    const chipClassName = cn(
+        'inline-flex min-w-[1.35rem] shrink-0 items-center justify-center rounded-md border',
+        'bg-[var(--app-subtle-bg)] px-1 py-0.5 text-[12px] font-medium leading-none',
+        interactive ? 'hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]' : null,
+        toneClass(display.tone)
+    )
+    const holdPulse = isGithubPrHoldPulse(primary, display)
+    const localizedStatus = localizePrStatusLabel(display.label, t)
+    const chipLabel = localizedStatus
+        ? t('session.item.prChipWithStatus', {
+            number: primary.number,
+            status: localizedStatus
+        })
+        : t('session.item.prChip', { number: primary.number })
+
+    const chip = interactive ? (
+        <a
+            href={primary.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="session-pr-chip"
+            data-pr-tone={display.tone ?? 'unset'}
+            data-pr-stale={display.stale ? '1' : '0'}
+            data-pr-hold={holdPulse ? '1' : '0'}
+            aria-describedby={tooltipId}
+            title={detail}
+            aria-label={chipLabel}
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            className={chipClassName}
+        >
+            {glyph}
+            {holdPulse ? (
+                <FueDot pulsing color="bg-rose-500" ariaLabel="operator hold" />
+            ) : null}
+        </a>
+    ) : (
+        <span
+            data-testid="session-pr-chip"
+            data-pr-tone={display.tone ?? 'unset'}
+            data-pr-stale={display.stale ? '1' : '0'}
+            data-pr-hold={holdPulse ? '1' : '0'}
+            aria-describedby={tooltipId}
+            title={detail}
+            className="inline-flex shrink-0"
+        >
+            <span aria-hidden="true" className={chipClassName}>{glyph}</span>
+            {holdPulse ? (
+                <FueDot pulsing color="bg-rose-500" ariaLabel="operator hold" />
+            ) : null}
+            <span className="sr-only">{`${chipLabel}. ${detail}`}</span>
+        </span>
+    )
 
     return (
         <HoverTooltip
             id={tooltipId}
             side="bottom"
             align="end"
+            // Isolate hover to the chip — not the whole session row.
             hoverGroup="help"
+            revealOnParentFocusClass={
+                interactive ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
+            }
             className={cn('relative z-20 shrink-0 overflow-visible', props.className)}
             tooltipClassName="max-w-[18rem] whitespace-normal"
-            target={(
-                <a
-                    href={primary.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="session-pr-chip"
-                    data-pr-status={display.status ?? 'unset'}
-                    data-pr-stale={display.stale ? '1' : '0'}
-                    data-pr-hold={holdPulse ? '1' : '0'}
-                    aria-describedby={tooltipId}
-                    title={detail}
-                    aria-label={
-                        display.status
-                            ? t('session.item.prChipWithStatus', {
-                                number: primary.number,
-                                status: display.status
-                            })
-                            : t('session.item.prChip', { number: primary.number })
-                    }
-                    onClick={(event) => event.stopPropagation()}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    className={cn(
-                        'relative inline-flex min-w-[1.35rem] shrink-0 items-center justify-center rounded-md border',
-                        'bg-[var(--app-subtle-bg)] px-1 py-0.5 text-[12px] font-medium leading-none',
-                        'hover:opacity-90 focus-visible:outline-none',
-                        'focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
-                        statusToneClass(display.status)
-                    )}
-                >
-                    {glyph}
-                    {holdPulse ? (
-                        <FueDot pulsing color="bg-rose-500" ariaLabel="operator hold" />
-                    ) : null}
-                </a>
-            )}
+            target={chip}
         >
             <span className="block font-medium">{detail}</span>
         </HoverTooltip>
