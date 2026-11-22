@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { BoardItem, BoardSummary, IssueTemplate, SessionSummary } from '@/types/api'
+import type { BoardItem, BoardSummary, IssueTemplate } from '@/types/api'
+import type { SessionSummary } from '@/types/api'
 import { BoardSwitcherBar, BoardSwitcherMenu, type BoardFilterItem } from '@/components/BoardSwitcher'
 import { AddBoardDialog } from '@/components/AddBoardDialog'
 import { NewCardDialog } from '@/components/NewCardDialog'

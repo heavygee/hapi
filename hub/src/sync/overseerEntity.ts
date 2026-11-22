@@ -45,9 +45,9 @@ import {
     type RecordDispositionArgs,
     type PingSessionArgs,
     type OverseerPingResult,
-    type ListActiveWorkersArgs,
-    buildOverseerSessionIdentity
+    type ListActiveWorkersArgs
 } from '@hapi/protocol'
+import { buildOverseerSessionIdentity } from '@hapi/protocol'
 import { extractAssistantPlainText, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Session } from '@hapi/protocol/types'
 import type { EventStore, StoredSystemEvent } from '../store'
