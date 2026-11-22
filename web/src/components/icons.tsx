@@ -226,6 +226,30 @@ export function StoppedBadgeIcon(props: IconProps) {
     )
 }
 
+export function ArrowLeftIcon(props: IconProps) {
+    return createIcon(
+        <path d="M19 12H5m7-7-7 7 7 7" />,
+        props,
+        2
+    )
+}
+
+export function ArrowRightIcon(props: IconProps) {
+    return createIcon(
+        <path d="M5 12h14m-7-7 7 7-7 7" />,
+        props,
+        2
+    )
+}
+
+export function MinusIcon(props: IconProps) {
+    return createIcon(
+        <path d="M5 12h14" />,
+        props,
+        2
+    )
+}
+
 /** Raised hand — a session waiting for permission approval. */
 export function HandIcon(props: IconProps) {
     return createIcon(
