@@ -3,6 +3,7 @@ import {
     buildSessionWindowPath,
     getSessionListSelectionNavigation,
     isSessionSidebarHidden,
+    PRESERVE_SESSION_SIDEBAR_SCROLL,
     shouldShowSessionSidebar,
 } from './sessionNavigation'
 
