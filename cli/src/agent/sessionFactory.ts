@@ -10,7 +10,7 @@ import { getInstalledCliMtimeMs, notifyRunnerSessionStarted } from '@/runner/con
 import { isVersionHandoffDisabledByEnv } from '@/runner/versionHandoff'
 import { durableTargetGeneration, readUpgradeTarget } from '@/upgrade/upgradeTarget'
 import { readRunnerState, readSettings } from '@/persistence'
-import { getHapiRunnerProcessIdentity, isProcessAlive } from '@/utils/process'
+import { getHapiRunnerProcessIdentity, getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils'
 import { configuration } from '@/configuration'
@@ -142,6 +142,13 @@ export function buildSessionMetadata(options: {
         happyToolsDir: resolve(happyLibDir, 'tools', 'unpacked'),
         startedFromRunner: options.startedBy === 'runner',
         hostPid: process.pid,
+        // Proves which process generation owns hostPid: the runner adopts an
+        // untracked runner-started webhook only when this matches the live
+        // PID. It never reads the marker of a terminal session, so skip the
+        // probe there (on Windows it is a synchronous PowerShell spawn).
+        ...(options.startedBy === 'runner'
+            ? { hostStartMarker: getProcessStartMarker(process.pid) ?? undefined }
+            : {}),
         startedBy: options.startedBy,
         lifecycleState: 'running',
         lifecycleStateSince: now,

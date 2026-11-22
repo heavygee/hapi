@@ -657,9 +657,21 @@ describe('bootstrapLazySession', () => {
     beforeEach(() => {
         getOrCreateSessionMock.mockReset()
         getOrCreateMachineMock.mockReset()
+        getMachineMock.mockReset()
+        getMachineMock.mockResolvedValue({ id: 'machine-1' })
+        confirmMachineTagMock.mockReset()
+        confirmMachineTagMock.mockResolvedValue(undefined)
         sessionSyncClientMock.mockReset()
         notifyRunnerSessionStartedMock.mockClear()
         readSettingsMock.mockReset()
+        readRunnerStateMock.mockReset()
+        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
+        isProcessAliveMock.mockReset()
+        isProcessAliveMock.mockReturnValue(true)
+        spawnHappyCLIMock.mockClear()
+        resetRunnerStartForTests()
+        getHapiRunnerProcessIdentityMock.mockReset()
+        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
         delete process.env[HAPI_SESSION_ID_ENV]
     })
 
@@ -831,6 +843,27 @@ describe('bootstrapSession HAPI_SESSION_ID export', () => {
 })
 
 describe('buildMachineMetadata runner-only capabilities', () => {
+    beforeEach(() => {
+        getOrCreateSessionMock.mockReset()
+        getOrCreateMachineMock.mockReset()
+        getMachineMock.mockReset()
+        getMachineMock.mockResolvedValue({ id: 'machine-1' })
+        confirmMachineTagMock.mockReset()
+        confirmMachineTagMock.mockResolvedValue(undefined)
+        sessionSyncClientMock.mockReset()
+        notifyRunnerSessionStartedMock.mockClear()
+        readSettingsMock.mockReset()
+        readRunnerStateMock.mockReset()
+        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
+        isProcessAliveMock.mockReset()
+        isProcessAliveMock.mockReturnValue(true)
+        spawnHappyCLIMock.mockClear()
+        resetRunnerStartForTests()
+        getHapiRunnerProcessIdentityMock.mockReset()
+        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
+        delete process.env[HAPI_SESSION_ID_ENV]
+    })
+
     const originalSupervised = process.env.HAPI_RUNNER_SUPERVISED
 
     afterEach(() => {
