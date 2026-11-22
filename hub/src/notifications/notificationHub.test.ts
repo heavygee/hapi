@@ -4,7 +4,8 @@ import type { SessionEndReason } from '@hapi/protocol'
 import type {
     ModelErrorNotification,
     ModelErrorSendOutcome,
-    NotificationChannel
+    NotificationChannel,
+    TaskNotification
 } from './notificationTypes'
 import { NotificationHub } from './notificationHub'
 
@@ -79,6 +80,7 @@ class FakeSyncEngine {
 class StubChannel implements NotificationChannel {
     readonly readySessions: Session[] = []
     readonly permissionSessions: Session[] = []
+    readonly taskNotifications: Array<{ session: Session; notification: TaskNotification }> = []
     readonly sessionCompletions: Session[] = []
     readonly modelErrors: Array<{ session: Session; notification: ModelErrorNotification }> = []
 
@@ -88,6 +90,10 @@ class StubChannel implements NotificationChannel {
 
     async sendPermissionRequest(session: Session): Promise<void> {
         this.permissionSessions.push(session)
+    }
+
+    async sendTaskNotification(session: Session, notification: TaskNotification): Promise<void> {
+        this.taskNotifications.push({ session, notification })
     }
 
     async sendSessionCompletion(session: Session): Promise<void> {
@@ -451,7 +457,8 @@ describe('NotificationHub', () => {
         // Channel WITHOUT sendModelError -- should silently skip, no throw.
         const minimalChannel: NotificationChannel = {
             async sendReady() {},
-            async sendPermissionRequest() {}
+            async sendPermissionRequest() {},
+            async sendTaskNotification() {}
         }
         const hub = new NotificationHub(engine as unknown as SyncEngine, [minimalChannel])
 
@@ -484,6 +491,7 @@ describe('NotificationHub', () => {
         const fcmChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 fcmCalls.push(notification)
                 if (ctx?.nativeGate) {
@@ -495,6 +503,7 @@ describe('NotificationHub', () => {
         const pushChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 if (ctx?.nativeGate?.sent) {
                     return 'unavailable'
@@ -534,6 +543,7 @@ describe('NotificationHub', () => {
         const fcmChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 // Delivered zero - leave nativeGate.sent false
                 return 'failed'
@@ -542,6 +552,7 @@ describe('NotificationHub', () => {
         const pushChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 if (ctx?.nativeGate?.sent) {
                     return 'unavailable'
@@ -580,6 +591,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 attempts++
                 throw new Error('transient outage')
@@ -626,6 +638,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 attempts++
                 return 'failed'
@@ -667,6 +680,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(session) {
                 attempts++
                 // Production channels used to return unavailable when !active —
@@ -714,6 +728,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification) {
                 outcomes.push(notification.atTs)
                 // First error always fails; second succeeds.
@@ -859,6 +874,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 sends++
                 return 'delivered'
