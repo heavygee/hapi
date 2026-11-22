@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, BLOCKED_NOTIFY_STALE_MS, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, BLOCKED_NOTIFY_STALE_MS, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, type LocalResumeTarget, type ResumableSession, type SessionEndReason, buildOverseerSessionIdentity, deriveSeverity, mergeEventPayloadWithSession, operatorPinIdempotencyKey, type InboxOperatorAction } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -98,13 +98,6 @@ import { OverseerEventRecorder, toSessionSnapshot } from './overseerEventRecorde
 import { createOverseerLlmFallbackClient } from './overseerLlmFallback'
 import { loadOverseerLlmFallbackConfig, redactOverseerLlmBaseUrlForLog } from './overseerLlmFallbackConfig'
 import { OverseerEntity } from './overseerEntity'
-import {
-    buildOverseerSessionIdentity,
-    deriveSeverity,
-    mergeEventPayloadWithSession,
-    operatorPinIdempotencyKey,
-    type InboxOperatorAction
-} from '@hapi/protocol'
 import type { ListInboxItemsOptions, StoredInboxItem } from '../store/inboxItems'
 import { armResumePeerMint, clearResumePeerMint } from '../web/pendingResumePeerMint'
 import { buildProvenanceDiagnostics } from './provenanceDiagnostics'

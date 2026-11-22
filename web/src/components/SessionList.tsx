@@ -12,14 +12,15 @@ import {
     useMemo,
     useRef,
     useState,
+    type KeyboardEvent,
+    type MouseEvent,
     type ReactElement,
     type ReactNode
 } from 'react'
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary, Machine } from '@/types/api'
-import { SESSION_LIFECYCLE_IDLE, getPrimaryGithubPrRef } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, getPrimaryGithubPrRef, compareDescWithKeyTiebreak, compareSessionsByOrderKeyDesc, DEFAULT_PR_CHIP_DISPLAY, resolveGithubPrChipDisplay } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import {
     buildSessionSearchScoreIndex,
@@ -76,10 +77,7 @@ import {
 } from '@/hooks/useBlockedAlertMode'
 import { playBlockedAlertSound } from '@/lib/blockedAlertSound'
 import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
-import {
-    usePinInProgressSessions,
-    type PinInProgressMode
-} from '@/hooks/usePinInProgressSessions'
+import { usePinInProgressSessions, type PinInProgressMode } from '@/hooks/usePinInProgressSessions'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { useFixedSessionOrder } from '@/hooks/useFixedSessionOrder'
 import {
@@ -88,27 +86,9 @@ import {
     getSessionOrderKey
 } from '@/lib/sessionOrder'
 import { createSessionComparator, filterSessionsByStatus, getSessionSortKey } from '@/lib/sessionListOrder'
-import {
-    classifySessionAttention,
-    getSessionBlockedLabelKey,
-    getSessionBlockedState,
-    sessionBlockedIsError,
-    sessionIsBlocked,
-    sessionIsUnread
-} from '@/lib/sessionAttention'
-import {
-    hasAgentForegroundWork,
-    hasRunningAttachedJob,
-} from '@/lib/sessionInProgress'
-import {
-    getSessionLastSeenAt,
-    getSessionLastSeenSnapshot,
-    getSessionManualUnreadAt,
-    getUnreadSessionCount,
-    markAllSessionsSeen,
-    markSessionUnread,
-    useSessionLastSeenVersion
-} from '@/lib/sessionLastSeen'
+import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread } from '@/lib/sessionAttention'
+import { hasAgentForegroundWork, hasRunningAttachedJob } from '@/lib/sessionInProgress'
+import { getSessionLastSeenAt, getSessionLastSeenSnapshot, getSessionManualUnreadAt, getUnreadSessionCount, markAllSessionsSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { formatReopenError } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
@@ -134,14 +114,7 @@ import { Spinner } from '@/components/Spinner'
 import { useToast, useAddToast } from '@/lib/toast-context'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getPathDisplayName } from '@/utils/path'
-import {
-    shedToolbarSlots,
-    toolbarActionBudget,
-    TOOLBAR_GAP_PX,
-    TOOLBAR_ICON_PX,
-    TOOLBAR_MORE_PX,
-    type ToolbarShedSlot
-} from '@/components/sessionToolbarShed'
+import { shedToolbarSlots, toolbarActionBudget, TOOLBAR_GAP_PX, TOOLBAR_ICON_PX, TOOLBAR_MORE_PX, type ToolbarShedSlot } from '@/components/sessionToolbarShed'
 
 function MoreHorizontalIcon(props: { className?: string }) {
     return (
@@ -201,44 +174,9 @@ function SessionListHeaderOverflow(props: { children: ReactNode }) {
         </Popover.Root>
     )
 }
-import {
-    usePinInProgressSessions,
-    type PinInProgressMode
-} from '@/hooks/usePinInProgressSessions'
-import {
-    hasAgentForegroundWork,
-    hasRunningAttachedJob,
-} from '@/lib/sessionInProgress'
-import {
-    compareDescWithKeyTiebreak,
-    compareSessionsByOrderKeyDesc
-} from '@hapi/protocol'
-import { classifySessionAttention, sessionIsUnread } from '@/lib/sessionAttention'
-import {
-    getSessionLastSeenAt,
-    getSessionLastSeenSnapshot,
-    getSessionManualUnreadAt,
-    getUnreadSessionCount,
-    markAllSessionsSeen,
-    markSessionUnread,
-    useSessionLastSeenVersion
-} from '@/lib/sessionLastSeen'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-import {
-    DEFAULT_PR_CHIP_DISPLAY,
-    getPrimaryGithubPrRef,
-    resolveGithubPrChipDisplay
-} from '@hapi/protocol'
-import {
-    shedToolbarSlots,
-    toolbarActionBudget,
-    TOOLBAR_GAP_PX,
-    TOOLBAR_ICON_PX,
-    TOOLBAR_MORE_PX,
-    type ToolbarShedSlot
-} from '@/components/sessionToolbarShed'
 
 /** Hit targets that must stay visible: icon, clear, calendar. Not the query text. */
 function measureSearchChrome(search: HTMLElement): number {
@@ -3091,11 +3029,11 @@ export function SessionList(props: {
     // derived from this set, so selecting a machine with no unread matches must
     // stay an empty intersection instead of falling back to another machine.
     const allSessions = useMemo(() => {
-        const byStatus = filterSessionsForListStatus(sidebarSessions, listView.status, selectedSessionId)
+        const byStatus = filterSessionsByStatus(preparedSessions, listView.status, selectedSessionId)
         return showActiveSessionsOnly
             ? filterActiveSessionsOnly(byStatus, selectedSessionId)
             : byStatus
-    }, [sidebarSessions, selectedSessionId, listView.status, showActiveSessionsOnly])
+    }, [preparedSessions, selectedSessionId, listView.status, showActiveSessionsOnly])
     const unreadSessionCount = useMemo(
         () => getUnreadSessionCount(readableSessions),
         [lastSeenVersion, readableSessions]
@@ -3125,7 +3063,7 @@ export function SessionList(props: {
                 const activeFiltered = showActiveSessionsOnly
                     ? filterActiveSessionsOnly(prepared, selectedSessionId)
                     : prepared
-                const byStatus = filterSessionsForListStatus(activeFiltered, listView.status, selectedSessionId)
+                const byStatus = filterSessionsByStatus(activeFiltered, listView.status, selectedSessionId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, selectedSessionId)
                     : byStatus
@@ -3166,6 +3104,13 @@ export function SessionList(props: {
             messageIds.set(result.session.id, result.match.messageId)
         }
         return messageIds
+    }, [contentSearchResponse])
+    const contentSearchTruncatedBySessionId = useMemo(() => {
+        const truncated = new Set<string>()
+        for (const result of contentSearchResponse?.results ?? []) {
+            if (result.match.truncated) truncated.add(result.session.id)
+        }
+        return truncated
     }, [contentSearchResponse])
     const allGroups = useMemo(
         () => groupSessionsByDirectory(allSessions, fixedSessionOrder),
@@ -3508,6 +3453,9 @@ export function SessionList(props: {
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
+    const [filterCollapseOverrides, setFilterCollapseOverrides] = useState<Map<string, boolean>>(
+        () => new Map()
+    )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [activeSectionCollapsed, setActiveSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
@@ -3776,28 +3724,6 @@ export function SessionList(props: {
                 />
 
 
-                {collapsedUnreadSessions.length > 0 ? (
-                    <div data-testid="session-group-unread-peek" className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
-                        {collapsedUnreadSessions.map((s) => (
-                            <div key={s.id} className="contents">
-                                <SessionItem
-                                    session={s}
-                                    onSelect={props.onSelect}
-                                    showPath={false}
-                                    api={api}
-                                    titleSuggestionAvailable={titleSuggestionAvailable}
-                                    selected={s.id === selectedSessionId}
-                                    showDetailedStatus={showDetailedStatus}
-                                    contentSnippet={contentSnippetBySessionId.get(s.id)}
-                                    targetMessageId={contentTargetMessageIdBySessionId.get(s.id)}
-                                    targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
-                                    lastSeenVersion={lastSeenVersion}
-                                />
-                            </div>
-                        ))}
-                    </div>
-                ) : null}
-
                 {/* Sessions. Spacing lives inside the panels so folded rows take no room. */}
                 <div className="flex flex-col ml-3 pl-1" data-open={!isCollapsed || undefined}>
                     <CollapsiblePanel open={anyRowOpen}>
@@ -3930,7 +3856,7 @@ export function SessionList(props: {
             return
         }
 
-        if (globalPinnedSessions.some((session) => session.id === target.sessionId)) {
+        if (pinnedSessions.some((session) => session.id === target.sessionId)) {
             if (!target.pending) quickUnpinFocusRef.current = null
             return
         }
@@ -3995,7 +3921,7 @@ export function SessionList(props: {
         }
         quickUnpinFocusRef.current = null
     }, [
-        globalPinnedSessions, runningSessions, groups, runningSectionCollapsed,
+        pinnedSessions, runningSessions, groups, runningSectionCollapsed,
         collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
         isFiltering, selectedSessionId, keepUnreadSessionsVisible,
         isSessionUnread, sessionPreviewLimit, previewIsUnread,

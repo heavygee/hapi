@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import type { ExternalRef, GithubPrExternalRef, GithubPrStatus } from '@/types/api'
-import { getPrimaryGithubPrRef, githubPrStatusEmoji } from '@hapi/protocol'
+import { getPrimaryGithubPrRef, githubPrStatusEmoji, DEFAULT_PR_CHIP_DISPLAY, formatGithubPrChipLabel, resolveGithubPrChipDisplay, type PrChipDisplayProfile, type PrChipTone, type ResolvedPrChipDisplay } from '@hapi/protocol'
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
@@ -12,15 +12,6 @@ type RelativeTimeTFunc = (key: string, params?: Record<string, string | number>)
 /** Chip cache older than this is treated as honesty-❓ (muted tone).
  *  Default 3h — Meta refreshes hourly; see config/pr-chip-states.yaml staleMs. */
 export const GITHUB_PR_CHIP_STALE_MS = 3 * 60 * 60 * 1000
-import {
-    DEFAULT_PR_CHIP_DISPLAY,
-    formatGithubPrChipLabel,
-    getPrimaryGithubPrRef,
-    resolveGithubPrChipDisplay,
-    type PrChipDisplayProfile,
-    type PrChipTone,
-    type ResolvedPrChipDisplay
-} from '@hapi/protocol'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string

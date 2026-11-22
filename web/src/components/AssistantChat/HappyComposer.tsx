@@ -1,9 +1,4 @@
-import {
-    getCodexCollaborationModeOptions,
-    getCopilotAgentModeOptions,
-    getPermissionModeOptionsForFlavor,
-    type CopilotAgentMode
-} from '@hapi/protocol'
+import { getCodexCollaborationModeOptions, getCopilotAgentModeOptions, getPermissionModeOptionsForFlavor, type CopilotAgentMode, supportsEffort, supportsModelChange, PI_THINKING_LEVEL_LABELS } from '@hapi/protocol'
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
 import { flushTapSync } from '@assistant-ui/tap'
 import {
@@ -39,7 +34,6 @@ import { useActiveSuggestions } from '@/hooks/useActiveSuggestions'
 import { applySuggestion } from '@/utils/applySuggestion'
 import { usePlatform } from '@/hooks/usePlatform'
 import { usePWAInstall } from '@/hooks/usePWAInstall'
-import { supportsEffort, supportsModelChange, PI_THINKING_LEVEL_LABELS } from '@hapi/protocol'
 import type { PiThinkingLevel, MessageDeliveryMode } from '@hapi/protocol'
 import { markSkillUsed } from '@/lib/recent-skills'
 import { useComposerDraft } from '@/hooks/useComposerDraft'

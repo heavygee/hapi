@@ -30,11 +30,7 @@ import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
-import {
-    DEFAULT_PR_CHIP_DISPLAY,
-    getPrimaryGithubPrRef,
-    resolveGithubPrChipDisplay
-} from '@hapi/protocol'
+import { DEFAULT_PR_CHIP_DISPLAY, getPrimaryGithubPrRef, resolveGithubPrChipDisplay } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, resolveGithubPrChipDisplay } from '@/components/SessionPrChip'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -67,7 +63,6 @@ export function resolveSessionHeaderMachineLabel(
     }
     return null
 }
-import { getPrimaryGithubPrRef } from '@hapi/protocol'
 
 function FilesIcon(props: { className?: string }) {
     return (

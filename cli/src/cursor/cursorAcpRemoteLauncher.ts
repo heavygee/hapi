@@ -62,7 +62,7 @@ import {
     isRetryableCursorError,
     stripRetryableCursorError
 } from './cursorAutoRetry';
-import { classifyCursorAgentMessage } from './cursorAgentMessageClassifier';
+import { classifyCursorAgentMessage, classifyAcpRpcRejection, isCompletionClaim, mapAcpStderrToFailure, rawSnippetForFailure, type CursorAgentStreamFailure } from './cursorAgentMessageClassifier'
 import { formatUnexpectedStopBlockedFooter } from './unexpectedStopBlockedFooter';
 import {
     CURSOR_POST_TOOL_INTERRUPT_AUTO_CONTINUE_STATUS,
@@ -81,14 +81,6 @@ import {
     shouldSuppressPostCloseHarnessThinking,
     truncateCoalescedHarnessAfterDoneFooter
 } from './postCloseHarnessSilence';
-import {
-    classifyAcpRpcRejection,
-    classifyCursorAgentMessage,
-    isCompletionClaim,
-    mapAcpStderrToFailure,
-    rawSnippetForFailure,
-    type CursorAgentStreamFailure
-} from './cursorAgentMessageClassifier';
 import {
     buildModelErrorBridgePrompt,
     canBridgeModelError,
