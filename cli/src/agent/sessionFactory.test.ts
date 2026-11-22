@@ -33,7 +33,13 @@ const {
 
 vi.mock('@/utils/process', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/utils/process')>()),
-    getProcessStartMarker: getProcessStartMarkerMock
+    getProcessStartMarker: getProcessStartMarkerMock,
+    isProcessAlive: isProcessAliveMock,
+    getHapiRunnerProcessIdentity: getHapiRunnerProcessIdentityMock
+}))
+
+vi.mock('@/utils/spawnHappyCLI', () => ({
+    spawnHappyCLI: spawnHappyCLIMock
 }))
 
 vi.mock('@/api/api', () => ({
@@ -42,6 +48,8 @@ vi.mock('@/api/api', () => ({
             getSession: getSessionMock,
             getOrCreateSession: getOrCreateSessionMock,
             getOrCreateMachine: getOrCreateMachineMock,
+            getMachine: getMachineMock,
+            confirmMachineTag: confirmMachineTagMock,
             sessionSyncClient: sessionSyncClientMock
         })
     }
@@ -53,7 +61,8 @@ vi.mock('@/runner/controlClient', () => ({
 }))
 
 vi.mock('@/persistence', () => ({
-    readSettings: readSettingsMock
+    readSettings: readSettingsMock,
+    readRunnerState: readRunnerStateMock
 }))
 
 vi.mock('@/configuration', () => ({
@@ -76,7 +85,8 @@ import {
     bootstrapLazySession,
     bootstrapSession,
     buildMachineMetadata,
-    buildSessionMetadata
+    buildSessionMetadata,
+    resetRunnerStartForTests
 } from './sessionFactory'
 
 function createSession(): Session {
@@ -115,9 +125,21 @@ describe('bootstrapExistingSession', () => {
         getSessionMock.mockReset()
         getOrCreateSessionMock.mockReset()
         getOrCreateMachineMock.mockReset()
+        getMachineMock.mockReset()
+        getMachineMock.mockResolvedValue({ id: 'machine-1' })
+        confirmMachineTagMock.mockReset()
+        confirmMachineTagMock.mockResolvedValue(undefined)
         sessionSyncClientMock.mockReset()
         notifyRunnerSessionStartedMock.mockClear()
         readSettingsMock.mockReset()
+        readRunnerStateMock.mockReset()
+        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
+        isProcessAliveMock.mockReset()
+        isProcessAliveMock.mockReturnValue(true)
+        spawnHappyCLIMock.mockClear()
+        getHapiRunnerProcessIdentityMock.mockReset()
+        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
+        resetRunnerStartForTests()
         getProcessStartMarkerMock.mockClear()
         delete process.env[HAPI_SESSION_ID_ENV]
     })

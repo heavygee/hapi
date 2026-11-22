@@ -9,7 +9,45 @@
  * `recordOperatorAction` store method (contracts §1 three-layer model).
  */
 
-import { OVERSEER_CONVO_TURN_EVENT_TYPE, OVERSEER_LOOP_CLOSED_EVENT_TYPE, OVERSEER_STALE_SILENCE_MS, buildOverseerConvoTurnEventInput, buildOverseerDispatchedEventInput, buildOverseerIdentity, buildOverseerSystemPrompt, deriveObservedWorkerState, inferWorkerState, isNoOpAction, mapEventTypeToWorkerState, openLoopBucket, OVERSEER_DISPOSITION_ACTIONS, type OverseerActiveWorker, type OverseerConvoTurnInput, type OverseerExplainPriority, type OverseerIdentity, type OverseerToolName, type OverseerDispositionCluster, type OverseerDispositionResult, type OverseerDispositionRow, type OverseerDispositionsResult, type OverseerOpenLoop, type OverseerOpenLoopsResult, type OverseerRecentOutputChunk, type OverseerSessionStateView, type OverseerWorkerHealth, type OverseerWorkerState, type QueryDispositionsArgs, type QueryEventsArgs, type QueryInboxArgs, type QueryOpenLoopsArgs, type RecordDispositionArgs, type PingSessionArgs, type OverseerPingResult, type ListActiveWorkersArgs, buildOverseerSessionIdentity } from '@hapi/protocol'
+import {
+    OVERSEER_CONVO_TURN_EVENT_TYPE,
+    OVERSEER_LOOP_CLOSED_EVENT_TYPE,
+    OVERSEER_STALE_SILENCE_MS,
+    buildOverseerConvoTurnEventInput,
+    buildOverseerDispatchedEventInput,
+    buildOverseerIdentity,
+    buildOverseerSystemPrompt,
+    deriveObservedWorkerState,
+    inferWorkerState,
+    isNoOpAction,
+    mapEventTypeToWorkerState,
+    openLoopBucket,
+    OVERSEER_DISPOSITION_ACTIONS,
+    type OverseerActiveWorker,
+    type OverseerConvoTurnInput,
+    type OverseerExplainPriority,
+    type OverseerIdentity,
+    type OverseerToolName,
+    type OverseerDispositionCluster,
+    type OverseerDispositionResult,
+    type OverseerDispositionRow,
+    type OverseerDispositionsResult,
+    type OverseerOpenLoop,
+    type OverseerOpenLoopsResult,
+    type OverseerRecentOutputChunk,
+    type OverseerSessionStateView,
+    type OverseerWorkerHealth,
+    type OverseerWorkerState,
+    type QueryDispositionsArgs,
+    type QueryEventsArgs,
+    type QueryInboxArgs,
+    type QueryOpenLoopsArgs,
+    type RecordDispositionArgs,
+    type PingSessionArgs,
+    type OverseerPingResult,
+    type ListActiveWorkersArgs,
+    buildOverseerSessionIdentity
+} from '@hapi/protocol'
 import { extractAssistantPlainText, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Session } from '@hapi/protocol/types'
 import type { EventStore, StoredSystemEvent } from '../store'

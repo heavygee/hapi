@@ -77,6 +77,14 @@ const harness = vi.hoisted(() => ({
     rejectPromptOnCancel: null as Error | null,
     disconnectError: null as Error | null,
     overlayCleanup: null as ReturnType<typeof vi.fn> | null,
+    overlayInstallError: null as Error | null,
+    overlayInstall: null as {
+        cwd: string;
+        serverId: string;
+        overlaySessionId?: string;
+        mcpConfigDir?: string;
+        userMcpConfigDir?: string;
+    } | null,
     notifyRuleInstallCalls: [] as Array<{ cwd: string; project?: string | null; agentId?: string | null }>,
     notifyRuleCleanup: null as ReturnType<typeof vi.fn> | null,
     agentActivityListener: null as ((thinking: boolean, source?: string) => void) | null,
@@ -382,8 +390,29 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
 }));
 
 vi.mock('./utils/cursorMcpOverlay', () => ({
+    CURSOR_HAPI_MCP_SERVER_ID: 'hapi',
     cursorHapiMcpServerId: (sessionId: string) => `hapi-${sessionId}`,
-    installCursorMcpOverlay: () => {
+    resolveCursorMcpConfigDir: () => '/tmp/fake-user-cursor',
+    installCursorMcpOverlay: (
+        cwd: string,
+        _bridge: unknown,
+        options: {
+            serverId: string;
+            overlaySessionId?: string;
+            mcpConfigDir?: string;
+            userMcpConfigDir?: string;
+        },
+    ) => {
+        if (harness.overlayInstallError) {
+            throw harness.overlayInstallError;
+        }
+        harness.overlayInstall = {
+            cwd,
+            serverId: options.serverId,
+            overlaySessionId: options.overlaySessionId,
+            mcpConfigDir: options.mcpConfigDir,
+            userMcpConfigDir: options.userMcpConfigDir,
+        };
         harness.overlayCleanup = vi.fn();
         return { cleanup: harness.overlayCleanup };
     },
@@ -646,6 +675,8 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.rejectPromptOnCancel = null;
         harness.disconnectError = null;
         harness.overlayCleanup = null;
+        harness.overlayInstall = null;
+        harness.overlayInstallError = null;
         harness.notifyRuleInstallCalls = [];
         harness.notifyRuleCleanup = null;
         harness.agentActivityListener = null;
