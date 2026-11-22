@@ -1,4 +1,5 @@
-import { getReasoningStreamId } from '@hapi/protocol/messages'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { getReasoningStreamId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { ApiClient } from '@/api/client'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
@@ -82,6 +83,11 @@ const PAGE_SIZE = 200
 const CACHED_REENTRY_PAGE_SIZE = 20
 // ponytail: fixed budget suggested in #2045, not field-measured; tune from load timings.
 const INITIAL_CONTEXT_WAIT_MS = 500
+
+// Gap recovery refreshes non-terminal tool-call rows through the
+// message-context endpoint (newest first). Live calls are a handful; the bound
+// keeps a pathological window from fanning out requests.
+const GAP_ROW_REFRESH_LIMIT = 20
 
 type MessagePosition = {
     at: number
@@ -631,6 +637,7 @@ function buildState(
         | 'hasMoreNewer'
         | 'requiresLatestReset'
         | 'preferLatestOnActivation'
+        | 'pendingGapRecovery'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
@@ -848,6 +855,7 @@ function applyLatestResponse(
     options: {
         replaceServerRows: boolean
         requestBaseline: Map<string, DecryptedMessage>
+        trimLimit?: number
     }
 ): InternalState {
     const dismissedIds = new Set(
@@ -876,7 +884,7 @@ function applyLatestResponse(
         : previous.messages
     const authoritative = mergeMessages(preserved, retainedResponseMessages)
     const incoming = mergeMessages(authoritative, concurrentServerRows)
-    const { kept, dropped } = trimPreservingQueued(incoming, VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, dropped } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
@@ -992,6 +1000,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
         const initial = getState(sessionId)
         const initialCursor = getNewestCursor(initial)
         const preferLatestOnActivation = initial.preferLatestOnActivation
+        const pendingGapRecovery = initial.pendingGapRecovery
         const canIncrement = initialCursor !== null
             && initial.epoch !== null
             && !initial.requiresLatestReset
@@ -1043,6 +1052,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
 
         let after = initialCursor
         let until: MessagePosition | null = null
+        let catchUpReset = false
         while (true) {
             const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
             const response = await api.getMessages(sessionId, {
@@ -1063,6 +1073,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         requestBaseline
                     })
                 })
+                catchUpReset = true
                 break
             }
 
@@ -1387,6 +1398,23 @@ export function syncTailMessages(
  * history outside that page (and the oldest cursor) survives. Falls back to a
  * plain tail sync when there is no usable window to recover into.
  */
+/** A cached tool-call row that can still be enriched in place: its payload is
+ *  a live `tool-call` whose merged status has not reached a terminal tier.
+ *  Terminal rows are done; unknown or missing status reads as pending. */
+function isNonTerminalToolCallRow(message: DecryptedMessage): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(message.content)
+    if (record?.role !== 'agent') return false
+    const content = record.content
+    if (!content || typeof content !== 'object') return false
+    const payload = content as { type?: unknown; data?: unknown }
+    if (payload.type !== AGENT_MESSAGE_PAYLOAD_TYPE || !payload.data || typeof payload.data !== 'object') {
+        return false
+    }
+    const data = payload.data as { type?: unknown; status?: unknown }
+    if (data.type !== 'tool-call') return false
+    return data.status !== 'completed' && data.status !== 'failed'
+}
+
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
         return Promise.resolve()
