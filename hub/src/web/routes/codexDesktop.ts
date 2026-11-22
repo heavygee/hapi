@@ -1,3 +1,5 @@
+import { dirname } from 'node:path'
+import { hostname, platform } from 'node:os'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { CodexCollaborationMode } from '@hapi/protocol/types'
 import { Hono, type Context } from 'hono'
@@ -68,6 +70,12 @@ export {
     type ScriptLaunchResponse
 } from './codexExtras'
 
+type CodexTranscriptImportData = CodexLocalSessionSummary & {
+    messages: CodexImportedMessageContent[]
+}
+
+type RemoteCodexSession = CodexTranscriptImportData
+
 const NO_SYNC_SESSION_SELECTED_ERROR = '未选择需要导入的 Codex 会话'
 const CODEX_TRANSCRIPT_IMPORT_NAMESPACE_ERROR = 'Codex transcript import is not available outside the default namespace'
 
@@ -80,6 +88,9 @@ type CodexLocalSessionSummary = {
     modifiedAt: number
     originator?: string | null
     cliVersion?: string | null
+    source?: string | null
+    threadSource?: string | null
+    forkedFromId?: string | null
     machineId?: string
 }
 
@@ -635,9 +646,14 @@ export function createCodexDesktopRoutes(options: {
 
     app.get('/codex/sessions', async (c) => {
         const cwd = c.req.query('cwd')?.trim() || null
-        const requestedMachineId = c.req.query('machineId')?.trim() || null
-        const machine = resolveCodexImportMachineObject(options.getSyncEngine(), c.get('namespace'), cwd, requestedMachineId)
-        if (!machine) {
+        const machineId = c.req.query('machineId')?.trim() || null
+        const remote = await listCodexSessionsViaMachine({
+            engine: options.getSyncEngine(),
+            namespace: c.get('namespace'),
+            cwd,
+            machineId
+        })
+        if (remote.error) {
             return c.json({
                 success: false,
                 error: remote.error,
@@ -646,7 +662,7 @@ export function createCodexDesktopRoutes(options: {
         }
         return c.json({
             success: true,
-            sessions: remote.sessions.map(({ messages: _messages, ...summary }) => summary)
+            sessions: remote.sessions.map(({ messages: _messages, ...summary }: RemoteCodexSession) => summary)
         } satisfies CodexLocalSessionsResponse)
     })
 
@@ -706,18 +722,29 @@ export function createCodexDesktopRoutes(options: {
                 codexClientAvailable: codexStatus.clientAvailable
             }, 400)
         }
-        const machine = resolveCodexImportMachineObject(options.getSyncEngine(), c.get('namespace'), parsed.cwd, parsed.machineId)
-        if (!machine) {
+        // Fan out: a selection can span machines, so discover WHICH machine
+        // each requested session lives on before importing. The per-machine
+        // import below then goes through upstream's own transcript pipeline,
+        // which fetches that machine's transcripts itself — so the fork keeps
+        // multi-machine import without carrying a second transcript shape.
+        const remote = await listCodexSessionsViaMachine({
+            engine: options.getSyncEngine(),
+            namespace: c.get('namespace'),
+            cwd: parsed.cwd,
+            machineId: parsed.machineId,
+            sessionIds: parsed.sessionIds
+        })
+        if (remote.error) {
             const { workspace } = getDirectImportRouteContext()
             return c.json({
                 success: false,
-                error: 'No online machine available for Codex history import',
+                error: remote.error,
                 cwd: workspace,
                 codexDesktopRunning: codexStatus.running,
                 codexClientAvailable: codexStatus.clientAvailable
             })
         }
-        const byMachine = new Map<string, typeof remote.sessions>()
+        const byMachine = new Map<string, RemoteCodexSession[]>()
         for (const session of remote.sessions) {
             const machineId = session.machineId
             const bucket = byMachine.get(machineId) ?? []
@@ -731,7 +758,7 @@ export function createCodexDesktopRoutes(options: {
                 store: options.store,
                 namespace: c.get('namespace'),
                 getSyncEngine: options.getSyncEngine,
-                localSessions: sessions,
+                cwd: parsed.cwd,
                 machineId,
                 model: parsed.model,
                 modelReasoningEffort: parsed.modelReasoningEffort,
@@ -751,7 +778,7 @@ export function createCodexDesktopRoutes(options: {
             store: options.store,
             namespace: c.get('namespace'),
             getSyncEngine: options.getSyncEngine,
-            localSessions: [],
+            cwd: parsed.cwd,
             machineId: null,
             model: parsed.model,
             modelReasoningEffort: parsed.modelReasoningEffort,
