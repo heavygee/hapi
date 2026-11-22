@@ -94,6 +94,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
     ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
     ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
+    ['help', async () => helpCommand],
     ['version', async () => (await import('./version')).versionCommand],
 ])
 

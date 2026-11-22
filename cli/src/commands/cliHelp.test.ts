@@ -15,25 +15,25 @@ describe('formatHapiCliHelp', () => {
 })
 
 describe('resolveCommand help vs agent dispatch', () => {
-    it('routes hapi help subcommand to the help command', () => {
-        expect(resolveCommand(['help'])!.command.name).toBe('help')
+    it('routes hapi help subcommand to the help command', async () => {
+        expect((await resolveCommand(['help']))!.command.name).toBe('help')
     })
 
-    it('does not treat top-level --help as a subcommand (runCli handles it)', () => {
-        expect(resolveCommand(['--help'])).toBeNull()
-        expect(resolveCommand(['-h'])).toBeNull()
+    it('does not treat top-level --help as a subcommand (runCli handles it)', async () => {
+        expect(await resolveCommand(['--help'])).toBeNull()
+        expect(await resolveCommand(['-h'])).toBeNull()
     })
 
-    it('keeps hapi job --help on the job command', () => {
-        expect(resolveCommand(['job', '--help'])!.command.name).toBe('job')
-        expect(resolveCommand(['ping-peer', '--help'])!.command.name).toBe('ping-peer')
+    it('keeps hapi job --help on the job command', async () => {
+        expect((await resolveCommand(['job', '--help']))!.command.name).toBe('job')
+        expect((await resolveCommand(['ping-peer', '--help']))!.command.name).toBe('ping-peer')
     })
 
-    it('returns null for bare argv (runCli agent picker fills the agent)', () => {
-        expect(resolveCommand([])).toBeNull()
+    it('returns null for bare argv (runCli agent picker fills the agent)', async () => {
+        expect(await resolveCommand([])).toBeNull()
     })
 
-    it('routes hapi version to the version command', () => {
-        expect(resolveCommand(['version'])!.command.name).toBe('version')
+    it('routes hapi version to the version command', async () => {
+        expect((await resolveCommand(['version']))!.command.name).toBe('version')
     })
 })

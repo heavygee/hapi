@@ -283,5 +283,14 @@ point of it.
   every case failed with "No QueryClient set". Same options as the sibling
   `UserMessage.test.tsx` already uses.
 
-Anything beyond this single entry is new and should be treated as a resolution
+- `cli/src/commands/cliHelp.test.ts` (fork-only). Made its `resolveCommand`
+  assertions `await`. Upstream turned `resolveCommand` async so commands load
+  lazily; this test was written against the fork's synchronous version, so every
+  assertion was inspecting a Promise. Behaviour asserted is unchanged.
+
+- `docs/operator/2026-11-19-absorb-redo-checkpoint.md` (fork-only) — this file.
+  It will always drift once it is being maintained during the absorb it
+  describes; not worth chasing.
+
+Anything beyond these entries is new and should be treated as a resolution
 error until shown otherwise.
