@@ -252,10 +252,21 @@ expect to push commits that are not yours.
 6. Only then hand the post-absorb SHA to the umbrella (`c89dc806`) for the
    #1717 / #2520 re-thin. It is deliberately withheld until the completeness
    gate passes.
-7. Restore `ProjectGroupRow.tsx` **and its importer** together (the redo should
-   do this naturally; verify it, since the serving tip lost the feature).
-8. Stale comment: `hub/src/store/index.ts:165` claims "Soup tip keeps
-   SCHEMA_VERSION=23"; actual is **35**. Fix while in there.
+7. ~~Restore `ProjectGroupRow.tsx` **and its importer** together~~ — **settled
+   2026-11-22, differently.** The file is present and the feature is NOT lost,
+   but nothing renders `ProjectGroupRow`: the fork's local `ProjectGroupHeader`
+   in `SessionList.tsx` supersedes it, with the same long-press/right-click
+   menu, archive-all and copy-path, plus delete-group via
+   `useProjectGroupActions`. `ProjectGroupRow.tsx` has no test and no caller in
+   this tree. Removed the dead import from `SessionList.tsx` — an import of an
+   unrendered component reads as half-wired and would invite a later pass to
+   "restore" the render and end up with two rows. Left the file: it is
+   upstream's and upstream renders it, so it will be referenced again on the
+   next absorb.
+8. ~~Stale comment: `hub/src/store/index.ts` SCHEMA_VERSION~~ — **settled
+   2026-11-22.** The comment said 23 and this checkpoint said 35; it is **36**.
+   Rewrote the comment to point at the constant rather than restate a number
+   that has now gone stale twice.
 
 ## Justified single-parent drift (as of 2026-11-22)
 

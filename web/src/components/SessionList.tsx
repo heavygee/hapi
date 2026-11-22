@@ -50,7 +50,6 @@ import { useProjectGroupActions } from '@/hooks/mutations/useProjectGroupActions
 import { getProjectGroupActionAvailability } from '@/lib/projectGroupActions'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
-import { ProjectGroupRow } from '@/components/ProjectGroupRow'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 

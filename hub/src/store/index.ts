@@ -167,8 +167,10 @@ export class Store {
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
 
-        // Soup tip keeps SCHEMA_VERSION=23 (tolerate-ahead). Wake columns for
-        // #1489 are additive and must exist even when user_version is already ahead.
+        // Tolerate-ahead: a soup tip may sit behind SCHEMA_VERSION (see the
+        // constant at the top of this file — do not restate the number here, it
+        // has already gone stale twice). Wake columns for #1489 are additive and
+        // must exist even when user_version is already ahead.
         ensureMessageDeliveryStateColumn(this.db)
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
