@@ -18,14 +18,11 @@ type ConfirmDialogProps = {
     confirmingLabel: string
     onConfirm: () => Promise<void>
     isPending: boolean
-    isConfirmDisabled?: boolean
-    allowDismissWhilePending?: boolean
     /** Error-dialog mode: a single Retry action, dismissed via Esc/backdrop/X. */
     hideCancel?: boolean
     /** Stay open after a successful confirm (the caller unmounts or swaps the
      * dialog when the follow-up work completes). */
     keepOpenAfterConfirm?: boolean
-    onBackgroundError?: (message: string) => void
     destructive?: boolean
     centerTitle?: boolean
     isConfirmDisabled?: boolean
@@ -52,9 +49,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         allowDismissWhilePending = false,
         hideCancel = false,
         keepOpenAfterConfirm = false,
-        onBackgroundError,
-        destructive = false,
-        centerTitle = false
+        onBackgroundError
     } = props
 
     const [error, setError] = useState<string | null>(null)
