@@ -275,25 +275,31 @@ export function emptyRunningBuckets(): Record<RunningBucketKey, SessionSummary[]
  */
 export function bucketRunningSessions(
     sessions: SessionSummary[],
-    pinInProgressSessions: boolean,
-    compare: (a: SessionSummary, b: SessionSummary) => number = (a, b) => b.updatedAt - a.updatedAt
+    pinInProgressMode: PinInProgressMode,
+    compare: (a: SessionSummary, b: SessionSummary) => number = compareSessionsByOrderKeyDesc
 ): Record<RunningBucketKey, SessionSummary[]> {
     const buckets = emptyRunningBuckets()
-    if (!pinInProgressSessions) {
+    if (pinInProgressMode === 'off') {
         return buckets
     }
     for (const session of sessions) {
         if (session.globalPinned || session.pinned) {
             continue
         }
-        if (!session.active) {
+        if (!isPinnedInProgressSession(session, pinInProgressMode)) {
             continue
         }
-        if (session.thinking || (session.backgroundTaskCount ?? 0) > 0) {
+        const agentWorking = hasAgentForegroundWork(session)
+        const agentPending = session.active
+            && (session.pendingRequestsCount ?? 0) > 0
+            && !agentWorking
+        if (agentWorking) {
             buckets.working.push(session)
-        } else if ((session.pendingRequestsCount ?? 0) > 0) {
+        } else if (agentPending) {
+            // Operator action outranks the Jobs meter when both apply.
             buckets.pending.push(session)
         } else if (hasRunningAttachedJob(session)) {
+            // Outliving job while agent is idle — not foreground "Running".
             buckets.jobs.push(session)
         } else if (session.metadata?.lifecycleState === SESSION_LIFECYCLE_IDLE) {
             // Keepalive-only: socket up, no agent progress for hours.
@@ -803,19 +809,12 @@ export function filterSessionsForListStatus(
 }
 
 // "Unread only" view: same rule as above, the open session always stays visible.
-export function filterUnreadSessionsOnly(
-    sessions: SessionSummary[],
-    selectedSessionId: string | null | undefined,
-    getLastSeenAt: (sessionId: string) => number,
-    getManualUnreadAt: (sessionId: string, readState?: SessionSummary['readState']) => number | null | undefined = () => undefined,
-): SessionSummary[] {
-    return sessions.filter(session =>
-        session.id === selectedSessionId
-        || sessionIsUnread(session, {
-            lastSeenAt: getLastSeenAt(session.id),
-            manualUnreadAt: getManualUnreadAt(session.id, session.readState)
-        })
-    )
+export function filterUnreadSessionsOnly<T extends Pick<SessionSummary, 'id'>>(
+    sessions: T[],
+    isUnread: (session: T) => boolean,
+    selectedSessionId?: string | null
+): T[] {
+    return sessions.filter(session => session.id === selectedSessionId || isUnread(session))
 }
 
 // Keep the open session visible while filtering so changing the lens never
@@ -2086,6 +2085,7 @@ type SessionItemProps = {
     projectLabel?: string
     machineLabel?: string
     contentSnippet?: string
+    contentSearchTruncated?: boolean
     targetMessageId?: string
     targetMessageQuery?: string
     lastSeenVersion: number
@@ -2121,6 +2121,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         lastSeenVersion,
         flashHighlight = false,
         contentSnippet,
+        contentSearchTruncated,
         targetMessageId,
         targetMessageQuery,
     } = props
@@ -2476,9 +2477,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         projectLabel={projectLabel}
                         machineLabel={machineLabel}
                         showIssueChip={false}
-                        trailing={githubPrAwarenessEnabled && primaryPrRef ? (
-                            <SessionPrChip refs={s.metadata?.externalRefs} />
-                        ) : null}
                         contentSnippet={contentSnippet}
                         contentSearchTruncated={contentSearchTruncated}
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
@@ -4608,6 +4606,8 @@ export function SessionList(props: {
                                             onSelect={props.onSelect}
                                             showPath={false}
                                             api={api}
+                                            features={features}
+                                            prNowMs={prNowMs}
                                             titleSuggestionAvailable={titleSuggestionAvailable}
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
