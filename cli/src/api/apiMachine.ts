@@ -526,9 +526,12 @@ export class ApiMachineClient {
                 const requestedIds = parsed.data.sessionIds
                     ? new Set(parsed.data.sessionIds)
                     : null
-                const allSessions = requestedIds
+                // await: the fork's readers were synchronous, upstream's are
+                // async. Taking upstream's implementation without awaiting here
+                // left a Promise being iterated by the for..of below.
+                const allSessions = await (requestedIds
                     ? listLocalClaudeSessionsWithMessagesByIds(requestedIds)
-                    : listLocalClaudeSessionSummaries()
+                    : listLocalClaudeSessionSummaries())
                 const sessions = []
                 for (const session of allSessions) {
                     if (await this.isLocalSessionWithinWorkspaceRoots(session)) {

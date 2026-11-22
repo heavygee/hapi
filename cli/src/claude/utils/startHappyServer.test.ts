@@ -1252,6 +1252,27 @@ describe('startHappyServer peer tools kill switch', () => {
         ]))
     })
 
+    async function startWithAwareness(
+        enabled: boolean,
+        options: Record<string, unknown> = {}
+    ): Promise<{ toolNames: string[]; listed: string[] }> {
+        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(enabled)
+        const sessionClient = {
+            sessionId: 'linkpr-session',
+            getMetadata: () => ({ name: 'S', path: sandboxDir, flavor: 'codex' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, options)
+        stopServer = server.stop
+        const mcp = new Client({ name: 'hapi-linkpr-test', version: '1.0.0' }, { capabilities: {} })
+        client = mcp
+        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const listed = (await mcp.listTools()).tools.map((tool) => tool.name)
+        return { toolNames: server.toolNames, listed }
+    }
+
     it('advertises link_pr in the catalog when hub awareness is ON', async () => {
         const { toolNames, listed } = await startWithAwareness(true)
         expect(toolNames).toContain('link_pr')
