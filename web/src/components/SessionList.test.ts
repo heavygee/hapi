@@ -28,7 +28,17 @@ import {
     sessionMatchesSearchMode,
     shouldShowOpenSessionTick,
     shouldShowPinnedDivider,
-    shouldShowSessionInSidebar
+    shouldShowSessionInSidebar,
+    filterSessionsByMachine,
+    getSessionTimeRange,
+    partitionGlobalPinnedSessions,
+    resolveSelectedSessionPinnedSection,
+    resolveSessionGroupDirectory,
+    sessionListItemButtonClassName,
+    sessionListItemWrapperClassName,
+    sessionMatchesTimeRange,
+    shouldLabelGroupMachine,
+    sortGlobalPinnedSessions
 } from './SessionList'
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -1198,6 +1208,11 @@ describe('shouldShowOpenSessionTick', () => {
             .toEqual(['thinking', 'selected-quiet'])
     })
 
+    const buckets = (overrides: Partial<Record<string, SessionSummary[]>> = {}) => ({
+        working: [], pending: [], active: [], idle: [], jobs: [], ...overrides
+    } as Record<'working' | 'pending' | 'active' | 'idle' | 'jobs', SessionSummary[]>)
+    const s = (id: string) => makeSession({ id, metadata: { path: '/p' } })
+
     it('returns null without a selection', () => {
         expect(resolveSelectedSessionPinnedSection(null, {
             globalPinned: [s('a')], running: buckets({ working: [s('b')] })
@@ -1611,6 +1626,21 @@ describe('shouldShowOpenSessionTick', () => {
         expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['lower', 'upper'])
     })
 
+    // tiann/hapi#1820: a keepalive-only session stays `active` (its socket is
+    // genuinely up) but must not read as a ready session in the list.
+    const idle = makeSession({
+        id: 'idle-1',
+        active: true,
+        updatedAt: 10,
+        metadata: { path: '/p', host: 'h', lifecycleState: 'idle' } as SessionSummary['metadata']
+    })
+    const quiet = makeSession({
+        id: 'quiet-1',
+        active: true,
+        updatedAt: 20,
+        metadata: { path: '/p', host: 'h', lifecycleState: 'running' } as SessionSummary['metadata']
+    })
+
     it('separates keepalive-only sessions from quiet-but-ready ones', () => {
         const buckets = bucketRunningSessions([idle, quiet], true)
 
@@ -1680,6 +1710,10 @@ describe('shouldShowOpenSessionTick', () => {
         expect(groups).toHaveLength(1)
         expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['bs', 'fs'])
     })
+
+    function dirSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+        return makeSession({ id, metadata: { path: '/proj' }, ...overrides })
+    }
 
     it('sorts by createdAt desc and ignores updatedAt/activity when fixed', () => {
         const groups = groupSessionsByDirectory([

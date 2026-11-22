@@ -81,7 +81,7 @@ import { usePinInProgressSessions, type PinInProgressMode } from '@/hooks/usePin
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { useFixedSessionOrder } from '@/hooks/useFixedSessionOrder'
 import { getSessionOrderKey } from '@/lib/sessionOrder'
-import { createSessionComparator, filterSessionsByStatus, getSessionSortKey } from '@/lib/sessionListOrder'
+import { createSessionComparator, getSessionSortKey } from '@/lib/sessionListOrder'
 import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread } from '@/lib/sessionAttention'
 import { hasAgentForegroundWork, hasRunningAttachedJob } from '@/lib/sessionInProgress'
 import { getSessionLastSeenAt, getSessionLastSeenSnapshot, getSessionManualUnreadAt, getUnreadSessionCount, markAllSessionsSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
@@ -788,6 +788,21 @@ export function filterActiveSessionsOnly(sessions: SessionSummary[], selectedSes
  */
 // Transient unread lens: hide sessions the operator has already seen.
 // Keep the open session visible. Not Overseer / "needs attention" — just unread.
+export function filterSessionsForListStatus(
+    sessions: SessionSummary[],
+    status: SessionListView['status'],
+    selectedSessionId?: string | null
+): SessionSummary[] {
+    if (status === 'all') return sessions
+    if (status === 'active') return filterActiveSessionsOnly(sessions, selectedSessionId)
+    // An inactive session whose attached job is still running is not archived.
+    return sessions.filter(session =>
+        session.id === selectedSessionId
+        || (!session.active && !hasRunningAttachedJob(session))
+    )
+}
+
+// "Unread only" view: same rule as above, the open session always stays visible.
 export function filterUnreadSessionsOnly(
     sessions: SessionSummary[],
     selectedSessionId: string | null | undefined,
@@ -2919,7 +2934,7 @@ export function SessionList(props: {
     // derived from this set, so selecting a machine with no unread matches must
     // stay an empty intersection instead of falling back to another machine.
     const allSessions = useMemo(() => {
-        const byStatus = filterSessionsByStatus(preparedSessions, listView.status, selectedSessionId)
+        const byStatus = filterSessionsForListStatus(preparedSessions, listView.status, selectedSessionId)
         return showActiveSessionsOnly
             ? filterActiveSessionsOnly(byStatus, selectedSessionId)
             : byStatus
@@ -2953,7 +2968,7 @@ export function SessionList(props: {
                 const activeFiltered = showActiveSessionsOnly
                     ? filterActiveSessionsOnly(prepared, selectedSessionId)
                     : prepared
-                const byStatus = filterSessionsByStatus(activeFiltered, listView.status, selectedSessionId)
+                const byStatus = filterSessionsForListStatus(activeFiltered, listView.status, selectedSessionId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, selectedSessionId)
                     : byStatus
