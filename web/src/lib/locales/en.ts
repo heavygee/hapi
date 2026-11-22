@@ -206,7 +206,7 @@ export default {
   'sessions.group.archiveAll': 'Archive All Sessions',
   'sessions.group.delete': 'Delete Group',
   'sessions.group.deleteHint': 'Archive every session first to delete the group',
-  'sessions.machineFilter.label': 'Filter by machine',
+  'sessions.machineFilter.label': 'Filter sessions by machine',
   'sessions.machineFilter.all': 'All',
   'sessions.modeSwitch.label': 'Switch between sessions and Boards view',
   'sessions.modeSwitch.sessions': 'Sessions',

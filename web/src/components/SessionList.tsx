@@ -4346,9 +4346,9 @@ export function SessionList(props: {
                                     })
                                 }
                                 definedSlots.push({
-                                    id: 'filter',
+                                    id: 'view',
                                     keep: 5,
-                                    widthPx: slotWidth('filter', TOOLBAR_ICON_PX),
+                                    widthPx: slotWidth('view', TOOLBAR_ICON_PX),
                                     node: (
                                         <SessionListViewMenu
                                             view={listView}

@@ -199,7 +199,7 @@ export default {
   'sessions.group.archiveAll': '归档所有会话',
   'sessions.group.delete': '删除分组',
   'sessions.group.deleteHint': '请先归档所有会话，才能删除分组',
-  'sessions.machineFilter.label': '按机器筛选',
+  'sessions.machineFilter.label': '按机器筛选会话',
   'sessions.machineFilter.all': '全部',
   'sessions.modeSwitch.label': '在会话和看板视图之间切换',
   'sessions.modeSwitch.sessions': '会话',

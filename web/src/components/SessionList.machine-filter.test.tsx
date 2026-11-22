@@ -624,8 +624,8 @@ describe('SessionList session filter menu', () => {
             })
         ])
 
-        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
-        expect(screen.queryByRole('button', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Filter sessions by machine' })).toBeNull()
         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
     })
 
@@ -636,7 +636,7 @@ describe('SessionList session filter menu', () => {
 
         const menu = screen.getByRole('menu', { name: 'Sort and filter' })
         expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
-        expect(within(menu).getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
+        expect(within(menu).getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /All \(2\)/ })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /Mint \(1\)/ })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /Teemo \(1\)/ })).toBeTruthy()
