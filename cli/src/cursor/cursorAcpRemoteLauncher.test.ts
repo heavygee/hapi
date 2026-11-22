@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
     supportsLoadSession: true,
     loadSessionCalled: false,
     newSessionCalled: false,
+    newSessionConfig: null as { cwd?: string; mcpServers?: unknown } | null,
     newSessionAttempts: 0,
     promptCalls: 0,
     prompts: [] as unknown[][],
@@ -193,9 +194,10 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 if (harness.loadSessionError) throw harness.loadSessionError;
                 return 'loaded-acp-session';
             }),
-            newSession: vi.fn(async () => {
+            newSession: vi.fn(async (config: { cwd?: string; mcpServers?: unknown }) => {
                 harness.newSessionAttempts += 1;
                 harness.newSessionCalled = true;
+                harness.newSessionConfig = config;
                 if (harness.newSessionError && harness.newSessionAttempts === 1) {
                     harness.stderrErrorHandler?.({
                         type: 'model_not_found',
@@ -676,6 +678,7 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.disconnectError = null;
         harness.overlayCleanup = null;
         harness.overlayInstall = null;
+        harness.newSessionConfig = null;
         harness.overlayInstallError = null;
         harness.notifyRuleInstallCalls = [];
         harness.notifyRuleCleanup = null;
