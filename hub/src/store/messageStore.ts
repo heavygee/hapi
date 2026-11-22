@@ -61,6 +61,7 @@ import {
     type AddMessageSweepResult,
 } from './messages'
 import {
+    hasPotentiallyIncompleteMessageContent,
     searchMessageContent,
     searchMessageContentInSession,
     type MessageContentSearchMatch,
@@ -269,6 +270,14 @@ export class MessageStore {
         limit: number = 500
     ): SessionMessageContentSearchResult {
         return searchMessageContentInSession(this.db, query, namespace, sessionId, limit)
+    }
+
+    hasPotentiallyIncompleteContent(
+        namespace: string,
+        query: string,
+        sessionIds?: readonly string[]
+    ): boolean {
+        return hasPotentiallyIncompleteMessageContent(this.db, namespace, query, sessionIds)
     }
 
     cancelQueuedMessage(sessionId: string, messageId: string): CancelQueuedMessageResult {
