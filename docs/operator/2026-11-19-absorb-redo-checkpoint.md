@@ -294,3 +294,45 @@ point of it.
 
 Anything beyond these entries is new and should be treated as a resolution
 error until shown otherwise.
+
+## Completeness proof: where it actually stands (2026-11-22)
+
+What is PROVEN:
+
+- **Single-parent files: strong.** `hapi-sentinel-check --single-parent 9a4822484`
+  checks all 905 files that exist on exactly one side of the merge and requires
+  them byte-identical to that parent. 3 diverged, all mine and all justified
+  above. A file that had nothing to conflict with cannot have been mangled.
+- **Service boot.** The hub reaches "HAPI Hub is ready!" and stays up; the CLI
+  runs and `hapi help` resolves. The first absorb's tip could not boot at all
+  and no gate said so.
+
+What is NOT yet proven, and the honest size of the gap:
+
+- **Declared sentinels are thin, not "throughout".** The required surface is
+  **30 symbols**. Only **3 of 84 manifest layers** declare a `sentinel:`. That
+  is nowhere near per-feature coverage and should not be quoted as if it were.
+- **`--auto` is the mode with breadth** — it derives the check from each
+  layer's own diff, so it needs no foresight. First full run on this tree:
+  **79 layers checked, 12 with absent identifiers.** That is an UPPER BOUND on
+  losses, not a count of them: the check cannot tell a loss from a deliberate
+  supersession, by design.
+- **Presence audit: 497 identifiers across 63 files still unaccounted** on the
+  316 dual-touched files. I have been triaging these reactively as tests
+  surface them rather than closing the list.
+
+### Adjudications of `--auto` findings
+
+- `driver/238-github-pr-schema-reconcile` — `KNOWN_GITHUB_PR_STATUSES`,
+  `knownStatus`, `toKnownGithubPrStatus`: **SUPERSEDED, not lost.** The fork
+  narrowed a free-form `ref.status` string to a known set before display.
+  Upstream replaced that with a typed snapshot model
+  (`openState`/`checks`/`merge`/`estateCode`) in `shared/src/prChipDisplay.ts`,
+  which never reads `ref.status`, so there is no free-form value left to
+  narrow. Meta writes the snapshot fields (asserted by the hapi#238 cases in
+  `schemas.externalRefs.test.ts`), `preserveGithubPrStatusCache` still keeps
+  `status` for compatibility, and `SessionPrChip.test.ts` is 9/9. No action.
+
+The remaining 11 need the same treatment, one at a time. Until each is either
+restored or written down as superseded, this tree is NOT provably complete and
+must not be promoted.
