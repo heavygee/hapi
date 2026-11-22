@@ -1,24 +1,18 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, useRef } from 'react'
+import { useMemo, useRef, useSyncExternalStore } from 'react'
 import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
-import { ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
+import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { getAttentionLabel, SessionAttentionIndicator, SessionSpinner } from '@/components/SessionAttentionIndicator'
-import {
-    classifySessionAttention,
-    getSessionBlockedLabelKey,
-    getSessionBlockedState,
-    sessionBlockedIsError,
-    sessionIsUnread
-} from '@/lib/sessionAttention'
-import { IssueRefChip } from '@/components/IssueRefChip'
-import { getLinkedGithubIssue } from '@/lib/externalRefs'
+import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
+import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsUnread } from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { LOW_RATE_STRIPES_CLASS, useLowRateAnimation } from '@/hooks/useLowRateAnimation'
+import { IssueRefChip } from '@/components/IssueRefChip'
+import { getLinkedGithubIssue } from '@/lib/externalRefs'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -29,7 +23,6 @@ import {
     formatAttachedJobProgress,
     isAttachedJobStale
 } from '@/lib/attachedJob'
-import { isAgentForegroundThinking } from '@/lib/sessionInProgress'
 import { hasUrgentModelError } from '@/components/ModelErrorBanner'
 
 function BulbIcon(props: { className?: string }) {
@@ -52,12 +45,6 @@ function BulbIcon(props: { className?: string }) {
         </svg>
     )
 }
-
-const ATTENTION_DOT_CLASS = {
-    permission: 'bg-amber-500 animate-pulse',
-    input: 'bg-blue-500',
-    background: 'bg-blue-400',
-} as const
 
 function getTodoProgress(session: SessionSummary): { completed: number; total: number } | null {
     if (!session.todoProgress) return null
@@ -92,34 +79,34 @@ function getSessionTimeLabel(
     importedAt: number | null,
     t: (key: string, params?: Record<string, string | number>) => string
 ): string | null {
-    const stamp = getSessionTimeStamp(session, importedAt)
-    if (stamp === null) return null
     if (importedAt !== null) {
-        return formatCodexImportedRelativeTime(stamp, t)
+        return formatCodexImportedRelativeTime(importedAt, t)
     }
-    return formatRelativeTime(stamp, t)
+    return formatRelativeTime(session.updatedAt, t)
 }
 
-/**
- * Presentational session row — same chrome as the sidebar SessionItem body
- * (flavor icon with presence badge, title, request/schedule symbols, todos,
- * relative time, path). Visual language matches the native apps: no dimmed
- * rows or spinners; unread sessions have a separate accent dot.
- * Used by the session list and by rich-composer mention chip tooltips.
- */
 const PRESENCE_BADGE_CLASS = {
     working: 'bg-[var(--app-badge-success-text)]',
     waiting: 'border-2 border-[var(--app-badge-success-text)] bg-[var(--app-bg)]',
     stopped: 'bg-[var(--app-bg)] text-[var(--app-hint)]',
 } as const
 
+/**
+ * Presentational session row — same chrome as the sidebar SessionItem body
+ * (flavor icon with presence badge, title, request/schedule symbols, todos,
+ * relative time, path, optional attached-job meter). Visual language matches
+ * the native apps for presence. A title-side spinner combines running activity
+ * with unread state; unread at rest uses a foreground dot. The title dims when
+ * the session is not resident. Used by the
+ * session list and by rich-composer mention chip tooltips.
+ */
 export function SessionRowSummary(props: {
     session: SessionSummary
     showPath?: boolean
     showDetailedStatus?: boolean
     selected?: boolean
     /**
-     * When false, attention is a bare colored dot (no nested HoverTooltip).
+     * When false, attention has no nested HoverTooltip.
      * Use false inside an already-open chip tooltip portal.
      */
     nestedTooltips?: boolean
@@ -147,13 +134,12 @@ export function SessionRowSummary(props: {
     machineLabel?: string
     /** Context returned by the opt-in session message-content search. */
     contentSnippet?: string
-/**
-     * False when the parent renders the issue chip itself as a sibling of an
-     * enclosing `role="button"` row (ARIA forbids a focusable descendant of
-     * a button role — see SessionList.tsx's row wrapper). Defaults to true
-     * for callers like the mention-chip tooltip, which aren't inside one.
-     */
+    /** The indexed message exceeded the search index budget. */
+    contentSearchTruncated?: boolean
+    /** Extra classes for the right-hand time/progress cluster (e.g. to yield to hover actions). */
+    /** When false, omit the linked-issue chip (fork: issue refs, #2303 era). */
     showIssueChip?: boolean
+    trailingClassName?: string
 }) {
     const {
         session: s,
@@ -161,7 +147,6 @@ export function SessionRowSummary(props: {
         showDetailedStatus = true,
         selected = false,
         nestedTooltips = true,
-        showIssueChip = true,
         attentionTooltipId: attentionTooltipIdProp,
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
@@ -174,6 +159,9 @@ export function SessionRowSummary(props: {
         projectLabel,
         machineLabel,
         contentSnippet,
+        contentSearchTruncated = false,
+        showIssueChip = true,
+        trailingClassName,
     } = props
     const { t } = useTranslation()
     const sessionName = getSessionTitle(s)
@@ -190,11 +178,6 @@ export function SessionRowSummary(props: {
         [s, selected, showDetailedStatus, lastSeenVersion]
     )
     const attentionLabel = attention ? getAttentionLabel(attention, t) : null
-    // Blocked rides a different visual channel to the attention dot (chip +
-    // row rail), so a session can be both blocked and awaiting a permission
-    // without either signal having to win.
-    const blocked = getSessionBlockedState(s, { now: Date.now() })
-    const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
     // Unread rows hand the agent icon to the attention tooltip as the "unread"
     // symbol, so it is no longer the presence badge and must not pulse.
     const plainUnreadTarget = attention?.kind === 'unread' && nestedTooltips && !attentionTooltipIdProp
@@ -212,12 +195,16 @@ export function SessionRowSummary(props: {
     )
     const attentionId = attentionTooltipIdProp ?? ownedIds.attentionId
     const scheduleId = scheduleTooltipIdProp ?? ownedIds.scheduleId
-    // Rows are memoized, so the label keeps itself current.
+    // Rows are memoized, so the label keeps itself current (also advances job elapsed).
     useMinuteTick()
+    const nowMs = Date.now()
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
     const timeLabel = getSessionTimeLabel(s, importedAt, t)
+    // The row shows a relative age; the absolute stamp lives in the title so a
+    // "3d" row can be dated without opening it. Nothing tests this, which is
+    // why the presence audit is the only thing that noticed it going missing.
     const timeStamp = getSessionTimeStamp(s, importedAt)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
@@ -233,6 +220,13 @@ export function SessionRowSummary(props: {
     const primaryPrRef = githubPrAwarenessEnabled
         ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
         : null
+
+    // Blocked rides a different visual channel to the attention indicator (chip
+    // + row rail), so a session can be both blocked and awaiting a permission
+    // without either signal having to win.
+    const blocked = getSessionBlockedState(s, { now: nowMs })
+    const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
+    const linkedIssue = getLinkedGithubIssue(s.metadata)
 
     // Presence represents work and connection state on the agent icon. Work
     // that outlives the `thinking` flag — background tasks (e.g. a background
@@ -328,6 +322,23 @@ export function SessionRowSummary(props: {
                         >
                             {sessionName}
                         </div>
+                        {blocked && blockedLabel ? (
+                            <span
+                                data-testid="session-blocked-chip"
+                                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                    blocked.stale
+                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                        : sessionBlockedIsError(blocked)
+                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                                }`}
+                                title={blocked.note ?? blockedLabel}
+                                aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                            >
+                                {blockedLabel}
+                            </span>
+                        ) : null}
+                        {showIssueChip && linkedIssue ? <IssueRefChip ref={linkedIssue} /> : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}
@@ -402,7 +413,9 @@ export function SessionRowSummary(props: {
                                 {todoProgress.completed}/{todoProgress.total}
                             </span>
                         ) : null}
-                        {!attention && s.active && s.pendingRequestsCount > 0 ? (
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
                             <span className="shrink-0 text-[var(--app-badge-warning-text)]">
                                 {t('session.item.pending')} {s.pendingRequestsCount}
                             </span>
@@ -416,9 +429,15 @@ export function SessionRowSummary(props: {
                             />
                         ) : null}
                         {timeLabel ? (
-                            <span className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
-                                emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
-                            }`}>{timeLabel}</span>
+                            <span
+                                className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
+                                    emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
+                                }`}
+                                title={timeAbsolute ?? undefined}
+                                data-testid="session-row-age"
+                            >
+                                {timeLabel}
+                            </span>
                         ) : null}
                     </div>
                 </div>
@@ -442,46 +461,36 @@ export function SessionRowSummary(props: {
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-current"
                             aria-hidden="true"
                         />
-                    ) : urgentAttention ? (
-                        <span
-                            className={`inline-flex h-2 w-2 shrink-0 rounded-full ${ATTENTION_DOT_CLASS[attention.kind]}`}
-                            title={attentionLabel ?? undefined}
-                            aria-label={attentionLabel ?? undefined}
-                        />
-                    ) : showDetailedStatus && attention?.kind === 'background' && nestedTooltips && attentionId ? (
-                        <SessionAttentionIndicator
-                            attention={attention}
-                            summary={s}
-                            label={attentionLabel ?? ''}
-                            tooltipId={attentionId}
-                        />
-                    ) : (showDetailedStatus && attention?.kind === 'background') || (s.active && (s.backgroundTaskCount ?? 0) > 0) ? (
-                        <SessionSpinner background />
-                    ) : s.active && (s.pendingRequestsCount ?? 0) > 0 ? (
-                        <span
-                            className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]"
-                            title={t('session.item.pending')}
-                        >
-                            <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
-                            {!inRunningSection ? (
-                                <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
-                            ) : null}
+                        {/* The label gives way first: progress, elapsed time and the stale
+                            marker are the parts that change, so a long label must not hide them.
+                            The label starts at zero and grows into what the status leaves free
+                            (up to its full width); the status truncates only once the label is at its minimum. */}
+                        <span className="flex min-w-0 items-center gap-1">
+                            <span className="min-w-8 max-w-max flex-1 truncate font-medium">
+                                {attachedJob.label}
+                            </span>
+                            <span data-testid="attached-job-status" className="min-w-0 truncate">
+                                {jobStale ? (
+                                    <span className="font-semibold">· {t('session.item.attachedJob.stale')}</span>
+                                ) : null}
+                                <span className="font-normal opacity-80">{jobStale ? ' · ' : '· '}{jobProgressLabel}</span>
+                            </span>
                         </span>
-                    ) : null}
-                    {hasScheduleTooltip && nestedTooltips && scheduleId ? (
-                        <HoverTooltip
-                            id={scheduleId}
-                            target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
-                            side="bottom"
-                            align="start"
-                            className="shrink-0"
-                            revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
-                        >
-                            <span className="block">
-                                <span className="block font-medium">{scheduledLabel}</span>
-                                <span className="mt-1 block text-[var(--app-hint)]">
-                                    {formatScheduledTooltipDetail(s, t)}
-                                </span>
+                        {jobFraction !== null ? (
+                            <span
+                                data-testid="attached-job-progress-bar"
+                                data-progress="determinate"
+                                className="ml-auto h-1 w-16 shrink-0 overflow-hidden rounded-full bg-[var(--app-border)]"
+                                role="progressbar"
+                                aria-label={attachedJob.label}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round(jobFraction * 100)}
+                            >
+                                <span
+                                    className="block h-full rounded-full bg-current transition-[width] duration-300"
+                                    style={{ width: `${Math.round(jobFraction * 100)}%` }}
+                                />
                             </span>
                         ) : (
                             <span
@@ -535,83 +544,6 @@ export function SessionRowSummary(props: {
                     </div>
                 ) : null}
             </div>
-            </div>
-            {attachedJob && jobProgressLabel ? (
-                <div
-                    className={`flex min-w-0 items-center gap-2 text-[11px] leading-none ${
-                        jobStale
-                            ? 'text-[var(--app-badge-warning-text)]'
-                            : 'text-[var(--app-badge-success-text)]'
-                    }`}
-                    title={
-                        jobStale
-                            ? `${attachedJob.detail ?? attachedJob.label} — progress may be frozen (no heartbeat)`
-                            : (attachedJob.detail ?? attachedJob.label)
-                    }
-                >
-                    <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full bg-current ${jobStale ? '' : 'animate-pulse'}`}
-                        aria-hidden="true"
-                    />
-                    <span className="min-w-0 truncate font-medium">
-                        {attachedJob.label}
-                        {jobStale ? (
-                            <span className="font-semibold"> · stale</span>
-                        ) : null}
-                        <span className="font-normal opacity-80"> · {jobProgressLabel}</span>
-                    </span>
-                    {jobFraction !== null ? (
-                        <span
-                            data-testid="attached-job-progress-bar"
-                            data-progress="determinate"
-                            className="ml-auto h-1 w-16 shrink-0 overflow-hidden rounded-full bg-[var(--app-border)]"
-                            role="progressbar"
-                            aria-label={attachedJob.label}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={Math.round(jobFraction * 100)}
-                        >
-                            <span
-                                className="block h-full rounded-full bg-current transition-[width] duration-300"
-                                style={{ width: `${Math.round(jobFraction * 100)}%` }}
-                            />
-                        </span>
-                    ) : (
-                        <span
-                            data-testid="attached-job-progress-bar"
-                            data-progress="indeterminate"
-                            className="relative ml-auto h-1 w-16 shrink-0 overflow-hidden rounded-full bg-[var(--app-border)]"
-                            role="progressbar"
-                            aria-label={attachedJob.label}
-                        >
-                            {/* No aria-valuenow: unknown amount (ARIA indeterminate). No inline width%. */}
-                            <span
-                                className="animate-attached-job-indeterminate"
-                                aria-hidden="true"
-                            />
-                        </span>
-                    )}
-                </div>
-            ) : null}
-            {contentSnippet ? (
-                <div className="line-clamp-2 text-xs text-[var(--app-fg)]/80" title={contentSnippet}>
-                    {contentSnippet}
-                </div>
-            ) : null}
-            {projectLabel || machineLabel ? (
-                <div className="truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
-                    {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
-                </div>
-            ) : showPath || worktreeLabel ? (
-                <div
-                    className="truncate text-xs text-[var(--app-hint)]"
-                    title={worktreeLabel
-                        ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                        : undefined}
-                >
-                    {worktreeLabel ?? s.metadata?.path ?? s.id}
-                </div>
-            ) : null}
         </div>
     )
 }

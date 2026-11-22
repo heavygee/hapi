@@ -10,7 +10,9 @@ import { LoaderIcon } from '@/components/icons'
 const ATTENTION_DOT_CLASS: Record<Exclude<SessionAttention['kind'], 'background'>, string> = {
     permission: 'bg-amber-500 animate-pulse',
     input: 'bg-blue-500',
-    unread: 'bg-[var(--app-link)]'
+    unread: 'bg-[var(--app-link)]',
+}
+
 /**
  * Pending-request symbol: amber hand (permission) or bubble (input). Symbols,
  * not dots, so the row's presence badge stays its only dot.

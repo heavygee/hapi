@@ -806,6 +806,8 @@ function SessionChatInner(props: SessionChatProps) {
         attachments: [],
     })
     const [outlineOpen, setOutlineOpen] = useState(props.initialOutlineOpen ?? false)
+    const [sessionLogOpen, setSessionLogOpen] = useState(props.initialSessionLogOpen ?? false)
+    const [flowOpen, setFlowOpen] = useState(false)
     const [terminalVisible, setTerminalVisible] = useState(false)
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
@@ -824,6 +826,15 @@ function SessionChatInner(props: SessionChatProps) {
         setSessionLogOpen(false)
         props.onInitialOutlineConsumed?.()
     }, [props.initialOutlineOpen, props.onInitialOutlineConsumed])
+    useEffect(() => {
+        if (!props.initialSessionLogOpen) {
+            return
+        }
+        setSessionLogOpen(true)
+        setOutlineOpen(false)
+        props.onInitialSessionLogConsumed?.()
+    }, [props.initialSessionLogOpen, props.onInitialSessionLogConsumed])
+
 
     useEffect(() => {
         if (!props.initialPendingRequestId) return
@@ -1551,6 +1562,15 @@ function SessionChatInner(props: SessionChatProps) {
         props.session.id,
         props.onRefresh
     ])
+
+
+    useEffect(() => {
+        if (agentFlavor !== 'cursor' || !props.session.active) {
+            return
+        }
+        const enabled = readAutoBridgeTransientModelErrors()
+        void props.api.setModelErrorAutoBridge(props.session.id, enabled).catch(() => {})
+    }, [agentFlavor, props.api, props.session.active, props.session.id])
 
     // Voice assistant integration
     const voice = useVoiceOptional()
@@ -2480,7 +2500,9 @@ function SessionChatInner(props: SessionChatProps) {
                         forceScrollToken={forceScrollToken}
                         outlineOpen={outlineOpen}
                         outlineItems={outlineItems}
-                        onOutlineOpenChange={setOutlineOpen}
+                        onOutlineOpenChange={handleOutlineOpenChange}
+                        sessionLogOpen={sessionLogOpen}
+                        onSessionLogOpenChange={handleSessionLogOpenChange}
                         initialTargetMessageId={pendingMessageTarget?.messageId ?? props.initialTargetMessageId}
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
@@ -2592,6 +2614,7 @@ function SessionChatInner(props: SessionChatProps) {
                         modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' ? props.session.modelReasoningEffort : undefined}
                         effort={props.session.effort}
                         agentFlavor={agentFlavor}
+                        concurrentClients={props.session.metadata?.capabilities?.concurrentClients}
                         machineId={sessionMachineId}
                         availableModelOptions={
                             agentFlavor === 'codex'
@@ -2775,6 +2798,7 @@ function SessionChatInner(props: SessionChatProps) {
                     </div>
                 </DragDropZone>
             </AssistantRuntimeProvider>
+            </div>
 
             {/* Voice session — suppressed while Garden overlay owns the voice stack */}
             {voice && !gardenOverlayOpen && (
