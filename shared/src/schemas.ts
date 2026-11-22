@@ -125,10 +125,12 @@ export const CodexUsageSchema = z.object({
 
 export type CodexUsage = z.infer<typeof CodexUsageSchema>
 
-export const GithubRepoSlugSchema = z.string().regex(
-    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
-    'expected owner/name'
-)
+export const GithubRepoSlugSchema = z.string()
+    .max(140, 'owner/name is too long')
+    .regex(
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
+        'expected owner/name'
+    )
 
 export const GithubPrStatusSchema = z.enum([
     'clean',
@@ -193,6 +195,12 @@ export const GithubPrExternalRefSchema = z.object({
     status: z.string().optional(),
     statusCheckedAt: z.number().int().positive().optional(),
     statusAction: z.string().max(400).optional(),
+    // openState / checks / merge are deliberately NOT typed here. Upstream
+    // declares enums for them, but hapi#238 (operator decision) requires the
+    // fork's Meta tooling values to survive a metadata round-trip, and
+    // hapi-meta-daily.sh writes `checks: 'passing'` where upstream's enum has
+    // 'pass'. Typing them would silently drop real estate data; .passthrough()
+    // carries them instead.
     // Opaque estate classifier code; only pr-chip-display estateCodes interpret it.
     estateCode: z.string().min(1).max(64).optional()
 }).passthrough().superRefine((ref, ctx) => {

@@ -63,7 +63,13 @@ describe('ExternalRefSchema', () => {
         }
     })
 
-    it('strips legacy Meta status enum keys (unknown keys; not protocol fields)', () => {
+    it('keeps Meta status fields on the ref (operator decision, hapi#238)', () => {
+        // Upstream strips these as non-protocol keys. The fork persists them:
+        // the PR chip reads status/statusAction back off the ref
+        // (preserveGithubPrStatusCache, githubPrChipStatusFromEmoji), so
+        // stripping them here would empty the chip on every round-trip. See
+        // 'preserves fork-tooling fields beyond the ones this schema
+        // explicitly names' below for the same decision.
         const parsed = ExternalRefSchema.safeParse({
             ...validPr,
             status: 'needs_work',
@@ -71,16 +77,20 @@ describe('ExternalRefSchema', () => {
         })
         expect(parsed.success).toBe(true)
         if (parsed.success) {
-            expect(parsed.data).toEqual(validPr)
-            expect('status' in parsed.data).toBe(false)
+            expect(parsed.data).toMatchObject({ status: 'needs_work', statusAction: 'wait on tiann' })
         }
     })
 
-    it('rejects unknown forge values', () => {
-        expect(ExternalRefSchema.safeParse({
-            ...validPr,
-            checks: 'purple'
-        }).success).toBe(false)
+    it('carries an unrecognised forge value through rather than rejecting it (operator decision, hapi#238)', () => {
+        // Upstream types `checks` as an enum and rejects anything outside it.
+        // The fork cannot: hapi-meta-daily.sh writes 'passing' where upstream's
+        // enum has 'pass', so typing the field would drop real estate data on
+        // every metadata round-trip. It passes through instead.
+        const parsed = ExternalRefSchema.safeParse({ ...validPr, checks: 'purple' })
+        expect(parsed.success).toBe(true)
+        if (parsed.success) {
+            expect(parsed.data).toMatchObject({ checks: 'purple' })
+        }
     })
 
     it('rejects invalid repo shape', () => {
