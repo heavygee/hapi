@@ -20,16 +20,17 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
     return {
         ...actual,
         useAuiState: (selector: (state: unknown) => unknown) => selector({
-            thread: { extras: undefined }
+            thread: { extras: searchTargetTestState.extras }
         }),
-        unstable_useThreadMessageIds: () => [],
+        unstable_useThreadMessageIds: () => ['target-message'],
         ThreadPrimitive: {
             ...actual.ThreadPrimitive,
             Root: ({ children, className }: PropsWithChildren<{ className?: string }>) => (
                 <div className={className}>{children}</div>
             ),
             Viewport: ({ children }: PropsWithChildren) => children,
-            Messages: () => null
+            Messages: () => searchTargetTestState.renderMessages(),
+            Unstable_MessageById: () => searchTargetTestState.renderMessages()
         }
     }
 })
@@ -137,6 +138,8 @@ afterEach(() => {
     cleanup()
     vi.clearAllTimers()
     vi.useRealTimers()
+    searchTargetTestState.extras = undefined
+    searchTargetTestState.renderMessages = () => null
     if (originalScrollTo) {
         Object.defineProperty(HTMLElement.prototype, 'scrollTo', originalScrollTo)
     } else {

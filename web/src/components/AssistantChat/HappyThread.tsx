@@ -961,6 +961,7 @@ export function HappyThread(props: {
     const onLoadNewerRef = useRef(props.onLoadNewer)
     const loadingNewerRef = useRef(false)
     const searchTargetInputKeyRef = useRef<string | null>(null)
+    const searchTargetValidatedRequestKeyRef = useRef<string | null>(null)
     const searchTargetRetryTimerRef = useRef<number | null>(null)
     const searchTargetQueryRetryCountRef = useRef(0)
     const searchTargetContextRetryCountRef = useRef(0)
@@ -1805,6 +1806,7 @@ export function HappyThread(props: {
         clearCoverageCheckTimer()
         clearFailureRetryTimer()
         clearSearchTargetRetryTimer()
+        searchTargetValidatedRequestKeyRef.current = null
         searchTargetQueryRetryCountRef.current = 0
         searchTargetContextRetryCountRef.current = 0
         searchTargetRenderRetryCountRef.current = 0
@@ -1882,6 +1884,7 @@ export function HappyThread(props: {
             // start a fresh jump instead of being stuck at `complete`.
             if (searchTargetJumpRef.current !== null) {
                 searchTargetJumpRef.current = null
+                searchTargetValidatedRequestKeyRef.current = null
                 clearSearchTargetRetryTimer()
                 searchTargetQueryRetryCountRef.current = 0
                 searchTargetContextRetryCountRef.current = 0
@@ -1889,6 +1892,7 @@ export function HappyThread(props: {
             }
             return
         }
+        const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
         searchTargetHistoryLockRef.current = true
         autoScrollEnabledRef.current = false
         atBottomRef.current = false
@@ -2090,6 +2094,7 @@ export function HappyThread(props: {
                 }
                 return
             }
+            searchTargetValidatedRequestKeyRef.current = searchRequestKey
             current.phase = 'waiting-render'
             searchTargetRenderRetryCountRef.current = 0
             scheduleSearchTargetRetry(0)
