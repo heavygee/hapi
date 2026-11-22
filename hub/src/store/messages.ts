@@ -11,6 +11,7 @@ import type { StoredMessage } from './types'
 import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
+    invalidateMessageContentSearchInjectedTurnCache,
     rebuildMessageContentSearchForSessions,
     removeMessageContentSearchIndex
 } from './messageContentSearch'

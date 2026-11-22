@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Future } from '@/utils/future'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { BaseLocalLauncher, type LocalLauncherOptions } from './BaseLocalLauncher'
@@ -32,6 +33,60 @@ async function startedLauncher(queue: MessageQueue2<string>) {
     const runPromise = launcher.run()
     await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
     return { launcher, handlers, launch, runPromise }
+}
+
+type Handler = () => Promise<void> | void
+
+function createHarness(opts?: { queueSize?: number }) {
+    const handlers = new Map<string, Handler>()
+    let onMessage: ((...args: unknown[]) => void) | null = null
+    let size = opts?.queueSize ?? 0
+    const abortLog: AbortSignal[] = []
+
+    const queue = {
+        size: () => size,
+        reset: () => {
+            size = 0
+        },
+        setOnMessage: (callback: ((...args: unknown[]) => void) | null) => {
+            onMessage = callback
+        },
+        push: () => {
+            size += 1
+            onMessage?.('follow-up', {})
+        }
+    }
+
+    const rpcHandlerManager = {
+        registerHandler: (method: string, handler: Handler) => {
+            handlers.set(method, handler)
+        }
+    }
+
+    return {
+        handlers,
+        queue,
+        rpcHandlerManager,
+        abortLog,
+        launchStarted: new Future<void>(),
+        finishLaunch: new Future<void>(),
+        async launch(signal: AbortSignal) {
+            abortLog.push(signal)
+            this.launchStarted.resolve(undefined)
+            await new Promise<void>((resolve) => {
+                if (signal.aborted) {
+                    resolve()
+                    return
+                }
+                const onAbort = () => resolve()
+                signal.addEventListener('abort', onAbort, { once: true })
+                void this.finishLaunch.promise.then(() => {
+                    signal.removeEventListener('abort', onAbort)
+                    resolve()
+                })
+            })
+        }
+    }
 }
 
 describe('BaseLocalLauncher Abort queue preservation', () => {

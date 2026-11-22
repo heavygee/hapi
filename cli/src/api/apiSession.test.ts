@@ -78,6 +78,21 @@ vi.mock('socket.io-client', () => ({
             },
             emitWithAck: async (event: string, ...args: unknown[]) => state.emitWithAckImpl(event, ...args),
             timeout: (ms: number) => ({
+                // socket.io's timeout wrapper carries BOTH emit and
+                // emitWithAck. Upstream's stub only had emitWithAck, which was
+                // fine for upstream — but the fork's RpcHandlerManager uses
+                // `socket.timeout(5_000).emit('rpc-register', payload, onAck)`,
+                // so the merged tree took the timeout branch and found no emit.
+                // Ack signature is socket.io's (err, response).
+                emit: (event: string, ...args: unknown[]) => {
+                    state.timeoutEmits.push({ event, ms })
+                    const ack = args[args.length - 1]
+                    state.emitted.push({ event, args: typeof ack === 'function' ? args.slice(0, -1) : args })
+                    if (typeof ack === 'function') {
+                        (ack as (err: Error | null, response?: unknown) => void)(null, { registered: true })
+                    }
+                    return socket
+                },
                 emitWithAck: async (event: string, ...args: unknown[]) => {
                     state.timeoutEmits.push({ event, ms })
                     let timer: ReturnType<typeof setTimeout> | undefined
@@ -115,6 +130,18 @@ vi.mock('socket.io-client', () => ({
         return socket
     }
 }))
+
+const runnerReadyHarness = vi.hoisted(() => ({
+    notifyRunnerSessionReady: vi.fn(async () => ({ status: 'ok' as const }))
+}))
+
+vi.mock('@/runner/controlClient', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/runner/controlClient')>()
+    return {
+        ...actual,
+        notifyRunnerSessionReady: runnerReadyHarness.notifyRunnerSessionReady
+    }
+})
 
 vi.mock('axios', () => ({
     default: {
