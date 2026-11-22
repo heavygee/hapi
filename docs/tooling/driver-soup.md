@@ -289,6 +289,19 @@ hapi-worktree-create stacked --branch feat/my-thing --after pr:692
 
 Each creates `~/coding/hapi-<name>`, branch from `upstream/main` (or `--base`), optional `--after` merges.
 
+### After the base PR squash-merges (rebase `--onto`)
+
+Git does **not** treat a squash commit as tree-equivalent to the pre-squash chain. A plain `git rebase upstream/main` on your stacked branch will replay the dependency's entire superseded history and re-hit the same conflict storm.
+
+Replay **only** your commits past the old dependency tip:
+
+```bash
+# <old-dep-tip> = the SHA your branch was last based on (pre-squash PR tip)
+git rebase --onto upstream/main <old-dep-tip> <your-branch>
+```
+
+Exit reflection: `docs/plans/retros/2026-11-19-2002-active-working-lenses-exit.md` (#2376 / #1772).
+
 Before every commit / `gh pr create`:
 
 ```bash
@@ -795,3 +808,81 @@ Move an existing feature branch off primary into its own worktree before switchi
 hapi-worktree-create pluggable-voice --branch feat/pluggable-voice-backend
 cd ~/coding/hapi && git checkout main
 ```
+
+## Runner currency — from-source zones
+
+**An enabled systemd timer or unit is not proof a currency path is live.** Verify
+the `ExecStart` path exists on the active branch (`main`), or treat the
+mechanism as dead.
+
+That is not hypothetical. `hapi-stars-watch-poll.timer` was enabled and visible
+in `systemctl` for thirteen days while `ExecStart` pointed at
+`scripts/hapi/stars-watch-poll.sh` — a file that has never existed on
+`main`. It lives only on the unmerged branch `feat/github-stars-watcher`
+([server-setup#171](https://github.com/heavygee/server-setup/pull/171)). The
+units were installed while that branch was checked out, the branch never
+landed, and the timer ENOENT'd every 20 minutes from then on. Green `systemctl`
+chrome read as "mechanism is live"; nothing contradicted it unless you read the
+logs.
+
+Consequence: `hapi-runner-stars.service` sat on its 2026-11-03 boot at CLI
+0.31.6 while the soup tree moved to 0.35.0, and surfaced to the operator only
+as a skew banner with both actions greyed out.
+
+**How currency actually works for these runners.** A from-source zone runner
+(`WorkingDirectory=.../driver/cli`, `ExecStart` naming `src/index.ts`) has no
+artifact to swap — its version is whatever the tree held at process start, so
+its only upgrade is a **service re-exec**:
+
+- They stay on `HAPI_DISABLE_VERSION_HANDOFF=1` deliberately. Hub Upgrade would
+  install bytes systemd never runs. This is policy, not an oversight, and is
+  **not** a reason to suppress their skew from the banner.
+- Currency comes from re-exec: a dedicated poll (once #171 lands) or the
+  freshness sweep in `hapi-runner-watchdog.sh`, which restarts any from-source
+  runner whose start time predates the newest `hub/ cli/ shared/` commit.
+- A runner that also sets `HAPI_RUNNER_SUPERVISED=1` additionally unlocks the
+  banner's Restart button; without it the hub refuses, because
+  `versionHandoffDisabled` alone is not proof a supervisor will relaunch.
+
+`hapi-stars-watch-poll.timer` is **disabled as of 2026-11-16** — ops hygiene
+only. PR #171 stays open; landing or closing it is an operator call. Re-enable
+the timer once #171 is on `main` and the script path exists.
+
+### Binary-only pets cannot show release notes (instrument contract gap)
+
+`offer.releaseNotes` has exactly one source: `soupTipToUpgradeOffer()`, reached
+only when `readPublishedSoupTip()` finds a materialised tip under
+`soup-artifacts/<tag>/`. No other offer path sets it — not npm, not a bare
+`hub-artifact` offer. **A hub with no local tip tree cannot display notes no
+matter what is published**, and the banner then renders
+`runner.skew.banner.whatsNewEmpty`: *"No release notes published for this tip
+yet."*
+
+That message is misleading in exactly the case it fires. It reads as a
+publishing failure and points at the foundry and GitHub; the actual condition
+is "this hub has nowhere local to read notes from". On 2026-11-12..17 that
+wording sent several days of investigation to the publishing side — notes were
+correct in the `hapi-fleet` manifest the whole time — while the real gap sat on
+the consuming host.
+
+**Who this hits.** Externally-managed *instrument* hosts — any host where a
+config-management layer owns which build is installed. They install the sealed
+`hapi-fleet` **binary** with `HAPI_UPGRADE_CHANNEL=off` and no
+`HAPI_UPSTREAM_SEAL_URL`. Their updater swaps the `hapi` binary on `PATH` and
+never materialises `soup-artifacts/<tip>/`. They are fleet members by binary,
+not by seal subscription, so the overlay that carries notes never applies.
+Shipping a corrected consumer binary does not help them — there is still no tip
+tree to read.
+
+**Therefore:** sealing again can never fix such a host's banner. Either the
+consuming host gains tip metadata (its installer stages the manifest alongside
+the binary), or the offer path stops depending on `soup-artifacts` for hosts
+whose channel is `off` — e.g. the tag and notes embedded in the binary at build
+time, as `hub/src/web/embeddedAssets.generated.ts` already does for web assets.
+
+Tracked as **heavygee/hapi#335**; site-neutral triage steps in
+[`fleet-release-notes-missing.md`](./fleet-release-notes-missing.md).
+
+This side owns: correct notes in the published manifest, and any product change
+to the offer path. The deploying side owns: on-box verification and its own
+install role.

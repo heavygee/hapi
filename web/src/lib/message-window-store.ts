@@ -44,6 +44,15 @@ export type MessageWindowState = {
     newestSeq: number | null
     epoch: number | null
     isSyncingTail: boolean
+    /**
+     * Cached re-entry in progress: the window was restored from the
+     * persisted cache and the authoritative latest-page fetch is still in
+     * flight. True only between activation and the first tail sync landing
+     * (never during visibility tickers or reconnect resyncs), so consumers
+     * can surface a "fetching latest messages" affordance over the stale
+     * rows instead of silently swapping them for fresh ones.
+     */
+    preferLatestOnActivation: boolean
     isLoadingMore: boolean
     warning: string | null
     viewMode: MessageViewMode
@@ -91,6 +100,11 @@ type InternalState = MessageWindowState & {
     contextNewestSeq: number | null
     requiresLatestReset: boolean
     preferLatestOnActivation: boolean
+    // A gap resume asked for an authoritative latest page applied as an
+    // upsert: rows the window holds are replaced by id, but already-loaded
+    // history outside the latest page and the oldest cursor survive the
+    // reconciliation.
+    pendingGapRecovery: boolean
     syncGeneration: number
     olderGeneration: number
 }
@@ -116,11 +130,13 @@ type TailSyncController = {
 }
 
 const states = new Map<string, InternalState>()
+const sessionAccessOrder = new Map<string, true>()
 const listeners = new Map<string, Set<() => void>>()
 const tailSyncControllers = new Map<string, TailSyncController>()
 const messageWindowTargetLocks = new Set<string>()
 const appliedRewindLocalIds = new Map<string, Set<string>>()
 
+export const MAX_RETAINED_INACTIVE_WINDOWS = 12
 const NOTIFY_THROTTLE_MS = 150
 const PERSIST_THROTTLE_MS = 200
 const STORAGE_KEY_PREFIX = 'hapi:message-window:v2:'
@@ -130,6 +146,7 @@ let notifyRafId: ReturnType<typeof requestAnimationFrame> | null = null
 let notifyTimerId: ReturnType<typeof setTimeout> | null = null
 let persistTimerId: ReturnType<typeof setTimeout> | null = null
 let lastNotifyAt = 0
+let nextGenerationFloor = 0
 
 function requestNotifyFrame(): void {
     if (notifyRafId !== null) {
@@ -226,12 +243,17 @@ function persistState(sessionId: string, state: InternalState): void {
             requiresLatestReset: state.requiresLatestReset
         }
         sessionStorage.setItem(getStorageKey(sessionId), JSON.stringify(persisted))
+        pruneExcessPersistedWindows()
     } catch {
     }
 }
 
 function clearPersistedState(sessionId: string): void {
     pendingPersistSessionIds.delete(sessionId)
+    if (pendingPersistSessionIds.size === 0 && persistTimerId !== null) {
+        clearTimeout(persistTimerId)
+        persistTimerId = null
+    }
     if (!isSessionStorageAvailable()) {
         return
     }
@@ -239,6 +261,145 @@ function clearPersistedState(sessionId: string): void {
         sessionStorage.removeItem(getStorageKey(sessionId))
     } catch {
     }
+}
+
+function touchSessionAccess(sessionId: string): void {
+    sessionAccessOrder.delete(sessionId)
+    sessionAccessOrder.set(sessionId, true)
+}
+
+function hasProtectedMessages(messages: ReadonlyArray<{
+    status?: unknown
+    deliveryPending?: unknown
+    deliveryState?: unknown
+}>): boolean {
+    return messages.some((message) =>
+        message.status === 'sending'
+        || message.status === 'failed'
+        || message.deliveryPending === true
+        || message.deliveryState === 'indeterminate'
+    )
+}
+
+function hasProtectedPersistedWindow(key: string): boolean {
+    try {
+        const raw = sessionStorage.getItem(key)
+        if (!raw) {
+            return false
+        }
+        const parsed = JSON.parse(raw) as {
+            messages?: unknown
+            requiresLatestReset?: unknown
+        }
+        if (!parsed || typeof parsed !== 'object') {
+            return false
+        }
+        if (parsed.requiresLatestReset === true) {
+            return true
+        }
+        return Array.isArray(parsed.messages) && hasProtectedMessages(parsed.messages)
+    } catch {
+        return false
+    }
+}
+
+function isEvictableInactiveWindow(sessionId: string, state: InternalState): boolean {
+    if ((listeners.get(sessionId)?.size ?? 0) > 0) {
+        return false
+    }
+    if (state.isSyncingTail || state.isLoadingMore || state.requiresLatestReset || state.pendingGapRecovery) {
+        return false
+    }
+    if (tailSyncControllers.get(sessionId)?.running) {
+        return false
+    }
+    if (messageWindowTargetLocks.has(sessionId)) {
+        return false
+    }
+    return !hasProtectedMessages(state.messages)
+}
+
+function pruneExcessPersistedWindows(): void {
+    if (!isSessionStorageAvailable()) {
+        return
+    }
+    try {
+        if (typeof sessionStorage.length !== 'number' || typeof sessionStorage.key !== 'function') {
+            return
+        }
+        let inactiveCount = 0
+        const candidateKeys: string[] = []
+        for (let i = 0; i < sessionStorage.length; i += 1) {
+            const key = sessionStorage.key(i)
+            if (!key || !key.startsWith(STORAGE_KEY_PREFIX)) {
+                continue
+            }
+            const id = key.slice(STORAGE_KEY_PREFIX.length)
+            if ((listeners.get(id)?.size ?? 0) > 0) {
+                continue
+            }
+            inactiveCount += 1
+            if (!states.has(id)) {
+                candidateKeys.push(key)
+            }
+        }
+        let excess = inactiveCount - MAX_RETAINED_INACTIVE_WINDOWS
+        if (excess <= 0 || candidateKeys.length === 0) {
+            return
+        }
+        for (const key of candidateKeys) {
+            if (excess <= 0) {
+                break
+            }
+            if (hasProtectedPersistedWindow(key)) {
+                continue
+            }
+            sessionStorage.removeItem(key)
+            excess -= 1
+        }
+    } catch {
+    }
+}
+
+function evictExcessInactiveWindows(protectedSessionId?: string): void {
+    let inactiveCount = 0
+    for (const sessionId of states.keys()) {
+        if ((listeners.get(sessionId)?.size ?? 0) === 0) {
+            inactiveCount += 1
+        }
+    }
+    if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) {
+        return
+    }
+    for (const candidateId of [...sessionAccessOrder.keys()]) {
+        if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) {
+            break
+        }
+        if (candidateId === protectedSessionId) {
+            continue
+        }
+        const state = states.get(candidateId)
+        if (!state) {
+            sessionAccessOrder.delete(candidateId)
+            continue
+        }
+        if (!isEvictableInactiveWindow(candidateId, state)) {
+            continue
+        }
+        nextGenerationFloor = Math.max(
+            nextGenerationFloor,
+            state.syncGeneration + 1,
+            state.olderGeneration + 1
+        )
+        states.delete(candidateId)
+        tailSyncControllers.delete(candidateId)
+        appliedRewindLocalIds.delete(candidateId)
+        pendingNotifySessionIds.delete(candidateId)
+        sessionAccessOrder.delete(candidateId)
+        clearPersistedState(candidateId)
+        inactiveCount -= 1
+    }
+    pruneExcessPersistedWindows()
 }
 
 function flushPersistedStates(): void {
@@ -290,8 +451,9 @@ function createState(sessionId: string): InternalState {
         hasMoreNewer: false,
         requiresLatestReset: false,
         preferLatestOnActivation: false,
-        syncGeneration: 0,
-        olderGeneration: 0
+        pendingGapRecovery: false,
+        syncGeneration: nextGenerationFloor,
+        olderGeneration: nextGenerationFloor
     }
 }
 
@@ -354,12 +516,14 @@ function hydrateState(sessionId: string): InternalState | null {
 }
 
 function getState(sessionId: string): InternalState {
+    touchSessionAccess(sessionId)
     const existing = states.get(sessionId)
     if (existing) {
         return existing
     }
     const created = hydrateState(sessionId) ?? createState(sessionId)
     states.set(sessionId, created)
+    evictExcessInactiveWindows(sessionId)
     return created
 }
 
@@ -372,6 +536,7 @@ function notifyImmediate(sessionId: string): void {
 }
 
 function setState(sessionId: string, next: InternalState, immediate = false): void {
+    touchSessionAccess(sessionId)
     states.set(sessionId, next)
     // A latest-reset state still contains the previous server snapshot. Do not
     // persist that stale window while the authoritative replacement is in
@@ -386,6 +551,7 @@ function setState(sessionId: string, next: InternalState, immediate = false): vo
     } else {
         scheduleNotify(sessionId)
     }
+    evictExcessInactiveWindows(sessionId)
 }
 
 function updateState(
@@ -946,6 +1112,122 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             after = nextAfter
         }
 
+        if (pendingGapRecovery) {
+            if (catchUpReset) {
+                // A reset verdict already replaced the window authoritatively
+                // under the server's epoch; there is nothing left to refresh.
+                updateState(sessionId, (previous) => {
+                    if (previous.syncGeneration !== generation) return previous
+                    return buildState(previous, {
+                        pendingGapRecovery: false,
+                        preferLatestOnActivation: false
+                    })
+                })
+            } else if (getState(sessionId).requiresLatestReset) {
+                // The catch-up overflowed the window's history budget:
+                // history-mode trimming dropped the newer caught-up rows and
+                // marked the window for a reset. Reconciling the latest page
+                // on top would strand the rows between the reset-marked
+                // window and the page — unreachable from either cursor — so
+                // leave the reset requirement and the recovery flags intact:
+                // the next sync's authoritative replacement closes the hole
+                // and consumes the flags.
+            } else {
+                // The cursor phase caught the window up without error. Only
+                // now may the recovery advance to the latest page: reconciling
+                // after a failed catch-up would strand the rows between the
+                // cached tail and the page below the advanced newest cursor.
+                // On a catch-up failure the catch above skips this block, the
+                // original cursor and the flag survive, and the next sync
+                // retries the whole recovery.
+                const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
+                if (!isCurrentTailSync(sessionId, generation)) return
+                updateState(sessionId, (previous) => {
+                    if (previous.syncGeneration !== generation) return previous
+                    const trimLimit = Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
+                    const next = applyLatestResponse(previous, response, {
+                        replaceServerRows: response.page.reset
+                            || (previous.epoch !== null && response.page.epoch !== previous.epoch),
+                        requestBaseline,
+                        trimLimit
+                    })
+                    // The activation flag is consumed here — the upsert
+                    // subsumed its refresh — but the recovery stays pending
+                    // until the row sweep below succeeds, so a failed context
+                    // request retries on the next sync instead of leaving the
+                    // enriched cached call stale with no retry path.
+                    return buildState(next, { preferLatestOnActivation: false })
+                })
+
+                // A tool-call row the client cached before the gap can be
+                // enriched in place afterwards; when more than a latest page of
+                // newer rows followed, neither the catch-up (newer rows only)
+                // nor the page reaches it, and the cached card keeps its stale
+                // input/status. Refresh those retained non-terminal rows by id
+                // through the existing message-context endpoint: bounded,
+                // newest first, best-effort, and skipped for rows the catch-up
+                // already delivered fresh (at or after the recovery cursor).
+                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+                if (pageOldest) {
+                    const refreshCandidates = getState(sessionId).messages
+                        .filter((message) => {
+                            const position = messagePosition(message)
+                            if (!position || comparePosition(position, pageOldest) >= 0) return false
+                            if (initialCursor && comparePosition(position, initialCursor) > 0) return false
+                            return isNonTerminalToolCallRow(message)
+                        })
+                        .sort((left, right) => comparePosition(
+                            messagePosition(right) as MessagePosition,
+                            messagePosition(left) as MessagePosition
+                        ))
+                        .slice(0, GAP_ROW_REFRESH_LIMIT)
+                    for (const candidate of refreshCandidates) {
+                        // A failed refresh propagates to runTailSync's catch and
+                        // surfaces the usual warning; the row stays as is and
+                        // the recovery stays pending, so the next sync —
+                        // ordinary or recovery — retries the whole sweep.
+                        const context = await api.getMessageContext(sessionId, candidate.id)
+                        if (!isCurrentTailSync(sessionId, generation)) return
+                        const refreshed = context?.messages.find((message) => message.id === candidate.id)
+                        if (!refreshed) {
+                            // The row is no longer reachable through the
+                            // context endpoint: leave it as is and finish the
+                            // run's bookkeeping — an early return here would
+                            // leave the window marked syncing.
+                            finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
+                            return
+                        }
+                        if (context!.page.epoch !== getState(sessionId).epoch) {
+                            // The refresh answered under a different epoch:
+                            // server rows may have been deleted since the
+                            // page was fetched. Mark the window for the
+                            // authoritative replacement instead of
+                            // reconciling against a stale snapshot, and
+                            // finish the run's bookkeeping.
+                            updateState(sessionId, (previous) => {
+                                if (previous.syncGeneration !== generation) return previous
+                                return buildState(previous, { requiresLatestReset: true })
+                            })
+                            finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
+                            return
+                        }
+                        updateState(sessionId, (previous) => {
+                            if (previous.syncGeneration !== generation) return previous
+                            return buildState(previous, { messages: mergeMessages(previous.messages, [refreshed]) })
+                        })
+                    }
+                }
+
+                // The catch-up, the upsert, and every row refresh succeeded:
+                // only now is the recovery complete.
+                updateState(sessionId, (previous) => {
+                    if (previous.syncGeneration !== generation) return previous
+                    return buildState(previous, { pendingGapRecovery: false })
+                })
+            }
+        }
+
         finishTailSync(sessionId, generation, null)
     } catch (error) {
         if (!isCurrentTailSync(sessionId, generation)) return
@@ -1111,6 +1393,7 @@ export function setMessageWindowTargetLock(sessionId: string, locked: boolean): 
         return
     }
     messageWindowTargetLocks.delete(sessionId)
+    evictExcessInactiveWindows()
 }
 
 /**
@@ -1298,7 +1581,7 @@ export async function loadMessageContext(
         }
 
         const retained = response.messages.filter(shouldRetainWindowMessage)
-        if (!retained.some((message) => message.id === messageId)) {
+        if (!retained.some((message) => message.id === response.targetMessageId)) {
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
                 return buildState(previous, {
@@ -1651,17 +1934,41 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
     })
 }
 
+export function getMessageWindowState(sessionId: string): MessageWindowState {
+    return getState(sessionId)
+}
+
+export function subscribeMessageWindow(sessionId: string, listener: () => void): () => void {
+    touchSessionAccess(sessionId)
+    const subscribers = listeners.get(sessionId) ?? new Set()
+    subscribers.add(listener)
+    listeners.set(sessionId, subscribers)
+    return () => {
+        const current = listeners.get(sessionId)
+        if (!current) return
+        current.delete(listener)
+        if (current.size === 0) {
+            listeners.delete(sessionId)
+            touchSessionAccess(sessionId)
+            evictExcessInactiveWindows(sessionId)
+        }
+    }
+}
+
 export function clearMessageWindow(sessionId: string): void {
     messageWindowTargetLocks.delete(sessionId)
     tailSyncControllers.delete(sessionId)
-    clearPersistedState(sessionId)
     const previous = states.get(sessionId)
-    if (!previous) return
+    if (!previous) {
+        clearPersistedState(sessionId)
+        return
+    }
     setState(sessionId, {
         ...createState(sessionId),
         syncGeneration: previous.syncGeneration + 1,
         olderGeneration: previous.olderGeneration + 1
     }, true)
+    clearPersistedState(sessionId)
 }
 
 function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedMessage[]): void {

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import { parseIssueUrl } from '@hapi/protocol/schemas'
-import { SessionArchiveUncontrollableError, type Session, type SyncEngine } from '../../sync/syncEngine'
-import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
+import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -65,36 +65,33 @@ function createApp(session: Session, opts?: {
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
     archiveSession?: (sessionId: string) => Promise<void>
-    deleteSession?: (sessionId: string) => Promise<void>
-    deleteArchivedSessions?: (sessionIds: string[], namespace: string) => Promise<void>
+    acknowledgeModelError?: (sessionId: string, eventId: string) => Promise<void>
     getCursorChatStoreStatus?: SyncEngine['getCursorChatStoreStatus']
     setSessionExternalRefs?: SyncEngine['setSessionExternalRefs']
+    mutateSessionExternalRefs?: SyncEngine['mutateSessionExternalRefs']
     githubPrAwarenessEnabled?: boolean
     listCodexModelsForSession?: SyncEngine['listCodexModelsForSession']
+    branchConversation?: SyncEngine['branchConversation']
     listDshModelsForSession?: SyncEngine['listDshModelsForSession']
     listPiModelsForSession?: SyncEngine['listPiModelsForSession']
     forkConversation?: SyncEngine['forkConversation']
+    forkPreview?: SyncEngine['forkPreview']
     clearConversation?: SyncEngine['clearConversation']
     implementCodexPlan?: SyncEngine['implementCodexPlan']
     rewindConversation?: SyncEngine['rewindConversation']
     suggestSessionTitle?: SyncEngine['suggestSessionTitle']
+    renameSession?: SyncEngine['renameSession']
     updateSessionSummary?: SyncEngine['updateSessionSummary']
-    linkIssue?: SyncEngine['linkIssue']
     getPrimaryAttachedJobsBySessionIds?: SyncEngine['getPrimaryAttachedJobsBySessionIds']
     allocateAttachedJobVersion?: SyncEngine['allocateAttachedJobVersion']
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
+    namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
     const applySessionConfig = async (sessionId: string, config: Record<string, unknown>) => {
         applySessionConfigCalls.push([sessionId, config])
     }
-    const listCodexModelsForSession = async () => ({
-        success: true,
-        models: [
-            { id: 'gpt-5.5', displayName: 'GPT-5.5', isDefault: true }
-        ]
-    })
     const listOpencodeModelsForSession = async () => ({
         success: true,
         availableModels: [
@@ -154,8 +151,7 @@ function createApp(session: Session, opts?: {
     }))
     const sessionExists = opts?.sessionExists !== false
     const archiveSessionMock = opts?.archiveSession ?? (async () => {})
-    const deleteSessionMock = opts?.deleteSession ?? (async () => {})
-    const deleteArchivedSessionsMock = opts?.deleteArchivedSessions ?? (async () => {})
+    const acknowledgeModelErrorMock = opts?.acknowledgeModelError ?? (async () => {})
     const engine = {
         resolveSessionAccess: () => sessionExists
             ? { ok: true, sessionId: session.id, session }
@@ -187,10 +183,11 @@ function createApp(session: Session, opts?: {
             status: { onDisk: true, store: 'acp' as const }
         })),
         archiveSession: archiveSessionMock,
-        deleteSession: deleteSessionMock,
-        deleteArchivedSessions: deleteArchivedSessionsMock,
+        setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
+        mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
         setSessionPinMode: opts?.setSessionPinMode ?? (() => {}),
+        acknowledgeModelError: acknowledgeModelErrorMock,
         getSessionExport: opts?.getSessionExport ?? (() => ({
             type: 'success',
             payload: {
@@ -205,25 +202,31 @@ function createApp(session: Session, opts?: {
             success: true,
             commands: []
         })),
+        branchConversation: opts?.branchConversation,
         forkConversation: opts?.forkConversation ?? (async () => ({ type: 'success', sessionId: 'child-1' })),
+        forkPreview: opts?.forkPreview ?? (async () => ({
+            type: 'success' as const,
+            preview: {
+                mode: 'current' as const,
+                boundary: { v: 1 as const, mode: 'current' as const, epoch: 3, tailSeq: 7 },
+                keptTail: [],
+                excluded: [],
+                counts: { kept: 0, excluded: 0 }
+            }
+        })),
         clearConversation: opts?.clearConversation,
         implementCodexPlan: opts?.implementCodexPlan,
         rewindConversation: opts?.rewindConversation ?? (async () => ({ type: 'success' })),
-        getPrimaryAttachedJob: (_id: string) => null,
-        upsertAttachedJob: async () => ({ outcome: 'upserted' as const }),
-        patchAttachedJob: async () => null,
-        deleteAttachedJob: async () => false,
         suggestSessionTitle: opts?.suggestSessionTitle ?? (async () => 'Generated title'),
+        renameSession: opts?.renameSession ?? (async () => {}),
         updateSessionSummary: opts?.updateSessionSummary ?? (async () => {}),
-        linkIssue: opts?.linkIssue ?? (async () => {}),
-        renameSession: async () => {},
         getPrimaryAttachedJobsBySessionIds: opts?.getPrimaryAttachedJobsBySessionIds ?? (() => new Map()),
         allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now())
     } as Partial<SyncEngine>
 
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => {
-        c.set('namespace', 'default')
+        c.set('namespace', opts?.namespace ?? 'default')
         await next()
     })
     app.route('/api', createSessionsRoutes(() => engine as SyncEngine, {
@@ -234,6 +237,162 @@ function createApp(session: Session, opts?: {
 }
 
 describe('sessions routes', () => {
+    it('returns structured externalRefs for a session', async () => {
+        const externalRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary' as const
+        }]
+        const session = createSession({
+            metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'cursor',
+                externalRefs
+            }
+        })
+        const { app } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/external-refs')
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ externalRefs })
+    })
+
+    it('returns an empty externalRefs array when metadata has none', async () => {
+        const { app } = createApp(createSession())
+
+        const response = await app.request('/api/sessions/session-1/external-refs')
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ externalRefs: [] })
+    })
+
+    it('rejects PUT external-refs when github PR awareness is disabled', async () => {
+        const { app } = createApp(createSession(), { githubPrAwarenessEnabled: false })
+        const response = await app.request('/api/sessions/session-1/external-refs', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 1162,
+                    url: 'https://github.com/tiann/hapi/pull/1162',
+                    role: 'primary'
+                }]
+            })
+        })
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ code: 'github_pr_awareness_disabled' })
+    })
+
+    it('puts external-refs when awareness is enabled', async () => {
+        const calls: unknown[] = []
+        const externalRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1162,
+            url: 'https://github.com/tiann/hapi/pull/1162',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1_700_000_000_000
+        }]
+        const { app } = createApp(createSession(), {
+            githubPrAwarenessEnabled: true,
+            setSessionExternalRefs: async (_sessionId, refs) => {
+                calls.push(refs)
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/external-refs', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ externalRefs })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, externalRefs })
+        expect(calls).toEqual([externalRefs])
+    })
+
+    it('rejects PUT external-refs with two primary GitHub PRs', async () => {
+        const { app } = createApp(createSession(), {
+            githubPrAwarenessEnabled: true
+        })
+
+        const response = await app.request('/api/sessions/session-1/external-refs', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                externalRefs: [
+                    {
+                        kind: 'github_pr',
+                        repo: 'tiann/hapi',
+                        number: 1,
+                        url: 'https://github.com/tiann/hapi/pull/1',
+                        role: 'primary'
+                    },
+                    {
+                        kind: 'github_pr',
+                        repo: 'tiann/hapi',
+                        number: 2,
+                        url: 'https://github.com/tiann/hapi/pull/2',
+                        role: 'primary'
+                    }
+                ]
+            })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
+    it('returns 400 when upsert exceeds MAX_EXTERNAL_REFS', async () => {
+        const { InvalidExternalRefsError } = await import('../../sync/externalRefErrors')
+        const { app } = createApp(createSession(), {
+            mutateSessionExternalRefs: async () => {
+                throw new InvalidExternalRefsError('at most 32 external refs are allowed')
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/external-refs/upsert', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                ref: {
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 99,
+                    url: 'https://github.com/tiann/hapi/pull/99',
+                    role: 'secondary'
+                }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toMatchObject({ error: 'at most 32 external refs are allowed' })
+    })
+
+    it('allows PUT empty externalRefs to unlink', async () => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), {
+            setSessionExternalRefs: async (_sessionId, refs) => {
+                calls.push(refs)
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/external-refs', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ externalRefs: [] })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([[]])
+    })
+
     it('dispatches plan implementation using the authenticated namespace and returns stale/unknown outcomes', async () => {
         const session = createSession({ metadata: { path: '/tmp', host: 'test', flavor: 'codex', capabilities: { concurrentClients: true } } })
         const calls: unknown[] = []
@@ -246,6 +405,8 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'default', 'plan']])
         result = { ok: false, code: 'stale_plan', error: 'Old plan' }
         expect((await post()).status).toBe(409)
+        result = { ok: false, code: 'failed', error: 'Try again' }
+        expect((await post()).status).toBe(500)
         result = { ok: false, code: 'indeterminate', error: 'Unknown result' }
         expect((await post()).status).toBe(503)
     })
@@ -312,6 +473,47 @@ describe('sessions routes', () => {
         expect(await response.json()).toEqual({ error: 'No Runner online', code: 'no_machine_online' })
         expect(clears).toBe(0)
     })
+    it('accepts a lock-only save without converting a generated title to a manual name', async () => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), { renameSession: async (...args) => { calls.push(args) } })
+        const response = await app.request('/api/sessions/session-1', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titleLocked: true })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', undefined, true]])
+    })
+
+    it.each([true, false])('passes explicit title lock %s atomically through both user title routes', async (titleLocked) => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), {
+            renameSession: async (...args) => { calls.push(args) },
+            updateSessionSummary: async (...args) => { calls.push(args) }
+        })
+        for (const [suffix, field] of [['', 'name'], ['/summary', 'text']]) {
+            const response = await app.request(`/api/sessions/session-1${suffix}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ [field]: 'Chosen', titleLocked })
+            })
+            expect(response.status).toBe(200)
+        }
+        expect(calls).toEqual([['session-1', 'Chosen', titleLocked], ['session-1', 'Chosen', titleLocked]])
+    })
+
+    it('rejects invalid lock values and missing-session title saves', async () => {
+        const { app } = createApp(createSession())
+        for (const suffix of ['', '/summary']) {
+            expect((await app.request(`/api/sessions/session-1${suffix}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'Title', text: 'Title', titleLocked: 'true' })
+            })).status).toBe(400)
+        }
+        const other = createApp(createSession(), { sessionExists: false }).app
+        expect((await other.request('/api/sessions/session-1', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Title', titleLocked: false })
+        })).status).toBe(404)
+    })
+
     it('generates a title suggestion without changing session metadata', async () => {
         const suggest = async (sessionId: string) => {
             expect(sessionId).toBe('session-1')
@@ -354,96 +556,6 @@ describe('sessions routes', () => {
 
         expect(response.status).toBe(400)
     })
-
-    it('links a github issue via the full URL', async () => {
-        const calls: Array<[string, unknown]> = []
-        const { app } = createApp(createSession(), {
-            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
-        })
-
-        const response = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/235' })
-        })
-
-        expect(response.status).toBe(200)
-        expect(calls).toHaveLength(1)
-        const [sessionId, ref] = calls[0]!
-        expect(sessionId).toBe('session-1')
-        expect(ref).toMatchObject({ kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235 })
-    })
-
-    it('links a github issue via the owner/repo#N shorthand', async () => {
-        const calls: Array<[string, unknown]> = []
-        const { app } = createApp(createSession(), {
-            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
-        })
-
-        const response = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: 'heavygee/hapi#235' })
-        })
-
-        expect(response.status).toBe(200)
-        expect(calls[0]![1]).toMatchObject({ repo: 'heavygee/hapi', number: 235 })
-    })
-
-    it('links a GHE-hosted issue (Codex review: a board item can come from a non-github.com board)', async () => {
-        // Regression: parseIssueUrl used to hardcode github.com, so a board
-        // item from a GHE-hosted board (e.g. a view-scoped Lockhouse board)
-        // would 400 here, and the client-side auto-link gate in router.tsx
-        // never even attempted the call — no error surfaced anywhere.
-        const calls: Array<[string, unknown]> = []
-        const { app } = createApp(createSession(), {
-            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
-        })
-
-        const response = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: 'https://lhs.ghe.com/lockhouse/repo/issues/203' })
-        })
-
-        expect(response.status).toBe(200)
-        expect(calls[0]![1]).toMatchObject({ kind: 'github_issue', url: 'https://lhs.ghe.com/lockhouse/repo/issues/203', repo: 'lockhouse/repo', number: 203 })
-    })
-
-    it('rejects a missing or unparsable issue url', async () => {
-        const { app } = createApp(createSession())
-        const missing = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
-        })
-        expect(missing.status).toBe(400)
-        const bad = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'not an issue url' })
-        })
-        expect(bad.status).toBe(400)
-    })
-
-    it('maps a concurrent-modification error to 409', async () => {
-        const { app } = createApp(createSession(), {
-            linkIssue: async () => { throw new Error('Session was modified concurrently. Please try again.') }
-        })
-
-        const response = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'heavygee/hapi#235' })
-        })
-        expect(response.status).toBe(409)
-    })
-
-    it('maps a session-not-found error to 404 instead of 500', async () => {
-        const { app } = createApp(createSession(), {
-            linkIssue: async () => { throw new Error('Session not found') }
-        })
-
-        const response = await app.request('/api/sessions/session-1/link-issue', {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'heavygee/hapi#235' })
-        })
-        expect(response.status).toBe(404)
-    })
-
     it('updates the persisted pin mode', async () => {
         const calls: Array<[string, 'none' | 'project' | 'global']> = []
         const { app } = createApp(createSession(), {
@@ -465,7 +577,7 @@ describe('sessions routes', () => {
         const response = await app.request('/api/sessions/session-1/pin', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pinned: 'yes' })
+            body: JSON.stringify({ mode: 'yes' })
         })
 
         expect(response.status).toBe(400)
@@ -793,9 +905,32 @@ describe('sessions routes', () => {
 
         expect(response.status).toBe(400)
         expect(await response.json()).toEqual({
-            error: 'Model reasoning effort is only supported for Codex and OpenCode sessions'
+            error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions'
         })
         expect(applySessionConfigCalls).toEqual([])
+    })
+
+    it('applies model reasoning effort changes for remote DSH sessions', async () => {
+        const session = createSession({
+            metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'dsh'
+            }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/model-reasoning-effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ modelReasoningEffort: 'max' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { modelReasoningEffort: 'max' }]
+        ])
     })
 
     it('rejects model reasoning effort changes for local Codex sessions', async () => {
@@ -941,6 +1076,70 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([
             ['session-1', { model: 'gpt-5.5' }]
         ])
+    })
+
+    it('applies a Claude model and the effort it keeps in one session config change', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'haiku', effort: null })
+        })
+
+        expect(response.status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { model: 'haiku', effort: null }]
+        ])
+    })
+
+    it.each(['high', null])('applies an Antigravity model and effort %s atomically', async (effort) => {
+        const { app, applySessionConfigCalls } = createApp(createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+        }))
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-4-argon', effort })
+        })
+
+        expect(response.status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { model: 'gemini-4-argon', effort }]
+        ])
+    })
+
+    it('rejects an effort sent with a model change for Pi, which applies the two separately', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'pi' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-5.6-sol', effort: null })
+        })
+
+        expect(response.status).toBe(400)
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
+    it('rejects an effort sent with a model change for a flavor without effort', async () => {
+        const { app, applySessionConfigCalls } = createApp(createSession())
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-5.5', effort: 'high' })
+        })
+
+        expect(response.status).toBe(400)
+        expect(applySessionConfigCalls).toEqual([])
     })
 
     it('rejects model changes for local Codex sessions', async () => {
@@ -1110,6 +1309,22 @@ describe('sessions routes', () => {
             error: 'Effort selection is not supported for this session type'
         })
         expect(applySessionConfigCalls).toEqual([])
+    })
+
+    it('applies effort changes for Antigravity sessions', async () => {
+        const { app, applySessionConfigCalls } = createApp(createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+        }))
+        const response = await app.request('/api/sessions/session-1/effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ effort: 'high' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { effort: 'high' }]
+        ])
     })
 
     it('applies effort changes for Claude sessions', async () => {
@@ -1344,10 +1559,10 @@ describe('sessions routes', () => {
         ])
     })
 
-    it('rejects Safe Yolo for shared sessions', async () => {
+    it('rejects Safe Yolo for Codex', async () => {
         const session = createSession({
             active: false,
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: { concurrentClients: true } }
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' }
         })
         const { app, applySessionConfigCalls } = createApp(session)
 
@@ -1358,7 +1573,7 @@ describe('sessions routes', () => {
         })
 
         expect(response.status).toBe(400)
-        expect(await response.json()).toEqual({ error: 'Safe Yolo is not available for shared sessions' })
+        expect(await response.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
         expect(applySessionConfigCalls).toEqual([])
     })
 
@@ -1638,6 +1853,27 @@ describe('sessions routes', () => {
     // rows and for split-brain rows whose CLI is gone but the in-memory `active`
     // flag has not been reconciled to false yet.
     describe('POST /sessions/:id/archive (tiann/hapi#916)', () => {
+        it.each(['timeout', 'unavailable', 'unconfirmed'] as const)('returns a structured cleanup %s without claiming archive success', async (reason) => {
+            const error = new ArchiveCleanupError(reason)
+            const { app } = createApp(createSession({ active: true }), {
+                archiveSession: async () => { throw error },
+            })
+            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+            expect(response.status).toBe(error.status)
+            expect(await response.json()).toEqual({ error: error.message, code: error.code })
+        })
+
+        it('rechecks Runner cleanup for an already inactive archived row on retry', async () => {
+            let calls = 0
+            const session = createSession({ active: false, metadata: {
+                path: '/tmp/project', host: 'localhost', flavor: 'codex', machineId: 'machine-1',
+                lifecycleState: 'archived', startedBy: 'runner',
+            } })
+            const { app } = createApp(session, { archiveSession: async () => { calls++ } })
+            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(calls).toBe(1)
+        })
         it('returns 2xx and calls archiveSession for an active session', async () => {
             const calls: string[] = []
             const session = createSession({ active: true })
@@ -1743,23 +1979,6 @@ describe('sessions routes', () => {
             expect(await response.json()).toEqual({ ok: true })
         })
 
-        it('returns 409 when archiveSession refuses a connected unproven CLI (#1203)', async () => {
-            const session = createSession({ active: true })
-            const { app } = createApp(session, {
-                archiveSession: async () => {
-                    throw new SessionArchiveUncontrollableError(session.id)
-                }
-            })
-
-            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
-
-            expect(response.status).toBe(409)
-            expect(await response.json()).toEqual({
-                error: 'Session is connected but not controllable. Reopen or restart the CLI on that machine.',
-                code: 'session_uncontrollable'
-            })
-        })
-
         it('still surfaces a 5xx for non-RPC errors (e.g. DB write failure)', async () => {
             const session = createSession({ active: true })
             const { app } = createApp(session, {
@@ -1770,22 +1989,6 @@ describe('sessions routes', () => {
 
             const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
             expect(response.status).toBe(500)
-        })
-
-        it('maps still-running refuse to 409 for archive_peer / CLI (#2020)', async () => {
-            const session = createSession({ active: true })
-            const { app } = createApp(session, {
-                archiveSession: async () => {
-                    throw new Error('Session process is still running and could not be stopped')
-                }
-            })
-
-            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
-            expect(response.status).toBe(409)
-            expect(await response.json()).toEqual({
-                error: 'Session process is still running and could not be stopped',
-                code: 'session_uncontrollable'
-            })
         })
 
         it('returns 404 when the session id is unknown', async () => {
@@ -1835,143 +2038,44 @@ describe('sessions routes', () => {
         })
     })
 
-    describe('POST /sessions/delete-archived (atomic group delete, tiann/hapi#881)', () => {
-        it('passes the full group to the atomic archived delete operation', async () => {
-            const calls: string[][] = []
-            const session = createSession({ active: false, metadata: {
-                path: '/tmp/project',
-                host: 'localhost',
-                flavor: 'codex',
-                lifecycleState: 'archived'
-            } })
-            const { app } = createApp(session, {
-                deleteArchivedSessions: async (sessionIds, namespace) => {
-                    calls.push([...sessionIds, namespace])
-                }
-            })
-
-            const response = await app.request('/api/sessions/delete-archived', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionIds: ['session-1', 'session-2'], requireAllArchived: true })
-            })
-
-            expect(response.status).toBe(200)
-            expect(await response.json()).toEqual({ ok: true })
-            expect(calls).toEqual([['session-1', 'session-2', 'default']])
+    it('dispatches an archived source fork to the engine without requiring an active CLI', async () => {
+        const source = createSession({ active: false, metadata: { path: '/work', host: 'test', flavor: 'codex', lifecycleState: 'archived' } })
+        const calls: unknown[][] = []
+        const { app } = createApp(source, { forkConversation: async (...args) => {
+            calls.push(args)
+            return { type: 'success', sessionId: 'new-child' }
+        } })
+        const response = await app.request('/api/sessions/session-1/fork', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messageLocalId: 'boundary' })
         })
-
-        it('requires the all-archived guard flag', async () => {
-            const { app } = createApp(createSession({ active: false }))
-            const response = await app.request('/api/sessions/delete-archived', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionIds: ['session-1'] })
-            })
-            expect(response.status).toBe(400)
-        })
-
-        it('rejects malformed member IDs without invoking deletion', async () => {
-            const calls: string[][] = []
-            const { app } = createApp(createSession({ active: false }), {
-                deleteArchivedSessions: async (sessionIds) => { calls.push(sessionIds) }
-            })
-            const response = await app.request('/api/sessions/delete-archived', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionIds: ['session-1', ''], requireAllArchived: true })
-            })
-            expect(response.status).toBe(400)
-            expect(calls).toEqual([])
-        })
-
-        it('maps transactional delete failures to 500', async () => {
-            const { app } = createApp(createSession({ active: false }), {
-                deleteArchivedSessions: async () => {
-                    throw new Error('Failed to delete archived sessions')
-                }
-            })
-            const response = await app.request('/api/sessions/delete-archived', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionIds: ['session-1'], requireAllArchived: true })
-            })
-            expect(response.status).toBe(500)
-        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ sessionId: 'new-child' })
+        expect(calls[0]?.[0]).toBe('session-1')
+        expect(calls[0]?.[2]).toBe('boundary')
     })
 
-    describe('DELETE /sessions/:id (requireArchived guard, tiann/hapi#881)', () => {
-        it('deletes an inactive session without the guard', async () => {
-            const calls: string[] = []
-            const session = createSession({ active: false })
-            const { app } = createApp(session, {
-                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
-            })
-
-            const response = await app.request('/api/sessions/session-1', { method: 'DELETE' })
-
-            expect(response.status).toBe(200)
-            expect(await response.json()).toEqual({ ok: true })
-            expect(calls).toEqual(['session-1'])
+    it('validates portable branch options and passes the authenticated namespace', async () => {
+        let calls = 0
+        const { app } = createApp(createSession({ active: false }), {
+            branchConversation: async (id, namespace, options) => {
+                calls++
+                expect([id, namespace, options.agent, options.boundary]).toEqual(['session-1', 'default', 'codex', 'after'])
+                return { type: 'success', sessionId: 'branch-child', warning: 'Inspect uncertain launch' }
+            }
         })
-
-        it('rejects requireArchived=1 when the session was never archived', async () => {
-            const calls: string[] = []
-            const session = createSession({
-                active: false,
-                metadata: {
-                    path: '/tmp/project',
-                    host: 'localhost',
-                    flavor: 'codex',
-                    lifecycleState: 'running'
-                }
-            })
-            const { app } = createApp(session, {
-                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
-            })
-
-            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
-
-            expect(response.status).toBe(409)
-            expect(await response.json()).toEqual({ error: 'Session is no longer archived' })
-            expect(calls).toEqual([])
+        const options = { requestId: 'b428e5be-dc54-4edc-9903-59250c1b5c31', messageLocalId: 'turn-2',
+            agent: 'codex', boundary: 'after', instruction: 'Try again' }
+        const post = (body: unknown) => app.request('/api/sessions/session-1/branch', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
         })
-
-        it('rejects requireArchived=1 for an inactive row with no lifecycle metadata', async () => {
-            const calls: string[] = []
-            const session = createSession({ active: false })
-            const { app } = createApp(session, {
-                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
-            })
-
-            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
-
-            expect(response.status).toBe(409)
-            expect(await response.json()).toEqual({ error: 'Session is no longer archived' })
-            expect(calls).toEqual([])
-        })
-
-        it('deletes an archived session with requireArchived=1', async () => {
-            const calls: string[] = []
-            const session = createSession({
-                active: false,
-                metadata: {
-                    path: '/tmp/project',
-                    host: 'localhost',
-                    flavor: 'codex',
-                    lifecycleState: 'archived'
-                }
-            })
-            const { app } = createApp(session, {
-                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
-            })
-
-            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
-
-            expect(response.status).toBe(200)
-            expect(await response.json()).toEqual({ ok: true })
-            expect(calls).toEqual(['session-1'])
-        })
+        expect((await post({ ...options, agent: 'arbitrary-executable' })).status).toBe(400)
+        expect((await post({ ...options, requestId: 'invalid' })).status).toBe(400)
+        expect((await post({ ...options, instruction: '  ' })).status).toBe(400)
+        expect((await post({ ...options, nativeSessionId: 'do-not-reuse' })).status).toBe(400)
+        const response = await post(options)
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ sessionId: 'branch-child', warning: 'Inspect uncertain launch' })
+        expect(calls).toBe(1)
     })
 
     it('forks via POST /sessions/:id/fork and returns the child session id', async () => {
@@ -2000,6 +2104,165 @@ describe('sessions routes', () => {
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({ sessionId: 'forked-child' })
         expect(calls).toEqual([{ sessionId: 'session-1', namespace: 'default', messageLocalId: undefined }])
+    })
+
+    it('answers fork previews via POST /sessions/:id/fork-preview', async () => {
+        const calls: Array<{ sessionId: string; namespace: string; intent: string; messageLocalId?: string }> = []
+        const session = createSession({
+            metadata: {
+                path: '/tmp/project', host: 'localhost', flavor: 'codex',
+                capabilities: { conversationHistory: { forkCurrent: true } }
+            }
+        })
+        const preview = {
+            mode: 'current' as const,
+            boundary: { v: 1 as const, mode: 'current' as const, epoch: 3, tailSeq: 7 },
+            keptTail: [{ id: 'm1', seq: 7, localId: 'u2', content: {}, createdAt: 1, invokedAt: 1 }],
+            excluded: [],
+            counts: { kept: 1, excluded: 0 }
+        }
+        const { app } = createApp(session, {
+            forkPreview: async (sessionId, namespace, intent, messageLocalId) => {
+                calls.push({ sessionId, namespace, intent, messageLocalId })
+                return { type: 'success', preview }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/fork-preview', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ intent: 'current' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(preview)
+        expect(calls).toEqual([{ sessionId: 'session-1', namespace: 'default', intent: 'current', messageLocalId: undefined }])
+    })
+
+    it('returns 409 with the guard message when the preview is refused', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: {} }
+        })
+        const { app } = createApp(session, {
+            forkPreview: async () => ({ type: 'error', message: 'Session is busy' })
+        })
+        const response = await app.request('/api/sessions/session-1/fork-preview', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ intent: 'current' })
+        })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Session is busy' })
+    })
+
+    it('rejects fork previews with an invalid body', async () => {
+        const { app } = createApp(createSession())
+        const response = await app.request('/api/sessions/session-1/fork-preview', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ intent: 'message' })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('passes the confirm boundary to the engine and returns boundary_moved as a coded 409', async () => {
+        const calls: unknown[][] = []
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: { conversationHistory: { forkCurrent: true } } }
+        })
+        const boundary = { v: 1, mode: 'current', epoch: 3, tailSeq: 7 }
+        const { app } = createApp(session, {
+            forkConversation: async (...args) => {
+                calls.push(args)
+                return { type: 'error', message: 'New conversation rows appeared since the preview', code: 'boundary_moved' }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/fork', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ boundary })
+        })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'New conversation rows appeared since the preview',
+            code: 'boundary_moved'
+        })
+        expect(calls[0]?.[4]).toEqual(boundary)
+    })
+
+    it('passes the rewind boundary to the engine and returns boundary_moved as a coded 409', async () => {
+        const calls: unknown[][] = []
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: { conversationHistory: { rewindToMessage: true } } }
+        })
+        const boundary = { v: 1, mode: 'rewind', messageLocalId: 'u2', epoch: 3, tailSeq: 7, sourceActive: true }
+        const { app } = createApp(session, {
+            rewindConversation: async (...args) => {
+                calls.push(args)
+                return { type: 'error', message: 'New conversation rows appeared since the preview', code: 'boundary_moved' }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/rewind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messageLocalId: 'u2', boundary })
+        })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'New conversation rows appeared since the preview',
+            code: 'boundary_moved',
+            hydrateFailed: false
+        })
+        expect(calls[0]?.[3]).toEqual(boundary)
+    })
+
+    it('lets a rewind confirm with a boundary token reach the engine on an inactive source', async () => {
+        const calls: unknown[][] = []
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: { conversationHistory: { rewindToMessage: true } } }
+        })
+        const boundary = { v: 1, mode: 'rewind', messageLocalId: 'u2', epoch: 3, tailSeq: 7, sourceActive: true }
+        const { app } = createApp(session, {
+            rewindConversation: async (...args) => {
+                calls.push(args)
+                return { type: 'error', message: 'The source session stopped running since the preview', code: 'boundary_moved' }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/rewind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messageLocalId: 'u2', boundary })
+        })
+        // Every rewind token is minted on an active source, so an inactive
+        // confirm is a moved boundary: the engine must re-check it instead of
+        // the route short-circuiting with session_inactive.
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'The source session stopped running since the preview',
+            code: 'boundary_moved',
+            hydrateFailed: false
+        })
+        expect(calls[0]?.[3]).toEqual(boundary)
+    })
+
+    it('keeps the session_inactive 409 for a legacy rewind without a boundary token', async () => {
+        const calls: unknown[][] = []
+        const session = createSession({ active: false })
+        const { app } = createApp(session, {
+            rewindConversation: async (...args) => {
+                calls.push(args)
+                return { type: 'success' }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/rewind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messageLocalId: 'u2' })
+        })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Session is inactive', code: 'session_inactive' })
+        expect(calls).toEqual([])
     })
 
     it('rewinds via POST /sessions/:id/rewind', async () => {
@@ -2073,9 +2336,9 @@ describe('sessions routes', () => {
 
     it('honors optional limit on GET /sessions after sort', async () => {
         const sessions = [
-            createSession({ id: 'older-active', active: true, updatedAt: 10 }),
-            createSession({ id: 'newer-active', active: true, updatedAt: 20 }),
-            createSession({ id: 'inactive', active: false, updatedAt: 30 })
+            createSession({ id: 'older-active', active: true, updatedAt: 99, lastUserMessageAt: 10 }),
+            createSession({ id: 'newer-active', active: true, updatedAt: 20, lastUserMessageAt: 20 }),
+            createSession({ id: 'inactive', active: false, updatedAt: 30, lastUserMessageAt: 30 })
         ]
         const scheduledIds: string[][] = []
         const engine = {
@@ -2100,8 +2363,8 @@ describe('sessions routes', () => {
         const limited = await app.request('/api/sessions?limit=2')
         expect(limited.status).toBe(200)
         const limitedBody = await limited.json() as { sessions: Array<{ id: string }> }
-        expect(limitedBody.sessions.map((s) => s.id)).toEqual(['newer-active', 'older-active'])
-        expect(scheduledIds.at(-1)).toEqual(['newer-active', 'older-active'])
+        expect(limitedBody.sessions.map((s) => s.id)).toEqual(['inactive', 'newer-active'])
+        expect(scheduledIds.at(-1)).toEqual(['inactive', 'newer-active'])
 
         const unlimited = await app.request('/api/sessions')
         expect(unlimited.status).toBe(200)
@@ -2134,7 +2397,8 @@ describe('sessions routes', () => {
                     role: 'assistant' as const,
                     seq: 3,
                     createdAt: 123,
-                    snippet: 'context needle'
+                    snippet: 'context needle',
+                    truncated: true
                 }]
             }
         } as unknown as Partial<SyncEngine>
@@ -2156,6 +2420,7 @@ describe('sessions routes', () => {
         })
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({
+            hasPotentiallyIncompleteResults: true,
             results: [{
                 session: expect.objectContaining({ id: session.id }),
                 match: {
@@ -2163,7 +2428,8 @@ describe('sessions routes', () => {
                     role: 'assistant',
                     seq: 3,
                     createdAt: 123,
-                    snippet: 'context needle'
+                    snippet: 'context needle',
+                    truncated: true
                 }
             }]
         })
@@ -2201,7 +2467,7 @@ describe('sessions routes', () => {
         })
 
         expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({ results: [] })
+        expect(await response.json()).toEqual({ results: [], hasPotentiallyIncompleteResults: false })
         expect(receivedSessionIds).toEqual(sessions.map((session) => session.id))
     })
 
@@ -2229,6 +2495,47 @@ describe('sessions routes', () => {
         expect(await response.json()).toEqual({ error: 'Content search request too large' })
     })
 
+    it('rejects overlong content-search queries consistently across endpoints', async () => {
+        const session = createSession({ id: 'overlong-content-query-session' })
+        const engine = {
+            getSessionsByNamespace: () => [session],
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session }),
+            searchSessionContent: () => {
+                throw new Error('must reject before searching')
+            },
+            searchSessionContentMatches: () => {
+                throw new Error('must reject before searching')
+            },
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map()
+        } as unknown as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const query = 'x'.repeat(201)
+        const expected = { error: 'Content search query too long' }
+        const postResponse = await app.request('/api/sessions/content-search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query })
+        })
+        const getResponse = await app.request(`/api/sessions/content-search?query=${query}`)
+        const sessionResponse = await app.request(
+            `/api/sessions/${session.id}/content-search?query=${query}`
+        )
+
+        expect(postResponse.status).toBe(400)
+        expect(await postResponse.json()).toEqual(expected)
+        expect(getResponse.status).toBe(400)
+        expect(await getResponse.json()).toEqual(expected)
+        expect(sessionResponse.status).toBe(400)
+        expect(await sessionResponse.json()).toEqual(expected)
+    })
+
     it('lists all content matches for an opened session without exposing its session id', async () => {
         const session = createSession({ id: 'content-session-matches' })
         const engine = {
@@ -2251,7 +2558,8 @@ describe('sessions routes', () => {
                             role: 'assistant' as const,
                             seq: 8,
                             createdAt: 456,
-                            snippet: 'new needle'
+                            snippet: 'new needle',
+                            truncated: false
                         },
                         {
                             sessionId,
@@ -2259,9 +2567,11 @@ describe('sessions routes', () => {
                             role: 'user' as const,
                             seq: 3,
                             createdAt: 123,
-                            snippet: 'old needle'
+                            snippet: 'old needle',
+                            truncated: false
                         }
-                    ]
+                    ],
+                    hasPotentiallyIncompleteResults: false
                 }
             }
         } as unknown as Partial<SyncEngine>
@@ -2281,17 +2591,20 @@ describe('sessions routes', () => {
                     role: 'assistant',
                     seq: 8,
                     createdAt: 456,
-                    snippet: 'new needle'
+                    snippet: 'new needle',
+                    truncated: false
                 },
                 {
                     messageId: 'message-old',
                     role: 'user',
                     seq: 3,
                     createdAt: 123,
-                    snippet: 'old needle'
+                    snippet: 'old needle',
+                    truncated: false
                 }
             ],
-            total: 2
+            total: 2,
+            hasPotentiallyIncompleteResults: false
         })
     })
 
@@ -2322,6 +2635,493 @@ describe('sessions routes', () => {
         const body = await response.json() as { sessions: Array<{ id: string }> }
         expect(body.sessions.map((s) => s.id)).toEqual(['new-inactive'])
     })
+
+    describe('POST /sessions/:id/model-error/acknowledge', () => {
+        it('forwards eventId to the engine when body is valid', async () => {
+            const calls: Array<[string, string]> = []
+            const { app } = createApp(createSession(), {
+                acknowledgeModelError: async (sessionId, eventId) => {
+                    calls.push([sessionId, eventId])
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/model-error/acknowledge', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ eventId: 'evt-ack-1' })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual([['session-1', 'evt-ack-1']])
+        })
+
+        it('returns 400 when eventId is missing', async () => {
+            let called = false
+            const { app } = createApp(createSession(), {
+                acknowledgeModelError: async () => { called = true }
+            })
+
+            const response = await app.request('/api/sessions/session-1/model-error/acknowledge', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({})
+            })
+
+            expect(response.status).toBe(400)
+            expect(called).toBe(false)
+        })
+
+        it('returns 409 when the displayed error no longer matches', async () => {
+            const { app } = createApp(createSession(), {
+                acknowledgeModelError: async () => {
+                    throw new Error('Model error changed; refresh before acknowledging.')
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/model-error/acknowledge', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ eventId: 'evt-stale' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Model error changed; refresh before acknowledging.'
+            })
+        })
+    })
+
+    describe('POST /sessions/:id/model-error/bridge', () => {
+        it('returns 409 session_inactive when the session is not active', async () => {
+            const { app } = createApp(createSession({
+                active: false,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'cursor' }
+            }))
+
+            const response = await app.request('/api/sessions/session-1/model-error/bridge', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ eventId: 'evt-1' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is inactive',
+                code: 'session_inactive'
+            })
+        })
+
+        it('returns 400 when eventId is missing', async () => {
+            const { app } = createApp(createSession({
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'cursor' }
+            }))
+
+            const response = await app.request('/api/sessions/session-1/model-error/bridge', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({})
+            })
+
+            expect(response.status).toBe(400)
+        })
+    })
+
+    describe('POST /sessions/:id/model-error/auto-bridge-setting', () => {
+        it('rejects non-default namespaces with 403 and does not apply config', async () => {
+            const { app, applySessionConfigCalls } = createApp(createSession({
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'cursor' }
+            }), { namespace: 'tenant-a' })
+
+            const response = await app.request('/api/sessions/session-1/model-error/auto-bridge-setting', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ enabled: true })
+            })
+
+            expect(response.status).toBe(403)
+            expect(await response.json()).toEqual({
+                error: 'Model error auto-bridge is only available to the hub owner'
+            })
+            expect(applySessionConfigCalls).toEqual([])
+        })
+
+        it('applies the setting for the default namespace', async () => {
+            const { app, applySessionConfigCalls } = createApp(createSession({
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'cursor' }
+            }))
+
+            const response = await app.request('/api/sessions/session-1/model-error/auto-bridge-setting', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ enabled: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(applySessionConfigCalls).toEqual([
+                ['session-1', { autoBridgeTransientModelErrors: true }]
+            ])
+        })
+    })
+
+    it('active=true filters inactive sessions before limit truncation', async () => {
+        const sessions = [
+            createSession({ id: 'old-active', active: true, updatedAt: 10 }),
+            createSession({ id: 'new-inactive', active: false, updatedAt: 50 }),
+            createSession({ id: 'mid-active', active: true, updatedAt: 20 })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/sessions?limit=1&order=updatedAt&active=true')
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual(['mid-active'])
+    })
+
+    it('allocates attachedJob watermark before reading jobs (SSE race)', async () => {
+        const session = createSession({ id: 'session-watermark' })
+        const callOrder: string[] = []
+        let watermark = 0
+        const runningJob = {
+            key: 'beets',
+            label: 'beets',
+            status: 'running' as const,
+            remaining: 3,
+            heartbeatAt: 1,
+            startedAt: 1,
+            updatedAt: 1
+        }
+        let primary: typeof runningJob | null = runningJob
+        const engine = {
+            getSessionsByNamespace: () => [session],
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            allocateAttachedJobVersion: (id: string) => {
+                expect(id).toBe(session.id)
+                callOrder.push('allocate')
+                watermark += 1
+                return watermark
+            },
+            getPrimaryAttachedJobsBySessionIds: (ids: string[]) => {
+                callOrder.push('read')
+                // Concurrent terminal mutation in the old read→allocate gap:
+                // SSE would allocate the next watermark with the cleared job.
+                primary = null
+                watermark += 1
+                return new Map(ids.map((id) => [id, primary]))
+            },
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/sessions')
+        expect(response.status).toBe(200)
+        expect(callOrder).toEqual(['allocate', 'read'])
+        const body = await response.json() as {
+            sessions: Array<{ id: string; attachedJob: unknown; attachedJobUpdatedAt: number }>
+        }
+        const row = body.sessions.find((s) => s.id === session.id)
+        expect(row?.attachedJobUpdatedAt).toBe(1)
+        // Snapshot watermark must stay behind the concurrent SSE emit so useSSE applies it.
+        expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
+    })
+
+
+    it('links a github issue via the full URL', async () => {
+        const calls: Array<[string, unknown]> = []
+        const { app } = createApp(createSession(), {
+            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
+        })
+
+        const response = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/235' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toHaveLength(1)
+        const [sessionId, ref] = calls[0]!
+        expect(sessionId).toBe('session-1')
+        expect(ref).toMatchObject({ kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235 })
+    })
+
+    it('links a github issue via the owner/repo#N shorthand', async () => {
+        const calls: Array<[string, unknown]> = []
+        const { app } = createApp(createSession(), {
+            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
+        })
+
+        const response = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: 'heavygee/hapi#235' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls[0]![1]).toMatchObject({ repo: 'heavygee/hapi', number: 235 })
+    })
+
+    it('links a GHE-hosted issue (Codex review: a board item can come from a non-github.com board)', async () => {
+        // Regression: parseIssueUrl used to hardcode github.com, so a board
+        // item from a GHE-hosted board (e.g. a view-scoped Lockhouse board)
+        // would 400 here, and the client-side auto-link gate in router.tsx
+        // never even attempted the call — no error surfaced anywhere.
+        const calls: Array<[string, unknown]> = []
+        const { app } = createApp(createSession(), {
+            linkIssue: async (sessionId, ref) => { calls.push([sessionId, ref]) }
+        })
+
+        const response = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: 'https://lhs.ghe.com/lockhouse/repo/issues/203' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls[0]![1]).toMatchObject({ kind: 'github_issue', url: 'https://lhs.ghe.com/lockhouse/repo/issues/203', repo: 'lockhouse/repo', number: 203 })
+    })
+
+    it('rejects a missing or unparsable issue url', async () => {
+        const { app } = createApp(createSession())
+        const missing = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+        })
+        expect(missing.status).toBe(400)
+        const bad = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'not an issue url' })
+        })
+        expect(bad.status).toBe(400)
+    })
+
+    it('maps a concurrent-modification error to 409', async () => {
+        const { app } = createApp(createSession(), {
+            linkIssue: async () => { throw new Error('Session was modified concurrently. Please try again.') }
+        })
+
+        const response = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'heavygee/hapi#235' })
+        })
+        expect(response.status).toBe(409)
+    })
+
+    it('maps a session-not-found error to 404 instead of 500', async () => {
+        const { app } = createApp(createSession(), {
+            linkIssue: async () => { throw new Error('Session not found') }
+        })
+
+        const response = await app.request('/api/sessions/session-1/link-issue', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'heavygee/hapi#235' })
+        })
+        expect(response.status).toBe(404)
+    })
+
+    it('rejects Safe Yolo for shared sessions', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex', capabilities: { concurrentClients: true } }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'safe-yolo' })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Safe Yolo is not available for shared sessions' })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
+        it('returns 409 when archiveSession refuses a connected unproven CLI (#1203)', async () => {
+            const session = createSession({ active: true })
+            const { app } = createApp(session, {
+                archiveSession: async () => {
+                    throw new SessionArchiveUncontrollableError(session.id)
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is connected but not controllable. Reopen or restart the CLI on that machine.',
+                code: 'session_uncontrollable'
+            })
+        })
+
+        it('maps still-running refuse to 409 for archive_peer / CLI (#2020)', async () => {
+            const session = createSession({ active: true })
+            const { app } = createApp(session, {
+                archiveSession: async () => {
+                    throw new Error('Session process is still running and could not be stopped')
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session process is still running and could not be stopped',
+                code: 'session_uncontrollable'
+            })
+        })
+
+        it('passes the full group to the atomic archived delete operation', async () => {
+            const calls: string[][] = []
+            const session = createSession({ active: false, metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'codex',
+                lifecycleState: 'archived'
+            } })
+            const { app } = createApp(session, {
+                deleteArchivedSessions: async (sessionIds, namespace) => {
+                    calls.push([...sessionIds, namespace])
+                }
+            })
+
+            const response = await app.request('/api/sessions/delete-archived', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['session-1', 'session-2'], requireAllArchived: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual([['session-1', 'session-2', 'default']])
+        })
+
+        it('requires the all-archived guard flag', async () => {
+            const { app } = createApp(createSession({ active: false }))
+            const response = await app.request('/api/sessions/delete-archived', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['session-1'] })
+            })
+            expect(response.status).toBe(400)
+        })
+
+        it('rejects malformed member IDs without invoking deletion', async () => {
+            const calls: string[][] = []
+            const { app } = createApp(createSession({ active: false }), {
+                deleteArchivedSessions: async (sessionIds) => { calls.push(sessionIds) }
+            })
+            const response = await app.request('/api/sessions/delete-archived', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['session-1', ''], requireAllArchived: true })
+            })
+            expect(response.status).toBe(400)
+            expect(calls).toEqual([])
+        })
+
+        it('maps transactional delete failures to 500', async () => {
+            const { app } = createApp(createSession({ active: false }), {
+                deleteArchivedSessions: async () => {
+                    throw new Error('Failed to delete archived sessions')
+                }
+            })
+            const response = await app.request('/api/sessions/delete-archived', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['session-1'], requireAllArchived: true })
+            })
+            expect(response.status).toBe(500)
+        })
+
+        it('deletes an inactive session without the guard', async () => {
+            const calls: string[] = []
+            const session = createSession({ active: false })
+            const { app } = createApp(session, {
+                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1', { method: 'DELETE' })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects requireArchived=1 when the session was never archived', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'codex',
+                    lifecycleState: 'running'
+                }
+            })
+            const { app } = createApp(session, {
+                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({ error: 'Session is no longer archived' })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects requireArchived=1 for an inactive row with no lifecycle metadata', async () => {
+            const calls: string[] = []
+            const session = createSession({ active: false })
+            const { app } = createApp(session, {
+                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({ error: 'Session is no longer archived' })
+            expect(calls).toEqual([])
+        })
+
+        it('deletes an archived session with requireArchived=1', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'codex',
+                    lifecycleState: 'archived'
+                }
+            })
+            const { app } = createApp(session, {
+                deleteSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1?requireArchived=1', { method: 'DELETE' })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
 
     it('GET /sessions/search matches name/path/agentSessionId beyond recency order', async () => {
         const sessions = [
@@ -2478,63 +3278,6 @@ describe('sessions routes', () => {
         expect(body.sessions).toEqual([])
     })
 
-    it('allocates attachedJob watermark before reading jobs (SSE race)', async () => {
-        const session = createSession({ id: 'session-watermark' })
-        const callOrder: string[] = []
-        let watermark = 0
-        const runningJob = {
-            key: 'beets',
-            label: 'beets',
-            status: 'running' as const,
-            remaining: 3,
-            heartbeatAt: 1,
-            startedAt: 1,
-            updatedAt: 1
-        }
-        let primary: typeof runningJob | null = runningJob
-        const engine = {
-            getSessionsByNamespace: () => [session],
-            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
-            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
-            allocateAttachedJobVersion: (id: string) => {
-                expect(id).toBe(session.id)
-                callOrder.push('allocate')
-                watermark += 1
-                return watermark
-            },
-            getPrimaryAttachedJobsBySessionIds: (ids: string[]) => {
-                callOrder.push('read')
-                // Concurrent terminal mutation in the old read→allocate gap:
-                // SSE would allocate the next watermark with the cleared job.
-                primary = null
-                watermark += 1
-                return new Map(ids.map((id) => [id, primary]))
-            },
-            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session })
-        } as unknown as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/sessions')
-        expect(response.status).toBe(200)
-        expect(callOrder).toEqual(['allocate', 'read'])
-        const body = await response.json() as {
-            sessions: Array<{ id: string; attachedJob: unknown; attachedJobUpdatedAt: number }>
-        }
-        const row = body.sessions.find((s) => s.id === session.id)
-        expect(row?.attachedJobUpdatedAt).toBe(1)
-        // Snapshot watermark must stay behind the concurrent SSE emit so useSSE applies it.
-        expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
-    })
-
-})
-
-describe('parseIssueUrl', () => {
     it('parses a full github.com issue URL', () => {
         expect(parseIssueUrl('https://github.com/heavygee/hapi/issues/235')).toEqual({
             url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235

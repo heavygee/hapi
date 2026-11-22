@@ -6,14 +6,14 @@ import {
     computeOpenSessionTickRatio,
     deduplicateSessionsByAgentId,
     expandSelectedSessionCollapseOverrides,
+    groupSessionsByDirectory,
     filterActiveSessionsOnly,
     filterScratchlistSessionsOnly,
-    filterSessionsByMachine,
     filterUnreadSessionsOnly,
     filterWorkingSessionsOnly,
     UNKNOWN_MACHINE_ID,
     bucketRunningSessions,
-    getSessionTimeRange,
+    filterSessionsForListStatus,
     getNextSessionVisibleCount,
     getPullRefreshIndicatorRotation,
     getPreviousSessionVisibleCount,
@@ -21,21 +21,14 @@ import {
     getSessionDedupKey,
     getWorktreeSessionLabel,
     getVisibleSessionPreview,
-    groupSessionsByDirectory,
     isSidebarEmptySessionStub,
     normalizeSearch,
     prepareSidebarSessions,
-    resolveSelectedSessionPinnedSection,
-    resolveSessionGroupDirectory,
-    sessionListItemButtonClassName,
-    sessionListItemWrapperClassName,
     sessionMatchesQuery,
-    sessionMatchesTimeRange,
-    shouldLabelGroupMachine,
+    sessionMatchesSearchMode,
     shouldShowOpenSessionTick,
-    shouldShowSessionInSidebar,
-    partitionGlobalPinnedSessions,
-    sortGlobalPinnedSessions
+    shouldShowPinnedDivider,
+    shouldShowSessionInSidebar
 } from './SessionList'
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -56,6 +49,7 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
         attachedJob: null,
+        attachedJobUpdatedAt: 0,
         model: null,
         effort: null,
         ...overrides
@@ -107,27 +101,24 @@ describe('getWorktreeSessionLabel', () => {
     })
 })
 
-describe('partitionGlobalPinnedSessions', () => {
-    it('lifts pinned sessions into a flat top band and omits them from the remainder', () => {
+describe('shouldShowPinnedDivider', () => {
+    it('shows one divider at the visible pinned-to-unpinned boundary', () => {
         const sessions = [
-            makeSession({ id: 'proj-a', metadata: { path: '/a' }, updatedAt: 50 }),
-            makeSession({ id: 'pinned-old', globalPinned: true, metadata: { path: '/b' }, updatedAt: 10 }),
-            makeSession({ id: 'pinned-new', globalPinned: true, active: true, metadata: { path: '/c' }, updatedAt: 20 }),
-            makeSession({ id: 'proj-b', metadata: { path: '/b' }, updatedAt: 40 })
+            makeSession({ id: 'pinned-a', pinned: true }),
+            makeSession({ id: 'pinned-b', pinned: true }),
+            makeSession({ id: 'regular-a' }),
+            makeSession({ id: 'regular-b' })
         ]
 
-        const { pinned, unpinned } = partitionGlobalPinnedSessions(sessions)
-        expect(pinned.map(session => session.id)).toEqual(['pinned-new', 'pinned-old'])
-        expect(unpinned.map(session => session.id)).toEqual(['proj-a', 'proj-b'])
+        expect(sessions.map((_, index) => shouldShowPinnedDivider(sessions, index)))
+            .toEqual([false, false, true, false])
     })
 
-    it('sorts pending pinned sessions ahead of quiet active pins', () => {
-        const sessions = [
-            makeSession({ id: 'quiet', globalPinned: true, active: true, pendingRequestsCount: 0, updatedAt: 100 }),
-            makeSession({ id: 'pending', globalPinned: true, active: true, pendingRequestsCount: 2, updatedAt: 50 })
-        ]
-        expect(sortGlobalPinnedSessions(sessions).map(session => session.id))
-            .toEqual(['pending', 'quiet'])
+    it('does not show a divider when all visible sessions have the same pin state', () => {
+        expect(shouldShowPinnedDivider([
+            makeSession({ id: 'a' }),
+            makeSession({ id: 'b' })
+        ], 1)).toBe(false)
     })
 })
 
@@ -140,6 +131,18 @@ describe('deduplicateSessionsByAgentId', () => {
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result).toHaveLength(1)
         expect(result[0].id).toBe('b') // more recent wins
+    })
+
+    it('keeps machine-local agent ids recorded on different machines apart', () => {
+        for (const flavor of ['codex', 'claude', 'pi', 'opencode']) {
+            const sessions = [
+                makeSession({ id: `${flavor}-a`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-a' }, updatedAt: 100 }),
+                makeSession({ id: `${flavor}-b`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-b' }, updatedAt: 200 }),
+                makeSession({ id: `${flavor}-b2`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-b' }, updatedAt: 300 })
+            ]
+            expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort())
+                .toEqual([`${flavor}-a`, `${flavor}-b2`])
+        }
     })
 
     it('keeps active session over inactive duplicate', () => {
@@ -429,6 +432,26 @@ describe('shouldShowSessionInSidebar', () => {
         expect(shouldShowSessionInSidebar({ ...stub, active: true })).toBe(true)
         expect(shouldShowSessionInSidebar({ ...stub, pinned: true })).toBe(true)
     })
+
+    it('keeps idle empty stubs with a running attached job (pre-title register)', () => {
+        const stub = makeSession({
+            id: 'job-stub',
+            active: false,
+            metadata: { path: '/work/hapi' },
+            attachedJob: {
+                key: 'beets',
+                label: 'beets import',
+                status: 'running',
+                heartbeatAt: 1_000,
+                startedAt: 1_000,
+                updatedAt: 1_000,
+                remaining: 10,
+            },
+        })
+        expect(isSidebarEmptySessionStub(stub)).toBe(true)
+        expect(shouldShowSessionInSidebar(stub)).toBe(true)
+        expect(prepareSidebarSessions([stub]).map((s) => s.id)).toEqual(['job-stub'])
+    })
 })
 
 describe('session list search helpers', () => {
@@ -467,6 +490,16 @@ describe('session list search helpers', () => {
         expect(sessionMatchesQuery(session, normalizeSearch('hapi-worktrees'), 'desktop')).toBe(true)
     })
 
+    it('keeps metadata search independent from message content', () => {
+        const session = makeSession({
+            id: 'metadata-session',
+            metadata: { path: '/work/hapi', name: 'Session title' }
+        })
+
+        expect(sessionMatchesQuery(session, normalizeSearch('session title'), 'desktop')).toBe(true)
+        expect(sessionMatchesQuery(session, normalizeSearch('message-only phrase'), 'desktop')).toBe(false)
+    })
+
     it('supports complete wildcard patterns without changing plain text matching', () => {
         const session = makeSession({
             id: 'session-123',
@@ -483,22 +516,31 @@ describe('session list search helpers', () => {
         expect(sessionMatchesQuery(session, normalizeSearch('bot*review'), 'desktop')).toBe(false)
         expect(sessionMatchesQuery(session, normalizeSearch('bot review'), 'desktop')).toBe(true)
     })
-})
 
-describe('session list time filter helpers', () => {
-    it('treats the selected end date as inclusive in local time', () => {
-        const range = getSessionTimeRange('2026-07-01', '2026-07-18')
-        expect(range).toEqual({
-            start: new Date(2026, 6, 1).getTime(),
-            end: new Date(2026, 6, 19).getTime()
+    it('negates the existing matcher in exclude mode and keeps empty queries neutral', () => {
+        const matching = makeSession({
+            id: 'matching-session',
+            metadata: { path: '/work/archive', name: 'Archive task' }
         })
-        expect(sessionMatchesTimeRange(makeSession({ id: 'inside', updatedAt: new Date(2026, 6, 18, 23, 59).getTime() }), range)).toBe(true)
-        expect(sessionMatchesTimeRange(makeSession({ id: 'outside', updatedAt: new Date(2026, 6, 19).getTime() }), range)).toBe(false)
+        const nonMatching = makeSession({
+            id: 'non-matching-session',
+            metadata: { path: '/work/hapi', name: 'Current task' }
+        })
+
+        expect(sessionMatchesSearchMode(matching, 'archive', 'desktop', 'default')).toBe(true)
+        expect(sessionMatchesSearchMode(matching, 'archive', 'desktop', 'exclude')).toBe(false)
+        expect(sessionMatchesSearchMode(nonMatching, 'archive', 'desktop', 'exclude')).toBe(true)
+        expect(sessionMatchesSearchMode(matching, '', 'desktop', 'exclude')).toBe(true)
     })
 
-    it('does not filter until both dates are selected', () => {
-        expect(getSessionTimeRange('', '')).toBeNull()
-        expect(getSessionTimeRange('2026-07-01', '')).toBeNull()
+    it('preserves wildcard matching when excluding sessions', () => {
+        const matching = makeSession({
+            id: 'session-123',
+            metadata: { path: '/work/hapi', name: 'Fix Bot Review' }
+        })
+
+        expect(sessionMatchesSearchMode(matching, '*bot*', 'desktop', 'exclude')).toBe(false)
+        expect(sessionMatchesSearchMode(matching, '*missing*', 'desktop', 'exclude')).toBe(true)
     })
 })
 
@@ -518,6 +560,21 @@ describe('getVisibleSessionPreview', () => {
         })
 
         expect(preview.map(session => session.id)).toEqual(['s-1', 's-5', 's-6'])
+    })
+
+    it('keeps unread sessions inside the preview without promoting them', () => {
+        const sessions = Array.from({ length: 6 }, (_, index) => makeSession({
+            id: `s-${index + 1}`,
+            metadata: { path: '/work/hapi' },
+            updatedAt: 100 - index
+        }))
+
+        const preview = getVisibleSessionPreview(sessions, {
+            limit: 3,
+            isUnread: session => session.id === 's-5'
+        })
+
+        expect(preview.map(session => session.id)).toEqual(['s-1', 's-2', 's-5'])
     })
 
     it('does not let archived pending sessions displace active ones', () => {
@@ -602,142 +659,15 @@ describe('filterActiveSessionsOnly', () => {
     })
 })
 
-describe('filterWorkingSessionsOnly', () => {
-    it('keeps only thinking / background-task sessions', () => {
-        const sessions = [
-            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
-            makeSession({
-                id: 'bg',
-                active: true,
-                thinking: false,
-                backgroundTaskCount: 2,
-                metadata: { path: '/p' }
-            }),
-            makeSession({ id: 'quiet-active', active: true, thinking: false, metadata: { path: '/p' } }),
-            makeSession({ id: 'dead', active: false, thinking: true, metadata: { path: '/p' } }),
-        ]
-        expect(filterWorkingSessionsOnly(sessions).map(s => s.id)).toEqual(['thinking', 'bg'])
-    })
-
-    it('keeps the selected quiet session visible', () => {
-        const sessions = [
-            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
-            makeSession({ id: 'selected-quiet', active: true, thinking: false, metadata: { path: '/p' } }),
-        ]
-        expect(filterWorkingSessionsOnly(sessions, 'selected-quiet').map(s => s.id))
-            .toEqual(['thinking', 'selected-quiet'])
-    })
-})
-
-describe('resolveSelectedSessionPinnedSection', () => {
-    const buckets = (overrides: Partial<Record<string, SessionSummary[]>> = {}) => ({
-        working: [], pending: [], active: [], idle: [], jobs: [], ...overrides
-    } as Record<'working' | 'pending' | 'active' | 'idle' | 'jobs', SessionSummary[]>)
-    const s = (id: string) => makeSession({ id, metadata: { path: '/p' } })
-
-    it('returns null without a selection', () => {
-        expect(resolveSelectedSessionPinnedSection(null, {
-            globalPinned: [s('a')], running: buckets({ working: [s('b')] })
-        })).toBeNull()
-    })
-
-    it('returns null when the selection is in no pinned section', () => {
-        expect(resolveSelectedSessionPinnedSection('elsewhere', {
-            globalPinned: [s('a')], running: buckets({ working: [s('b')] })
-        })).toBeNull()
-    })
-
-    it('finds the globally pinned section', () => {
-        expect(resolveSelectedSessionPinnedSection('a', {
-            globalPinned: [s('a')], running: buckets()
-        })).toBe('pinned')
-    })
-
-    it.each([['working'], ['pending']])('finds the running section via %s', (bucket) => {
-        expect(resolveSelectedSessionPinnedSection('b', {
-            globalPinned: [], running: buckets({ [bucket]: [s('b')] })
-        })).toBe('running')
-    })
-
-    it.each([['active'], ['idle']])('finds the active section via %s', (bucket) => {
-        expect(resolveSelectedSessionPinnedSection('c', {
-            globalPinned: [], running: buckets({ [bucket]: [s('c')] })
-        })).toBe('active')
-    })
-
-    it('prefers the section that renders first', () => {
-        expect(resolveSelectedSessionPinnedSection('a', {
-            globalPinned: [s('a')], running: buckets({ working: [s('a')] })
-        })).toBe('pinned')
-    })
-})
-
-describe('shouldLabelGroupMachine', () => {
-    it('never labels when the machine bar is hidden', () => {
-        expect(shouldLabelGroupMachine('machine-a', null, false)).toBe(false)
-        expect(shouldLabelGroupMachine('machine-a', 'machine-b', false)).toBe(false)
-    })
-
-    it('labels every group when no machine is scoped', () => {
-        expect(shouldLabelGroupMachine('machine-a', null, true)).toBe(true)
-    })
-
-    it('does not label groups that are on the scoped machine', () => {
-        expect(shouldLabelGroupMachine('machine-a', 'machine-a', true)).toBe(false)
-    })
-
-    it('labels the open session kept visible from another machine', () => {
-        // Otherwise a same-named directory renders two identical headers.
-        expect(shouldLabelGroupMachine('machine-b', 'machine-a', true)).toBe(true)
-    })
-
-    it('treats a missing machine id as the unknown bucket', () => {
-        expect(shouldLabelGroupMachine(null, UNKNOWN_MACHINE_ID, true)).toBe(false)
-        expect(shouldLabelGroupMachine(null, 'machine-a', true)).toBe(true)
-    })
-})
-
-describe('filterSessionsByMachine', () => {
-    const sessions = [
-        makeSession({ id: 'here', metadata: { path: '/p', machineId: 'machine-a' } }),
-        makeSession({ id: 'elsewhere', metadata: { path: '/p', machineId: 'machine-b' } }),
-        makeSession({ id: 'nomachine', metadata: { path: '/p' } })
-    ]
-
-    it('returns every session when no machine is selected', () => {
-        expect(filterSessionsByMachine(sessions, null).map(s => s.id))
-            .toEqual(['here', 'elsewhere', 'nomachine'])
-    })
-
-    it('keeps only the chosen machine', () => {
-        expect(filterSessionsByMachine(sessions, 'machine-a').map(s => s.id)).toEqual(['here'])
-    })
-
-    it('buckets sessions without a machine under the unknown id', () => {
-        expect(filterSessionsByMachine(sessions, UNKNOWN_MACHINE_ID).map(s => s.id))
-            .toEqual(['nomachine'])
-    })
-
-    it('keeps the open session visible even when it is on another machine', () => {
-        expect(filterSessionsByMachine(sessions, 'machine-a', 'elsewhere').map(s => s.id))
-            .toEqual(['here', 'elsewhere'])
-    })
-
-    it('does not duplicate the open session when it is on the chosen machine', () => {
-        expect(filterSessionsByMachine(sessions, 'machine-a', 'here').map(s => s.id)).toEqual(['here'])
-    })
-
-    it('preserves input order', () => {
-        expect(filterSessionsByMachine(sessions, 'machine-b', 'nomachine').map(s => s.id))
-            .toEqual(['elsewhere', 'nomachine'])
-    })
-})
-
 describe('filterUnreadSessionsOnly', () => {
     const lastSeen = (id: string): number => {
-        if (id === 'unread') return 1000
+        if (id === 'unread' || id === 'unread-a') return 1000
         return 10_000
     }
+    const isUnread = (session: SessionSummary) => sessionIsUnread(session, {
+        lastSeenAt: lastSeen(session.id),
+        manualUnreadAt: session.id === 'manual-thinking' ? 0 : null
+    })
 
     it('keeps only sessions newer than lastSeen; drops seen and selected-only quiet rows stay when selected', () => {
         const sessions = [
@@ -751,7 +681,7 @@ describe('filterUnreadSessionsOnly', () => {
                 metadata: { path: '/p' },
             }),
         ]
-        expect(filterUnreadSessionsOnly(sessions, null, lastSeen).map(s => s.id))
+        expect(filterUnreadSessionsOnly(sessions, isUnread).map(s => s.id))
             .toEqual(['unread'])
     })
 
@@ -760,7 +690,7 @@ describe('filterUnreadSessionsOnly', () => {
             makeSession({ id: 'unread', contentRevision: 5000, metadata: { path: '/p' } }),
             makeSession({ id: 'selected-quiet', contentRevision: 1000, metadata: { path: '/p' } }),
         ]
-        expect(filterUnreadSessionsOnly(sessions, 'selected-quiet', lastSeen).map(s => s.id))
+        expect(filterUnreadSessionsOnly(sessions, isUnread, 'selected-quiet').map(s => s.id))
             .toEqual(['unread', 'selected-quiet'])
     })
 
@@ -779,16 +709,45 @@ describe('filterUnreadSessionsOnly', () => {
                 metadata: { path: '/b', machineId: 'machine-b' },
             }),
         ]
-        const lastSeenById = (id: string) => (id === 'unread-a' ? 0 : 10_000)
-        const unreadFiltered = filterUnreadSessionsOnly(sessions, null, lastSeenById)
+        const unreadFiltered = filterUnreadSessionsOnly(sessions, isUnread)
         const machineB = unreadFiltered.filter(
             session => (session.metadata?.machineId ?? UNKNOWN_MACHINE_ID) === 'machine-b'
         )
         expect(unreadFiltered.map(s => s.id)).toEqual(['unread-a'])
         expect(machineB).toEqual([])
     })
-})
 
+    it('keeps an explicitly unread generating session in the unread lens', () => {
+        const sessions = [
+            makeSession({ id: 'manual-thinking', active: true, thinking: true, contentRevision: 5000, metadata: { path: '/p' } })
+        ]
+
+        expect(filterUnreadSessionsOnly(
+            sessions,
+            isUnread
+        ).map(s => s.id)).toEqual(['manual-thinking'])
+    })
+
+    it('keeps only unread sessions when nothing is open', () => {
+        const sessions = [
+            makeSession({ id: 'unread', metadata: { path: '/p' } }),
+            makeSession({ id: 'read', metadata: { path: '/p' } }),
+            makeSession({ id: 'open', metadata: { path: '/p' } })
+        ]
+        const byId = (s: { id: string }) => s.id === 'unread'
+        expect(filterUnreadSessionsOnly(sessions, byId).map(s => s.id)).toEqual(['unread'])
+    })
+
+    it('keeps the open session visible even when read', () => {
+        const sessions = [
+            makeSession({ id: 'unread', metadata: { path: '/p' } }),
+            makeSession({ id: 'read', metadata: { path: '/p' } }),
+            makeSession({ id: 'open', metadata: { path: '/p' } })
+        ]
+        const byId = (s: { id: string }) => s.id === 'unread'
+        expect(filterUnreadSessionsOnly(sessions, byId, 'open').map(s => s.id)).toEqual(['unread', 'open'])
+    })
+})
 
 describe('filterScratchlistSessionsOnly', () => {
     it('keeps sessions with scratchlist entries and drops empty sessions', () => {
@@ -809,6 +768,39 @@ describe('filterScratchlistSessionsOnly', () => {
 
         expect(filterScratchlistSessionsOnly(sessions, 'selected-quiet', new Set(['with-draft'])).map(s => s.id))
             .toEqual(['with-draft', 'selected-quiet'])
+    })
+})
+describe('filterWorkingSessionsOnly', () => {
+    it('keeps connected thinking sessions and sessions with a running background task', () => {
+        const sessions = [
+            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
+            makeSession({ id: 'background-job', active: true, backgroundTaskCount: 1, metadata: { path: '/p' } }),
+            makeSession({ id: 'idle', active: true, metadata: { path: '/p' } }),
+        ]
+
+        expect(filterWorkingSessionsOnly(sessions).map(s => s.id).sort())
+            .toEqual(['background-job', 'thinking'])
+    })
+
+    it('keeps the selected session visible even when idle', () => {
+        const sessions = [
+            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
+            makeSession({ id: 'selected-idle', metadata: { path: '/p' } }),
+        ]
+
+        expect(filterWorkingSessionsOnly(sessions, 'selected-idle').map(s => s.id).sort())
+            .toEqual(['selected-idle', 'thinking'])
+    })
+
+    it('excludes a disconnected session with stale thinking/backgroundTaskCount data', () => {
+        const sessions = [
+            makeSession({ id: 'disconnected-stale-thinking', active: false, thinking: true, metadata: { path: '/p' } }),
+            makeSession({ id: 'disconnected-stale-job', active: false, backgroundTaskCount: 1, metadata: { path: '/p' } }),
+            makeSession({ id: 'connected-thinking', active: true, thinking: true, metadata: { path: '/p' } }),
+        ]
+
+        expect(filterWorkingSessionsOnly(sessions).map(s => s.id))
+            .toEqual(['connected-thinking'])
     })
 })
 describe('getNextSessionVisibleCount', () => {
@@ -844,22 +836,18 @@ describe('getPreviousSessionVisibleCount', () => {
 })
 
 describe('expandSelectedSessionCollapseOverrides', () => {
-    it('expands collapsed project and machine, but preserves session preview folding', () => {
+    it('expands the collapsed project group, but preserves session preview folding', () => {
         const overrides = new Map<string, boolean>([
             ['machine-1::/work/hapi', true],
-            ['sessions::machine-1::/work/hapi', true],
-            ['machine::machine-1', true]
+            ['sessions::machine-1::/work/hapi', true]
         ])
 
         const result = expandSelectedSessionCollapseOverrides(overrides, {
             key: 'machine-1::/work/hapi'
         })
 
-        // Only the selected project path is forced open; session-preview and
-        // machine collapses stay under operator control (unread/pin soup).
         expect(result.get('machine-1::/work/hapi')).toBe(false)
         expect(result.get('sessions::machine-1::/work/hapi')).toBe(true)
-        expect(result.get('machine::machine-1')).toBe(true)
     })
 
     it('leaves missing session preview override unset', () => {
@@ -888,718 +876,182 @@ describe('getPullRefreshIndicatorRotation', () => {
         expect(getPullRefreshIndicatorRotation('ready')).toBe(180)
     })
 })
-describe('session list row focus group classes', () => {
-    it('puts group/session-row on the focusable button, not the wrapper', () => {
-        expect(sessionListItemButtonClassName()).toContain('group/session-row')
-        expect(sessionListItemWrapperClassName(false)).not.toContain('group/session-row')
-        expect(sessionListItemWrapperClassName(true)).toContain('bg-[var(--app-secondary-bg)]')
-        expect(sessionListItemWrapperClassName(true)).not.toContain('group/session-row')
-    })
-})
-
-describe('resolveSessionGroupDirectory', () => {
-    it('uses worktree.basePath when the session path lives under it', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/hapi/worktrees/feat-x',
-            worktree: { basePath: '/home/heavygee/coding/hapi' },
-        })).toBe('/home/heavygee/coding/hapi')
-    })
-
-    it('falls back to metadata.path when basePath is missing', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/server-setup',
-        })).toBe('/home/heavygee/coding/server-setup')
-    })
-
-    it('rewrites logical path spelling when realpathed worktreePath sits under basePath', () => {
-        // Estate: CLI realpaths worktreePath/basePath; metadata.path may keep ~/coding.
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/hapi/worktrees/cursor-mcp-isolation',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi/worktrees/cursor-mcp-isolation',
-            },
-        })).toBe('/home/heavygee/coding/hapi')
-    })
-
-    it('rewrites logical path spelling for HAPI sibling <repo>-worktrees layout', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/coding/hapi-worktrees/feat',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi-worktrees/feat',
-            },
-        })).toBe('/home/me/coding/hapi')
-    })
-
-    it('matches the worktree suffix at the project boundary, not a nested repeat', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/coding/hapi/worktrees/feat/src/worktrees/feat/file',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi/worktrees/feat',
-            },
-        })).toBe('/home/me/coding/hapi')
-    })
-
-    it('keeps an external same-suffix worktree under basePath', () => {
-        // worktreePath is NOT under basePath — no alias evidence.
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/org/repo/worktrees/feature',
-            worktree: {
-                basePath: '/mnt/clone/org/repo',
-                worktreePath: '/home/me/org/repo/worktrees/feature',
-            },
-        })).toBe('/mnt/clone/org/repo')
-    })
-
-    it('keeps a pure realpath session under the realpath root', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/work/coding/hapi',
-            worktree: { basePath: '/work/coding/hapi' },
-        })).toBe('/work/coding/hapi')
-    })
-
-    it('preserves POSIX and Windows filesystem roots', () => {
-        expect(resolveSessionGroupDirectory({ path: '/' })).toBe('/')
-        expect(resolveSessionGroupDirectory({ path: 'C:\\' })).toBe('C:\\')
-        expect(resolveSessionGroupDirectory({
-            path: 'C:\\',
-            worktree: { basePath: 'C:\\' },
-        })).toBe('C:\\')
-    })
-
-    it('preserves trailing whitespace in filesystem paths', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project ',
-        })).toBe('/srv/project ')
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project /worktrees/feature',
-            worktree: { basePath: '/srv/project ' },
-        })).toBe('/srv/project ')
-    })
-
-    it('preserves trailing backslash on POSIX paths', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project\\',
-        })).toBe('/srv/project\\')
-    })
-
-    it('returns Other when neither path nor basePath is set', () => {
-        expect(resolveSessionGroupDirectory({})).toBe('Other')
-    })
-})
-
-describe('groupSessionsByDirectory symlink coalesce', () => {
-    it('places symlink-prefix and realpath basePath sessions in one project group', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/heavygee/coding/hapi',
-                worktree: {
-                    basePath: '/home/heavygee/coding/hapi',
-                    branch: 'main',
-                    name: 'driver',
-                    worktreePath: '/home/heavygee/coding/hapi/driver',
-                },
-            },
-        })
-        const realpathBase = makeSession({
-            id: 'work',
-            updatedAt: 1,
-            active: true,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/heavygee/coding/hapi/worktrees/feat-x',
-                worktree: {
-                    basePath: '/work/coding/hapi',
-                    branch: 'feat/x',
-                    name: 'feat-x',
-                    worktreePath: '/work/coding/hapi/worktrees/feat-x',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([homeSpelling, realpathBase])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/home/heavygee/coding/hapi')
-        expect(groups[0]?.displayName).toBe('coding/hapi')
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'work'])
-    })
-
-    it('does not invent a home root for an external same-suffix worktree alone', () => {
-        const external = makeSession({
-            id: 'external-wt',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo/worktrees/feature',
-                worktree: {
-                    basePath: '/mnt/clone/org/repo',
-                    branch: 'feature',
-                    name: 'feature',
-                    worktreePath: '/home/me/org/repo/worktrees/feature',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([external])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/mnt/clone/org/repo')
-        expect(groups[0]?.displayName).toBe('org/repo')
-    })
-
-    it('keeps an external worktree separate from an unrelated same-suffix clone', () => {
-        const unrelatedClone = makeSession({
-            id: 'clone',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo',
-                worktree: {
-                    basePath: '/home/me/org/repo',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: '/home/me/org/repo',
-                },
-            },
-        })
-        const external = makeSession({
-            id: 'external-wt',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo/worktrees/feature',
-                worktree: {
-                    basePath: '/mnt/clone/org/repo',
-                    branch: 'feature',
-                    name: 'feature',
-                    worktreePath: '/home/me/org/repo/worktrees/feature',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([unrelatedClone, external])
-        expect(groups).toHaveLength(2)
-        expect(groups.map((g) => g.directory).sort()).toEqual([
-            '/home/me/org/repo',
-            '/mnt/clone/org/repo',
-        ])
-    })
-
-    it('preserves Windows forward-slash spelling when coalescing alias sessions', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:/Users/me/coding/hapi',
-                worktree: {
-                    basePath: 'C:/Users/me/coding/hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: 'C:/Users/me/coding/hapi',
-                },
-            },
-        })
-        const aliased = makeSession({
-            id: 'alias',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:/Users/me/coding/hapi/worktrees/feat',
-                worktree: {
-                    basePath: 'D:/mirror/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: 'D:/mirror/coding/hapi/worktrees/feat',
-                },
-            },
-        })
-
-        expect(resolveSessionGroupDirectory(aliased.metadata ?? {})).toBe('C:/Users/me/coding/hapi')
-        const groups = groupSessionsByDirectory([homeSpelling, aliased])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('C:/Users/me/coding/hapi')
-    })
-
-    it('coalesces HAPI sibling worktree layout across symlink spellings', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/coding/hapi',
-                worktree: {
-                    basePath: '/home/me/coding/hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: '/home/me/coding/hapi',
-                },
-            },
-        })
-        const sibling = makeSession({
-            id: 'sibling',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/coding/hapi-worktrees/feat',
-                worktree: {
-                    basePath: '/work/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: '/work/coding/hapi-worktrees/feat',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([homeSpelling, sibling])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/home/me/coding/hapi')
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'sibling'])
-    })
-
-    it('folds Windows path case when matching alias evidence', () => {
-        expect(resolveSessionGroupDirectory({
-            path: 'C:/Users/Me/coding/hapi/worktrees/feat',
-            worktree: {
-                basePath: 'c:/users/me/coding/hapi',
-                worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
-            },
-        })).toBe('C:/Users/Me/coding/hapi')
-    })
-
-    it('groups mixed-case Windows spellings under one map key', () => {
-        const upper = makeSession({
-            id: 'upper',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:\\Users\\Me\\coding\\hapi',
-                worktree: {
-                    basePath: 'C:\\Users\\Me\\coding\\hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: 'C:\\Users\\Me\\coding\\hapi',
-                },
-            },
-        })
-        const lower = makeSession({
-            id: 'lower',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'c:/users/me/coding/hapi/worktrees/feat',
-                worktree: {
-                    basePath: 'c:/users/me/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([upper, lower])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['lower', 'upper'])
-    })
-})
 
 describe('bucketRunningSessions', () => {
-    // tiann/hapi#1820: a keepalive-only session stays `active` (its socket is
-    // genuinely up) but must not read as a ready session in the list.
-    const idle = makeSession({
-        id: 'idle-1',
-        active: true,
-        updatedAt: 10,
-        metadata: { path: '/p', host: 'h', lifecycleState: 'idle' } as SessionSummary['metadata']
-    })
+    // Quiet connected / keepalive-idle never float (#1404). Under mode `all`,
+    // only working / pending / running attachedJob reach the In progress section.
     const quiet = makeSession({
         id: 'quiet-1',
         active: true,
         updatedAt: 20,
         metadata: { path: '/p', host: 'h', lifecycleState: 'running' } as SessionSummary['metadata']
     })
+    const withJob = makeSession({
+        id: 'job-1',
+        active: false,
+        updatedAt: 30,
+        attachedJob: {
+            key: 'batch',
+            label: 'batch',
+            status: 'running',
+            heartbeatAt: 1,
+            startedAt: 1,
+            updatedAt: 1,
+        },
+        attachedJobUpdatedAt: 1,
+    })
 
-    it('separates keepalive-only sessions from quiet-but-ready ones', () => {
-        const buckets = bucketRunningSessions([idle, quiet], true)
-
-        expect(buckets.idle.map((s) => s.id)).toEqual(['idle-1'])
-        expect(buckets.active.map((s) => s.id)).toEqual(['quiet-1'])
-        // Exactly one bucket each — the row must not be duplicated.
+    it('leaves quiet connected out of every pin bucket', () => {
+        const buckets = bucketRunningSessions([quiet], 'all')
+        expect(buckets.jobs).toHaveLength(0)
         expect(buckets.working).toHaveLength(0)
         expect(buckets.pending).toHaveLength(0)
     })
 
-    it('moves a session out of idle once it is working again', () => {
-        const woken = { ...idle, thinking: true }
-        const buckets = bucketRunningSessions([woken, quiet], true)
-
-        expect(buckets.idle).toHaveLength(0)
-        expect(buckets.working.map((s) => s.id)).toEqual(['idle-1'])
+    it('puts running attachedJob into jobs under mode jobs', () => {
+        const buckets = bucketRunningSessions([withJob, quiet], 'jobs')
+        expect(buckets.jobs.map((s) => s.id)).toEqual(['job-1'])
+        expect(buckets.working).toHaveLength(0)
+        expect(buckets.pending).toHaveLength(0)
     })
 
-    it('keeps real work ahead of the idle mark', () => {
-        // An idle-marked session that picked up a background task or a pending
-        // request belongs in its work bucket, not in idle.
-        expect(bucketRunningSessions([{ ...idle, backgroundTaskCount: 1 }], true).working).toHaveLength(1)
-        expect(bucketRunningSessions([{ ...idle, pendingRequestsCount: 1 }], true).pending).toHaveLength(1)
+    it('buckets working and pending under mode all', () => {
+        expect(bucketRunningSessions([{ ...quiet, backgroundTaskCount: 1 }], 'all').working).toHaveLength(1)
+        expect(bucketRunningSessions([{ ...quiet, pendingRequestsCount: 1 }], 'all').pending).toHaveLength(1)
     })
 
-    it('ignores disconnected and pinned sessions', () => {
-        const buckets = bucketRunningSessions([
-            { ...idle, active: false },
-            { ...idle, id: 'idle-pinned', pinned: true }
-        ], true)
-
-        expect(buckets.idle).toHaveLength(0)
-    })
-})
-describe('resolveSessionGroupDirectory', () => {
-    it('uses worktree.basePath when the session path lives under it', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/hapi/worktrees/feat-x',
-            worktree: { basePath: '/home/heavygee/coding/hapi' },
-        })).toBe('/home/heavygee/coding/hapi')
-    })
-
-    it('falls back to metadata.path when basePath is missing', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/server-setup',
-        })).toBe('/home/heavygee/coding/server-setup')
-    })
-
-    it('rewrites logical path spelling when realpathed worktreePath sits under basePath', () => {
-        // Estate: CLI realpaths worktreePath/basePath; metadata.path may keep ~/coding.
-        expect(resolveSessionGroupDirectory({
-            path: '/home/heavygee/coding/hapi/worktrees/cursor-mcp-isolation',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi/worktrees/cursor-mcp-isolation',
-            },
-        })).toBe('/home/heavygee/coding/hapi')
-    })
-
-    it('rewrites logical path spelling for HAPI sibling <repo>-worktrees layout', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/coding/hapi-worktrees/feat',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi-worktrees/feat',
-            },
-        })).toBe('/home/me/coding/hapi')
-    })
-
-    it('matches the worktree suffix at the project boundary, not a nested repeat', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/coding/hapi/worktrees/feat/src/worktrees/feat/file',
-            worktree: {
-                basePath: '/work/coding/hapi',
-                worktreePath: '/work/coding/hapi/worktrees/feat',
-            },
-        })).toBe('/home/me/coding/hapi')
-    })
-
-    it('keeps an external same-suffix worktree under basePath', () => {
-        // worktreePath is NOT under basePath — no alias evidence.
-        expect(resolveSessionGroupDirectory({
-            path: '/home/me/org/repo/worktrees/feature',
-            worktree: {
-                basePath: '/mnt/clone/org/repo',
-                worktreePath: '/home/me/org/repo/worktrees/feature',
-            },
-        })).toBe('/mnt/clone/org/repo')
-    })
-
-    it('keeps a pure realpath session under the realpath root', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/work/coding/hapi',
-            worktree: { basePath: '/work/coding/hapi' },
-        })).toBe('/work/coding/hapi')
-    })
-
-    it('preserves POSIX and Windows filesystem roots', () => {
-        expect(resolveSessionGroupDirectory({ path: '/' })).toBe('/')
-        expect(resolveSessionGroupDirectory({ path: 'C:\\' })).toBe('C:\\')
-        expect(resolveSessionGroupDirectory({
-            path: 'C:\\',
-            worktree: { basePath: 'C:\\' },
-        })).toBe('C:\\')
-    })
-
-    it('preserves trailing whitespace in filesystem paths', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project ',
-        })).toBe('/srv/project ')
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project /worktrees/feature',
-            worktree: { basePath: '/srv/project ' },
-        })).toBe('/srv/project ')
-    })
-
-    it('preserves trailing backslash on POSIX paths', () => {
-        expect(resolveSessionGroupDirectory({
-            path: '/srv/project\\',
-        })).toBe('/srv/project\\')
-    })
-
-    it('returns Other when neither path nor basePath is set', () => {
-        expect(resolveSessionGroupDirectory({})).toBe('Other')
-    })
-})
-
-describe('groupSessionsByDirectory symlink coalesce', () => {
-    it('places symlink-prefix and realpath basePath sessions in one project group', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/heavygee/coding/hapi',
-                worktree: {
-                    basePath: '/home/heavygee/coding/hapi',
-                    branch: 'main',
-                    name: 'driver',
-                    worktreePath: '/home/heavygee/coding/hapi/driver',
-                },
-            },
-        })
-        const realpathBase = makeSession({
-            id: 'work',
-            updatedAt: 1,
+    it('lets pending outrank jobs when both apply', () => {
+        const both = {
+            ...withJob,
             active: true,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/heavygee/coding/hapi/worktrees/feat-x',
-                worktree: {
-                    basePath: '/work/coding/hapi',
-                    branch: 'feat/x',
-                    name: 'feat-x',
-                    worktreePath: '/work/coding/hapi/worktrees/feat-x',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([homeSpelling, realpathBase])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/home/heavygee/coding/hapi')
-        expect(groups[0]?.displayName).toBe('coding/hapi')
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'work'])
+            pendingRequestsCount: 1,
+        }
+        const buckets = bucketRunningSessions([both], 'all')
+        expect(buckets.pending.map((s) => s.id)).toEqual(['job-1'])
+        expect(buckets.jobs).toHaveLength(0)
     })
 
-    it('does not invent a home root for an external same-suffix worktree alone', () => {
-        const external = makeSession({
-            id: 'external-wt',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo/worktrees/feature',
-                worktree: {
-                    basePath: '/mnt/clone/org/repo',
-                    branch: 'feature',
-                    name: 'feature',
-                    worktreePath: '/home/me/org/repo/worktrees/feature',
-                },
-            },
-        })
+    it('ignores disconnected (no job) and pinned sessions', () => {
+        const buckets = bucketRunningSessions([
+            { ...quiet, active: false },
+            { ...withJob, id: 'job-pinned', pinned: true },
+        ], 'all')
+        expect(buckets.jobs).toHaveLength(0)
+        expect(buckets.working).toHaveLength(0)
+        expect(buckets.pending).toHaveLength(0)
+    })
+})
 
-        const groups = groupSessionsByDirectory([external])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/mnt/clone/org/repo')
-        expect(groups[0]?.displayName).toBe('org/repo')
+describe('session list user-activity ordering', () => {
+    const session = (id: string, at: number, path = '/proj', extra: Partial<SessionSummary> = {}) =>
+        makeSession({ id, createdAt: at, lastUserMessageAt: at, metadata: { path }, ...extra })
+    const ids = (sessions: SessionSummary[]) => groupSessionsByDirectory(sessions).flatMap(g => g.sessions.map(s => s.id))
+
+    it('keeps rows and projects stable through output, completion and permission changes', () => {
+        const sessions = [session('a', 1_000, '/a'), session('b', 2_000, '/b'), session('c', 3_000, '/b')]
+        expect(ids(sessions)).toEqual(['c', 'b', 'a'])
+        const noisy = sessions.map(s => ({ ...s, updatedAt: 99_000, active: s.id === 'a', pendingRequestsCount: 4, thinking: true }))
+        expect(ids(noisy.reverse())).toEqual(['c', 'b', 'a'])
+        expect(ids(sessions.map(s => s.id === 'a' ? { ...s, lastUserMessageAt: 100_000 } : s))).toEqual(['a', 'c', 'b'])
     })
 
-    it('keeps an external worktree separate from an unrelated same-suffix clone', () => {
-        const unrelatedClone = makeSession({
-            id: 'clone',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo',
-                worktree: {
-                    basePath: '/home/me/org/repo',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: '/home/me/org/repo',
-                },
-            },
-        })
-        const external = makeSession({
-            id: 'external-wt',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/org/repo/worktrees/feature',
-                worktree: {
-                    basePath: '/mnt/clone/org/repo',
-                    branch: 'feature',
-                    name: 'feature',
-                    worktreePath: '/home/me/org/repo/worktrees/feature',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([unrelatedClone, external])
-        expect(groups).toHaveLength(2)
-        expect(groups.map((g) => g.directory).sort()).toEqual([
-            '/home/me/org/repo',
-            '/mnt/clone/org/repo',
-        ])
+    it('keeps manual pins ahead of user recency', () => {
+        expect(ids([session('new', 9_000), session('pinned', 1_000, '/proj', { pinned: true })])).toEqual(['pinned', 'new'])
+        expect(ids([session('new', 9_000, '/new'), session('pinned', 1_000, '/old', { pinned: true })])).toEqual(['pinned', 'new'])
     })
 
-    it('preserves Windows forward-slash spelling when coalescing alias sessions', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:/Users/me/coding/hapi',
-                worktree: {
-                    basePath: 'C:/Users/me/coding/hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: 'C:/Users/me/coding/hapi',
-                },
-            },
-        })
-        const aliased = makeSession({
-            id: 'alias',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:/Users/me/coding/hapi/worktrees/feat',
-                worktree: {
-                    basePath: 'D:/mirror/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: 'D:/mirror/coding/hapi/worktrees/feat',
-                },
-            },
-        })
-
-        expect(resolveSessionGroupDirectory(aliased.metadata ?? {})).toBe('C:/Users/me/coding/hapi')
-        const groups = groupSessionsByDirectory([homeSpelling, aliased])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('C:/Users/me/coding/hapi')
+    it('uses creation time before any user input and deterministic ties on refetch', () => {
+        const sessions = [session('b', 2_000, '/b', { lastUserMessageAt: undefined }), session('a', 2_000, '/a', { lastUserMessageAt: undefined })]
+        expect(ids(sessions)).toEqual(['a', 'b'])
+        expect(ids([...sessions].reverse())).toEqual(['a', 'b'])
     })
 
-    it('coalesces HAPI sibling worktree layout across symlink spellings', () => {
-        const homeSpelling = makeSession({
-            id: 'home',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/coding/hapi',
-                worktree: {
-                    basePath: '/home/me/coding/hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: '/home/me/coding/hapi',
-                },
-            },
-        })
-        const sibling = makeSession({
-            id: 'sibling',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-oos',
-                path: '/home/me/coding/hapi-worktrees/feat',
-                worktree: {
-                    basePath: '/work/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: '/work/coding/hapi-worktrees/feat',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([homeSpelling, sibling])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.directory).toBe('/home/me/coding/hapi')
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'sibling'])
+    it('keeps the optional in-progress layout, with stable order inside each bucket', () => {
+        const sessions = [session('old', 1_000, '/proj', { active: true, thinking: true, updatedAt: 90_000 }), session('new', 2_000, '/proj', { active: true, thinking: true, updatedAt: 1 })]
+        expect(bucketRunningSessions(sessions, 'all').working.map(s => s.id)).toEqual(['new', 'old'])
+        expect(bucketRunningSessions(sessions.map(s => ({ ...s, updatedAt: 200_000 })), 'all').working.map(s => s.id)).toEqual(['new', 'old'])
     })
 
-    it('folds Windows path case when matching alias evidence', () => {
-        expect(resolveSessionGroupDirectory({
-            path: 'C:/Users/Me/coding/hapi/worktrees/feat',
-            worktree: {
-                basePath: 'c:/users/me/coding/hapi',
-                worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
-            },
-        })).toBe('C:/Users/Me/coding/hapi')
+    it('fixed created-at order keeps rows and workspaces when lastUserMessageAt moves', () => {
+        const createdView = { sort: 'created' as const, activeFirst: false }
+        const fixedIds = (sessions: SessionSummary[]) =>
+            groupSessionsByDirectory(sessions, createdView).flatMap(g => g.sessions.map(s => s.id))
+        const sessions = [session('old', 1_000, '/old'), session('new', 2_000, '/new')]
+        expect(fixedIds(sessions)).toEqual(['new', 'old'])
+        const bumped = sessions.map(s => s.id === 'old'
+            ? { ...s, lastUserMessageAt: 100_000 }
+            : s)
+        expect(fixedIds(bumped)).toEqual(['new', 'old'])
+        expect(groupSessionsByDirectory(bumped, createdView).map(g => g.directory)).toEqual(['/new', '/old'])
+    })
+})
+
+describe('session list sort and filter view', () => {
+    const session = (id: string, extra: Partial<SessionSummary> & { path?: string } = {}) => {
+        const { path = '/proj', ...rest } = extra
+        return makeSession({ id, createdAt: 1_000, lastUserMessageAt: 1_000, updatedAt: 1_000, metadata: { path }, ...rest })
+    }
+    const ids = (sessions: SessionSummary[], view: Parameters<typeof groupSessionsByDirectory>[1]) =>
+        groupSessionsByDirectory(sessions, view).flatMap(g => g.sessions.map(s => s.id))
+
+    it('orders by last message or creation time, never by agent output', () => {
+        const sessions = [
+            session('old-chatty', { createdAt: 1_000, lastUserMessageAt: 9_000, updatedAt: 9_000 }),
+            session('new-quiet', { createdAt: 5_000, lastUserMessageAt: 5_000, updatedAt: 5_000 }),
+            session('agent-busy', { createdAt: 2_000, lastUserMessageAt: 3_000, updatedAt: 20_000 })
+        ]
+        expect(ids(sessions, { sort: 'last-message', activeFirst: false })).toEqual(['old-chatty', 'new-quiet', 'agent-busy'])
+        expect(ids(sessions, { sort: 'created', activeFirst: false })).toEqual(['new-quiet', 'agent-busy', 'old-chatty'])
     })
 
-    it('groups mixed-case Windows spellings under one map key', () => {
-        const upper = makeSession({
-            id: 'upper',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'C:\\Users\\Me\\coding\\hapi',
-                worktree: {
-                    basePath: 'C:\\Users\\Me\\coding\\hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: 'C:\\Users\\Me\\coding\\hapi',
-                },
-            },
-        })
-        const lower = makeSession({
-            id: 'lower',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-win',
-                path: 'c:/users/me/coding/hapi/worktrees/feat',
-                worktree: {
-                    basePath: 'c:/users/me/coding/hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
-                },
-            },
-        })
-
-        const groups = groupSessionsByDirectory([upper, lower])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['lower', 'upper'])
+    it('puts active sessions and projects ahead of archived ones when active-first is on', () => {
+        const sessions = [
+            session('archived-recent', { lastUserMessageAt: 9_000, path: '/a' }),
+            session('active-older', { lastUserMessageAt: 2_000, path: '/a', active: true }),
+            session('archived-project', { lastUserMessageAt: 8_000, path: '/b' }),
+            session('active-project', { lastUserMessageAt: 1_000, path: '/c', active: true })
+        ]
+        expect(ids(sessions, { sort: 'last-message', activeFirst: true }))
+            .toEqual(['active-older', 'archived-recent', 'active-project', 'archived-project'])
+        expect(ids(sessions, { sort: 'last-message', activeFirst: false }))
+            .toEqual(['archived-recent', 'active-older', 'archived-project', 'active-project'])
     })
 
-    it('groups UNC roots that differ only by slash style', () => {
-        const backslash = makeSession({
-            id: 'bs',
-            updatedAt: 2,
-            metadata: {
-                machineId: 'machine-win',
-                path: '\\\\SERVER\\Share\\coding\\hapi',
-                worktree: {
-                    basePath: '\\\\SERVER\\Share\\coding\\hapi',
-                    branch: 'main',
-                    name: 'main',
-                    worktreePath: '\\\\SERVER\\Share\\coding\\hapi',
-                },
-            },
-        })
-        const forward = makeSession({
-            id: 'fs',
-            updatedAt: 1,
-            metadata: {
-                machineId: 'machine-win',
-                path: '//SERVER/Share/coding/hapi/worktrees/feat',
-                worktree: {
-                    basePath: '\\\\SERVER\\Share\\coding\\hapi',
-                    branch: 'feat',
-                    name: 'feat',
-                    worktreePath: '\\\\SERVER\\Share\\coding\\hapi\\worktrees\\feat',
-                },
-            },
-        })
+    it('still keeps manual pins first when active-first is on', () => {
+        const sessions = [
+            session('active', { active: true }),
+            session('pinned-archived', { pinned: true })
+        ]
+        expect(ids(sessions, { sort: 'last-message', activeFirst: true })).toEqual(['pinned-archived', 'active'])
+    })
+})
 
-        expect(resolveSessionGroupDirectory(forward.metadata ?? {})).toBe('//SERVER/Share/coding/hapi')
-        const groups = groupSessionsByDirectory([backslash, forward])
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['bs', 'fs'])
+describe('filterSessionsForListStatus', () => {
+    const base = (id: string, extra: Partial<SessionSummary> = {}): SessionSummary =>
+        makeSession({ id, active: false, metadata: { path: '/p' }, ...extra })
+
+    it('keeps inactive running-job rows under the active status filter', () => {
+        const job = base('job', {
+            attachedJob: {
+                key: 'drain', label: 'drain', status: 'running',
+                heartbeatAt: 1, startedAt: 1, updatedAt: 1
+            }
+        })
+        const idle = base('idle')
+        const ids = filterSessionsForListStatus([job, idle], 'active', null).map(s => s.id)
+        expect(ids).toEqual(['job'])
+    })
+
+    it('excludes running-job rows from the archived status filter', () => {
+        const job = base('job', {
+            attachedJob: {
+                key: 'drain', label: 'drain', status: 'running',
+                heartbeatAt: 1, startedAt: 1, updatedAt: 1
+            }
+        })
+        const archived = base('archived')
+        const ids = filterSessionsForListStatus([job, archived], 'archived', null).map(s => s.id)
+        expect(ids).toEqual(['archived'])
     })
 })
 
@@ -1683,12 +1135,551 @@ describe('shouldShowOpenSessionTick', () => {
             tickRatio: null,
         })).toBe(false)
     })
-})
 
-describe('groupSessionsByDirectory (固定会话顺序 fixed session order)', () => {
-    function dirSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
-        return makeSession({ id, metadata: { path: '/proj' }, ...overrides })
-    }
+    it('lifts pinned sessions into a flat top band and omits them from the remainder', () => {
+        const sessions = [
+            makeSession({ id: 'proj-a', metadata: { path: '/a' }, updatedAt: 50 }),
+            makeSession({ id: 'pinned-old', globalPinned: true, metadata: { path: '/b' }, updatedAt: 10 }),
+            makeSession({ id: 'pinned-new', globalPinned: true, active: true, metadata: { path: '/c' }, updatedAt: 20 }),
+            makeSession({ id: 'proj-b', metadata: { path: '/b' }, updatedAt: 40 })
+        ]
+
+        const { pinned, unpinned } = partitionGlobalPinnedSessions(sessions)
+        expect(pinned.map(session => session.id)).toEqual(['pinned-new', 'pinned-old'])
+        expect(unpinned.map(session => session.id)).toEqual(['proj-a', 'proj-b'])
+    })
+
+    it('sorts pending pinned sessions ahead of quiet active pins', () => {
+        const sessions = [
+            makeSession({ id: 'quiet', globalPinned: true, active: true, pendingRequestsCount: 0, updatedAt: 100 }),
+            makeSession({ id: 'pending', globalPinned: true, active: true, pendingRequestsCount: 2, updatedAt: 50 })
+        ]
+        expect(sortGlobalPinnedSessions(sessions).map(session => session.id))
+            .toEqual(['pending', 'quiet'])
+    })
+
+    it('treats the selected end date as inclusive in local time', () => {
+        const range = getSessionTimeRange('2026-07-01', '2026-07-18')
+        expect(range).toEqual({
+            start: new Date(2026, 6, 1).getTime(),
+            end: new Date(2026, 6, 19).getTime()
+        })
+        expect(sessionMatchesTimeRange(makeSession({ id: 'inside', updatedAt: new Date(2026, 6, 18, 23, 59).getTime() }), range)).toBe(true)
+        expect(sessionMatchesTimeRange(makeSession({ id: 'outside', updatedAt: new Date(2026, 6, 19).getTime() }), range)).toBe(false)
+    })
+
+    it('does not filter until both dates are selected', () => {
+        expect(getSessionTimeRange('', '')).toBeNull()
+        expect(getSessionTimeRange('2026-07-01', '')).toBeNull()
+    })
+
+    it('keeps only thinking / background-task sessions', () => {
+        const sessions = [
+            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
+            makeSession({
+                id: 'bg',
+                active: true,
+                thinking: false,
+                backgroundTaskCount: 2,
+                metadata: { path: '/p' }
+            }),
+            makeSession({ id: 'quiet-active', active: true, thinking: false, metadata: { path: '/p' } }),
+            makeSession({ id: 'dead', active: false, thinking: true, metadata: { path: '/p' } }),
+        ]
+        expect(filterWorkingSessionsOnly(sessions).map(s => s.id)).toEqual(['thinking', 'bg'])
+    })
+
+    it('keeps the selected quiet session visible', () => {
+        const sessions = [
+            makeSession({ id: 'thinking', active: true, thinking: true, metadata: { path: '/p' } }),
+            makeSession({ id: 'selected-quiet', active: true, thinking: false, metadata: { path: '/p' } }),
+        ]
+        expect(filterWorkingSessionsOnly(sessions, 'selected-quiet').map(s => s.id))
+            .toEqual(['thinking', 'selected-quiet'])
+    })
+
+    it('returns null without a selection', () => {
+        expect(resolveSelectedSessionPinnedSection(null, {
+            globalPinned: [s('a')], running: buckets({ working: [s('b')] })
+        })).toBeNull()
+    })
+
+    it('returns null when the selection is in no pinned section', () => {
+        expect(resolveSelectedSessionPinnedSection('elsewhere', {
+            globalPinned: [s('a')], running: buckets({ working: [s('b')] })
+        })).toBeNull()
+    })
+
+    it('finds the globally pinned section', () => {
+        expect(resolveSelectedSessionPinnedSection('a', {
+            globalPinned: [s('a')], running: buckets()
+        })).toBe('pinned')
+    })
+
+    it.each([['working'], ['pending']])('finds the running section via %s', (bucket) => {
+        expect(resolveSelectedSessionPinnedSection('b', {
+            globalPinned: [], running: buckets({ [bucket]: [s('b')] })
+        })).toBe('running')
+    })
+
+    it.each([['active'], ['idle']])('finds the active section via %s', (bucket) => {
+        expect(resolveSelectedSessionPinnedSection('c', {
+            globalPinned: [], running: buckets({ [bucket]: [s('c')] })
+        })).toBe('active')
+    })
+
+    it('prefers the section that renders first', () => {
+        expect(resolveSelectedSessionPinnedSection('a', {
+            globalPinned: [s('a')], running: buckets({ working: [s('a')] })
+        })).toBe('pinned')
+    })
+
+    it('never labels when the machine bar is hidden', () => {
+        expect(shouldLabelGroupMachine('machine-a', null, false)).toBe(false)
+        expect(shouldLabelGroupMachine('machine-a', 'machine-b', false)).toBe(false)
+    })
+
+    it('labels every group when no machine is scoped', () => {
+        expect(shouldLabelGroupMachine('machine-a', null, true)).toBe(true)
+    })
+
+    it('does not label groups that are on the scoped machine', () => {
+        expect(shouldLabelGroupMachine('machine-a', 'machine-a', true)).toBe(false)
+    })
+
+    it('labels the open session kept visible from another machine', () => {
+        // Otherwise a same-named directory renders two identical headers.
+        expect(shouldLabelGroupMachine('machine-b', 'machine-a', true)).toBe(true)
+    })
+
+    it('treats a missing machine id as the unknown bucket', () => {
+        expect(shouldLabelGroupMachine(null, UNKNOWN_MACHINE_ID, true)).toBe(false)
+        expect(shouldLabelGroupMachine(null, 'machine-a', true)).toBe(true)
+    })
+
+    it('returns every session when no machine is selected', () => {
+        expect(filterSessionsByMachine(sessions, null).map(s => s.id))
+            .toEqual(['here', 'elsewhere', 'nomachine'])
+    })
+
+    it('keeps only the chosen machine', () => {
+        expect(filterSessionsByMachine(sessions, 'machine-a').map(s => s.id)).toEqual(['here'])
+    })
+
+    it('buckets sessions without a machine under the unknown id', () => {
+        expect(filterSessionsByMachine(sessions, UNKNOWN_MACHINE_ID).map(s => s.id))
+            .toEqual(['nomachine'])
+    })
+
+    it('keeps the open session visible even when it is on another machine', () => {
+        expect(filterSessionsByMachine(sessions, 'machine-a', 'elsewhere').map(s => s.id))
+            .toEqual(['here', 'elsewhere'])
+    })
+
+    it('does not duplicate the open session when it is on the chosen machine', () => {
+        expect(filterSessionsByMachine(sessions, 'machine-a', 'here').map(s => s.id)).toEqual(['here'])
+    })
+
+    it('expands collapsed project and machine, but preserves session preview folding', () => {
+        const overrides = new Map<string, boolean>([
+            ['machine-1::/work/hapi', true],
+            ['sessions::machine-1::/work/hapi', true],
+            ['machine::machine-1', true]
+        ])
+
+        const result = expandSelectedSessionCollapseOverrides(overrides, {
+            key: 'machine-1::/work/hapi'
+        })
+
+        // Only the selected project path is forced open; session-preview and
+        // machine collapses stay under operator control (unread/pin soup).
+        expect(result.get('machine-1::/work/hapi')).toBe(false)
+        expect(result.get('sessions::machine-1::/work/hapi')).toBe(true)
+        expect(result.get('machine::machine-1')).toBe(true)
+    })
+
+    it('puts group/session-row on the focusable button, not the wrapper', () => {
+        expect(sessionListItemButtonClassName()).toContain('group/session-row')
+        expect(sessionListItemWrapperClassName(false)).not.toContain('group/session-row')
+        expect(sessionListItemWrapperClassName(true)).toContain('bg-[var(--app-secondary-bg)]')
+        expect(sessionListItemWrapperClassName(true)).not.toContain('group/session-row')
+    })
+
+    it('uses worktree.basePath when the session path lives under it', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/home/heavygee/coding/hapi/worktrees/feat-x',
+            worktree: { basePath: '/home/heavygee/coding/hapi' },
+        })).toBe('/home/heavygee/coding/hapi')
+    })
+
+    it('falls back to metadata.path when basePath is missing', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/home/heavygee/coding/server-setup',
+        })).toBe('/home/heavygee/coding/server-setup')
+    })
+
+    it('rewrites logical path spelling when realpathed worktreePath sits under basePath', () => {
+        // Estate: CLI realpaths worktreePath/basePath; metadata.path may keep ~/coding.
+        expect(resolveSessionGroupDirectory({
+            path: '/home/heavygee/coding/hapi/worktrees/cursor-mcp-isolation',
+            worktree: {
+                basePath: '/work/coding/hapi',
+                worktreePath: '/work/coding/hapi/worktrees/cursor-mcp-isolation',
+            },
+        })).toBe('/home/heavygee/coding/hapi')
+    })
+
+    it('rewrites logical path spelling for HAPI sibling <repo>-worktrees layout', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/home/me/coding/hapi-worktrees/feat',
+            worktree: {
+                basePath: '/work/coding/hapi',
+                worktreePath: '/work/coding/hapi-worktrees/feat',
+            },
+        })).toBe('/home/me/coding/hapi')
+    })
+
+    it('matches the worktree suffix at the project boundary, not a nested repeat', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/home/me/coding/hapi/worktrees/feat/src/worktrees/feat/file',
+            worktree: {
+                basePath: '/work/coding/hapi',
+                worktreePath: '/work/coding/hapi/worktrees/feat',
+            },
+        })).toBe('/home/me/coding/hapi')
+    })
+
+    it('keeps an external same-suffix worktree under basePath', () => {
+        // worktreePath is NOT under basePath — no alias evidence.
+        expect(resolveSessionGroupDirectory({
+            path: '/home/me/org/repo/worktrees/feature',
+            worktree: {
+                basePath: '/mnt/clone/org/repo',
+                worktreePath: '/home/me/org/repo/worktrees/feature',
+            },
+        })).toBe('/mnt/clone/org/repo')
+    })
+
+    it('keeps a pure realpath session under the realpath root', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/work/coding/hapi',
+            worktree: { basePath: '/work/coding/hapi' },
+        })).toBe('/work/coding/hapi')
+    })
+
+    it('preserves POSIX and Windows filesystem roots', () => {
+        expect(resolveSessionGroupDirectory({ path: '/' })).toBe('/')
+        expect(resolveSessionGroupDirectory({ path: 'C:\\' })).toBe('C:\\')
+        expect(resolveSessionGroupDirectory({
+            path: 'C:\\',
+            worktree: { basePath: 'C:\\' },
+        })).toBe('C:\\')
+    })
+
+    it('preserves trailing whitespace in filesystem paths', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/srv/project ',
+        })).toBe('/srv/project ')
+        expect(resolveSessionGroupDirectory({
+            path: '/srv/project /worktrees/feature',
+            worktree: { basePath: '/srv/project ' },
+        })).toBe('/srv/project ')
+    })
+
+    it('preserves trailing backslash on POSIX paths', () => {
+        expect(resolveSessionGroupDirectory({
+            path: '/srv/project\\',
+        })).toBe('/srv/project\\')
+    })
+
+    it('returns Other when neither path nor basePath is set', () => {
+        expect(resolveSessionGroupDirectory({})).toBe('Other')
+    })
+
+    it('places symlink-prefix and realpath basePath sessions in one project group', () => {
+        const homeSpelling = makeSession({
+            id: 'home',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/heavygee/coding/hapi',
+                worktree: {
+                    basePath: '/home/heavygee/coding/hapi',
+                    branch: 'main',
+                    name: 'driver',
+                    worktreePath: '/home/heavygee/coding/hapi/driver',
+                },
+            },
+        })
+        const realpathBase = makeSession({
+            id: 'work',
+            updatedAt: 1,
+            active: true,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/heavygee/coding/hapi/worktrees/feat-x',
+                worktree: {
+                    basePath: '/work/coding/hapi',
+                    branch: 'feat/x',
+                    name: 'feat-x',
+                    worktreePath: '/work/coding/hapi/worktrees/feat-x',
+                },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([homeSpelling, realpathBase])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.directory).toBe('/home/heavygee/coding/hapi')
+        expect(groups[0]?.displayName).toBe('coding/hapi')
+        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'work'])
+    })
+
+    it('does not invent a home root for an external same-suffix worktree alone', () => {
+        const external = makeSession({
+            id: 'external-wt',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/org/repo/worktrees/feature',
+                worktree: {
+                    basePath: '/mnt/clone/org/repo',
+                    branch: 'feature',
+                    name: 'feature',
+                    worktreePath: '/home/me/org/repo/worktrees/feature',
+                },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([external])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.directory).toBe('/mnt/clone/org/repo')
+        expect(groups[0]?.displayName).toBe('org/repo')
+    })
+
+    it('keeps an external worktree separate from an unrelated same-suffix clone', () => {
+        const unrelatedClone = makeSession({
+            id: 'clone',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/org/repo',
+                worktree: {
+                    basePath: '/home/me/org/repo',
+                    branch: 'main',
+                    name: 'main',
+                    worktreePath: '/home/me/org/repo',
+                },
+            },
+        })
+        const external = makeSession({
+            id: 'external-wt',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/org/repo/worktrees/feature',
+                worktree: {
+                    basePath: '/mnt/clone/org/repo',
+                    branch: 'feature',
+                    name: 'feature',
+                    worktreePath: '/home/me/org/repo/worktrees/feature',
+                },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([unrelatedClone, external])
+        expect(groups).toHaveLength(2)
+        expect(groups.map((g) => g.directory).sort()).toEqual([
+            '/home/me/org/repo',
+            '/mnt/clone/org/repo',
+        ])
+    })
+
+    it('preserves Windows forward-slash spelling when coalescing alias sessions', () => {
+        const homeSpelling = makeSession({
+            id: 'home',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-win',
+                path: 'C:/Users/me/coding/hapi',
+                worktree: {
+                    basePath: 'C:/Users/me/coding/hapi',
+                    branch: 'main',
+                    name: 'main',
+                    worktreePath: 'C:/Users/me/coding/hapi',
+                },
+            },
+        })
+        const aliased = makeSession({
+            id: 'alias',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-win',
+                path: 'C:/Users/me/coding/hapi/worktrees/feat',
+                worktree: {
+                    basePath: 'D:/mirror/coding/hapi',
+                    branch: 'feat',
+                    name: 'feat',
+                    worktreePath: 'D:/mirror/coding/hapi/worktrees/feat',
+                },
+            },
+        })
+
+        expect(resolveSessionGroupDirectory(aliased.metadata ?? {})).toBe('C:/Users/me/coding/hapi')
+        const groups = groupSessionsByDirectory([homeSpelling, aliased])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.directory).toBe('C:/Users/me/coding/hapi')
+    })
+
+    it('coalesces HAPI sibling worktree layout across symlink spellings', () => {
+        const homeSpelling = makeSession({
+            id: 'home',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/coding/hapi',
+                worktree: {
+                    basePath: '/home/me/coding/hapi',
+                    branch: 'main',
+                    name: 'main',
+                    worktreePath: '/home/me/coding/hapi',
+                },
+            },
+        })
+        const sibling = makeSession({
+            id: 'sibling',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/coding/hapi-worktrees/feat',
+                worktree: {
+                    basePath: '/work/coding/hapi',
+                    branch: 'feat',
+                    name: 'feat',
+                    worktreePath: '/work/coding/hapi-worktrees/feat',
+                },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([homeSpelling, sibling])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.directory).toBe('/home/me/coding/hapi')
+        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['home', 'sibling'])
+    })
+
+    it('folds Windows path case when matching alias evidence', () => {
+        expect(resolveSessionGroupDirectory({
+            path: 'C:/Users/Me/coding/hapi/worktrees/feat',
+            worktree: {
+                basePath: 'c:/users/me/coding/hapi',
+                worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
+            },
+        })).toBe('C:/Users/Me/coding/hapi')
+    })
+
+    it('groups mixed-case Windows spellings under one map key', () => {
+        const upper = makeSession({
+            id: 'upper',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-win',
+                path: 'C:\\Users\\Me\\coding\\hapi',
+                worktree: {
+                    basePath: 'C:\\Users\\Me\\coding\\hapi',
+                    branch: 'main',
+                    name: 'main',
+                    worktreePath: 'C:\\Users\\Me\\coding\\hapi',
+                },
+            },
+        })
+        const lower = makeSession({
+            id: 'lower',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-win',
+                path: 'c:/users/me/coding/hapi/worktrees/feat',
+                worktree: {
+                    basePath: 'c:/users/me/coding/hapi',
+                    branch: 'feat',
+                    name: 'feat',
+                    worktreePath: 'c:/users/me/coding/hapi/worktrees/feat',
+                },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([upper, lower])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['lower', 'upper'])
+    })
+
+    it('separates keepalive-only sessions from quiet-but-ready ones', () => {
+        const buckets = bucketRunningSessions([idle, quiet], true)
+
+        expect(buckets.idle.map((s) => s.id)).toEqual(['idle-1'])
+        expect(buckets.active.map((s) => s.id)).toEqual(['quiet-1'])
+        // Exactly one bucket each — the row must not be duplicated.
+        expect(buckets.working).toHaveLength(0)
+        expect(buckets.pending).toHaveLength(0)
+    })
+
+    it('moves a session out of idle once it is working again', () => {
+        const woken = { ...idle, thinking: true }
+        const buckets = bucketRunningSessions([woken, quiet], true)
+
+        expect(buckets.idle).toHaveLength(0)
+        expect(buckets.working.map((s) => s.id)).toEqual(['idle-1'])
+    })
+
+    it('keeps real work ahead of the idle mark', () => {
+        // An idle-marked session that picked up a background task or a pending
+        // request belongs in its work bucket, not in idle.
+        expect(bucketRunningSessions([{ ...idle, backgroundTaskCount: 1 }], true).working).toHaveLength(1)
+        expect(bucketRunningSessions([{ ...idle, pendingRequestsCount: 1 }], true).pending).toHaveLength(1)
+    })
+
+    it('ignores disconnected and pinned sessions', () => {
+        const buckets = bucketRunningSessions([
+            { ...idle, active: false },
+            { ...idle, id: 'idle-pinned', pinned: true }
+        ], true)
+
+        expect(buckets.idle).toHaveLength(0)
+    })
+
+    it('groups UNC roots that differ only by slash style', () => {
+        const backslash = makeSession({
+            id: 'bs',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-win',
+                path: '\\\\SERVER\\Share\\coding\\hapi',
+                worktree: {
+                    basePath: '\\\\SERVER\\Share\\coding\\hapi',
+                    branch: 'main',
+                    name: 'main',
+                    worktreePath: '\\\\SERVER\\Share\\coding\\hapi',
+                },
+            },
+        })
+        const forward = makeSession({
+            id: 'fs',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-win',
+                path: '//SERVER/Share/coding/hapi/worktrees/feat',
+                worktree: {
+                    basePath: '\\\\SERVER\\Share\\coding\\hapi',
+                    branch: 'feat',
+                    name: 'feat',
+                    worktreePath: '\\\\SERVER\\Share\\coding\\hapi\\worktrees\\feat',
+                },
+            },
+        })
+
+        expect(resolveSessionGroupDirectory(forward.metadata ?? {})).toBe('//SERVER/Share/coding/hapi')
+        const groups = groupSessionsByDirectory([backslash, forward])
+        expect(groups).toHaveLength(1)
+        expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['bs', 'fs'])
+    })
 
     it('sorts by createdAt desc and ignores updatedAt/activity when fixed', () => {
         const groups = groupSessionsByDirectory([

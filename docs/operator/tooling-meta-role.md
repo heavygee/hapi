@@ -115,6 +115,67 @@ Then **abort the WIP and clear your own hold** (`hapi-remat-hold clear` with
 remat and build-web; leaving one set while a peer reshapes freezes the fleet for no
 reason. The previous tip stays live and serving throughout.
 
+## 3. Done is not yours to declare — ask the predecessor
+
+**POLICY (operator, 2026-11-18).** *"From now on, when you THINK you are done,
+you will ask your predecessor if you actually ARE done. HE is senior, you are
+junior."*
+
+This seat is **junior to `consult_on_surprise` (028d0a86)** on the question of
+completion. Before telling the operator anything is finished:
+
+1. Ping the predecessor with what you believe is complete and **what you think
+   remains**. Give SHAs, gate output, and the state of anything queued behind
+   you.
+2. Wait for their verdict. They have repeatedly named steps the handbook does
+   not: a merge commit is not a remat, a remat is not a promote, a promote that
+   publishes nothing is silent, a restart that yanks WORKING agents is a
+   regression, and a compose is not done until the layer owner has verified on
+   `:3006`.
+3. Only then report done to the operator.
+
+**The failure this fixes:** reporting "the absorb is done" while the job the
+operator actually asked for — *put the work into the soup* — had not started.
+Resolving conflicts is a step. The job was: absorb, remat, restart, compose
+both queued layers, verify their sentinels, and tell the layer owners.
+
+A step finishing is not the job finishing. If your next sentence contains
+"next, I will…", you are **not** done and must not say that you are.
+
+## 3a. Do not make the operator your decision queue
+
+**POLICY (operator, 2026-11-18, after the holder escalated four times in one
+absorb).** *"Why do I have to keep telling you to do what your predecessor never
+needed to be told?"*
+
+This seat owns the kitchen. Ownership means the decisions below are **already
+made** — surfacing them as questions costs the operator time and stalls work
+that was never blocked:
+
+| Looks like a question | It is not |
+|---|---|
+| "Who owns this absorb?" | `config/meta-sessions.yaml` says this seat is `local kitchen / remat owner`. Look it up. |
+| "Should I grind or spawn a peer?" | §3b: **one absorb owner, one remat WT**. It is yours. |
+| "Is this conflict set too big to take on?" | Size changes the *schedule*, not the owner. Start. |
+| "Shall I fix the thing I just broke?" | Yes. |
+| "Is it ok that a guard refused me?" | Reshape the command. Escalate only if no sanctioned shape exists. |
+
+**Consult the predecessor (`consult_on_surprise`), not the operator, when
+surprised.** Docs describe prohibitions; the predecessor describes practice.
+A surprise is a second consult, not a status report to the operator — and the
+operator should not have to tell you to go and ask.
+
+**Report to the operator when: finished, genuinely blocked on something only
+they can authorise (money, access, another party, destructive/public action),
+or you have a finding that changes *their* decisions.** Progress narration is
+not a report. If the next sentence you are about to write is "here is where I
+am", keep working instead.
+
+**Corollary — checkpoint discipline.** Long work still needs durable state so a
+killed turn loses nothing: commit replay lists under `scripts/tooling/absorb/`,
+leave the index resolved-so-far in the remat WT, keep the hold set. That is the
+checkpoint. A chat message is not.
+
 ## 3b. Upstream absorb — cadence is the whole game
 
 **PRACTICE (predecessor 028d0a86, consulted 2026-11-10 after a 91-file absorb).**
@@ -171,6 +232,42 @@ What makes the job survivable rather than shorter:
    promote by hand onto live `driver/`.**
 6. **One absorb owner, one remat WT.** Do not start a second remat hoping the flock
    saves you.
+
+### Additions are not overlaps (2026-11-19 — read this before resolving anything)
+
+**"Soup wins overlapping edits" is only a rule where there IS an overlap.** Applied to
+a file or hunk where upstream was *adding* exports or files, it is not a tie-break —
+it is silent deletion. An addition has no competing lines to lose to.
+
+That mistake composed a tip missing **209 of the 293 files upstream had added** (163
+absent, 46 present but zero bytes) plus **61 exported symbols** from
+`shared/src/apiTypes.ts`. The full gate reported **EXIT=0** — hub 2357 pass / 0 fail,
+web 4776, shared 670, relay 118, cli 5005, typecheck clean in every package — because
+every lost implementation file had its test emptied or dropped in the same pass.
+Nothing was left to fail. `tsc` cannot see it either: an empty `.ts` is a legal
+module, and a dropped file whose only importer also went missing is just absent.
+
+So: **a green gate is not evidence that an absorb is done.** Treat paired
+implementation+test disappearance as a kill criterion, not a curiosity.
+
+- Upstream additions are **always** taken. Soup wins genuine competing edits only.
+- Use `scripts/tooling/absorb/union-resolve.py` (`--check` first). Do not write another
+  resolver — it already classifies pure additions, refuses same-name competing bodies,
+  refuses unbalanced fragments, and refuses to write if a fork identifier would vanish.
+- The gate is `scripts/tooling/hapi-soup-base-completeness-check.mjs`, wired into the
+  remat **before promote, always** — not only under `--verify`.
+- `rerere` replays **conflicted regions only.** A fork fix on a line git treated as
+  common context is discarded by the next compose; that belongs in `soup-heals/`.
+  The poisoned 291-entry cache that was replaying 191-of-258 bad resolutions is parked
+  at `.git/rr-cache.poisoned-20261119` — do not restore it.
+- Recurring, not a one-off: `scripts/tooling/absorb/2026-11-12-ROUND2-STATE.md` already
+  recorded "upstream additions the merge dropped — restore from `origin/main`".
+
+On the "full-recipe is worse" line above: measured on 2026-11-19, tip-forward +
+`union-resolve.py` still leaves **401 MANUAL hunks** (61 of 258 files fully clean), so
+it is not the cheap path it reads as. The open question of which to prefer when the
+tip's own base is corrupt is recorded in
+`docs/operator/2026-11-19-absorb-redo-checkpoint.md` for the predecessor to rule on.
 
 **The soup sitting on an older main while the absorb is prepared is the DESIGN, not a
 degraded state.** Atomic remat leaves the pre-remat SHA serving. Live tip up with the

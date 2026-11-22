@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
@@ -15,7 +16,11 @@ import {
 } from '@/hooks/useChatSurfaceColors'
 import { useAutoBridgeTransientModelErrors } from '@/hooks/useAutoBridgeTransientModelErrors'
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { ComposerToolbarLayoutControl } from '@/components/settings/ComposerToolbarLayoutControl'
+import { ToolCardDisplayModePreview } from '@/components/settings/ToolCardDisplayModePreview'
+import { queryKeys } from '@/lib/query-keys'
+import { writeAutoBridgeTransientModelErrors } from '@/lib/modelErrorBridgePrefs'
 
 function ChatSurfaceColorControl(props: {
     label: string
@@ -50,14 +55,43 @@ function ChatSurfaceColorControl(props: {
 
 export default function SettingsChatPage() {
     const { t } = useTranslation()
-    const { api } = useAppContext()
+    const { api, token } = useAppContext()
+    const isOwner = Boolean(token) && getNamespaceFromToken(token) === 'default'
+    const queryClient = useQueryClient()
     const { composerEnterBehavior, setComposerEnterBehavior } = useComposerEnterBehavior()
     const { terminalToolDisplayMode, setTerminalToolDisplayMode } = useTerminalToolDisplayMode()
     const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
-    const { enabled: autoBridgeTransientModelErrors, setEnabled: setAutoBridgeTransientModelErrors } =
-        useAutoBridgeTransientModelErrors()
+
+    const hubSettingsQuery = useQuery({
+        queryKey: queryKeys.hubSettings,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getHubSettings()
+        },
+        enabled: Boolean(api) && isOwner,
+        staleTime: 30_000,
+        retry: false,
+    })
+
+    const autoBridgeMutation = useMutation({
+        mutationFn: async (enabled: boolean) => {
+            if (!api) throw new Error('API unavailable')
+            // Hub persists + fans out to active Cursor CLIs under one lock
+            // (and rolls back on fanout failure). Web only mirrors the result.
+            const next = await api.updateHubSettings({ autoBridgeTransientModelErrors: enabled })
+            writeAutoBridgeTransientModelErrors(enabled)
+            return next
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.hubSettings, data)
+        },
+        onError: async () => {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
+        },
+    })
+
     return (
         <SettingsPageContent description={t('settings.chat.description')}>
             <SettingsSection title={t('settings.chat.input')}>
@@ -93,51 +127,28 @@ export default function SettingsChatPage() {
                 <ChatSurfaceColorControl label={t('settings.chat.groupedToolBackground')} preference={toolGroupBackground} onPresetChange={(preset) => setToolGroupBackground(toPresetChatSurfaceColorPreference(preset))} onCustomChange={(value) => setToolGroupBackground(toCustomChatSurfaceColorPreference(value))} />
                 <ChatSurfaceColorControl label={t('settings.chat.userMessageBackground')} preference={userMessageBackground} onPresetChange={(preset) => setUserMessageBackground(toPresetChatSurfaceColorPreference(preset))} onCustomChange={(value) => setUserMessageBackground(toCustomChatSurfaceColorPreference(value))} />
             </SettingsSection>
-            <SettingsSection title={t('settings.chat.modelErrors')}>
-                <button
-                    type="button"
-                    onClick={() => {
-                        const next = !autoBridgeTransientModelErrors
-                        setAutoBridgeTransientModelErrors(next)
-                        void api.getSessions().then((response) => {
-                            const activeCursor = (response.sessions ?? []).filter(
-                                (s) => s.active && s.metadata?.flavor === 'cursor'
-                            )
-                            return Promise.all(
-                                activeCursor.map((s) =>
-                                    api.setModelErrorAutoBridge(s.id, next).catch(() => {})
-                                )
-                            )
-                        })
-                    }}
-                    className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left"
-                    aria-pressed={autoBridgeTransientModelErrors}
-                >
-                    <span>
-                        <span className="block text-sm text-[var(--app-fg)]">
-                            {t('settings.chat.autoBridgeTransientModelErrors')}
-                        </span>
-                        <span className="mt-0.5 block text-xs text-[var(--app-hint)]">
-                            {t('settings.chat.autoBridgeTransientModelErrors.description')}
-                        </span>
-                    </span>
-                    <span
-                        className={`mt-0.5 inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors ${
-                            autoBridgeTransientModelErrors
-                                ? 'border-[var(--app-link)] bg-[var(--app-link)]'
-                                : 'border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
-                        }`}
-                        aria-hidden="true"
-                    >
-                        <span
-                            className={`m-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-                                autoBridgeTransientModelErrors ? 'translate-x-4' : 'translate-x-0'
-                            }`}
-                        />
-                    </span>
-                </button>
-            </SettingsSection>
-
+            {isOwner ? (
+                <SettingsSection title={t('settings.chat.modelErrors')}>
+                    {hubSettingsQuery.data ? (
+                        <>
+                            <SettingsSwitch
+                                label={t('settings.chat.autoBridgeTransientModelErrors')}
+                                description={t('settings.chat.autoBridgeTransientModelErrors.description')}
+                                checked={hubSettingsQuery.data.autoBridgeTransientModelErrors}
+                                onChange={(next) => {
+                                    if (autoBridgeMutation.isPending) return
+                                    autoBridgeMutation.mutate(next)
+                                }}
+                            />
+                            {autoBridgeMutation.isError ? (
+                                <p className="px-3 pb-2 text-sm text-[var(--app-danger)]" role="alert">
+                                    {t('settings.chat.autoBridgeTransientModelErrors.syncFailed')}
+                                </p>
+                            ) : null}
+                        </>
+                    ) : null}
+                </SettingsSection>
+            ) : null}
         </SettingsPageContent>
     )
 }

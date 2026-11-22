@@ -12,7 +12,8 @@
     ],
     "packageManager": "bun@1.4.0",
     "scripts": {
-        "build:site": "bun run --cwd website build && bun run --cwd docs docs:build && cp -r docs/.vitepress/dist website/dist/public/docs",
+        "build:passkey-site": "bun web/scripts/build-passkey-site.ts",
+        "build:site": "bun run --cwd website build && bun run --cwd docs docs:build && cp -r docs/.vitepress/dist website/dist/public/docs && bun website/scripts/generate-llms.ts && bun run build:passkey-site",
         "dev": "bun run --parallel dev:hub dev:web",
         "build": "bun run build:cli && bun run build:web && (cd hub && bun run generate:embedded-web-assets) && bun run build:hub",
         "build:cli": "bun run typecheck:cli",
@@ -23,7 +24,7 @@
         "build:web": "cd web && bun run build",
         "dev:hub": "cd hub && bun run dev",
         "dev:web": "cd web && bun run dev",
-        "typecheck": "bun run --parallel typecheck:cli typecheck:web typecheck:hub typecheck:relay",
+        "typecheck": "bun run --parallel typecheck:cli typecheck:web typecheck:hub typecheck:relay typecheck:shared",
         "typecheck:cli": "cd cli && bun run typecheck",
         "typecheck:hub": "cd hub && bun run typecheck",
         "typecheck:relay": "cd relay && bun run typecheck",
@@ -35,6 +36,7 @@
         "test:relay": "cd relay && bun run test",
         "test:web": "cd web && bun run test",
         "test:shared": "cd shared && bun run test",
+        "test:passkey:browser": "bun run build:passkey-site && bun hub/scripts/test-passkey-browser.ts",
         "test:e2e": "playwright test",
         "test:e2e:ui": "playwright test --ui",
         "test:mermaid-lightbox:playwright": "timeout 600 node scripts/dev/mermaid-lightbox-playwright.mjs",
@@ -43,7 +45,8 @@
         "test:e2e:peer": "node scripts/dev/run-e2e-on-peer-stack.mjs",
         "gen:fixtures": "cd web && bun scripts/generate-fixtures.ts",
         "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
-        "release-all": "cd cli && bun run release-all"
+        "release-all": "cd cli && bun run release-all",
+        "typecheck:shared": "cd shared && bun run typecheck"
     },
     "overrides": {
         "ws": "8.21.0",

@@ -13,6 +13,17 @@ import { ShareTurnButton } from './ShareTurnButton'
 import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { MessageActionButton } from './MessageActionButton'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import type { SessionMetadataSummary } from '@/types/api'
+
+/**
+ * Hub rejects all conversation history mutations while a Claude rewind branch is
+ * unconfirmed or when native/hub transcripts have diverged.
+ */
+export function isConversationHistoryBlocked(
+    metadata: SessionMetadataSummary | null | undefined
+): boolean {
+    return Boolean(metadata?.conversationHistoryDiverged || metadata?.claudeRewind)
+}
 
 export type MessageHistoryAction = {
     kind: 'forkCurrent' | 'forkAtMessage' | 'rewind'
@@ -26,6 +37,7 @@ type MessageActionsProps = {
     messageId?: string
     metadata?: Omit<MessageMetadataProps, 'className'>
     messageElementId?: string
+    onBranch?: () => void
     showFork?: boolean
     showRewind?: boolean
     historyActionPending?: boolean
@@ -68,6 +80,7 @@ export function MessageActions({
     messageId,
     metadata,
     messageElementId,
+    onBranch,
     showFork = false,
     showRewind = false,
     historyActionPending = false,
@@ -97,10 +110,16 @@ export function MessageActions({
 
     const historyButtons = !actionsLocked ? (
         <>
-            {showRewind && onRewind ? (
+            {onBranch && !threadIsRunning ? (
+                <MessageActionButton label={t('branch.title')} onClick={onBranch} className="w-auto gap-1 px-1">
+                    <ForkIcon className="h-3.5 w-3.5" />
+                    <span className="text-[10px]">{t('branch.options')}</span>
+                </MessageActionButton>
+            ) : null}
+            {showRewind && onRewind && !threadIsRunning ? (
                 <MessageActionButton
                     label={t('message.rewind')}
-                    onClick={() => setRewindOpen(true)}
+                    onClick={() => { void onRewind() }}
                 >
                     <RewindIcon className="h-3.5 w-3.5" />
                 </MessageActionButton>
@@ -108,7 +127,8 @@ export function MessageActions({
             {showFork && onFork ? (
                 <MessageActionButton
                     label={t('message.fork')}
-                    onClick={() => setForkOpen(true)}
+                    data-testid="message-fork"
+onClick={() => { void onFork() }}
                 >
                     <ForkIcon className="h-3.5 w-3.5" />
                 </MessageActionButton>

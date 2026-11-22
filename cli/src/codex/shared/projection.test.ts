@@ -5,6 +5,171 @@ import { codexPlanProposalId } from './plan';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 
 describe('shared history projection', () => {
+    it('projects accepted batch members under their original IDs and one native turn', async () => {
+        let metadata: Record<string, unknown> = {};
+        const user = vi.fn();
+        const content = [{ type: 'text', text: 'A' }, { type: 'text', text: 'B' }];
+        const aliases = [{ id: 'original-A', input: [content[0]] }, { id: 'original-B', input: [content[1]] }];
+        const committed = vi.fn(async () => aliases);
+        const session = {
+            getMetadata: () => metadata,
+            updateMetadata: (fn: (value: Record<string, unknown>) => Record<string, unknown>) => { metadata = fn(metadata); },
+            sendUserMessage: user, sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed);
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
+            item: { id: 'item', type: 'userMessage', clientId: 'native-batch', content } });
+        expect(committed).toHaveBeenCalledWith('native-batch', content);
+        expect(user.mock.calls).toEqual([['A', undefined, 'original-A'], ['B', undefined, 'original-B']]);
+        expect(metadata.conversationHistoryTurns).toEqual({ 'original-A': 'turn', 'original-B': 'turn' });
+        expect(metadata.conversationHistoryPoints).toEqual({ 'original-A': true });
+    });
+
+    it('does not echo or create history points for an unproven batch version', async () => {
+        const user = vi.fn(); const update = vi.fn();
+        const session = { getMetadata: () => ({}), updateMetadata: update, sendUserMessage: user,
+            sendAgentMessage: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => []);
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
+            item: { id: 'item', type: 'userMessage', clientId: 'native-batch', content: [{ type: 'text', text: 'unconfirmed' }] } });
+        expect(user).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(projection.turnFor('native-batch')).toBeUndefined();
+    });
+
+    it('keeps batch aliases and a failed native command consistent through history replay', async () => {
+        let metadata: Record<string, unknown> = {};
+        const user = vi.fn(); const agent = vi.fn();
+        const input = [{ type: 'text', text: 'first' }, { type: 'text', text: 'second' }];
+        const committed = vi.fn(async () => [{ id: 'first-id', input: [input[0]] }, { id: 'second-id', input: [input[1]] }]);
+        const session = {
+            getMetadata: () => metadata,
+            updateMetadata: (fn: (value: Record<string, unknown>) => Record<string, unknown>) => { metadata = fn(metadata); },
+            sendUserMessage: user, sendAgentMessage: agent
+        } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed);
+        const items = [
+            { id: 'batch-item', type: 'userMessage', clientId: 'native-batch', content: input },
+            { id: 'stopped-command', type: 'commandExecution', command: 'sleep 100', status: 'cancelled', exitCode: -1 }
+        ];
+        for (const item of items) {
+            await projection.notification('item/started', { threadId: 'thread', turnId: 'turn', item });
+            await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        }
+        const live = agent.mock.calls.slice();
+        const assertProjection = () => {
+            expect([...new Map(user.mock.calls.map(([text, , id]) => [id, text]))]).toEqual([['first-id', 'first'], ['second-id', 'second']]);
+            expect(metadata.conversationHistoryTurns).toEqual({ 'first-id': 'turn', 'second-id': 'turn' });
+            expect(metadata.conversationHistoryPoints).toEqual({ 'first-id': true });
+            expect(agent.mock.calls.map(([body]) => body).filter(body => body.type === 'tool-call-result'))
+                .toMatchObject([{ callId: 'stopped-command', is_error: true, output: { exit_code: -1 } }]);
+        };
+        assertProjection();
+        projection.reset(); user.mockClear(); agent.mockClear();
+        await projection.history({ turns: [{ id: 'turn', status: 'interrupted', items }] });
+        assertProjection();
+        expect(agent.mock.calls).toEqual(live);
+    });
+
+    it('displays async answers as readable user messages while preserving native IDs', async () => {
+        const sendUserMessage = vi.fn(); const committed = vi.fn(async () => {});
+        const observe = vi.fn();
+        const session = { getMetadata: () => ({}), updateMetadata: vi.fn(), sendUserMessage } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed, undefined, undefined, observe);
+        const text = `<send_user_message_question_reply>\n${JSON.stringify([{
+            questionItemId: '["request_user_input_async","call_async",0]', question: 'Which client?', answer: 'Web'
+        }])}\n</send_user_message_question_reply>`;
+        const item = { type: 'userMessage', id: 'native-answer', clientId: 'client-answer', content: [{ type: 'text', text }] };
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        expect(observe).toHaveBeenCalledWith('thread', item);
+        expect(committed).toHaveBeenCalledWith('client-answer', item.content);
+        expect(sendUserMessage).toHaveBeenCalledWith('Which client?\nWeb', undefined, 'client-answer');
+    });
+    it('displays async answers per original batch member and retains the first fork boundary', async () => {
+        let metadata: Record<string, unknown> = {};
+        const user = vi.fn();
+        const text = `<send_user_message_question_reply>\n${JSON.stringify([{
+            questionItemId: '["request_user_input_async","call_async",0]', question: 'Which client?', answer: 'Web'
+        }])}\n</send_user_message_question_reply>`;
+        const content = [{ type: 'text', text }, { type: 'text', text: 'Ordinary follow-up' }];
+        const aliases = [{ id: 'answer-original', input: [content[0]] }, { id: 'followup-original', input: [content[1]] }];
+        const committed = vi.fn(async () => aliases); const observe = vi.fn();
+        const session = { getMetadata: () => metadata,
+            updateMetadata: (fn: (value: Record<string, unknown>) => Record<string, unknown>) => { metadata = fn(metadata); },
+            sendUserMessage: user, sendAgentMessage: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed, undefined, undefined, observe);
+        const item = { id: 'native-answer', type: 'userMessage', clientId: 'native-batch', content };
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        expect(committed).toHaveBeenCalledWith('native-batch', content);
+        expect(user.mock.calls).toEqual([['Which client?\nWeb', undefined, 'answer-original'], ['Ordinary follow-up', undefined, 'followup-original']]);
+        expect(metadata.conversationHistoryTurns).toEqual({ 'answer-original': 'turn', 'followup-original': 'turn' });
+        expect(metadata.conversationHistoryPoints).toEqual({ 'answer-original': true });
+        expect(observe).toHaveBeenCalledWith('thread', item);
+    });
+    it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
+        const send = vi.fn();
+        const observe = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {}, parentThreadId, undefined, observe);
+        const item = { type: 'agentMessage', id: 'call_async', delivery: 'async', phase: 'final_answer',
+            text: 'Which client?\n- Web\n- Terminal', questions: [{ title: 'Which client?', options: ['Web', 'Terminal'] }] };
+        await projection.notification('item/started', { threadId: 'thread', turnId: 'turn', item });
+        expect(send).not.toHaveBeenCalled();
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        expect(send).toHaveBeenCalledOnce();
+        const question = asyncQuestionsForItem('thread', item)[0];
+        const body = parentThreadId ? send.mock.calls[0][0].message : send.mock.calls[0][0];
+        expect(body).toMatchObject({ type: 'tool-call', name: 'request_user_input', callId: question.id, input: question.input });
+        expect(observe).toHaveBeenCalledWith('thread', item);
+        const live = send.mock.calls.slice();
+        projection.reset(); send.mockClear();
+        await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [item] }] });
+        expect(send.mock.calls).toEqual(live);
+        // Async notifications with no questions still render their ordinary text.
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
+            item: { ...item, id: 'update', text: 'Still working', questions: null } });
+        expect(parentThreadId ? send.mock.lastCall![0].message : send.mock.lastCall![0]).toMatchObject({ type: 'message', message: 'Still working' });
+    });
+    it('projects viewed images as inline media tied to the view_image call', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'hapi-view-image-'));
+        try {
+            const path = join(dir, 'shot.png');
+            await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+            const send = vi.fn();
+            const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            const item = { id: 'exec-view', type: 'imageView', path };
+            await projection.notification('item/started', { threadId: 'thread', turnId: 'turn', item });
+            expect(send).not.toHaveBeenCalled();
+            await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+            expect(send).toHaveBeenCalledOnce();
+            expect(send.mock.calls[0][0]).toMatchObject({
+                type: 'generated-image', fileName: 'shot.png', mimeType: 'image/png',
+                source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', toolCallId: 'exec-view' }
+            });
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+    it.each([undefined, 'root'])('projects command outcomes for live output and replay (parent: %s)', async parentThreadId => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {}, parentThreadId);
+        const items = [
+            { id: 'failed', type: 'commandExecution', command: 'sleep 100', status: 'failed', exitCode: -1, durationMs: 2000 },
+            { id: 'cancelled', type: 'commandExecution', command: 'sleep 100', status: 'cancelled' },
+            { id: 'exit', type: 'commandExecution', command: 'exit 2', status: 'completed', exitCode: 2 },
+            { id: 'ok', type: 'commandExecution', command: 'echo ok', status: 'completed', exitCode: 0 }
+        ];
+        for (const item of items) await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        const results = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body).filter(body => body.type === 'tool-call-result');
+        expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
+        expect(results()[0].output).toMatchObject({ command: 'sleep 100', exit_code: -1, duration_ms: 2000 });
+        projection.reset(); send.mockClear();
+        await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
+        expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
+    });
     it.each([undefined, 'root'])('publishes only final summaries in live output and history replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;

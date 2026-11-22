@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import {
     MessageActions,
-    selectHideShareButton,
     selectThreadIsRunning,
 } from './MessageActions'
 import { MESSAGE_ACTION_BUTTON_CLASS } from './MessageActionButton'
@@ -16,9 +15,6 @@ const auiState = {
     thread: {
         isRunning: false,
         messages: [],
-        extras: {
-            shareHiddenByMessageId: new Set<string>(),
-        },
     },
 }
 
@@ -36,8 +32,9 @@ vi.mock('@/components/ui/ConfirmDialog', () => ({
         onConfirm: () => Promise<void>
         onClose: () => void
         isPending: boolean
+        centerTitle?: boolean
     }) => props.isOpen ? (
-        <div role="dialog">
+        <div role="dialog" data-center-title={props.centerTitle ? 'true' : 'false'}>
             <div>{props.title}</div>
             <div>{props.description}</div>
             <button type="button" onClick={() => void props.onConfirm()}>
@@ -71,45 +68,18 @@ function renderActions(props: ComponentProps<typeof MessageActions>) {
     )
 }
 
-describe('MessageActions useAuiState selectors (#1380)', () => {
-    const base = {
-        message: { id: 'msg-1' },
-        thread: {
-            isRunning: false,
-            extras: { shareHiddenByMessageId: new Set<string>(['msg-hidden']) },
-        },
-    }
+describe('MessageActions useAuiState selector (#1380)', () => {
+    it('returns an Object.is-stable primitive so useSyncExternalStore cannot loop', () => {
+        const state = {
+            message: { id: 'msg-1' },
+            thread: { isRunning: false },
+        }
 
-    it('returns Object.is-stable primitives so useSyncExternalStore cannot loop', () => {
-        const hideA = selectHideShareButton(base)
-        const hideB = selectHideShareButton(base)
-        const runningA = selectThreadIsRunning(base)
-        const runningB = selectThreadIsRunning(base)
+        const runningA = selectThreadIsRunning(state)
+        const runningB = selectThreadIsRunning(state)
 
-        expect(Object.is(hideA, hideB)).toBe(true)
         expect(Object.is(runningA, runningB)).toBe(true)
-        expect(hideA).toBe(false)
         expect(runningA).toBe(false)
-    })
-
-    it('hides share for ids in shareHiddenByMessageId; falls back to isRunning when extras are absent', () => {
-        expect(selectHideShareButton({
-            message: { id: 'msg-hidden' },
-            thread: base.thread,
-        })).toBe(true)
-        // When extras exist, `.has()` false is kept (?? does not fall through to isRunning).
-        expect(selectHideShareButton({
-            message: { id: 'msg-1' },
-            thread: { ...base.thread, isRunning: true },
-        })).toBe(false)
-        expect(selectHideShareButton({
-            message: { id: 'msg-1' },
-            thread: { isRunning: true },
-        })).toBe(true)
-        expect(selectThreadIsRunning({
-            message: { id: 'msg-1' },
-            thread: { ...base.thread, isRunning: true },
-        })).toBe(true)
     })
 })
 
@@ -119,7 +89,6 @@ describe('MessageActions', () => {
         onShareTurn.mockReset()
         localStorage.clear()
         auiState.thread.isRunning = false
-        auiState.thread.extras.shareHiddenByMessageId = new Set()
     })
 
     it('copies the supplied message text', () => {
@@ -241,12 +210,9 @@ describe('MessageActions', () => {
         expect(screen.getByRole('button', { name: '分叉' })).toHaveAttribute('title', '分叉')
     })
 
-    it('localizes the Fork confirmation dialog in Simplified Chinese', async () => {
+    it('invokes Fork directly without a confirmation dialog', async () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
-        let resolveFork: (() => void) | undefined
-        const onFork = vi.fn(() => new Promise<void>((resolve) => {
-            resolveFork = resolve
-        }))
+        const onFork = vi.fn(async () => {})
 
         renderActions({
             align: 'end',
@@ -256,25 +222,13 @@ describe('MessageActions', () => {
         })
 
         fireEvent.click(screen.getByRole('button', { name: '分叉' }))
-        const dialog = screen.getByRole('dialog')
-        expect(dialog.textContent).toContain('分叉对话')
-        expect(dialog.textContent).toContain('从此处创建新会话？')
-        expect(dialog.textContent).toContain('当前会话不会被修改。')
-
-        fireEvent.click(within(dialog).getByRole('button', { name: '分叉' }))
-        expect(onFork).toHaveBeenCalledTimes(1)
-        expect(within(dialog).getByRole('button', { name: '分叉中…' })).not.toBeNull()
-
-        resolveFork?.()
-        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
+        expect(screen.queryByRole('dialog')).toBeNull()
     })
 
-    it('localizes the Rewind confirmation dialog in Simplified Chinese', async () => {
+    it('invokes Rewind directly without a confirmation dialog', async () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
-        let resolveRewind: (() => void) | undefined
-        const onRewind = vi.fn(() => new Promise<void>((resolve) => {
-            resolveRewind = resolve
-        }))
+        const onRewind = vi.fn(async () => {})
 
         renderActions({
             align: 'end',
@@ -284,17 +238,8 @@ describe('MessageActions', () => {
         })
 
         fireEvent.click(screen.getByRole('button', { name: '回退' }))
-        const dialog = screen.getByRole('dialog')
-        expect(dialog.textContent).toContain('回退对话')
-        expect(dialog.textContent).toContain('将此会话回退到此处？')
-        expect(dialog.textContent).toContain('之后的对话历史将永久移除。文件不会被修改。')
-
-        fireEvent.click(within(dialog).getByRole('button', { name: '回退' }))
-        expect(onRewind).toHaveBeenCalledTimes(1)
-        expect(within(dialog).getByRole('button', { name: '回退中…' })).not.toBeNull()
-
-        resolveRewind?.()
-        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        await waitFor(() => expect(onRewind).toHaveBeenCalledTimes(1))
+        expect(screen.queryByRole('dialog')).toBeNull()
     })
 
     it('hides Fork and Rewind while the thread is running', () => {
@@ -313,22 +258,19 @@ describe('MessageActions', () => {
         expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
     })
 
-    it('hides the share action while the thread is running when shareHiddenByMessageId extras are absent', () => {
+    it('allows an eligible historical fork while keeping rewind locked during generation', async () => {
         auiState.thread.isRunning = true
-        auiState.thread.extras = {} as typeof auiState.thread.extras
-
-        renderActions({
-            align: 'end',
-            copyText: 'partial response',
-            messageElementId: 'message-running'
-        })
-
-        expect(screen.queryByRole('button', { name: 'Share turn as image' })).toBeNull()
+        const onFork = vi.fn(async () => {})
+        renderActions({ align: 'end', showFork: true, allowForkWhileRunning: true,
+            showRewind: true, onFork, onRewind: async () => {} })
+        expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
+        expect(screen.queryByRole('dialog')).toBeNull()
+        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
     })
 
-    it('keeps the share action visible while the thread is running when shareHiddenByMessageId is present but does not include this message', () => {
+    it('keeps the share action visible while the thread is running', () => {
         auiState.thread.isRunning = true
-        auiState.thread.extras.shareHiddenByMessageId = new Set()
 
         renderActions({
             align: 'end',
@@ -360,31 +302,19 @@ describe('MessageActions', () => {
         expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
     })
 
-    it('hides all history actions while a confirmation is pending', async () => {
-        let resolveFork: (() => void) | undefined
-        const onFork = vi.fn(() => new Promise<void>((resolve) => {
-            resolveFork = resolve
-        }))
-
+    it('hides all history actions while a history action is pending', () => {
         renderActions({
             align: 'end',
             copyText: 'body',
             showFork: true,
             showRewind: true,
-            onFork,
+            historyActionPending: true,
+            onFork: async () => {},
             onRewind: async () => {}
         })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
-
-        await waitFor(() => {
-            expect(document.querySelector('.happy-message-actions')?.querySelectorAll('button')).toHaveLength(1)
-        })
+        expect(screen.queryByRole('button', { name: 'Fork' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
-
-        resolveFork?.()
-        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
     })
 
     it('orders user actions as Share, Rewind, Fork, Copy', () => {
@@ -445,6 +375,171 @@ describe('MessageActions', () => {
         for (const name of ['将本轮对话分享为图片', '回退', '分叉', '复制']) {
             expect(screen.getByRole('button', { name })).toHaveAttribute('title', name)
         }
+    })
+
+    it('calls onFork immediately when the Fork action is clicked', async () => {
+        const onFork = vi.fn(async () => {})
+        renderActions({ align: 'start', copyText: 'body', showFork: true, onFork })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
+        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
+        expect(screen.queryByText('Fork conversation')).toBeNull()
+    })
+
+    it('calls onRewind immediately when the Rewind action is clicked', async () => {
+        const onRewind = vi.fn(async () => {})
+        renderActions({ align: 'end', copyText: 'body', showRewind: true, onRewind })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
+        await waitFor(() => expect(onRewind).toHaveBeenCalledTimes(1))
+        expect(screen.queryByText('Rewind conversation')).toBeNull()
+    })
+
+    it('returns Object.is-stable primitives so useSyncExternalStore cannot loop', () => {
+        const hideA = selectHideShareButton(base)
+        const hideB = selectHideShareButton(base)
+        const runningA = selectThreadIsRunning(base)
+        const runningB = selectThreadIsRunning(base)
+
+        expect(Object.is(hideA, hideB)).toBe(true)
+        expect(Object.is(runningA, runningB)).toBe(true)
+        expect(hideA).toBe(false)
+        expect(runningA).toBe(false)
+    })
+
+    it('hides share for ids in shareHiddenByMessageId; falls back to isRunning when extras are absent', () => {
+        expect(selectHideShareButton({
+            message: { id: 'msg-hidden' },
+            thread: base.thread,
+        })).toBe(true)
+        // When extras exist, `.has()` false is kept (?? does not fall through to isRunning).
+        expect(selectHideShareButton({
+            message: { id: 'msg-1' },
+            thread: { ...base.thread, isRunning: true },
+        })).toBe(false)
+        expect(selectHideShareButton({
+            message: { id: 'msg-1' },
+            thread: { isRunning: true },
+        })).toBe(true)
+        expect(selectThreadIsRunning({
+            message: { id: 'msg-1' },
+            thread: { ...base.thread, isRunning: true },
+        })).toBe(true)
+    })
+
+    it('localizes the Fork confirmation dialog in Simplified Chinese', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        let resolveFork: (() => void) | undefined
+        const onFork = vi.fn(() => new Promise<void>((resolve) => {
+            resolveFork = resolve
+        }))
+
+        renderActions({
+            align: 'end',
+            copyText: 'body',
+            showFork: true,
+            onFork
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: '分叉' }))
+        const dialog = screen.getByRole('dialog')
+        expect(dialog.textContent).toContain('分叉对话')
+        expect(dialog.textContent).toContain('从此处创建新会话？')
+        expect(dialog.textContent).toContain('当前会话不会被修改。')
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '分叉' }))
+        expect(onFork).toHaveBeenCalledTimes(1)
+        expect(within(dialog).getByRole('button', { name: '分叉中…' })).not.toBeNull()
+
+        resolveFork?.()
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('localizes the Rewind confirmation dialog in Simplified Chinese', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        let resolveRewind: (() => void) | undefined
+        const onRewind = vi.fn(() => new Promise<void>((resolve) => {
+            resolveRewind = resolve
+        }))
+
+        renderActions({
+            align: 'end',
+            copyText: 'body',
+            showRewind: true,
+            onRewind
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: '回退' }))
+        const dialog = screen.getByRole('dialog')
+        expect(dialog.textContent).toContain('回退对话')
+        expect(dialog.textContent).toContain('将此会话回退到此处？')
+        expect(dialog.textContent).toContain('之后的对话历史将永久移除。文件不会被修改。')
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '回退' }))
+        expect(onRewind).toHaveBeenCalledTimes(1)
+        expect(within(dialog).getByRole('button', { name: '回退中…' })).not.toBeNull()
+
+        resolveRewind?.()
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('hides the share action while the thread is running when shareHiddenByMessageId extras are absent', () => {
+        auiState.thread.isRunning = true
+        auiState.thread.extras = {} as typeof auiState.thread.extras
+
+        renderActions({
+            align: 'end',
+            copyText: 'partial response',
+            messageElementId: 'message-running'
+        })
+
+        expect(screen.queryByRole('button', { name: 'Share turn as image' })).toBeNull()
+    })
+
+    it('keeps the share action visible while the thread is running when shareHiddenByMessageId is present but does not include this message', () => {
+        auiState.thread.isRunning = true
+        auiState.thread.extras.shareHiddenByMessageId = new Set()
+
+        renderActions({
+            align: 'end',
+            copyText: 'partial response',
+            messageElementId: 'message-running'
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Share turn as image' }))
+
+        expect(onShareTurn).toHaveBeenCalledWith('message-running', 0, {
+            html: '',
+            text: 'partial response',
+            role: 'assistant'
+        })
+    })
+
+    it('hides all history actions while a confirmation is pending', async () => {
+        let resolveFork: (() => void) | undefined
+        const onFork = vi.fn(() => new Promise<void>((resolve) => {
+            resolveFork = resolve
+        }))
+
+        renderActions({
+            align: 'end',
+            copyText: 'body',
+            showFork: true,
+            showRewind: true,
+            onFork,
+            onRewind: async () => {}
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
+        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
+
+        await waitFor(() => {
+            expect(document.querySelector('.happy-message-actions')?.querySelectorAll('button')).toHaveLength(1)
+        })
+        expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
+
+        resolveFork?.()
+        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
     })
 
     it('shows Fork confirm dialog and calls onFork only after confirm', async () => {

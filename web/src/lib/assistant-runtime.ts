@@ -8,7 +8,7 @@ import {
     consumeComposerSendIntent,
     type ComposerSendIntent,
 } from '@/lib/messageDelivery'
-import { safeStringify } from '@hapi/protocol'
+import { safeStringify, isObject } from '@hapi/protocol'
 import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { renderEventLabel } from '@/chat/presentation'
 import type { ChatBlock, CliOutputBlock, CodexReview, DisplayLinksBlock, RoundSummary, UsageData } from '@/chat/types'
@@ -33,9 +33,11 @@ export type AggregatedAssistantMeta = {
 }
 
 export type HappyChatMessageMetadata = {
-    kind: 'user' | 'assistant' | 'tool' | 'event' | 'cli-output' | 'codex-review' | 'compact-summary'
+    kind: 'user' | 'assistant' | 'tool' | 'event' | 'cli-output' | 'codex-review' | 'compact-summary' | 'system-note'
     status?: HappyMessageStatus
     localId?: string | null
+    sourceMessageId?: string
+    isTranscriptEcho?: boolean
     originalText?: string
     toolCallId?: string
     event?: AgentEvent
@@ -607,6 +609,12 @@ function containsActiveAssistantOutput(
         ))
 }
 
+/** HAPI-injected notices (job wakes) must not render as operator input. */
+function isSystemNoteMeta(meta: unknown): boolean {
+    if (!meta || typeof meta !== 'object') return false
+    return (meta as { sentFrom?: unknown }).sentFrom === 'hapi-system'
+}
+
 export function toThreadMessageLike(
     block: VisibleChatBlock,
     threadMessageId: string,
@@ -625,11 +633,14 @@ export function toThreadMessageLike(
                     kind: 'user',
                     status: block.status,
                     localId: block.localId,
+                    sourceMessageId: block.id,
+                    isTranscriptEcho: isObject(block.meta) && block.meta.isTranscriptEcho === true,
                     originalText: block.originalText,
                     attachments: block.attachments,
                     invokedAt: block.invokedAt,
                     steered: block.steered,
                     ...peerMeta,
+                    ...(isSystemNoteMeta(block.meta) ? { kind: 'system-note' as const } : {})
                 } satisfies HappyChatMessageMetadata
             }
         }

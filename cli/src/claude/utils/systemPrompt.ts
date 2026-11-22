@@ -2,7 +2,6 @@ import { trimIdent } from "@/utils/trimIdent";
 import { buildSessionCitationSteerInstruction, SESSION_CITATION_DISABLED_STEER } from "@hapi/protocol/sessionCitation";
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import { shouldIncludeCoAuthoredBy } from "./claudeSettings";
-import { DISPLAY_IMAGE_PROMPT_CLAUDE, DISPLAY_MEDIA_PROMPT_CLAUDE, DISPLAY_VIDEO_PROMPT_CLAUDE } from "@/modules/common/displayImagePrompt";
 import { withSessionJobInstruction } from "@/modules/common/sessionJobInstruction";
 import { withSessionSummaryInstruction } from "@/modules/common/sessionSummaryInstruction";
 import { SET_VOICE_MODE_PROMPT_CLAUDE, withVoiceModeInstruction } from "@/modules/common/voiceModeInstruction";

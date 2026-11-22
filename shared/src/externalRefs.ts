@@ -64,8 +64,8 @@ export function githubPrStatusEmoji(status: GithubPrStatus | null | undefined): 
     }
 }
 
-export function githubPrUrl(repo: string, number: number): string {
-    return `https://github.com/${repo}/pull/${number}`
+export function githubPrUrl(repo: string, number: number, host: string = 'github.com'): string {
+    return getGitHubUrlForRepo(repo, number, host)
 }
 
 export type ParseGithubPrInputResult =
@@ -100,13 +100,13 @@ export function parseGithubPrInput(raw: string): ParseGithubPrInputResult {
         return { ok: false, error: 'expected GitHub PR URL or owner/repo#N' }
     }
 
-    if (url.protocol !== 'https:' || url.hostname !== 'github.com') {
-        return { ok: false, error: 'expected https://github.com/.../pull/N URL' }
+    if (url.protocol !== 'https:' || !isValidGitHubHost(url.hostname)) {
+        return { ok: false, error: 'expected https://<github-or-ghes-host>/.../pull/N URL' }
     }
 
     const pathMatch = url.pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/)
     if (!pathMatch) {
-        return { ok: false, error: 'expected https://github.com/owner/repo/pull/N URL' }
+        return { ok: false, error: 'expected https://<host>/owner/repo/pull/N URL' }
     }
 
     const repoParsed = GithubRepoSlugSchema.safeParse(pathMatch[1])
@@ -142,20 +142,28 @@ export function upsertGithubPrIntoExternalRefs(
     current: readonly ExternalRef[],
     ref: GithubPrExternalRef
 ): ExternalRef[] {
+    const host = hostFromGithubPrUrl(ref.url)
     const same = current.find((candidate): candidate is GithubPrExternalRef =>
-        isSameGithubPrIdentity(candidate, ref.repo, ref.number)
+        isSameGithubPrIdentity(candidate, ref.repo, ref.number, host)
     )
     const nextRef: GithubPrExternalRef = same
         ? {
             ...same,
             ...ref,
+            // Keep the stored slug casing so re-links with different case merge.
             repo: same.repo,
-            url: githubPrUrl(same.repo, same.number),
+            // Keep forge host from the incoming URL when present, else the stored
+            // one — but always rebuild with `same.repo` casing.
+            url: githubPrUrl(
+                same.repo,
+                same.number,
+                hostFromGithubPrUrl(ref.url ?? same.url)
+            ),
             number: same.number
         }
         : ref
     const retained = current.filter((candidate) => {
-        if (isSameGithubPrIdentity(candidate, ref.repo, ref.number)) {
+        if (isSameGithubPrIdentity(candidate, ref.repo, ref.number, host)) {
             return false
         }
         if (nextRef.role === 'primary'
@@ -298,4 +306,28 @@ export function withGithubPrChipStatus(
             ...(fields.statusAction !== undefined ? { statusAction: fields.statusAction } : {})
         }
     })
+}
+
+/**
+ * Compact chip glyph for session rows: status emoji + `#N` (or `?` when stale).
+ * Full `repo#N` + status copy lives in the tooltip / aria-label.
+ * Fallback `PR#N` when a forge snapshot has no emoji (upstream defaults).
+ */
+export function formatGithubPrChipLabel(
+    ref: GithubPrExternalRef,
+    display: ResolvedPrChipDisplay
+): string {
+    const number = `#${ref.number}`
+    if (display.stale) return `?${number}`
+    const emoji = display.emoji.trim()
+    if (emoji) return `${emoji}${number}`
+    return `PR${number}`
+}
+
+export function resolveGithubPrChipDisplay(
+    ref: GithubPrExternalRef,
+    profile: PrChipDisplayProfile = DEFAULT_PR_CHIP_DISPLAY,
+    nowMs: number = Date.now()
+): ResolvedPrChipDisplay {
+    return resolvePrChipDisplay(ref, profile, nowMs)
 }

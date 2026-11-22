@@ -1,6 +1,8 @@
 import { FeaturesPatchRequestSchema } from '@hapi/protocol'
+import type { PrChipDisplayProfile } from '@hapi/protocol'
 import { Hono } from 'hono'
 import { getConfiguration, type ConfigSource } from '../../configuration'
+import { loadPrChipDisplayProfile } from '../../config/prChipDisplay'
 import type { WebAppEnv } from '../middleware/auth'
 
 export type GithubPrAwarenessState = {
@@ -11,6 +13,7 @@ export type GithubPrAwarenessState = {
 export type FeaturesRouteDeps = {
     getGithubPrAwareness: () => GithubPrAwarenessState
     setGithubPrAwareness: (enabled: boolean) => Promise<void>
+    getPrChipDisplay: () => PrChipDisplayProfile
 }
 
 /**
@@ -32,10 +35,12 @@ function defaultDeps(): FeaturesRouteDeps {
         getGithubPrAwareness: readGithubPrAwareness,
         setGithubPrAwareness: async (enabled: boolean) => {
             await getConfiguration().setGithubPrAwareness(enabled)
-        }
+        },
+        getPrChipDisplay: () => loadPrChipDisplayProfile(getConfiguration().dataDir)
     }
 }
 
+const OWNER_ONLY_ERROR = 'Feature settings are only available to the hub owner'
 export function createFeaturesRoutes(deps: FeaturesRouteDeps = defaultDeps()): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -45,11 +50,16 @@ export function createFeaturesRoutes(deps: FeaturesRouteDeps = defaultDeps()): H
             githubPrAwareness: {
                 enabled: githubPrAwareness.enabled,
                 source: githubPrAwareness.source
-            }
+            },
+            prChipDisplay: deps.getPrChipDisplay()
         })
     })
 
     app.patch('/features', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: OWNER_ONLY_ERROR }, 403)
+        }
+
         const body = await c.req.json().catch(() => null)
         const parsed = FeaturesPatchRequestSchema.safeParse(body)
         if (!parsed.success) {
@@ -80,7 +90,8 @@ export function createFeaturesRoutes(deps: FeaturesRouteDeps = defaultDeps()): H
             githubPrAwareness: {
                 enabled: next.enabled,
                 source: next.source
-            }
+            },
+            prChipDisplay: deps.getPrChipDisplay()
         })
     })
 

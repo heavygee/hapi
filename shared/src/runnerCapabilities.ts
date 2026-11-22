@@ -42,6 +42,11 @@ export const MACHINE_CAPABILITIES = {
      * "Already at X" no-op that leaves the skew banner stuck forever.
      */
     CliArtifactGeneration: 'cli-artifact-generation',
+    UsageQuery: RPC_METHODS.UsageQuery,
+    /** Read-only file/Git/search RPCs available on the long-lived runner. */
+    WorkspaceFileAccess: 'workspace-file-access',
+    /** Normalized local-session import transcripts via ListLocalSessions. */
+    LocalSessionImport: 'local-session-import',
 } as const
 
 export type MachineCapability =
@@ -56,6 +61,9 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.StopRunner,
     MACHINE_CAPABILITIES.RunnerSelfUpgrade,
     MACHINE_CAPABILITIES.CliArtifactGeneration,
+    MACHINE_CAPABILITIES.UsageQuery,
+    MACHINE_CAPABILITIES.WorkspaceFileAccess,
+    MACHINE_CAPABILITIES.LocalSessionImport,
 ]
 
 /**

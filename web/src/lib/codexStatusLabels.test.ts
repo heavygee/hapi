@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-    formatCodexReasoningLabel,
-    formatCompactCodexReasoningLabel,
     formatReasoningLabel,
     formatCompactReasoningLabel,
     getReasoningEffortForFlavor,
-    shouldShowCodexReasoningLabel,
     shouldShowReasoningStatusLabel
 } from './codexStatusLabels'
 

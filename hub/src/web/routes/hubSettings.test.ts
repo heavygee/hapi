@@ -6,8 +6,7 @@ import { Hono } from 'hono'
 import { STOCK_PEER_SPAWN_DEFAULTS } from '@hapi/protocol/peerSpawnDefaults'
 import type { WebAppEnv } from '../middleware/auth'
 import { createHubSettingsRoutes } from './hubSettings'
-import { SESSION_START_TIMEOUT_MS_MAX } from '@hapi/protocol'
-import { getSettingsFile, updateSettings } from '../../config/settings'
+import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { writeSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInChat'
 
@@ -33,6 +32,234 @@ describe('GET/PUT /api/hub-settings', () => {
         app.route('/api', createHubSettingsRoutes(dataDir))
         return { app, dataDir }
     }
+
+    it('returns default off for emit, chat display, auto-bridge, and stock peer spawn defaults', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings')
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        expect(await response.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+    })
+
+    it('persists emit toggle for owner without changing display or auto-bridge', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionSummaryContract: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+    })
+
+    it('persists chat display toggle for owner without changing emit', async () => {
+        const { app, dataDir } = await createApp()
+        await writeSessionSummaryContractEnabled(dataDir, true)
+
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionSummaryInChat: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: true,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+    })
+
+    it('persists autoBridgeTransientModelErrors toggle for owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ autoBridgeTransientModelErrors: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: true,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+    })
+
+    it('persists peer spawn defaults', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                peerSpawnDefaults: {
+                    agent: 'cursor',
+                    permissionMode: 'yolo',
+                    models: { cursor: 'auto' }
+                }
+            })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: {
+                agent: 'cursor',
+                permissionMode: 'yolo',
+                models: {
+                    claude: 'sonnet',
+                    cursor: 'auto'
+                }
+            }
+        })
+    })
+
+    it('clears a saved peer spawn model override with an empty string', async () => {
+        const { app } = await createApp()
+        await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'default',
+                    models: { codex: 'gpt-5' }
+                }
+            })
+        })
+
+        const clear = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'default',
+                    models: { codex: '' }
+                }
+            })
+        })
+        expect(clear.status).toBe(200)
+        expect(await clear.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: {
+                agent: 'codex',
+                permissionMode: 'default',
+                models: {
+                    claude: 'sonnet'
+                }
+            }
+        })
+    })
+
+    it('rejects invalid body', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionSummaryContract: 'yes' })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects combined two-field updates', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                sessionSummaryContract: true,
+                autoBridgeTransientModelErrors: true
+            })
+        })
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Update one hub setting per request' })
+    })
+
+    it('rejects retired gemini as peer spawn default agent', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                peerSpawnDefaults: { agent: 'gemini' }
+            })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects empty body', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({})
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects non-default namespaces for PUT but allows GET', async () => {
+        const { app, dataDir } = await createApp('default')
+        await writeSessionSummaryInChatEnabled(dataDir, true)
+
+        const tenantApp = new Hono<WebAppEnv>()
+        tenantApp.use('*', async (c, next) => {
+            c.set('namespace', 'tenant')
+            await next()
+        })
+        tenantApp.route('/api', createHubSettingsRoutes(dataDir))
+
+        const get = await tenantApp.request('/api/hub-settings')
+        expect(get.status).toBe(200)
+        expect(await get.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: true,
+            autoBridgeTransientModelErrors: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+
+        const put = await tenantApp.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionSummaryContract: true })
+        })
+        expect(put.status).toBe(403)
+    })
+
+    it('survives a prior write via settings helpers', async () => {
+        const { app, dataDir } = await createApp()
+        await writeSessionSummaryContractEnabled(dataDir, true)
+        await writeSessionSummaryInChatEnabled(dataDir, true)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, true)
+        const response = await app.request('/api/hub-settings')
+        expect(await response.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: true,
+            autoBridgeTransientModelErrors: true,
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+    })
 
     it('returns default off for emit, chat display, and stock peer spawn defaults', async () => {
         const { app } = await createApp()
@@ -69,101 +296,6 @@ describe('GET/PUT /api/hub-settings', () => {
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
-    })
-
-    it('persists chat display toggle for owner without changing emit', async () => {
-        const { app, dataDir } = await createApp()
-        await writeSessionSummaryContractEnabled(dataDir, true)
-
-        const put = await app.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionSummaryInChat: true })
-        })
-        expect(put.status).toBe(200)
-        expect(await put.json()).toEqual({
-            sessionSummaryContract: true,
-            sessionSummaryInChat: true,
-            peerSpawnDefaults: stockPeerSpawnDefaults,
-            sessionStartTimeoutMs: null
-        })
-    })
-
-    it('persists peer spawn defaults', async () => {
-        const { app } = await createApp()
-        const put = await app.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                peerSpawnDefaults: {
-                    agent: 'cursor',
-                    permissionMode: 'yolo',
-                    models: { cursor: 'auto' }
-                }
-            })
-        })
-        expect(put.status).toBe(200)
-        expect(await put.json()).toEqual({
-            sessionSummaryContract: false,
-            sessionSummaryInChat: false,
-            peerSpawnDefaults: {
-                agent: 'cursor',
-                permissionMode: 'yolo',
-                models: {
-                    claude: 'sonnet',
-                    cursor: 'auto'
-                }
-            },
-            sessionStartTimeoutMs: null
-        })
-    })
-
-    it('rejects invalid body', async () => {
-        const { app } = await createApp()
-        const response = await app.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionSummaryContract: 'yes' })
-        })
-        expect(response.status).toBe(400)
-    })
-
-    it('rejects empty body', async () => {
-        const { app } = await createApp()
-        const response = await app.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({})
-        })
-        expect(response.status).toBe(400)
-    })
-
-    it('rejects non-default namespaces for PUT but allows GET', async () => {
-        const { app, dataDir } = await createApp('default')
-        await writeSessionSummaryInChatEnabled(dataDir, true)
-
-        const tenantApp = new Hono<WebAppEnv>()
-        tenantApp.use('*', async (c, next) => {
-            c.set('namespace', 'tenant')
-            await next()
-        })
-        tenantApp.route('/api', createHubSettingsRoutes(dataDir))
-
-        const get = await tenantApp.request('/api/hub-settings')
-        expect(get.status).toBe(200)
-        expect(await get.json()).toEqual({
-            sessionSummaryContract: false,
-            sessionSummaryInChat: true,
-            peerSpawnDefaults: stockPeerSpawnDefaults,
-            sessionStartTimeoutMs: null
-        })
-
-        const put = await tenantApp.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionSummaryContract: true })
-        })
-        expect(put.status).toBe(403)
     })
 
     it('persists the session start timeout and clears it with null', async () => {
@@ -224,18 +356,5 @@ describe('GET/PUT /api/hub-settings', () => {
         const response = await app.request('/api/hub-settings')
         expect((await response.json() as { sessionStartTimeoutMs: number }).sessionStartTimeoutMs)
             .toBe(SESSION_START_TIMEOUT_MS_MAX)
-    })
-
-    it('survives a prior write via settings helpers', async () => {
-        const { app, dataDir } = await createApp()
-        await writeSessionSummaryContractEnabled(dataDir, true)
-        await writeSessionSummaryInChatEnabled(dataDir, true)
-        const response = await app.request('/api/hub-settings')
-        expect(await response.json()).toEqual({
-            sessionSummaryContract: true,
-            sessionSummaryInChat: true,
-            peerSpawnDefaults: stockPeerSpawnDefaults,
-            sessionStartTimeoutMs: null
-        })
     })
 })

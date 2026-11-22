@@ -68,6 +68,8 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         backgroundTaskCount: 0,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
+        attachedJob: null,
+        attachedJobUpdatedAt: 0,
         model: null,
         effort: null,
         ...overrides,
@@ -127,9 +129,10 @@ function expectedTop(layout: Layout): string {
     return `${((layout.rowTop + 20) / layout.scrollHeight) * 100}%`
 }
 
+/** Longer than TICK_RECOMPUTE_THROTTLE_MS so a throttled recompute has landed. */
 async function flushTick() {
     await act(async () => {
-        await new Promise(resolve => setTimeout(resolve, 48))
+        await new Promise(resolve => setTimeout(resolve, 180))
     })
 }
 

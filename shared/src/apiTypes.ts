@@ -1,47 +1,38 @@
 import { z } from 'zod'
+import { ForkBoundarySchema } from './forkBoundary'
 import {
     AttachmentMetadataSchema,
     CodexCollaborationModeSchema,
     CopilotAgentModeSchema,
     DecryptedMessageSchema,
-    GithubRepoSlugSchema,
+    ExternalRefSchema,
+    ExternalRefsSchema,
     MachineSchema,
     PermissionModeSchema,
     SessionSchema,
-    ExternalRefSchema,
-    GithubPrExternalRefSchema,
+    MetadataSchema,
+    OpenCodeRewindSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
 import {
     PeerSpawnDefaultsSchema,
     ResolvedPeerSpawnDefaultsSchema
 } from './peerSpawnDefaults'
-import { SESSION_START_TIMEOUT_MS_MAX, SESSION_START_TIMEOUT_MS_MIN } from './sessionStartTimeout'
 import type {
     DecryptedMessage,
     Machine,
     Session
 } from './schemas'
-import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
 import type { SessionSummary } from './sessionSummary'
-import type { IssueTemplate } from './issueTemplates'
 
 export const CreateOrLoadMachineRequestSchema = z.object({
     id: z.string().min(1),
-    /**
-     * Create-time machine secret (#1203). Required to bind machine-scoped RPC
-     * (including resume peer-mint nonce delivery). Client-generated; hub stores
-     * on first bind and requires a match thereafter. Never echoed on GET.
-     */
-    tag: z.string().min(1).optional(),
-    /**
-     * Memory/runner-local generation proof (#1473). Hub stores only sha256(proof)
-     * on first bind; websocket auth proves it and never first-claims a new hash.
-     * Never echoed on GET.
-     */
-    runnerProof: z.string().min(1).optional(),
     metadata: z.unknown(),
-    runnerState: z.unknown().nullable().optional()
+    runnerState: z.unknown().nullable().optional(),
+    /** Fork: operator tag for driver-manifest / soup attribution. */
+    tag: z.string().min(1).optional(),
+    /** Fork: runner-issued proof for re-enrolment grants. */
+    runnerProof: z.string().min(1).optional()
 })
 
 export type CreateOrLoadMachineRequest = z.infer<typeof CreateOrLoadMachineRequestSchema>
@@ -78,6 +69,7 @@ export const CliMessagesResponseSchema = z.object({
         seq: z.number(),
         createdAt: z.number(),
         localId: z.string().nullable().optional(),
+        invokedAt: z.number().nullable().optional(),
         content: z.unknown()
     }))
 })
@@ -88,6 +80,8 @@ export const CreateSessionResponseSchema = z.object({
     session: SessionSchema,
     /** Hub opt-in for AGENT_NOTIFY_SUMMARY prompt injection (default off when omitted). */
     sessionSummaryContract: z.boolean().optional(),
+    /** Hub opt-in: Cursor auto-bridge after transient model errors (default off). */
+    autoBridgeTransientModelErrors: z.boolean().optional(),
     /**
      * Session-scoped peer-delivery capability (#1203). HMAC over hub JWT secret;
      * required for attributed `POST /cli/sessions/:id/peer-messages`. Never an
@@ -102,6 +96,7 @@ export const HubSettingsResponseSchema = z.object({
     sessionSummaryContract: z.boolean(),
     /** Show compact AGENT_NOTIFY_SUMMARY in chat (default off / hide). */
     sessionSummaryInChat: z.boolean(),
+    autoBridgeTransientModelErrors: z.boolean(),
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
     /**
      * How long a runner waits for a freshly spawned session to report back
@@ -117,6 +112,7 @@ export const UpdateHubSettingsRequestSchema = z
     .object({
         sessionSummaryContract: z.boolean().optional(),
         sessionSummaryInChat: z.boolean().optional(),
+        autoBridgeTransientModelErrors: z.boolean().optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional(),
         /** `null` clears the override and restores the runner default. */
         sessionStartTimeoutMs: z
@@ -131,6 +127,7 @@ export const UpdateHubSettingsRequestSchema = z
         (data) =>
             data.sessionSummaryContract !== undefined
             || data.sessionSummaryInChat !== undefined
+            || data.autoBridgeTransientModelErrors !== undefined
             || data.peerSpawnDefaults !== undefined
             || data.sessionStartTimeoutMs !== undefined,
         { message: 'At least one hub setting field is required' }
@@ -176,6 +173,7 @@ export type SessionContentMatch = {
     seq: number
     createdAt: number
     snippet: string
+    truncated: boolean
 }
 export type SessionContentSearchResponse = {
     results: Array<{
@@ -188,6 +186,8 @@ export type SessionContentSearchResponse = {
 export type SessionContentMatchesResponse = {
     matches: SessionContentMatch[]
     total: number
+    /** True when this query may miss content omitted by an indexing optimization. */
+    hasPotentiallyIncompleteResults: boolean
 }
 export type SessionResponse = { session: Session }
 export type MessagesResponse = {
@@ -206,9 +206,9 @@ export type MessagesResponse = {
         snapshotHeadSeq: number | null
         snapshotHeadAt: number | null
         hasMore: boolean
-        /** Present on aroundId seeks: more messages exist toward live tip. */
+        /** Fork: newer-side paging for aroundId jumps. */
         hasMoreNewer?: boolean
-        /** Present on aroundId seeks: the hub message id that was centered. */
+        /** Fork: the anchor this page was centred on. */
         aroundId?: string
         /** Total durable message rows for the session (all pages). */
         totalCount?: number
@@ -340,48 +340,6 @@ export type ListCodexSessionsRpcResponse = z.infer<typeof ListCodexSessionsRpcRe
 export type ArchiveCodexSessionRpcRequest = z.infer<typeof ArchiveCodexSessionRpcRequestSchema>
 export type ArchiveCodexSessionRpcResponse = z.infer<typeof ArchiveCodexSessionRpcResponseSchema>
 
-/** Claude import messages use the same wire shape as Codex agent payloads (`type: 'codex'`). */
-
-export const SetExternalRefsRequestSchema = z.object({
-    externalRefs: z.array(ExternalRefSchema)
-})
-export type SetExternalRefsRequest = z.infer<typeof SetExternalRefsRequestSchema>
-
-/** Atomic primary/secondary attach — hub merges against the latest metadata version.
- *  PR-awareness CLI route only accepts github_pr (issues use link-issue / todo board). */
-export const UpsertExternalRefRequestSchema = z.object({
-    ref: GithubPrExternalRefSchema
-})
-export type UpsertExternalRefRequest = z.infer<typeof UpsertExternalRefRequestSchema>
-
-export const FeaturesPatchRequestSchema = z.object({
-    githubPrAwareness: z.boolean().optional()
-}).refine((value) => value.githubPrAwareness !== undefined, {
-    message: 'at least one feature flag is required'
-})
-
-export type FeaturesPatchRequest = z.infer<typeof FeaturesPatchRequestSchema>
-
-export const ClaudeImportedMessageSchema = z.object({
-    content: CodexImportedMessageSchema,
-    createdAt: z.number().optional()
-})
-
-export const ClaudeLocalSessionSummarySchema = z.object({
-    id: z.string().min(1),
-    title: z.string(),
-    lastUserMessage: z.string().nullable().optional(),
-    cwd: z.string().nullable().optional(),
-    file: z.string().min(1),
-    modifiedAt: z.number(),
-    originator: z.string().nullable().optional(),
-    cliVersion: z.string().nullable().optional()
-})
-
-export const ClaudeLocalSessionWithMessagesSchema = ClaudeLocalSessionSummarySchema.extend({
-    messages: z.array(ClaudeImportedMessageSchema)
-})
-
 export const PiImportedMessageContentSchema = CodexImportedMessageSchema
 
 export const PiImportedMessageSchema = z.object({
@@ -427,72 +385,89 @@ export type PiLocalSessionWithMessages = z.infer<typeof PiLocalSessionWithMessag
 export type ListPiSessionsRpcRequest = z.infer<typeof ListPiSessionsRpcRequestSchema>
 export type ListPiSessionsRpcResponse = z.infer<typeof ListPiSessionsRpcResponseSchema>
 
-export const ListClaudeSessionsRpcRequestSchema = z.object({
-    cwd: z.string().nullable().optional(),
-    sessionIds: z.array(z.string().min(1)).optional()
+export const OpencodeImportedMessageContentSchema = CodexImportedMessageSchema
+
+export const OpencodeImportedMessageSchema = z.object({
+    localId: z.string().min(1),
+    createdAt: z.number(),
+    content: OpencodeImportedMessageContentSchema
 })
 
-export const ListClaudeSessionsRpcResponseSchema = z.union([
-    z.object({
-        success: z.literal(true),
-        sessions: z.array(z.union([ClaudeLocalSessionWithMessagesSchema, ClaudeLocalSessionSummarySchema]))
-    }),
-    z.object({ success: z.literal(false), error: z.string() })
-])
-
-export type ListClaudeSessionsRpcRequest = z.infer<typeof ListClaudeSessionsRpcRequestSchema>
-export type ListClaudeSessionsRpcResponse = z.infer<typeof ListClaudeSessionsRpcResponseSchema>
-
-export const CursorImportableSessionSummaryRpcSchema = z.object({
+export const OpencodeLocalSessionSummarySchema = z.object({
     id: z.string().min(1),
     title: z.string(),
-    firstUserMessage: z.string().nullable().optional(),
-    workspacePath: z.string().nullable().optional(),
-    storeDbPath: z.string().min(1),
-    sourceFormat: z.enum(['acp', 'legacy']),
+    lastUserMessage: z.string().nullable().optional(),
+    cwd: z.string().nullable().optional(),
+    file: z.string().min(1),
     modifiedAt: z.number(),
-    sizeBytes: z.number(),
-    alreadyImportedHapiSessionId: z.string().nullable().optional()
+    /** v2 launch hint (D8): the model the session ran with. */
+    model: z.string().nullable().optional()
 })
 
-export const ListCursorImportableSessionsRpcRequestSchema = z.object({
-    candidateWorkspacePaths: z.array(z.string()).optional(),
-    limit: z.number().int().positive().optional()
+export const OpencodeLocalSessionWithMessagesSchema = OpencodeLocalSessionSummarySchema.extend({
+    messages: z.array(OpencodeImportedMessageSchema)
 })
 
-export const ListCursorImportableSessionsRpcResponseSchema = z.union([
-    z.object({ success: z.literal(true), sessions: z.array(CursorImportableSessionSummaryRpcSchema) }),
+/**
+ * One importable Claude transcript entry: the native uuid (stable across
+ * session-id rotation), the entry timestamp and the HAPI message content the
+ * live replay path would have sent (user text, or the raw entry as the
+ * 'output' agent payload).
+ */
+export const ClaudeImportedMessageSchema = z.object({
+    uuid: z.string().min(1),
+    createdAt: z.number().optional(),
+    content: z.union([
+        z.object({
+            role: z.literal('user'),
+            content: z.object({ type: z.literal('text'), text: z.string() }),
+            meta: z.object({ sentFrom: z.literal('cli') })
+        }),
+        z.object({
+            role: z.literal('agent'),
+            content: z.object({ type: z.literal('output'), data: z.unknown() }),
+            meta: z.object({ sentFrom: z.literal('cli') })
+        })
+    ])
+})
+
+export const ClaudeLocalSessionSummarySchema = z.object({
+    id: z.string().min(1),
+    title: z.string(),
+    lastUserMessage: z.string().nullable().optional(),
+    cwd: z.string().nullable().optional(),
+    file: z.string().min(1),
+    modifiedAt: z.number(),
+    messageCount: z.number().optional(),
+    originator: z.string().nullable().optional(),
+    cliVersion: z.string().nullable().optional()
+})
+
+export const ClaudeLocalSessionWithMessagesSchema = ClaudeLocalSessionSummarySchema.extend({
+    messages: z.array(ClaudeImportedMessageSchema)
+})
+
+export type ClaudeLocalSessionSummary = z.infer<typeof ClaudeLocalSessionSummarySchema>
+export type ClaudeLocalSessionWithMessages = z.infer<typeof ClaudeLocalSessionWithMessagesSchema>
+
+export const MAX_OPENCODE_SESSION_IMPORTS = 200
+
+export const ListOpencodeSessionsRpcRequestSchema = z.object({
+    cwd: z.string().nullable().optional(),
+    sessionIds: z.array(z.string().min(1)).max(MAX_OPENCODE_SESSION_IMPORTS).optional()
+})
+
+export const ListOpencodeSessionsRpcResponseSchema = z.union([
+    z.object({ success: z.literal(true), sessions: z.array(z.union([OpencodeLocalSessionWithMessagesSchema, OpencodeLocalSessionSummarySchema])) }),
     z.object({ success: z.literal(false), error: z.string() })
 ])
 
-export const PrepareCursorImportRpcRequestSchema = z.object({
-    uuid: z.string().min(1),
-    workspacePath: z.string().nullable().optional()
-})
-
-export const PrepareCursorImportRpcResponseSchema = z.union([
-    z.object({
-        success: z.literal(true),
-        uuid: z.string().min(1),
-        sourceFormat: z.enum(['acp', 'legacy']),
-        workspacePath: z.string().min(1),
-        title: z.string(),
-        hostName: z.string(),
-        durationMs: z.number()
-    }),
-    z.object({
-        success: z.literal(false),
-        uuid: z.string().min(1),
-        reason: z.string().min(1),
-        message: z.string().min(1),
-        durationMs: z.number()
-    })
-])
-
-export type ListCursorImportableSessionsRpcRequest = z.infer<typeof ListCursorImportableSessionsRpcRequestSchema>
-export type ListCursorImportableSessionsRpcResponse = z.infer<typeof ListCursorImportableSessionsRpcResponseSchema>
-export type PrepareCursorImportRpcRequest = z.infer<typeof PrepareCursorImportRpcRequestSchema>
-export type PrepareCursorImportRpcResponse = z.infer<typeof PrepareCursorImportRpcResponseSchema>
+export type OpencodeImportedMessageContent = z.infer<typeof OpencodeImportedMessageContentSchema>
+export type OpencodeImportedMessage = z.infer<typeof OpencodeImportedMessageSchema>
+export type OpencodeLocalSessionSummary = z.infer<typeof OpencodeLocalSessionSummarySchema>
+export type OpencodeLocalSessionWithMessages = z.infer<typeof OpencodeLocalSessionWithMessagesSchema>
+export type ListOpencodeSessionsRpcRequest = z.infer<typeof ListOpencodeSessionsRpcRequestSchema>
+export type ListOpencodeSessionsRpcResponse = z.infer<typeof ListOpencodeSessionsRpcResponseSchema>
 
 export const SessionCollaborationModeRequestSchema = z.object({
     mode: CodexCollaborationModeSchema
@@ -513,7 +488,9 @@ export const SessionModelRequestSchema = z.object({
             provider: z.string().trim().min(1),
             modelId: z.string().trim().min(1),
         }),
-    ]).nullable()
+    ]).nullable(),
+    /** Effort to apply together with the model, e.g. cleared when the new model does not offer it. */
+    effort: z.string().trim().min(1).nullable().optional()
 })
 
 export type SessionModelRequest = z.infer<typeof SessionModelRequestSchema>
@@ -570,12 +547,6 @@ export const SetSessionPinnedRequestSchema = z.object({
 })
 
 export type SetSessionPinnedRequest = z.infer<typeof SetSessionPinnedRequestSchema>
-
-/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
-export const SetSessionBlockedAckRequestSchema = z.object({
-    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS)
-})
-export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']
 
 /**
@@ -669,12 +640,40 @@ export const ScratchlistEntryUpdateRequestSchema = z.object({
 
 export type ScratchlistEntryUpdateRequest = z.infer<typeof ScratchlistEntryUpdateRequestSchema>
 
-/** Dismiss the model-error banner for a specific displayed error (by atTs). */
+export const SetExternalRefsRequestSchema = z.object({
+    externalRefs: ExternalRefsSchema
+})
+
+export type SetExternalRefsRequest = z.infer<typeof SetExternalRefsRequestSchema>
+
+/** Atomic primary/secondary attach — hub merges against the latest metadata version. */
+export const UpsertExternalRefRequestSchema = z.object({
+    ref: ExternalRefSchema
+})
+
+export type UpsertExternalRefRequest = z.infer<typeof UpsertExternalRefRequestSchema>
+
+export const FeaturesPatchRequestSchema = z.object({
+    githubPrAwareness: z.boolean().optional()
+}).refine((value) => value.githubPrAwareness !== undefined, {
+    message: 'at least one feature flag is required'
+})
+
+export type FeaturesPatchRequest = z.infer<typeof FeaturesPatchRequestSchema>
+
+/** Dismiss the model-error banner for a specific displayed error (by eventId). */
 export const AcknowledgeModelErrorRequestSchema = z.object({
-    atTs: z.number()
+    eventId: z.string().min(1)
 })
 
 export type AcknowledgeModelErrorRequest = z.infer<typeof AcknowledgeModelErrorRequestSchema>
+
+/** Bridge & retry for the specific displayed model error (by eventId). */
+export const BridgeModelErrorRequestSchema = z.object({
+    eventId: z.string().min(1)
+})
+
+export type BridgeModelErrorRequest = z.infer<typeof BridgeModelErrorRequestSchema>
 
 /** Per-session legacy stream-json → ACP migrator request. See tiann/hapi#824. */
 export const CursorMigrateToAcpRequestSchema = z.object({
@@ -712,6 +711,36 @@ export type CursorMigrateRefusalReason =
     | 'size_mismatch'
     | 'internal_error'
 
+export const LEGACY_SINGLE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+export const DEFAULT_MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+export const MAX_CONFIGURABLE_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024
+export const UPLOAD_CHUNK_MAX_BYTES = 8 * 1024 * 1024
+export const DEFAULT_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+
+export function resolveMaxUploadBytes(raw?: string | undefined): number {
+    const trimmed = raw?.trim()
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+        return DEFAULT_MAX_UPLOAD_BYTES
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return DEFAULT_MAX_UPLOAD_BYTES
+    }
+    return Math.min(parsed, MAX_CONFIGURABLE_UPLOAD_BYTES)
+}
+
+export const UploadErrorCodeSchema = z.enum([
+    'upload_too_large',
+    'upload_chunk_too_large',
+    'upload_not_found',
+    'upload_conflict',
+    'upload_invalid_chunk',
+    'upload_size_mismatch',
+    'upload_incomplete'
+])
+
+export type UploadErrorCode = z.infer<typeof UploadErrorCodeSchema>
+
 export const UploadFileRequestSchema = z.object({
     filename: z.string().min(1).max(255),
     content: z.string().min(1),
@@ -719,6 +748,14 @@ export const UploadFileRequestSchema = z.object({
 })
 
 export type UploadFileRequest = z.infer<typeof UploadFileRequestSchema>
+
+export const InitChunkedUploadRequestSchema = z.object({
+    filename: z.string().min(1).max(255),
+    size: z.number().int().min(0),
+    mimeType: z.string().min(1).max(255)
+})
+
+export type InitChunkedUploadRequest = z.infer<typeof InitChunkedUploadRequestSchema>
 
 export const DeleteUploadRequestSchema = z.object({
     path: z.string().min(1)
@@ -735,19 +772,10 @@ export const MessagesQuerySchema = z.object({
     untilSeq: z.coerce.number().int().min(1).optional(),
     untilAt: z.coerce.number().int().min(0).optional(),
     epoch: z.coerce.number().int().min(0).optional(),
-    /** Hub message id — return a bounded window centered on that row (seek/snap). */
-    aroundId: z.string().min(1).max(200).optional(),
 })
     .refine((data) => (data.beforeAt === undefined) === (data.beforeSeq === undefined), {
         message: 'beforeAt and beforeSeq must be provided together',
         path: ['beforeAt'],
-    })
-    .refine((data) => {
-        if (data.aroundId === undefined) return true
-        return data.beforeAt === undefined && data.beforeSeq === undefined
-    }, {
-        message: 'aroundId cannot be combined with beforeAt/beforeSeq',
-        path: ['aroundId'],
     })
     .refine((data) => (data.afterAt === undefined) === (data.afterSeq === undefined), {
         message: 'afterAt and afterSeq must be provided together',
@@ -775,57 +803,12 @@ export type MessagesQuery = z.infer<typeof MessagesQuerySchema>
 export const MessageDeliveryModeSchema = z.enum(['queue', 'steer'])
 export type MessageDeliveryMode = z.infer<typeof MessageDeliveryModeSchema>
 
-/**
- * Soft peer nametag on user-message meta (#1203 / peer soft nametag).
- *
- * Not a security / anti-impersonation boundary. Shared `CLI_API_TOKEN` already
- * lets a holder act as any session in the namespace (same as every other
- * `/cli/sessions/:id/*` route). The nametag is a UX routing hint for chips and
- * agent `From:` lines — spoof-within-token is accepted by design.
- *
- * Web JWT bodies must not invent `sourceSessionId` (that path is unattributed
- * peer delivery via {@link HAPI_PEER_DELIVERY_HEADER}). Named-source sends use
- * {@link CliPeerDeliverRequestSchema} on
- * `POST /cli/sessions/:sourceSessionId/peer-messages` (path id + session row
- * lookup for an optional display name snapshot).
- */
-export const PeerDeliveryMetaSchema = z.object({
-    sourceSessionId: z.string().trim().min(1).max(128).optional(),
-    sourceName: z.string().trim().min(1).max(255).optional()
-})
-export type PeerDeliveryMeta = z.infer<typeof PeerDeliveryMetaSchema>
-
-/** Lower-case header name; HTTP headers are case-insensitive. */
-export const HAPI_PEER_DELIVERY_HEADER = 'x-hapi-peer-delivery'
-export const HAPI_PEER_DELIVERY_HEADER_VALUE = '1'
-
-/**
- * Soft-nametag peer deliver: path `:id` is the claimed source session for the
- * chip / From line. Same namespace-token trust as other `/cli/sessions/:id`
- * routes — not HMAC/not a crypto identity proof.
- */
-export const CliPeerDeliverRequestSchema = z.object({
-    targetSessionId: z.string().trim().min(1).max(128),
-    text: z.string().min(1),
-    localId: z.string().min(1).optional(),
-    // deliveryMode is intentionally absent: peer-messages + /steer ACK need a
-    // normal queue row. Pi native-steers body deliveryMode=steer on emit.
-}).strict()
-export type CliPeerDeliverRequest = z.infer<typeof CliPeerDeliverRequestSchema>
-
-/** Hub session ids are UUIDs today; single validator for CLI provenance gates. */
-export function isSessionId(value: string): boolean {
-    return z.string().uuid().safeParse(value).success
-}
-
 export const SendMessageRequestSchema = z.object({
     text: z.string(),
     localId: z.string().min(1).optional(),
     attachments: z.array(AttachmentMetadataSchema).optional(),
     scheduledAt: z.number().int().positive().nullable().optional(),
-    deliveryMode: MessageDeliveryModeSchema.optional(),
-    // Ignored by hub on the web JWT path (soft nametag is CLI path-only).
-    peer: PeerDeliveryMetaSchema.optional()
+    deliveryMode: MessageDeliveryModeSchema.optional()
 }).refine(
     (data) => data.scheduledAt == null || typeof data.localId === 'string',
     { message: 'scheduledAt requires localId', path: ['localId'] }
@@ -842,9 +825,29 @@ export const SendMessageRequestSchema = z.object({
 
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>
 
+/** Portable visible-history branch; native fork remains a separate operation. */
+export const BranchConversationRequestSchema = z.object({
+    requestId: z.uuid(),
+    messageLocalId: z.string().min(1).optional(),
+    messageId: z.string().min(1).optional(),
+    boundary: z.enum(['before', 'after']).default('before'),
+    agent: z.enum(['claude', 'codex']),
+    model: z.string().trim().min(1).max(256).optional(),
+    workspace: z.enum(['current', 'worktree']).default('current'),
+    worktreeName: z.string().trim().min(1).max(100).optional(),
+    instruction: z.string().trim().min(1).max(16_000)
+}).strict().refine(data => !(data.messageLocalId && data.messageId), {
+    message: 'Specify only one branch boundary identifier', path: ['messageId']
+})
+
+export type BranchConversationRequest = z.infer<typeof BranchConversationRequestSchema>
+export type BranchConversationResponse = { sessionId: string; warning?: string }
+
 export const ForkConversationRequestSchema = z.object({
     messageLocalId: z.string().min(1).optional(),
-    latestCompleted: z.boolean().optional()
+    latestCompleted: z.boolean().optional(),
+    /** Echo of the fork-preview boundary; absent keeps the legacy behavior. */
+    boundary: ForkBoundarySchema.optional()
 }).refine(value => !(value.messageLocalId && value.latestCompleted), { message: 'Choose one fork boundary mode' })
 
 export type ForkConversationRequest = z.infer<typeof ForkConversationRequestSchema>
@@ -866,7 +869,9 @@ export type ImplementCodexPlanResult = { ok: true } | {
 }
 
 export const RewindConversationRequestSchema = z.object({
-    messageLocalId: z.string().min(1)
+    messageLocalId: z.string().min(1),
+    /** Echo of the fork-preview boundary; absent keeps the legacy behavior. */
+    boundary: ForkBoundarySchema.optional()
 })
 
 export type RewindConversationRequest = z.infer<typeof RewindConversationRequestSchema>
@@ -879,10 +884,13 @@ export type RewindConversationResponse = {
 export type ForkConversationRpcResult = {
     completedTurnId?: string
     nativeSessionId: string
+    opencodeHistoryCheckpoint?: NonNullable<Session['metadata']>['opencodeHistoryCheckpoint']
     /** Shared runtimes bind the child themselves; hub must not spawn another engine. */
     sessionId?: string
     /** When true, hub must spawn with --fork-session (Claude). */
     forkSession?: boolean
+    /** Claude fork at a message: resume the child truncated to this entry uuid. */
+    resumeSessionAt?: string
 }
 
 /** Raw RPC response, including generic serialized handler failures. */
@@ -891,9 +899,47 @@ export type ForkConversationRpcResponse = ForkConversationRpcResult | {
     error: string
 }
 
+/** hub → CLI ask: where would this fork cut the native history right now? */
+export type PreviewForkBoundaryRequest = {
+    mode: 'current' | 'message' | 'latestCompleted'
+    messageLocalId?: string
+}
+
+/** CLI answer for a shared-runtime fork preview; the hub cuts its kept tail
+ *  at `cutBeforeLocalId` and confirm pins `nativeTurnId` as lastTurnId. */
+export type PreviewForkBoundaryResult = {
+    /** Inclusive native cutoff turn the fork would use. */
+    nativeTurnId?: string
+    /** First hub localId on the excluded side of the cut, when any. */
+    cutBeforeLocalId?: string
+}
+
+/** Machine-scoped native history operation; never sends a source prompt. */
+export const ForkArchivedCodexRequestSchema = z.object({
+    operationId: z.string().uuid(),
+    sourceSessionId: z.string().uuid(),
+    sourceThreadId: z.string().min(1),
+    directory: z.string().min(1),
+    boundary: z.object({ localId: z.string().min(1), turnId: z.string().min(1) }).optional()
+})
+export type ForkArchivedCodexRequest = z.infer<typeof ForkArchivedCodexRequestSchema>
+export type ForkArchivedCodexResponse = { nativeSessionId: string } | { error: string; rollbackSafe: boolean }
+
 export type RewindConversationErrorCode =
     | 'ambiguous_native_boundary'
     | 'ambiguous_native_boundary_fork_safe'
+    | 'boundary_moved'
+
+export const OpenCodeRewindReportSchema = z.object({
+    operation: OpenCodeRewindSchema,
+    phase: z.enum(['prepared', 'applied', 'unknown', 'rejected']),
+    sourceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    prefixHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    unchanged: z.literal(true).optional(),
+    checkpoint: MetadataSchema.shape.opencodeHistoryCheckpoint,
+    indexes: z.record(z.string(), z.number().int().nonnegative()).optional()
+})
+export type OpenCodeRewindReport = z.infer<typeof OpenCodeRewindReportSchema>
 
 export type RewindConversationRpcResult = {
     success: true
@@ -1038,10 +1084,74 @@ export type UsageQuotasResponse = z.infer<typeof UsageQuotasResponseSchema>
 
 export const AuthRequestSchema = z.union([
     z.object({ initData: z.string() }),
-    z.object({ accessToken: z.string() })
+    z.object({ accessToken: z.string() }),
+    // Refresh credential returned by POST /api/passkey/login/verify.
+    z.object({ passkeySession: z.string() })
 ])
 
 export type AuthRequest = z.infer<typeof AuthRequestSchema>
+
+/**
+ * WebAuthn `PublicKeyCredential` serialized with base64url fields
+ * (`RegistrationResponseJSON` / `AuthenticationResponseJSON`). Only the
+ * envelope is validated here; the hub verifies the payload cryptographically.
+ */
+export const PasskeyCredentialResponseSchema = z.object({
+    id: z.string().min(1).max(1024),
+    rawId: z.string().min(1).max(1024),
+    type: z.literal('public-key'),
+    response: z.looseObject({
+        clientDataJSON: z.string().min(1)
+    }),
+    clientExtensionResults: z.record(z.string(), z.unknown()).default({}),
+    // WebAuthn serializes an unknown attachment as null (e.g. Credential Manager).
+    authenticatorAttachment: z.string().nullish()
+})
+
+/** Direct options/verify ceremonies are native-only. Browsers use the bridge. */
+export const PasskeyOptionsRequestSchema = z.object({ client: z.literal('native') })
+export type PasskeyOptionsRequest = z.infer<typeof PasskeyOptionsRequestSchema>
+
+export const PasskeyBrowserStartRequestSchema = z.object({
+    codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    callbackOrigin: z.string().url().max(2048),
+    name: z.string().trim().max(64).optional()
+}).strict()
+export type PasskeyBrowserStartRequest = z.infer<typeof PasskeyBrowserStartRequestSchema>
+export type PasskeyBrowserStartResponse = { url: string }
+export const PasskeyBrowserExchangeRequestSchema = z.object({
+    code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    verifier: z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+}).strict()
+export type PasskeyBrowserExchangeResponse =
+    | { operation: 'register' }
+    | { operation: 'login'; token: string; passkeySession: string }
+
+export const PasskeyRegisterVerifyRequestSchema = z.object({
+    response: PasskeyCredentialResponseSchema,
+    name: z.string().trim().max(64).optional()
+})
+export type PasskeyRegisterVerifyRequest = z.infer<typeof PasskeyRegisterVerifyRequestSchema>
+
+export const PasskeyLoginVerifyRequestSchema = z.object({
+    response: PasskeyCredentialResponseSchema
+})
+export type PasskeyLoginVerifyRequest = z.infer<typeof PasskeyLoginVerifyRequestSchema>
+
+export type PasskeySummary = {
+    id: string
+    name: string | null
+    rpId: string
+    createdAt: number
+    lastUsedAt: number | null
+    /** False once `CLI_API_TOKEN` has been rotated since registration. */
+    valid: boolean
+}
+
+export type PasskeyListResponse = {
+    passkeys: PasskeySummary[]
+}
 
 export type CommandResponse = {
     success: boolean
@@ -1073,6 +1183,29 @@ export type UploadFileResponse = {
     success: boolean
     path?: string
     error?: string
+    code?: string
+}
+
+export type InitChunkedUploadResponse = {
+    success: boolean
+    uploadId?: string
+    chunkSize?: number
+    maxUploadBytes?: number
+    error?: string
+    code?: string
+}
+
+export type UploadChunkResponse = {
+    success: boolean
+    receivedBytes?: number
+    error?: string
+    code?: string
+}
+
+export type AbortChunkedUploadResponse = {
+    success: boolean
+    error?: string
+    code?: string
 }
 
 export type DeleteUploadResponse = {
@@ -1097,6 +1230,7 @@ export type RpcListDirectoryResponse = ListDirectoryResponse
 
 export type FileMetadataEntry = {
     path: string
+    type?: 'file' | 'directory' | 'other'
     size?: number
     modified?: number
 }
@@ -1124,6 +1258,50 @@ export type PathExistsResponse = {
 }
 
 export type MachinePathsExistsResponse = PathExistsResponse
+
+/** Requests served by the long-lived runner for archived-session file access. */
+export type WorkspaceReadFileRequest = {
+    cwd: string
+    path: string
+    maxBytes?: number
+}
+
+export type WorkspaceListDirectoryRequest = {
+    cwd: string
+    path?: string
+}
+
+export type WorkspaceStatFilesRequest = {
+    cwd: string
+    paths: string[]
+}
+
+export type WorkspaceGitStatusRequest = {
+    cwd: string
+    timeout?: number
+}
+
+export type WorkspaceGitDiffNumstatRequest = {
+    cwd: string
+    staged?: boolean
+    timeout?: number
+}
+
+export type WorkspaceGitDiffFileRequest = {
+    cwd: string
+    filePath: string
+    staged?: boolean
+    timeout?: number
+}
+
+export type WorkspaceRipgrepRequest = {
+    cwd: string
+    args: string[]
+    fileSearch?: {
+        query: string
+        limit: number
+    }
+}
 
 export type CodexModelSummary = {
     id: string
@@ -1376,6 +1554,196 @@ export type UsageSummaryBucket = {
     requests: number
 }
 
+export type UsageSummaryResponse = {
+    range: {
+        from: number | null
+        to: number | null
+    }
+    totals: {
+        inputTokens: number
+        outputTokens: number
+        cacheReadTokens: number
+        cacheCreationTokens: number
+        totalTokens: number
+        uncachedTokens: number
+        requests: number
+        sessions: number
+    }
+    daily: Array<UsageSummaryBucket & { key: string }>
+    byAgent: UsageSummaryBucket[]
+    byModel: UsageSummaryBucket[]
+    updatedAt: number
+}
+
+/** A stretch an agent was working: from `thinking` turning on to it turning
+ *  off. `end` is null while the turn is still going. */
+export type AgentActivityTurn = {
+    start: number
+    end: number | null
+    endReason: 'idle' | 'session_end' | 'expired' | 'hub_restart' | null
+    startedBy: 'hub_prompt' | 'agent' | 'patch'
+}
+
+/** The agent waiting on the user inside a turn: a permission prompt or a
+ *  question. `end` is null while it is still waiting. */
+export type AgentActivityWait = {
+    start: number
+    end: number | null
+    kind: 'permission' | 'input'
+    tool: string
+}
+
+export type AgentActivitySession = {
+    id: string
+    flavor: string | null
+    /** The agent's own session id (Claude session, Codex thread, ...). */
+    agentSessionId: string | null
+    machineId: string | null
+    host: string | null
+    machineName: string | null
+    path: string | null
+    title: string | null
+    turns: AgentActivityTurn[]
+    waits: AgentActivityWait[]
+}
+
+/** GET /api/activity: when agents in the caller's namespace were working. */
+export type AgentActivityResponse = {
+    since: number
+    until: number
+    generatedAt: number
+    sessions: AgentActivitySession[]
+}
+
+// ---------------------------------------------------------------------------
+// Fork-only definitions carried across the upstream absorb.
+// Appended rather than interleaved so the diff against upstream stays
+// readable and the next absorb can see exactly what is fork-local.
+// ---------------------------------------------------------------------------
+export const ListClaudeSessionsRpcRequestSchema = z.object({
+    cwd: z.string().nullable().optional(),
+    sessionIds: z.array(z.string().min(1)).optional()
+})
+
+export const ListClaudeSessionsRpcResponseSchema = z.union([
+    z.object({
+        success: z.literal(true),
+        sessions: z.array(z.union([ClaudeLocalSessionWithMessagesSchema, ClaudeLocalSessionSummarySchema]))
+    }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+
+export type ListClaudeSessionsRpcRequest = z.infer<typeof ListClaudeSessionsRpcRequestSchema>
+
+export type ListClaudeSessionsRpcResponse = z.infer<typeof ListClaudeSessionsRpcResponseSchema>
+
+export const CursorImportableSessionSummaryRpcSchema = z.object({
+    id: z.string().min(1),
+    title: z.string(),
+    firstUserMessage: z.string().nullable().optional(),
+    workspacePath: z.string().nullable().optional(),
+    storeDbPath: z.string().min(1),
+    sourceFormat: z.enum(['acp', 'legacy']),
+    modifiedAt: z.number(),
+    sizeBytes: z.number(),
+    alreadyImportedHapiSessionId: z.string().nullable().optional()
+})
+
+export const ListCursorImportableSessionsRpcRequestSchema = z.object({
+    candidateWorkspacePaths: z.array(z.string()).optional(),
+    limit: z.number().int().positive().optional()
+})
+
+export const ListCursorImportableSessionsRpcResponseSchema = z.union([
+    z.object({ success: z.literal(true), sessions: z.array(CursorImportableSessionSummaryRpcSchema) }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+
+export const PrepareCursorImportRpcRequestSchema = z.object({
+    uuid: z.string().min(1),
+    workspacePath: z.string().nullable().optional()
+})
+
+export const PrepareCursorImportRpcResponseSchema = z.union([
+    z.object({
+        success: z.literal(true),
+        uuid: z.string().min(1),
+        sourceFormat: z.enum(['acp', 'legacy']),
+        workspacePath: z.string().min(1),
+        title: z.string(),
+        hostName: z.string(),
+        durationMs: z.number()
+    }),
+    z.object({
+        success: z.literal(false),
+        uuid: z.string().min(1),
+        reason: z.string().min(1),
+        message: z.string().min(1),
+        durationMs: z.number()
+    })
+])
+
+export type ListCursorImportableSessionsRpcRequest = z.infer<typeof ListCursorImportableSessionsRpcRequestSchema>
+
+export type ListCursorImportableSessionsRpcResponse = z.infer<typeof ListCursorImportableSessionsRpcResponseSchema>
+
+export type PrepareCursorImportRpcRequest = z.infer<typeof PrepareCursorImportRpcRequestSchema>
+
+export type PrepareCursorImportRpcResponse = z.infer<typeof PrepareCursorImportRpcResponseSchema>
+
+/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
+export const SetSessionBlockedAckRequestSchema = z.object({
+    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS)
+})
+
+export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
+
+/**
+ * Soft peer nametag on user-message meta (#1203 / peer soft nametag).
+ *
+ * Not a security / anti-impersonation boundary. Shared `CLI_API_TOKEN` already
+ * lets a holder act as any session in the namespace (same as every other
+ * `/cli/sessions/:id/*` route). The nametag is a UX routing hint for chips and
+ * agent `From:` lines — spoof-within-token is accepted by design.
+ *
+ * Web JWT bodies must not invent `sourceSessionId` (that path is unattributed
+ * peer delivery via {@link HAPI_PEER_DELIVERY_HEADER}). Named-source sends use
+ * {@link CliPeerDeliverRequestSchema} on
+ * `POST /cli/sessions/:sourceSessionId/peer-messages` (path id + session row
+ * lookup for an optional display name snapshot).
+ */
+export const PeerDeliveryMetaSchema = z.object({
+    sourceSessionId: z.string().trim().min(1).max(128).optional(),
+    sourceName: z.string().trim().min(1).max(255).optional()
+})
+
+export type PeerDeliveryMeta = z.infer<typeof PeerDeliveryMetaSchema>
+
+/** Lower-case header name; HTTP headers are case-insensitive. */
+export const HAPI_PEER_DELIVERY_HEADER = 'x-hapi-peer-delivery'
+
+export const HAPI_PEER_DELIVERY_HEADER_VALUE = '1'
+
+/**
+ * Soft-nametag peer deliver: path `:id` is the claimed source session for the
+ * chip / From line. Same namespace-token trust as other `/cli/sessions/:id`
+ * routes — not HMAC/not a crypto identity proof.
+ */
+export const CliPeerDeliverRequestSchema = z.object({
+    targetSessionId: z.string().trim().min(1).max(128),
+    text: z.string().min(1),
+    localId: z.string().min(1).optional(),
+    // deliveryMode is intentionally absent: peer-messages + /steer ACK need a
+    // normal queue row. Pi native-steers body deliveryMode=steer on emit.
+}).strict()
+
+export type CliPeerDeliverRequest = z.infer<typeof CliPeerDeliverRequestSchema>
+
+/** Hub session ids are UUIDs today; single validator for CLI provenance gates. */
+export function isSessionId(value: string): boolean {
+    return z.string().uuid().safeParse(value).success
+}
+
 export type BoardSummary = {
     id: string
     label: string
@@ -1457,18 +1825,21 @@ export const BoardItemCloseRequestSchema = z.object({
     url: z.string().min(1),
     comment: z.string().optional()
 })
+
 export type BoardItemCloseRequest = z.infer<typeof BoardItemCloseRequestSchema>
 
 export const BoardItemReopenRequestSchema = z.object({
     url: z.string().min(1),
     comment: z.string().optional()
 })
+
 export type BoardItemReopenRequest = z.infer<typeof BoardItemReopenRequestSchema>
 
 export const BoardItemCommentRequestSchema = z.object({
     url: z.string().min(1),
     body: z.string().min(1)
 })
+
 export type BoardItemCommentRequest = z.infer<typeof BoardItemCommentRequestSchema>
 
 // `status: null` clears the field (`gh project item-edit --clear`) — a
@@ -1479,6 +1850,7 @@ export const BoardItemStatusRequestSchema = z.object({
     url: z.string().min(1),
     status: z.string().min(1).nullable()
 })
+
 export type BoardItemStatusRequest = z.infer<typeof BoardItemStatusRequestSchema>
 
 // At least one of addLogins/removeLogins must be non-empty — enforced by the
@@ -1489,6 +1861,7 @@ export const BoardItemAssigneesRequestSchema = z.object({
     addLogins: z.array(z.string().min(1)).optional(),
     removeLogins: z.array(z.string().min(1)).optional()
 })
+
 export type BoardItemAssigneesRequest = z.infer<typeof BoardItemAssigneesRequestSchema>
 
 /** `name` is extra context for the assignee picker (not shown in the existing read-only assignee display, which only ever renders avatar + login). */
@@ -1542,6 +1915,7 @@ export const CreateBoardItemRequestSchema = z.object({
     labels: z.array(z.string().min(1)).default([]),
     assignees: z.array(z.string().min(1)).default([])
 })
+
 export type CreateBoardItemRequest = z.infer<typeof CreateBoardItemRequestSchema>
 
 export type CreateBoardItemResponse = {
@@ -1554,27 +1928,6 @@ export const LinkIssueRequestSchema = z.object({
 })
 
 export type LinkIssueRequest = z.infer<typeof LinkIssueRequestSchema>
-
-export type UsageSummaryResponse = {
-    range: {
-        from: number | null
-        to: number | null
-    }
-    totals: {
-        inputTokens: number
-        outputTokens: number
-        cacheReadTokens: number
-        cacheCreationTokens: number
-        totalTokens: number
-        uncachedTokens: number
-        requests: number
-        sessions: number
-    }
-    daily: Array<UsageSummaryBucket & { key: string }>
-    byAgent: UsageSummaryBucket[]
-    byModel: UsageSummaryBucket[]
-    updatedAt: number
-}
 
 // Fork/estate-only: hub-host kitchen hygiene snapshot from
 // scripts/tooling/hapi-kitchen-status.sh --json. Not applicable outside this
@@ -1599,41 +1952,3 @@ export type KitchenStatusResponse =
         checkedAt: number
     }
     | { available: false }
-
-export type AgentActivityWait = {
-    start: number
-    end: number | null
-    kind: 'permission' | 'input'
-    tool: string
-}
-
-
-export type AgentActivitySession = {
-    id: string
-    flavor: string | null
-    /** The agent's own session id (Claude session, Codex thread, ...). */
-    agentSessionId: string | null
-    machineId: string | null
-    host: string | null
-    machineName: string | null
-    path: string | null
-    title: string | null
-    turns: AgentActivityTurn[]
-    waits: AgentActivityWait[]
-}
-
-
-export type AgentActivityResponse = {
-    since: number
-    until: number
-    generatedAt: number
-    sessions: AgentActivitySession[]
-}
-
-export type AgentActivityTurn = {
-    start: number
-    end: number | null
-    endReason: 'idle' | 'session_end' | 'expired' | 'hub_restart' | null
-    startedBy: 'hub_prompt' | 'agent' | 'patch'
-}
-

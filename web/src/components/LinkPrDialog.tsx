@@ -14,14 +14,14 @@ type LinkPrDialogProps = {
     isOpen: boolean
     onClose: () => void
     currentPrimaryLabel?: string | null
-    onLink: (refs: ExternalRef[]) => Promise<void>
-    onUnlink?: () => Promise<void>
+    onUpsert: (ref: ExternalRef) => Promise<void>
+    onRemovePrimary?: () => Promise<void>
     isPending: boolean
 }
 
 export function LinkPrDialog(props: LinkPrDialogProps) {
     const { t } = useTranslation()
-    const { isOpen, onClose, currentPrimaryLabel, onLink, onUnlink, isPending } = props
+    const { isOpen, onClose, currentPrimaryLabel, onUpsert, onRemovePrimary, isPending } = props
     const [input, setInput] = useState('')
     const [error, setError] = useState<string | null>(null)
     const inputRef = useRef<HTMLInputElement>(null)
@@ -38,21 +38,33 @@ export function LinkPrDialog(props: LinkPrDialogProps) {
         event.preventDefault()
         const parsed = parseGithubPrInput(input)
         if (!parsed.ok) {
-            setError(parsed.error)
+            setError(t('dialog.linkPr.invalid'))
             return
         }
         setError(null)
         try {
-            await onLink([buildGithubPrExternalRef({
+            await onUpsert(buildGithubPrExternalRef({
                 repo: parsed.repo,
                 number: parsed.number,
+                url: parsed.url,
                 role: 'primary',
                 source: 'user',
                 linkedAt: Date.now()
-            })])
+            }))
             onClose()
         } catch (linkError) {
             setError(linkError instanceof Error ? linkError.message : t('dialog.linkPr.error'))
+        }
+    }
+
+    const handleUnlink = async () => {
+        if (!onRemovePrimary) return
+        setError(null)
+        try {
+            await onRemovePrimary()
+            onClose()
+        } catch (unlinkError) {
+            setError(unlinkError instanceof Error ? unlinkError.message : t('dialog.linkPr.error'))
         }
     }
 
@@ -72,6 +84,7 @@ export function LinkPrDialog(props: LinkPrDialogProps) {
                         ref={inputRef}
                         value={input}
                         onChange={(event) => setInput(event.target.value)}
+                        aria-label={t('dialog.linkPr.title')}
                         placeholder={t('dialog.linkPr.placeholder')}
                         className="w-full px-3 py-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none focus:ring-2 focus:ring-[var(--app-button)] focus:border-transparent"
                         disabled={isPending}
@@ -82,14 +95,12 @@ export function LinkPrDialog(props: LinkPrDialogProps) {
                         </div>
                     ) : null}
                     <div className="flex gap-2 justify-end">
-                        {currentPrimaryLabel && onUnlink ? (
+                        {currentPrimaryLabel && onRemovePrimary ? (
                             <Button
                                 type="button"
                                 variant="secondary"
                                 disabled={isPending}
-                                onClick={() => void onUnlink().then(onClose).catch((unlinkError) => {
-                                    setError(unlinkError instanceof Error ? unlinkError.message : t('dialog.linkPr.error'))
-                                })}
+                                onClick={() => void handleUnlink()}
                             >
                                 {t('dialog.linkPr.unlink')}
                             </Button>

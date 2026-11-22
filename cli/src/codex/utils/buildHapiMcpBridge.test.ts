@@ -9,24 +9,15 @@ const harness = vi.hoisted(() => ({
 }))
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
-    startHappyServer: vi.fn(async (_client: unknown, options: {
-        skillLookup?: { flavor?: string }
-        enableDisplayLinks?: boolean
-    }) => {
+    startHappyServer: vi.fn(async (_client: unknown, options: { skillLookup?: unknown }) => {
         harness.startOptions = options
-        const cursorLinks = options.enableDisplayLinks === true
-            || (options.enableDisplayLinks !== false && options.skillLookup?.flavor === 'cursor')
-        const names = ['change_title', 'display_image', 'display_video', 'display_media']
-        if (cursorLinks) names.push('display_links')
-        names.push('list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer', 'session_job')
-        if (options.skillLookup) names.push('skill_lookup')
         return {
             url: 'http://127.0.0.1:43006/',
-            // `names` above is the fork's list and is what every expectation in
-            // this file is written against; the merge left it computed-then-
-            // discarded in favour of upstream's hardcoded arrays, which omit
-            // search_peers and archive_peer.
-            toolNames: names,
+            toolNames: options.skillLookup
+                // Union: fork `search_content` + upstream `link_pr`. Order mirrors
+                // the push order in startHappyServer.ts.
+                ? ['change_title', 'link_pr', 'display_image', 'display_video', 'display_media', 'search_content', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'session_job', 'skill_lookup']
+                : ['change_title', 'link_pr', 'display_image', 'display_video', 'display_media', 'search_content', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'session_job'],
             stop: vi.fn()
         }
     })
@@ -76,7 +67,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         expect(harness.startOptions).toEqual({
             emitTitleSummary: undefined,
             enableChangeTitle: undefined,
-            enableDisplayLinks: undefined,
+            enableLinkPr: undefined,
             workingDirectory: '/repo',
             skillLookup
         })
@@ -85,22 +76,31 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,display_image,display_video,display_media,list_peers,search_peers,search_content,ping_peer,inspect_peer,spawn_peer,archive_peer,session_job,skill_lookup',
+            'change_title,link_pr,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job,skill_lookup',
             '--hapi-session-id',
             'hub-session-1',
         ])
         expect(bridge.mcpServers.hapi.tools).toEqual({
+            link_pr: { approval_mode: 'prompt' },
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
-            search_peers: { approval_mode: 'approve' },
             search_content: { approval_mode: 'approve' },
             session_job: { approval_mode: 'approve' },
             skill_lookup: { approval_mode: 'approve' }
         })
-        expect(bridge.mcpServers.hapi.tools).not.toHaveProperty('display_links')
+    })
+
+    it('prompts for link_pr so read-only mode still consults the permission handler', async () => {
+        const bridge = await buildHapiMcpBridge(createClient())
+        const tools = bridge.mcpServers.hapi.tools
+
+        expect(tools).toMatchObject({
+            link_pr: { approval_mode: 'prompt' },
+            change_title: { approval_mode: 'approve' },
+        })
     })
 
     it('does not expose skill_lookup for native-skill bridge callers', async () => {
@@ -111,31 +111,20 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,display_image,display_video,display_media,list_peers,search_peers,search_content,ping_peer,inspect_peer,spawn_peer,archive_peer,session_job',
+            'change_title,link_pr,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job',
             '--hapi-session-id',
             'hub-session-1',
         ])
         expect(bridge.mcpServers.hapi.tools).toEqual({
+            link_pr: { approval_mode: 'prompt' },
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
-            search_peers: { approval_mode: 'approve' },
             search_content: { approval_mode: 'approve' },
             session_job: { approval_mode: 'approve' }
         })
-        expect(bridge.mcpServers.hapi.tools).not.toHaveProperty('display_links')
-    })
-
-    it('auto-approves display_links for cursor sessions', async () => {
-        const bridge = await buildHapiMcpBridge(createClient(), {
-            enableDisplayLinks: true,
-            skillLookup: { workingDirectory: '/repo', flavor: 'cursor' }
-        })
-        const toolsArg = harness.cliArgs[harness.cliArgs.indexOf('--tools') + 1]
-        expect(toolsArg).toContain('display_links')
-        expect(bridge.mcpServers.hapi.tools?.display_links).toEqual({ approval_mode: 'approve' })
     })
 
     it('materializes pending lazy sessions before starting the MCP server', async () => {
@@ -156,5 +145,15 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             'Failed to materialize HAPI session lazy-session-fail before MCP bridge start'
         )
         expect(process.env[HAPI_SESSION_ID_ENV]).toBeUndefined()
+    })
+
+    it('auto-approves display_links for cursor sessions', async () => {
+        const bridge = await buildHapiMcpBridge(createClient(), {
+            enableDisplayLinks: true,
+            skillLookup: { workingDirectory: '/repo', flavor: 'cursor' }
+        })
+        const toolsArg = harness.cliArgs[harness.cliArgs.indexOf('--tools') + 1]
+        expect(toolsArg).toContain('display_links')
+        expect(bridge.mcpServers.hapi.tools?.display_links).toEqual({ approval_mode: 'approve' })
     })
 })

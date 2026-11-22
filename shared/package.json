@@ -7,7 +7,10 @@
     "types": "./src/index.ts",
     "exports": {
         ".": "./src/index.ts",
+        "./passkey": "./src/passkey.ts",
         "./apiTypes": "./src/apiTypes.ts",
+"./forkBoundary": "./src/forkBoundary.ts",
+        "./localTranscript": "./src/localTranscript.ts",
         "./messages": "./src/messages.ts",
         "./slashCommands": "./src/slashCommands.ts",
         "./buildInfo": "./src/buildInfo.ts",
@@ -35,12 +38,14 @@
         "./voice-personality": "./src/voicePersonality.ts",
         "./issueTemplates": "./src/issueTemplates.ts",
         "./usage": "./src/usage.ts",
+        "./usageQuery": "./src/usageQuery.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
         "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts"
     },
     "sideEffects": false,
     "scripts": {
-        "test": "bun test"
+        "test": "bun test",
+        "typecheck": "tsc --noEmit -p tsconfig.typecheck.json"
     },
     "dependencies": {
         "mdast-util-from-markdown": "^2.0.2",

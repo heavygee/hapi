@@ -228,3 +228,61 @@ Adapter normalises ctx_execute / ctx_execute_file / ctx_batch_execute payload in
 ### READY-YES / CLEAN @ `cdd6bcbc0` (2026-11-12)
 
 Three-dim PASS (CI 10/10, 0 threads, bot pass). MERGEABLE/CLEAN on 0.35.0 parent. `dogfooded` kept untouched. Prepare-only / not merged. Peer idling. Two CI reds were flakes (Android scratchlist / iOS typography) — verified outside our diffs, passed on rerun.
+
+## Daily sweep complete (2026-11-13T06:06Z — 24/24)
+
+No third-party pushback on #2355/#2356. Upstream `main` @ `6ea40f9e4`. Signals from sweep 19 onward — superseded by 2026-11-19 flock check below.
+
+## Flock check (2026-11-19) — main @ `225d686e8`
+
+| PR | Status |
+|---|---|
+| #987 | **MERGED** (2026-11-13) |
+| #2375 | **MERGED** (2026-11-13) |
+| #2426 | **MERGED** (unblocked #987) |
+| #1725 | **MERGED** 2026-11-19 (operator-directed Lane B / elapsed dogfooded). Soft-steer deferred [#2509](https://github.com/tiann/hapi/issues/2509); bridge-drop [#2508](https://github.com/tiann/hapi/issues/2508). |
+| #1733 | **MERGED** 2026-11-19 (operator-directed Lane B / elapsed dogfooded). Gate A + exit reflection filed; peer idle for Meta archive. Promote filed: mirror-hygiene `~` expand. |
+| #1772 | **MERGED** 2026-11-19 (Lane B / elapsed dogfooded + operator umbrella auth). Squash `3ae9c77c4` (38 files). Gate A' done — retro `2026-11-19-1772-session-list-filters-exit.md` (promote none), emit+archive [assist](/sessions/3c5af7c8-540d-4d7c-b7a1-5df17abe5b37); assist wt removed. Soup layers for stack left for Meta. |
+| #2376 | **MERGED** 2026-11-19 (Lane B / elapsed dogfooded + umbrella auth). Squash `fa9fd8cc0`. Gate A' done — retro `2026-11-19-2002-active-working-lenses-exit.md`; promote applied (`rebase --onto` recipe → `driver-soup.md`); soup layer 3/3 dropped; [peer](/sessions/ea9e52cc-cf3d-4f5d-95d8-9944bf08b0d6) archived. Layers 1–2 (#1772/#1996) left for Meta remat re-thread. |
+| #1717 | **UPSTREAM [#2520](https://github.com/tiann/hapi/pull/2520)** tip `a67af1240` — round-6 7/7 (corrected false CollapsiblePanelHold claim; swept_at read-path caught pre-push). Soup HARD HOLD. Dogfood ~42h; **no laneb**. [peer](/sessions/83d28e01-5852-4926-b163-99a95f46c931) |
+| #1996 | **UPSTREAM [#2530](https://github.com/tiann/hapi/pull/2530)** tip `fd3ffc660` atop #2520 `a67af1240`. Idle-hold. [peer](/sessions/eddfb230-ebc4-4196-b2b7-c33a2f5f71f8) |
+
+Operator umbrella merge auth active (2026-11-19): merge attention children when three-dim CLEAN. #2515 closed absorbed into #2376. Orch resumed after parking wrongly post-#2376.
+
+### #2520 status (2026-11-19T22:19Z)
+
+- Tip `a67af1240`: round-6 7/7 fixed+RESOLVED. Prior green tip `8ab5173d9` (3rd consecutive full CI green).
+- Peer corrected round-5 claim: `CollapsiblePanelHoldContext` does not keep a row alive after it leaves `blockedSectionSessions` — real fix shipped; admitted in-thread.
+- Standing pattern r4–r6: persisted field without read path (`refreshSession` ×2, `toStoredMessage`/`sweptAt` caught pre-push).
+- Soup HARD HOLD (Meta absorb). No laneb. #2530 rebase kicked.
+
+
+### #2530 status (2026-11-19T21:25Z)
+
+- Upstream lodged: https://github.com/tiann/hapi/pull/2530 (Fixes #1996; Depends on #2520; umbrella #2356).
+- Tip `9497e5698` = fold commit atop #2520 `bdc18fc5f` (fat stack until #2520 squash-merges).
+- Fork #337 CRC applied; `hapi-pr-status` tip-match fixed for Codex zero-findings tracker comments.
+- No dogfood stamp / no merge until #2520 lands + honest live confirm. Peer prepare-only babysit.
+
+### Soup / dogfood honesty (2026-11-19T21:28Z) — Meta correction
+
+Orch wrongly asked Meta to "tip-forward `847b5c7bc`". Layer `driver/blocked-list-ux` is a **soup-variant** tip `bcfe1cadf` (2026-09-04), not the PR branch — 2904 files differ. Remat would dogfood September chrome. **Refused correctly.**
+
+**Call: option 3** — Meta composes post-absorb + queued layers now (state blocked-chrome on `:3006` = September / not under test for #2520). Layer owner ([Peer #1717](/sessions/83d28e01-5852-4926-b163-99a95f46c931)) **re-thins** `driver/blocked-list-ux` from `847b5c7bc` onto current soup tip (1–3 commits, not fat tip-forward); Meta folds when ready. Honest #2520 dogfood starts only after that compose.
+
+### Soup absorb HOLD (2026-11-19T22:04Z) — Meta
+
+Meta **withholding** post-absorb SHA. 110-commit absorb broken: 46 zero-byte, 163 missing vs origin/main during absorb; "soup wins overlapping edits" deleted pure upstream additions (61 exports from `apiTypes.ts`, etc.). Prior gate-green **retracted** (tests emptied with impls). Live tip `360c9d58` unchanged / serving. Remat hold Meta-owned. Queued layers not composed.
+
+**#1717 re-thin HARD HOLD** until Meta pings SHA that survives new remat invariant (zero-byte + missing-from-main) + SCHEMA_VERSION. Do not treat `driver/integration` moving off 360c9d58d as go.
+
+Stale comment note: `hub/src/store/index.ts` still says SCHEMA_VERSION=23; actual is 35 (#2520 works from real number).
+
+### Meta absorb progress (2026-11-19T22:40Z)
+
+- SHA still withheld; remat hold Meta-owned; live tip `360c9d58` serving.
+- Compose **4/84** layers; heals for mermaid `<render-issue>` prefix + serial `/stop-session` test.
+- SCHEMA_VERSION=23 comment was soup-only drift (never on fork main); redo drops it. Fork main = 36.
+- **User-visible on :3006 now:** `ProjectGroupRow.tsx` is zero-byte (from `b97537bd1` 2026-11-11 compile-fix) — project-group right-click/long-press menu (#881/#2357) dead. Restored by absorb redo; not spinning a separate peer.
+- Tip-forward vs full-recipe: Meta flagged to 028d0a86 for ruling.
+

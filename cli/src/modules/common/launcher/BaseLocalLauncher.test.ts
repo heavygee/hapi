@@ -1,63 +1,83 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Future } from '@/utils/future'
+import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
-import { BaseLocalLauncher } from './BaseLocalLauncher'
+import { BaseLocalLauncher, type LocalLauncherOptions } from './BaseLocalLauncher'
 
-type Handler = () => Promise<void> | void
-
-function createHarness(opts?: { queueSize?: number }) {
-    const handlers = new Map<string, Handler>()
-    let onMessage: ((...args: unknown[]) => void) | null = null
-    let size = opts?.queueSize ?? 0
-    const abortLog: AbortSignal[] = []
-
-    const queue = {
-        size: () => size,
-        reset: () => {
-            size = 0
-        },
-        setOnMessage: (callback: ((...args: unknown[]) => void) | null) => {
-            onMessage = callback
-        },
-        push: () => {
-            size += 1
-            onMessage?.('follow-up', {})
-        }
+function createLauncher(queue: MessageQueue2<string>) {
+    const handlers = new Map<string, () => Promise<void>>()
+    const launch = vi.fn(async (signal: AbortSignal) => {
+        await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+    })
+    const options = {
+        label: 'test-local',
+        failureLabel: 'test-local failed',
+        queue: queue as unknown as LocalLauncherOptions['queue'],
+        rpcHandlerManager: {
+            registerHandler: (method: string, handler: () => Promise<void>) => {
+                handlers.set(method, handler)
+            }
+        } as unknown as LocalLauncherOptions['rpcHandlerManager'],
+        launch,
+        sendFailureMessage: vi.fn(),
+        recordLocalLaunchFailure: vi.fn()
     }
-
-    const rpcHandlerManager = {
-        registerHandler: (method: string, handler: Handler) => {
-            handlers.set(method, handler)
-        }
-    }
-
-    return {
-        handlers,
-        queue,
-        rpcHandlerManager,
-        abortLog,
-        launchStarted: new Future<void>(),
-        finishLaunch: new Future<void>(),
-        async launch(signal: AbortSignal) {
-            abortLog.push(signal)
-            this.launchStarted.resolve(undefined)
-            await new Promise<void>((resolve) => {
-                if (signal.aborted) {
-                    resolve()
-                    return
-                }
-                const onAbort = () => resolve()
-                signal.addEventListener('abort', onAbort, { once: true })
-                void this.finishLaunch.promise.then(() => {
-                    signal.removeEventListener('abort', onAbort)
-                    resolve()
-                })
-            })
-        }
-    }
+    const launcher = new BaseLocalLauncher(options)
+    return { launcher, handlers, launch }
 }
 
-describe('BaseLocalLauncher inbound follow-ups', () => {
+async function startedLauncher(queue: MessageQueue2<string>) {
+    const { launcher, handlers, launch } = createLauncher(queue)
+    const runPromise = launcher.run()
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    return { launcher, handlers, launch, runPromise }
+}
+
+describe('BaseLocalLauncher Abort queue preservation', () => {
+    it('keeps pending queued messages with localIds/order/mode intact across Abort (switch to remote)', async () => {
+        const queue = new MessageQueue2<string>((mode) => mode)
+        const { handlers, runPromise } = await startedLauncher(queue)
+
+        queue.push('A', 'mode-a', 'id-a')
+        queue.push('B', 'mode-a', 'id-b')
+
+        const abort = handlers.get(RPC_METHODS.Abort)
+        expect(abort).toBeDefined()
+        await abort!()
+        await runPromise
+
+        expect(queue.size()).toBe(2)
+        expect(queue.pendingLocalIds()).toEqual(['id-a', 'id-b'])
+        const first = await queue.waitForMessagesAndGetAsString()
+        expect(first?.items).toEqual([{ message: 'A', localId: 'id-a' }, { message: 'B', localId: 'id-b' }])
+    })
+
+    it('preserves the queue across repeated Abort', async () => {
+        const queue = new MessageQueue2<string>((mode) => mode)
+        const { handlers, runPromise } = await startedLauncher(queue)
+
+        queue.push('A', 'mode-a', 'id-a')
+
+        const abort = handlers.get(RPC_METHODS.Abort)!
+        await abort()
+        await abort()
+        await runPromise
+
+        expect(queue.pendingLocalIds()).toEqual(['id-a'])
+    })
+
+    it('preserves the queue across exit (control: exit never reset the queue)', async () => {
+        const queue = new MessageQueue2<string>((mode) => mode)
+        const { launcher, runPromise } = await startedLauncher(queue)
+
+        queue.push('A', 'mode-a', 'id-a')
+        launcher.control.requestExit()
+        await runPromise
+
+        expect(queue.pendingLocalIds()).toEqual(['id-a'])
+    })
+
     it('does not abort the local process when a hub message arrives mid-launch', async () => {
         const harness = createHarness()
         const launcher = new BaseLocalLauncher({

@@ -1,10 +1,10 @@
-import { beforeAll, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
+import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { createConfiguration, getConfiguration } from '../../configuration'
+import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
-import { MachineTagConflictError } from '../../store/machines'
-import { hashRunnerProof } from '../../utils/runnerProof'
 import { SessionIdentityConflictError } from '../../store/sessions'
 
 function createApp(engine: Partial<SyncEngine>) {
@@ -19,9 +19,49 @@ function authHeaders() {
     }
 }
 
+// Actions runners under a full hub suite occasionally exceed bun's default 5s
+// hook budget during createConfiguration (seen as an unnamed
+// beforeEach/afterEach timeout). Give setup headroom — tiann/hapi#2514.
 beforeAll(async () => {
     const config = await createConfiguration()
     config._setCliApiToken('test-token', 'env', false)
+    await config.setGithubPrAwareness(true)
+}, 30_000)
+
+describe('cli shutdown preparation', () => {
+    function fixture(machineId = 'machine-1') {
+        let calls = 0
+        let fail = false
+        const app = createApp({
+            resolveSessionAccess: (_id: string, namespace: string) => namespace === 'default'
+                ? { ok: true, sessionId: 'session-1', session: { metadata: { machineId } } }
+                : { ok: false, reason: 'access-denied' },
+            prepareOpenCodeSessionStop: async () => { calls++; if (fail) throw new Error('offline'); return 'ready' }
+        } as never)
+        const request = (runner: string, token = 'test-token') => app.request('/cli/sessions/session-1/prepare-stop', {
+            method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ machineId: runner, pid: 123, processStartMarker: 'gen-a',
+                preparationLease: { id: 'fixture', expiresAt: 123456 } })
+        })
+        return { request, calls: () => calls, offline: () => { fail = true } }
+    }
+
+    it('requires the same namespace and runner machine before requesting shutdown', async () => {
+        const f = fixture()
+        expect((await f.request('machine-1', 'test-token:other')).status).toBe(403)
+        expect((await f.request('machine-2')).status).toBe(403)
+        expect(f.calls()).toBe(0)
+        const response = await f.request('machine-1')
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ status: 'ready', preparationLease: { id: 'fixture', expiresAt: 123456 } })
+        expect(f.calls()).toBe(1)
+    })
+
+    it('returns an unconfirmed failure when the OpenCode drain cannot be acknowledged', async () => {
+        const f = fixture()
+        f.offline()
+        expect((await f.request('machine-1')).status).toBe(503)
+    })
 })
 
 describe('cli resume routes', () => {
@@ -306,9 +346,7 @@ describe('cli lazy session creation', () => {
             'machine-1',
             { host: 'localhost' },
             null,
-            'default',
-            undefined,
-            undefined
+            'default'
         )
         expect(getOrCreateSession).toHaveBeenCalledWith(
             'lazy-tag',
@@ -322,12 +360,9 @@ describe('cli lazy session creation', () => {
         )
     })
 
-    it('forwards embedded machine tag and runnerProof into getOrCreateMachine', async () => {
-        const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
+    it('rejects session create with invalid metadata.externalRefs when awareness is enabled', async () => {
         const getOrCreateSession = mock(() => ({ id: sessionId }))
         const app = createApp({
-            getMachine: () => null,
-            getOrCreateMachine,
             getOrCreateSession
         } as never)
 
@@ -340,25 +375,31 @@ describe('cli lazy session creation', () => {
             body: JSON.stringify({
                 id: sessionId,
                 tag: 'lazy-tag',
-                metadata: {},
-                machine: {
-                    id: 'machine-1',
-                    tag: 'secret-tag',
-                    runnerProof: 'proof-1',
-                    metadata: { host: 'localhost' }
+                metadata: {
+                    path: '/tmp/project',
+                    externalRefs: [
+                        {
+                            kind: 'github_pr',
+                            repo: 'tiann/hapi',
+                            number: 1,
+                            url: 'https://github.com/tiann/hapi/pull/1',
+                            role: 'primary'
+                        },
+                        {
+                            kind: 'github_pr',
+                            repo: 'tiann/hapi',
+                            number: 2,
+                            url: 'https://github.com/tiann/hapi/pull/2',
+                            role: 'primary'
+                        }
+                    ]
                 }
             })
         })
 
-        expect(response.status).toBe(200)
-        expect(getOrCreateMachine).toHaveBeenCalledWith(
-            'machine-1',
-            { host: 'localhost' },
-            null,
-            'default',
-            'secret-tag',
-            'proof-1'
-        )
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid metadata.externalRefs' })
+        expect(getOrCreateSession).not.toHaveBeenCalled()
     })
 
     it('rejects an embedded machine owned by another namespace', async () => {
@@ -413,8 +454,162 @@ describe('cli lazy session creation', () => {
     })
 })
 
-describe('CLI session external-refs', () => {
-    const sessionId = 'session-pr-link'
+describe('cli features and external-refs read', () => {
+    it('returns githubPrAwareness for CLI token auth', async () => {
+        const app = createApp({} as never)
+        const response = await app.request('/cli/features', { headers: authHeaders() })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { githubPrAwareness: { enabled: boolean; source: string } }
+        expect(body.githubPrAwareness).toMatchObject({
+            enabled: expect.any(Boolean),
+            source: expect.any(String)
+        })
+    })
+})
+
+describe('cli autoBridgeTransientModelErrors namespace gate', () => {
+    afterEach(async () => {
+        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, false)
+    }, 30_000)
+
+    it('returns hub auto-bridge only for the default namespace', async () => {
+        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, true)
+        const sessionId = '22222222-2222-4222-8222-222222222222'
+        const app = createApp({
+            getOrCreateSession: () => ({ id: sessionId }),
+            resolveSessionAccess: () => ({
+                ok: true,
+                session: { id: sessionId },
+                sessionId
+            })
+        } as never)
+
+        const defaultCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'auto-bridge-default',
+                metadata: {}
+            })
+        })
+        expect(defaultCreate.status).toBe(200)
+        const defaultBody = await defaultCreate.json() as { autoBridgeTransientModelErrors?: boolean }
+        expect(defaultBody.autoBridgeTransientModelErrors).toBe(true)
+
+        const tenantCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                authorization: 'Bearer test-token:tenant-a',
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'auto-bridge-tenant',
+                metadata: {}
+            })
+        })
+        expect(tenantCreate.status).toBe(200)
+        const tenantCreateBody = await tenantCreate.json() as { autoBridgeTransientModelErrors?: boolean }
+        expect(tenantCreateBody.autoBridgeTransientModelErrors).toBe(false)
+
+        const tenantGet = await app.request(`/cli/sessions/${sessionId}`, {
+            headers: { authorization: 'Bearer test-token:tenant-a' }
+        })
+        expect(tenantGet.status).toBe(200)
+        const tenantGetBody = await tenantGet.json() as { autoBridgeTransientModelErrors?: boolean }
+        expect(tenantGetBody.autoBridgeTransientModelErrors).toBe(false)
+    })
+})
+
+describe('cli HTTP gzip compression', () => {
+    it('compresses large /cli responses with gzip and honors q=0 refusal', async () => {
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        const messages = Array.from({ length: 40 }, (_, index) => ({
+            id: `msg-${index + 1}`,
+            sessionId,
+            seq: index + 1,
+            localId: `local-${index + 1}`,
+            createdAt: 1_700_000_000_000 + index,
+            invokedAt: 1_700_000_000_000 + index,
+            content: { role: 'assistant', content: { type: 'text', text: `Repeated backfill payload line ${index} `.repeat(6) } }
+        }))
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true,
+                session: { id: sessionId },
+                sessionId
+            }),
+            getDeliverableMessagesAfter: () => messages
+        } as never)
+
+        const gzipRes = await app.request(`/cli/sessions/${sessionId}/messages?afterSeq=0`, {
+            headers: {
+                ...authHeaders(),
+                'accept-encoding': 'gzip'
+            }
+        })
+        expect(gzipRes.status).toBe(200)
+        expect(gzipRes.headers.get('content-encoding')).toBe('gzip')
+        expect(gzipRes.headers.get('vary')).toContain('Accept-Encoding')
+        const compressedBytes = new Uint8Array(await gzipRes.arrayBuffer())
+        const decompressed = gunzipSync(compressedBytes).toString('utf8')
+        expect(JSON.parse(decompressed)).toEqual({ messages })
+        expect(compressedBytes.byteLength).toBeLessThan(Buffer.byteLength(decompressed, 'utf8') / 2)
+
+        const refusedRes = await app.request(`/cli/sessions/${sessionId}/messages?afterSeq=0`, {
+            headers: {
+                ...authHeaders(),
+                'accept-encoding': 'gzip;q=0'
+            }
+        })
+        expect(refusedRes.status).toBe(200)
+        expect(refusedRes.headers.get('content-encoding')).toBeNull()
+        expect(refusedRes.headers.get('vary')).toContain('Accept-Encoding')
+        expect(await refusedRes.json()).toEqual({ messages })
+    })
+
+    it('forwards embedded machine tag and runnerProof into getOrCreateMachine', async () => {
+        const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine,
+            getOrCreateSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'lazy-tag',
+                metadata: {},
+                machine: {
+                    id: 'machine-1',
+                    tag: 'secret-tag',
+                    runnerProof: 'proof-1',
+                    metadata: { host: 'localhost' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateMachine).toHaveBeenCalledWith(
+            'machine-1',
+            { host: 'localhost' },
+            null,
+            'default',
+            'secret-tag',
+            'proof-1'
+        )
+    })
 
     it('GET returns stored external refs for a namespace session', async () => {
         const config = await createConfiguration()
@@ -611,11 +806,6 @@ describe('CLI session external-refs', () => {
         expect(await response.json()).toEqual({ ok: true, externalRefs: [secondary] })
         expect(updated).toEqual([secondary])
     })
-})
-
-describe('POST /cli/sessions/:id/peer-messages', () => {
-    const sourceId = '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
-    const targetId = '05d9f0f2-9273-4137-933c-07459a1146a2'
 
     it('attributes peer delivery from the path source session id', async () => {
         const sentMessages: Array<{ sessionId: string; payload: unknown }> = []
@@ -767,9 +957,7 @@ describe('POST /cli/sessions/:id/peer-messages', () => {
 
         expect(response.status).toBe(400)
     })
-})
 
-describe('cli machine registration (#2038 / heavygee#287)', () => {
     it('forwards tag and runnerProof on happy tagged rebind', async () => {
         const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
         const app = createApp({
@@ -982,16 +1170,7 @@ describe('cli machine registration (#2038 / heavygee#287)', () => {
         expect(await ok.json()).toEqual({ migrated: 1 })
         expect(migrateSessionsMachineId).toHaveBeenCalledWith('machine-live', 'machine-new', 'default')
     })
-})
 
-describe('GET /cli/features (MCP link_pr gate)', () => {
-    // The CLI resolves this as `${apiUrl}/cli/features` to decide whether MCP
-    // `link_pr` may be enabled, and fails closed on any non-2xx. Before
-    // 2026-11-12 the route did not exist — features were mounted under /api
-    // only — so every probe 404'd and `link_pr` stayed disabled on every
-    // session despite githubPrAwareness being on. Nothing logged it: failing
-    // closed is correct behaviour for an unreachable hub, which is exactly why
-    // it hid for so long behind green gates.
     it('reports githubPrAwareness to a CLI token, reflecting settings', async () => {
         const app = createApp({})
         const config = getConfiguration()

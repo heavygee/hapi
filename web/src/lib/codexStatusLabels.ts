@@ -38,11 +38,3 @@ export function shouldShowReasoningStatusLabel(
     // Pi has no meaningful default for non-reasoning models; only show a real level.
     return agentFlavor === 'pi' && Boolean(reasoningEffort?.trim())
 }
-
-/** Codex-only aliases retained for tool-card and thread call sites. */
-export const formatCompactCodexReasoningLabel = formatCompactReasoningLabel
-export const formatCodexReasoningLabel = formatReasoningLabel
-
-export function shouldShowCodexReasoningLabel(agentFlavor: string | null | undefined): boolean {
-    return agentFlavor === 'codex' || agentFlavor === 'opencode'
-}

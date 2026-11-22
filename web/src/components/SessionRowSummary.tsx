@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, useRef } from 'react'
 import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
@@ -18,15 +18,19 @@ import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
+import { LOW_RATE_STRIPES_CLASS, useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
+import { SessionPrChip } from '@/components/SessionPrChip'
+import { getPrimaryGithubPrRef, type PrChipDisplayProfile } from '@hapi/protocol'
 import {
     attachedJobFraction,
     formatAttachedJobProgress,
     isAttachedJobStale
 } from '@/lib/attachedJob'
 import { isAgentForegroundThinking } from '@/lib/sessionInProgress'
+import { hasUrgentModelError } from '@/components/ModelErrorBanner'
 
 function BulbIcon(props: { className?: string }) {
     return (
@@ -104,8 +108,7 @@ function getSessionTimeLabel(
  * Used by the session list and by rich-composer mention chip tooltips.
  */
 const PRESENCE_BADGE_CLASS = {
-    working: 'bg-[var(--app-badge-success-text)] animate-pulse',
-    background: 'bg-blue-400 animate-pulse',
+    working: 'bg-[var(--app-badge-success-text)]',
     waiting: 'border-2 border-[var(--app-badge-success-text)] bg-[var(--app-bg)]',
     stopped: 'bg-[var(--app-bg)] text-[var(--app-hint)]',
 } as const
@@ -126,9 +129,17 @@ export function SessionRowSummary(props: {
     lastSeenVersion?: number
     scheduleTooltipId?: string
     className?: string
-    /** Rendered inline in the trailing meta row (before the time label) — e.g. PR chip. */
-    trailing?: ReactNode
-    /** Rows inside the pinned "in progress" section skip the text label (dot only). */
+    /** When enabled, show primary GitHub PR chip left of the time column (ADR D8). */
+    githubPrAwarenessEnabled?: boolean
+    /**
+     * When false, omit the inline PR chip (parent renders an interactive chip
+     * beside the row button to avoid nesting `<a>` inside `<button>`).
+     */
+    showPrChip?: boolean
+    prChipDisplay?: PrChipDisplayProfile
+    /** Shared minute clock from the session list (avoids per-row timers). */
+    prNowMs?: number
+    /** Rows inside the pinned "in progress" section skip the pending text label. */
     inRunningSection?: boolean
     /** Short project name shown under the title (pinned "in progress" rows). */
     projectLabel?: string
@@ -155,7 +166,10 @@ export function SessionRowSummary(props: {
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
         className,
-        trailing,
+        githubPrAwarenessEnabled = false,
+        showPrChip = true,
+        prChipDisplay,
+        prNowMs,
         inRunningSection = false,
         projectLabel,
         machineLabel,
@@ -181,8 +195,13 @@ export function SessionRowSummary(props: {
     // without either signal having to win.
     const blocked = getSessionBlockedState(s, { now: Date.now() })
     const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
+    // Unread rows hand the agent icon to the attention tooltip as the "unread"
+    // symbol, so it is no longer the presence badge and must not pulse.
+    const plainUnreadTarget = attention?.kind === 'unread' && nestedTooltips && !attentionTooltipIdProp
     const urgentAttention = attention !== null
         && (attention.kind === 'permission' || attention.kind === 'input')
+    const modelErrorActive = hasUrgentModelError(s.metadata)
+    const modelErrorLabel = t('session.modelError.listIndicator')
     const scheduledLabel = s.futureScheduledMessageCount > 1
         ? t('session.item.scheduledMessages', { count: s.futureScheduledMessageCount })
         : t('session.item.scheduledMessage')
@@ -196,103 +215,232 @@ export function SessionRowSummary(props: {
     // Rows are memoized, so the label keeps itself current.
     useMinuteTick()
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
-    const importedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
+    const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
+    const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
     const timeLabel = getSessionTimeLabel(s, importedAt, t)
     const timeStamp = getSessionTimeStamp(s, importedAt)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
-    // The badge carries *which* state on inspection; the row-level residency
-    // fade carries *which rows* at a glance. Same predicate (!active), two
-    // scales — a 10px mark doesn't survive a long-list scan on its own, which
-    // is why the badge sits OUTSIDE the faded container.
-    const presenceIsRunning = s.active && s.thinking
-    const presenceIsBackgroundOnly = s.active && !s.thinking && (s.backgroundTaskCount ?? 0) > 0
-    const presence: 'working' | 'background' | 'waiting' | 'stopped' = presenceIsBackgroundOnly
-        ? 'background'
-        : presenceIsRunning || attachedJob
-            ? 'working'
-            : s.active
-                ? 'waiting'
-                : 'stopped'
-    // Tick once a minute so elapsed wall-time advances without waiting for a heartbeat SSE.
-    const [nowMs, setNowMs] = useState(() => Date.now())
-    useEffect(() => {
-        if (!attachedJob) return
-        setNowMs(Date.now())
-        const id = window.setInterval(() => setNowMs(Date.now()), 60_000)
-        return () => window.clearInterval(id)
-    }, [attachedJob?.key, attachedJob?.startedAt])
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
-    const jobProgressLabel = attachedJob ? formatAttachedJobProgress(attachedJob, nowMs) : null
-    const linkedIssue = getLinkedGithubIssue(s.metadata)
+    const jobProgressLabel = attachedJob
+        ? formatAttachedJobProgress(attachedJob, nowMs, {
+            left: t('session.item.attachedJob.left'),
+            running: t('session.item.attachedJob.running'),
+            noHeartbeat: t('session.item.attachedJob.noHeartbeat'),
+        })
+        : null
+    const primaryPrRef = githubPrAwarenessEnabled
+        ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
+        : null
 
+    // Presence represents work and connection state on the agent icon. Work
+    // that outlives the `thinking` flag — background tasks (e.g. a background
+    // subagent), derived tool work (hub transcript sweep) and an attached job —
+    // is still work, so it renders working: a waiting badge would read as done.
+    const derivedWork = s.derivedToolWork === true
+    const isRunning = s.active && s.thinking
+    const isBackgroundOnly = s.active && !s.thinking && (s.backgroundTaskCount ?? 0) > 0
+    const presence: 'working' | 'waiting' | 'stopped' = isRunning || attachedJob || derivedWork || isBackgroundOnly
+        ? 'working'
+        : s.active
+            ? 'waiting'
+            : 'stopped'
     const isUnread = sessionIsUnread(s, {
         lastSeenAt: getSessionLastSeenAt(s.id),
         manualUnreadAt: getSessionManualUnreadAt(s.id, s.readState),
     })
+    const requestKind = urgentAttention
+        ? attention.kind as 'permission' | 'input'
+        : s.active && (s.pendingRequestsCount ?? 0) > 0
+            ? (s.pendingRequestKinds?.length && !s.pendingRequestKinds.includes('permission') ? 'input' : 'permission')
+            : null
+    // `thinking` is authoritative for foreground activity. A pending input can
+    // be blocking or async, and summaries do not distinguish the two, so keep
+    // the spinner rather than hiding real work behind the request symbol.
+    // An attached job keeps its own running spinner because it outlives the
+    // agent and is independently visible; hub-derived open tool work
+    // (autonomous rounds) spins for the same reason — the transcript proves the
+    // agent is mid-call. Background-only work spins too: a static dot reads as
+    // "finished" while the work is still going. Its label tells the two apart.
+    const hasForegroundWork = Boolean(attachedJob) || derivedWork || isRunning
+    const hasRunningWork = hasForegroundWork || isBackgroundOnly
+    // While any work runs, the spinner colour carries unread; the bold title and
+    // accented time are the at-rest look.
+    const emphasizeUnread = isUnread && !hasRunningWork
+    const activityLabel = hasForegroundWork ? t('session.item.running') : t('session.item.background')
+    const pendingRequestId = s.pendingRequests?.[0]?.id
+
+    // Idle indicators are animated by the one shared low-rate ticker, not CSS.
+    // Refs are only read inside effects, so an unanimated render (presence
+    // 'waiting', no model error) simply leaves a detached ref unused.
+    const presenceRef = useRef<HTMLSpanElement | null>(null)
+    const modelErrorRef = useRef<HTMLSpanElement | null>(null)
+    const activityRef = useRef<SVGSVGElement | null>(null)
+    const jobDotRef = useRef<HTMLSpanElement | null>(null)
+    const jobStripesRef = useRef<HTMLSpanElement | null>(null)
+    // Gated on the same conditions that mount the elements (hooks stay
+    // unconditional), so a row with no idle indicator runs no ticker listener.
+    // The presence badge lives in `agentIcon`, which may be handed to
+    // `SessionAttentionIndicator` as a tooltip target, so the badge only pulses
+    // in the plain (non-background-attention, non-unread) render path.
+    useLowRateAnimation(presenceRef, 'pulse', presence === 'working' && !plainUnreadTarget)
+    // The halo expands and fades (a ping), not a rotation: rotating a uniformly
+    // colored circle shows no motion, so the attention cue would disappear.
+    useLowRateAnimation(modelErrorRef, 'ping', modelErrorActive)
+    useLowRateAnimation(activityRef, 'spin', hasRunningWork)
+    useLowRateAnimation(jobDotRef, 'pulse', attachedJob !== null && !jobStale)
+    useLowRateAnimation(jobStripesRef, 'stripes', attachedJob !== null && jobFraction === null)
+
+    const agentIcon = (
+        <span className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center">
+            <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-6 w-6" />
+            <span
+                ref={presenceRef}
+                data-testid="session-presence"
+                data-presence={presence}
+                className={`absolute -bottom-0.5 -right-0.5 box-border flex h-2.5 w-2.5 items-center justify-center rounded-full ring-2 ring-[var(--app-bg)] ${PRESENCE_BADGE_CLASS[presence]}`}
+            >
+                {presence === 'stopped' ? <StoppedBadgeIcon className="h-2.5 w-2.5" /> : null}
+            </span>
+        </span>
+    )
 
     return (
-        <div className={`flex w-full min-w-0 flex-col gap-1 ${className ?? ''}`}>
-            {/* Fade = residency (RAM) only. Running attached jobs must not un-dim
-                a disconnected row — the job chip/progress below carries that signal. */}
-            <div className="flex w-full min-w-0 items-center gap-2">
-                <span className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center -translate-y-px">
-                    <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-4 w-4" />
-                    <span
-                        data-testid="session-presence"
-                        data-presence={presence}
-                        className={`absolute -bottom-0.5 -right-0.5 box-border flex h-2.5 w-2.5 items-center justify-center rounded-full ring-2 ring-[var(--app-bg)] ${PRESENCE_BADGE_CLASS[presence]}`}
-                    >
-                        {presence === 'stopped' ? <StoppedBadgeIcon className="h-2.5 w-2.5" /> : null}
-                    </span>
-                </span>
-            <div className={`grid min-w-0 flex-1 grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2 ${!s.active ? 'opacity-50' : ''}`}>
-                <div className="flex min-w-0 items-center gap-2">
-                    <div
-                        className={`min-w-0 flex-1 truncate text-sm ${isUnread ? 'font-semibold' : 'font-medium'} ${s.active ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
-                        title={sessionName}
-                    >
-                        {sessionName}
-                    </div>
-                    {blocked && blockedLabel ? (
-                        <span
-                            data-testid="session-blocked-chip"
-                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
-                                blocked.stale
-                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                    : sessionBlockedIsError(blocked)
-                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
-                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                            }`}
-                            title={blocked.note ?? blockedLabel}
-                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+        <div className={`flex w-full min-w-0 items-center gap-2.5 ${className ?? ''}`}>
+            {attention?.kind === 'background' && nestedTooltips && attentionId ? (
+                <SessionAttentionIndicator
+                    attention={attention}
+                    summary={s}
+                    label={attentionLabel ?? ''}
+                    tooltipId={attentionId}
+                    target={agentIcon}
+                />
+            ) : agentIcon}
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                {/* Fade the disconnected title, keeping activity/unread indicators
+                    and outliving job progress at full contrast. */}
+                <div className="session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <div
+                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            title={sessionName}
                         >
-                            {blockedLabel}
-                        </span>
-                    ) : null}
-                    {showIssueChip && linkedIssue ? <IssueRefChip ref={linkedIssue} /> : null}
-                    {isUnread ? (
-                        <>
-                            {/* #2303 unread accent — single channel. Do not also
-                                paint SessionAttentionIndicator kind=unread
-                                (--app-link); that was the post-absorb double blue. */}
-                            <span data-testid="session-unread" className="h-2 w-2 shrink-0 rounded-full bg-blue-500" aria-hidden="true" />
+                            {sessionName}
+                        </div>
+                        {/* Model error outranks activity/unread: the turn looked
+                            finished but failed, so this must not be collapsed
+                            into the combined indicator below. */}
+                        {modelErrorActive ? (
+                            <span
+                                className="relative inline-flex h-2 w-2 shrink-0"
+                                title={modelErrorLabel}
+                                aria-label={modelErrorLabel}
+                            >
+                                <span data-testid="session-model-error-halo" ref={modelErrorRef} className="absolute inline-flex h-full w-full rounded-full bg-amber-500" />
+                                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+                            </span>
+                        ) : null}
+                        {hasRunningWork ? (
+                            <span data-testid="session-activity" data-activity={hasForegroundWork ? 'foreground' : 'background'} role="img" aria-label={activityLabel} title={activityLabel} className="inline-flex shrink-0">
+                                <LoaderIcon ref={activityRef} className={`h-3.5 w-3.5 ${isUnread ? 'text-blue-500' : 'text-[var(--app-hint)]'}`} />
+                            </span>
+                        ) : isUnread && !requestKind ? (
+                            <span data-testid="session-unread" className="h-2 w-2 shrink-0 rounded-full bg-[var(--app-fg)]" aria-hidden="true" />
+                        ) : null}
+                        {isUnread ? (
                             <span id={attention?.kind === 'unread' && nestedTooltips ? attentionId : undefined} className="sr-only">
                                 {t('session.item.newActivity')}
                             </span>
-                        </>
-                    ) : null}
-                    {/* Unread is drawn above; remaining attention is permission /
-                        input / background / thinking only. */}
-                    {attention?.kind === 'unread' ? null : isAgentForegroundThinking(s) ? (
-                        <SessionSpinner />
-                    ) : urgentAttention && nestedTooltips && attentionId ? (
-                        <SessionAttentionIndicator
-                            attention={attention}
-                            summary={s}
-                            label={attentionLabel ?? ''}
-                            tooltipId={attentionId}
+                        ) : null}
+                        {requestKind && urgentAttention && nestedTooltips && attentionId ? (
+                            <SessionAttentionIndicator
+                                attention={attention}
+                                summary={s}
+                                label={attentionLabel ?? ''}
+                                tooltipId={attentionId}
+                                pendingRequestId={pendingRequestId}
+                            />
+                        ) : requestKind ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
+                                <SessionRequestIcon
+                                    kind={requestKind}
+                                    label={attentionLabel ?? t('session.item.pending')}
+                                    requestId={pendingRequestId}
+                                />
+                                {!urgentAttention && !inRunningSection ? (
+                                    <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
+                                ) : null}
+                            </span>
+                        ) : null}
+                        {hasScheduleTooltip && nestedTooltips && scheduleId ? (
+                            <HoverTooltip
+                                id={scheduleId}
+                                target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
+                                side="bottom"
+                                align="start"
+                                className="shrink-0"
+                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+                            >
+                                <span className="block">
+                                    <span className="block font-medium">{scheduledLabel}</span>
+                                    <span className="mt-1 block text-[var(--app-hint)]">
+                                        {formatScheduledTooltipDetail(s, t)}
+                                    </span>
+                                </span>
+                            </HoverTooltip>
+                        ) : hasScheduleTooltip ? (
+                            <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
+                                <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
+                            </span>
+                        ) : null}
+                    </div>
+                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                        {todoProgress ? (
+                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3" />
+                                {todoProgress.completed}/{todoProgress.total}
+                            </span>
+                        ) : null}
+                        {!attention && s.active && s.pendingRequestsCount > 0 ? (
+                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                                {t('session.item.pending')} {s.pendingRequestsCount}
+                            </span>
+                        ) : null}
+                        {primaryPrRef && showPrChip ? (
+                            <SessionPrChip
+                                refs={s.metadata?.externalRefs}
+                                displayProfile={prChipDisplay}
+                                nowMs={prNowMs}
+                                interactive={false}
+                            />
+                        ) : null}
+                        {timeLabel ? (
+                            <span className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
+                                emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
+                            }`}>{timeLabel}</span>
+                        ) : null}
+                    </div>
+                </div>
+                {attachedJob && jobProgressLabel ? (
+                    <div
+                        className={`flex min-w-0 items-center gap-2 text-[11px] leading-none ${
+                            jobStale
+                                ? 'text-[var(--app-badge-warning-text)]'
+                                : 'text-[var(--app-badge-success-text)]'
+                        }`}
+                        title={
+                            jobStale
+                                ? t('session.item.attachedJob.staleTitle', {
+                                    detail: attachedJob.detail ?? attachedJob.label,
+                                })
+                                : (attachedJob.detail ?? attachedJob.label)
+                        }
+                    >
+                        <span
+                            ref={jobDotRef}
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-current"
+                            aria-hidden="true"
                         />
                     ) : urgentAttention ? (
                         <span
@@ -335,40 +483,57 @@ export function SessionRowSummary(props: {
                                     {formatScheduledTooltipDetail(s, t)}
                                 </span>
                             </span>
-                        </HoverTooltip>
-                    ) : hasScheduleTooltip ? (
-                        <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
-                            <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
-                        </span>
-                    ) : null}
-                </div>
-                <div className="flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs">
-                    {todoProgress ? (
-                        <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                            <BulbIcon className="h-3 w-3" />
-                            {todoProgress.completed}/{todoProgress.total}
-                        </span>
-                    ) : null}
-                    {/* The blocked chip already names the reason; repeating
-                        "pending N" here just crowds the title out of a narrow row. */}
-                    {!attention && !blocked && s.pendingRequestsCount > 0 ? (
-                        <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                            {t('session.item.pending')} {s.pendingRequestsCount}
-                        </span>
-                    ) : null}
-                    {trailing}
-                    {timeLabel ? (
-                        <span
-                            className={`min-w-0 truncate whitespace-nowrap tabular-nums ${
-                                isUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
-                            }`}
-                            title={timeAbsolute ?? undefined}
-                            data-testid="session-row-age"
-                        >
-                            {timeLabel}
-                        </span>
-                    ) : null}
-                </div>
+                        ) : (
+                            <span
+                                data-testid="attached-job-progress-bar"
+                                data-progress="indeterminate"
+                                className="relative ml-auto h-1 w-16 shrink-0 overflow-hidden rounded-full bg-[var(--app-border)]"
+                                role="progressbar"
+                                aria-label={attachedJob.label}
+                            >
+                                {/* No aria-valuenow: unknown amount (ARIA indeterminate). No inline width%. */}
+                                <span
+                                    ref={jobStripesRef}
+                                    className={LOW_RATE_STRIPES_CLASS}
+                                    aria-hidden="true"
+                                />
+                            </span>
+                        )}
+                    </div>
+                ) : null}
+                {contentSnippet ? (
+                    <div
+                        className="line-clamp-2 text-xs text-[var(--app-fg)]/80"
+                        title={contentSearchTruncated
+                            ? `${contentSnippet}\n${t('sessions.search.content.truncated')}`
+                            : contentSnippet}
+                    >
+                        {contentSnippet}
+                        {contentSearchTruncated ? (
+                            <span
+                                className="ml-1 inline-flex align-[-2px] text-[var(--app-badge-warning-text)]"
+                                title={t('sessions.search.content.truncated')}
+                                aria-label={t('sessions.search.content.truncated')}
+                            >
+                                <InfoIcon className="h-3 w-3" />
+                            </span>
+                        ) : null}
+                    </div>
+                ) : null}
+                {projectLabel || machineLabel ? (
+                    <div className="truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
+                        {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                    </div>
+                ) : showPath || worktreeLabel ? (
+                    <div
+                        className="truncate text-xs text-[var(--app-hint)]"
+                        title={worktreeLabel
+                            ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
+                            : undefined}
+                    >
+                        {worktreeLabel ?? s.metadata?.path ?? s.id}
+                    </div>
+                ) : null}
             </div>
             </div>
             {attachedJob && jobProgressLabel ? (

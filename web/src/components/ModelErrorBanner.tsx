@@ -4,13 +4,16 @@ import { useTranslation } from '@/lib/use-translation'
 // Minimal shape that both Metadata and SessionSummaryMetadata satisfy
 export type ModelErrorHolder = {
     lastModelError?: {
+        eventId: string
         kind: string
         transient: boolean
         rawSnippet: string
         atTs: number
         priorAssistantClaimsDone: boolean
-        bridgedForAtTs?: number
+        bridgedForEventId?: string
         retriedAndFailed?: boolean
+        supersededByUserTurn?: boolean
+        bridgeable?: boolean
         acknowledgedAt?: number
     }
     [key: string]: unknown
@@ -26,7 +29,7 @@ export function getModelErrorUiState(metadata: ModelErrorHolder | null | undefin
     if (err.retriedAndFailed) {
         return 'bridge_failed'
     }
-    if (err.bridgedForAtTs === err.atTs) {
+    if (err.bridgedForEventId === err.eventId) {
         return 'recovered'
     }
     return 'unrecovered'
@@ -35,6 +38,47 @@ export function getModelErrorUiState(metadata: ModelErrorHolder | null | undefin
 export function canShowModelErrorBridge(metadata: ModelErrorHolder | null | undefined): boolean {
     return getModelErrorUiState(metadata) === 'unrecovered'
         && Boolean(metadata?.lastModelError?.transient)
+        && !metadata?.lastModelError?.supersededByUserTurn
+        && metadata?.lastModelError?.bridgeable !== false
+}
+
+/**
+ * True after the CLI accepted a Bridge enqueue for `pendingEventId` and before
+ * metadata records recovered / failed / superseded / acknowledged / a new error.
+ */
+export function isBridgeSettling(
+    metadata: ModelErrorHolder | null | undefined,
+    pendingEventId: string | null
+): boolean {
+    const err = metadata?.lastModelError
+    if (!pendingEventId || !err || err.eventId !== pendingEventId) {
+        return false
+    }
+    if (err.acknowledgedAt || err.retriedAndFailed || err.supersededByUserTurn) {
+        return false
+    }
+    if (err.bridgedForEventId === pendingEventId) {
+        return false
+    }
+    return true
+}
+
+export function shouldKeepPendingBridge(
+    sessionActive: boolean,
+    settling: boolean,
+    aborted = false
+): boolean {
+    return sessionActive && settling && !aborted
+}
+
+export function visibleBridgeFailureReason(
+    failure: { eventId: string; reason: string } | null,
+    currentEventId: string | undefined
+): string | null {
+    if (!failure || !currentEventId || failure.eventId !== currentEventId) {
+        return null
+    }
+    return failure.reason
 }
 
 /** Any unacknowledged model-error surface (error, recovered, or bridge failed). */

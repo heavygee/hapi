@@ -49,6 +49,7 @@ export interface HapiMcpBridgeOptions {
     exportSessionEnv?: boolean;
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
+    enableLinkPr?: boolean;
     onChangeTitle?: (title: string) => void;
     /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
     enableDisplayLinks?: boolean;
@@ -88,6 +89,7 @@ export async function buildHapiMcpBridge(
     const happyServer = await startHappyServer(client, {
         emitTitleSummary: options.emitTitleSummary,
         enableChangeTitle: options.enableChangeTitle,
+        enableLinkPr: options.enableLinkPr,
         onChangeTitle: options.onChangeTitle,
         enableDisplayLinks: options.enableDisplayLinks,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
@@ -127,6 +129,16 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    // Prompt — not approve: link_pr mutates session metadata. Native
+    // pre-approval would bypass BasePermissionHandler's read-only guard.
+    if (happyServer.toolNames.includes('link_pr')) {
+        tools.link_pr = {
+            approval_mode: 'prompt'
+        };
+    }
+
+    // Discovery shortlist only - same trust as skill_lookup / change_title.
+    // Skipped under HAPI_DISABLE_PEER_TOOLS (tool is not registered then).
     // Discovery shortlist / keyword inventory - same trust as skill_lookup / change_title.
     // Skipped under HAPI_DISABLE_PEER_TOOLS (tools are not registered then).
     if (!isPeerToolsDisabled()) {

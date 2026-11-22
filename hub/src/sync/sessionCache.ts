@@ -15,6 +15,8 @@ export { InvalidExternalRefsError } from './externalRefErrors'
 
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 
+export { InvalidExternalRefsError } from './externalRefErrors'
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
 // restoreSessionArchiveMetadata) retry on version-mismatch with a fresh cache
@@ -50,6 +52,22 @@ export function mergeSessionMetadataForSessionMerge(
 
     if (typeof oldObj.name === 'string' && typeof newObj.name !== 'string') {
         merged.name = oldObj.name
+        changed = true
+    }
+
+    if (typeof oldObj.titleSuggestionAutoAttemptedAt === 'number'
+        && typeof newObj.titleSuggestionAutoAttemptedAt !== 'number') {
+        merged.titleSuggestionAutoAttemptedAt = oldObj.titleSuggestionAutoAttemptedAt
+        changed = true
+    }
+
+    if (oldObj.titleSuggestionTurn && !newObj.titleSuggestionTurn) {
+        merged.titleSuggestionTurn = oldObj.titleSuggestionTurn
+        changed = true
+    }
+
+    if (typeof oldObj.promptTitle === 'string' && typeof newObj.promptTitle !== 'string') {
+        merged.promptTitle = oldObj.promptTitle
         changed = true
     }
 
@@ -122,7 +140,66 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // Preserve durable model-error alert state across resume/dedup row merges.
+    // Identity is eventId (wall-clock atTs is display-only and can go
+    // backwards after NTP/sleep). Carry old when new has none; when both
+    // share an eventId, merge hub watermarks.
+    type ModelErrorState = {
+        eventId?: string
+        atTs?: number
+        acknowledgedAt?: number
+        notifiedAt?: number
+        [key: string]: unknown
+    }
+    const oldError = oldObj.lastModelError as ModelErrorState | undefined
+    const newError = newObj.lastModelError as ModelErrorState | undefined
+    const oldId = typeof oldError?.eventId === 'string' ? oldError.eventId : null
+    const newId = typeof newError?.eventId === 'string' ? newError.eventId : null
+    if (oldError && oldId && !newError) {
+        merged.lastModelError = oldError
+        changed = true
+    } else if (oldError && newError && oldId && newId && oldId === newId) {
+        merged.lastModelError = {
+            ...oldError,
+            ...newError,
+            acknowledgedAt: newError.acknowledgedAt ?? oldError.acknowledgedAt,
+            notifiedAt: newError.notifiedAt ?? oldError.notifiedAt,
+            bridgedForEventId: newError.bridgedForEventId ?? oldError.bridgedForEventId,
+            retriedAndFailed: newError.retriedAndFailed === true || oldError.retriedAndFailed === true,
+            supersededByUserTurn: newError.supersededByUserTurn === true
+                || oldError.supersededByUserTurn === true,
+            bridgeable: newError.bridgeable === false || oldError.bridgeable === false
+                ? false
+                : (newError.bridgeable ?? oldError.bridgeable),
+            lastUserMessage: newError.lastUserMessage ?? oldError.lastUserMessage
+        }
+        changed = true
+    }
+
     return changed ? merged : newMetadata
+}
+
+/**
+ * Codex and Claude keep their native session files on one machine, and
+ * local-session import binds a HAPI session to the machine it read the
+ * transcript from. Two sessions recorded on different machines are
+ * therefore separate conversations even when the native ids collide
+ * (copied or shared agent homes): dedup must not merge one into the other.
+ * Rows without a machine keep the id-only match. Pi and OpenCode are
+ * scoped strictly by their dedupe key instead.
+ */
+function isDistinctNativeIdentity(
+    field: string,
+    a: NonNullable<Session['metadata']>,
+    b: NonNullable<Session['metadata']>
+): boolean {
+    // An attached projection is not an owned engine or another post-rewrite
+    // view of the same native thread. Never merge their transcripts/queues.
+    if (field === 'codexSessionId' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
+    if (field !== 'codexSessionId' && field !== 'claudeSessionId') return false
+    return typeof a.machineId === 'string'
+        && typeof b.machineId === 'string'
+        && a.machineId !== b.machineId
 }
 
 export class SessionCache {
@@ -130,7 +207,7 @@ export class SessionCache {
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
     private readonly todoBackfillAttemptedSessionIds: Set<string> = new Set()
     private readonly deduplicateInProgress: Set<string> = new Set()
-    private readonly deduplicatePending: Set<string> = new Set()
+    private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
     private readonly attachedJobEmitVersionBySessionId: Map<string, number> = new Map()
@@ -301,12 +378,18 @@ export class SessionCache {
     refreshSession(sessionId: string): Session | null {
         let stored = this.store.sessions.getSession(sessionId)
         if (!stored) {
+            // Capture the namespace BEFORE the map delete: the event publisher
+            // resolves namespaces from the live session map, so emitting after
+            // deletion broadcasts without a namespace — and shouldSend drops
+            // the event for every connection (ghost sessions on all clients).
+            const cached = this.sessions.get(sessionId)
+            const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
             if (existed) {
-                this.publisher.emit({ type: 'session-removed', sessionId })
+                this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
             return null
         }
@@ -377,6 +460,9 @@ export class SessionCache {
             thinking: existing?.thinking ?? false,
             thinkingAt: existing?.thinkingAt ?? 0,
             backgroundTaskCount: existing?.backgroundTaskCount ?? 0,
+            backgroundTasks: existing?.backgroundTasks ?? [],
+            // Transient derived flag: survive a cache refresh, never persist.
+            derivedToolWork: existing?.derivedToolWork ?? false,
             todos,
             teamState,
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
@@ -600,6 +686,8 @@ export class SessionCache {
         if (patch.permissionMode !== undefined) session.permissionMode = patch.permissionMode
         if (patch.collaborationMode !== undefined) session.collaborationMode = patch.collaborationMode
         if (patch.backgroundTaskCount !== undefined) session.backgroundTaskCount = patch.backgroundTaskCount
+        if (patch.backgroundTasks !== undefined) session.backgroundTasks = patch.backgroundTasks
+        if (patch.derivedToolWork !== undefined) session.derivedToolWork = patch.derivedToolWork
         if (patch.todos !== undefined) {
             session.todos = patch.todos.value
             session.todosUpdatedAt = patch.todos.version
@@ -730,7 +818,7 @@ export class SessionCache {
             || (wasThinking !== session.thinking)
             || (previousActiveTurnStartedAt !== session.activeTurnStartedAt)
             || modeChanged
-            || (now - lastBroadcastAt > 10_000)
+            || (now - lastBroadcastAt > 60_000)
 
         if (shouldBroadcast) {
             this.lastBroadcastAtBySessionId.set(session.id, now)
@@ -837,7 +925,48 @@ export class SessionCache {
         })
     }
 
-    
+    /**
+     * Record the transcript-derived "open tool work" flag (work-scoped
+     * liveness). Mirrors setBackgroundTasks: a transient in-memory Session
+     * flag plus a session-updated broadcast, and a no-op when nothing
+     * changed so the sweep's every-tick calls stay quiet.
+     *
+     * Set by the SyncEngine's derived-work sweep for connected sessions
+     * whose `thinking` is false and no background task is declared, yet
+     * whose tail holds a tool call that never settled — the autonomous
+     * round case. Cleared on session end / expiry alongside the other
+     * transient work state.
+     */
+    noteDerivedWork(sessionId: string, open: boolean): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if ((session.derivedToolWork ?? false) === open) return
+        session.derivedToolWork = open
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { derivedToolWork: open } satisfies SessionPatch
+        })
+    }
+
+    refreshLastUserMessageAt(sessionId: string): void {
+        const stored = this.store.sessions.getSession(sessionId)
+        if (stored?.lastUserMessageAt === undefined) return
+        const session = this.sessions.get(sessionId)
+        if (!session) {
+            this.refreshSession(sessionId)
+            return
+        }
+        if (stored.lastUserMessageAt <= (session.lastUserMessageAt ?? -Infinity)) return
+        session.lastUserMessageAt = stored.lastUserMessageAt
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            namespace: session.namespace,
+            data: { lastUserMessageAt: session.lastUserMessageAt } satisfies SessionPatch
+        })
+    }
+
     syncReadState(sessionId: string): void {
         const stored = this.store.sessions.getSession(sessionId)
         const session = this.sessions.get(sessionId)
@@ -1069,12 +1198,21 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         session.thinking = false
         session.thinkingAt = t
         session.backgroundTaskCount = 0
+        session.backgroundTasks = []
+        session.derivedToolWork = false
         this.pendingThinkingUntilBySessionId.delete(session.id)
 
         this.publisher.emit({
             type: 'session-updated',
             sessionId: session.id,
-            data: { active: false, thinking: false, backgroundTaskCount: 0 } satisfies SessionPatch
+            data: {
+                active: false,
+                thinking: false,
+                activeTurnStartedAt: null,
+                backgroundTaskCount: 0,
+                backgroundTasks: [],
+                derivedToolWork: false
+            } satisfies SessionPatch
         })
     }
 
@@ -1088,12 +1226,27 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             session.active = false
             this.store.sessions.setSessionActive(session.id, false, now, session.namespace)
             session.thinking = false
+            // The keepalive died, not the tasks: reset the transient work
+            // state like handleSessionEnd does, or a session that expired
+            // mid-background-work keeps its stale backgroundTaskCount (and
+            // derived flag) forever — the row would render "waiting" for
+            // hours after the process was gone.
+            session.backgroundTaskCount = 0
+            session.backgroundTasks = []
+            session.derivedToolWork = false
+            // The last keepalive is the last time the agent was known to be working.
+            this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
             this.pendingThinkingUntilBySessionId.delete(session.id)
             expired.push(session.id)
             this.publisher.emit({
                 type: 'session-updated',
                 sessionId: session.id,
-                data: { active: false } satisfies SessionPatch
+                data: {
+                    active: false,
+                    backgroundTaskCount: 0,
+                    backgroundTasks: [],
+                    derivedToolWork: false
+                } satisfies SessionPatch
             })
         }
 
@@ -1316,142 +1469,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         throw new Error('Session was modified concurrently. Please try again.')
     }
 
-    async markModelErrorBridged(sessionId: string, atTs: number): Promise<void> {
-        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-        if (!session) {
-            throw new Error('Session not found')
-        }
-
-        const currentMetadata = session.metadata ?? { path: '', host: '' }
-        const currentError = currentMetadata.lastModelError
-        if (!currentError || currentError.atTs !== atTs) {
-            return
-        }
-        if (currentError.bridgedForAtTs === atTs) {
-            return
-        }
-
-        const newMetadata = {
-            ...currentMetadata,
-            lastModelError: {
-                ...currentError,
-                bridgedForAtTs: atTs
-            }
-        }
-
-        const result = this.store.sessions.updateSessionMetadata(
-            sessionId,
-            newMetadata,
-            session.metadataVersion,
-            session.namespace,
-            { touchUpdatedAt: false }
-        )
-
-        if (result.result === 'error') {
-            throw new Error('Failed to update session metadata')
-        }
-
-        if (result.result === 'version-mismatch') {
-            throw new Error('Session was modified concurrently. Please try again.')
-        }
-
-        this.refreshSession(sessionId)
-    }
-
-    async acknowledgeModelError(sessionId: string, atTs: number): Promise<void> {
-        const session = this.sessions.get(sessionId)
-        if (!session) {
-            throw new Error('Session not found')
-        }
-
-        const currentMetadata = session.metadata ?? { path: '', host: '' }
-        if (!currentMetadata.lastModelError) {
-            return
-        }
-
-        // Bind dismiss to the error the client actually showed. If a newer
-        // lastModelError replaced it between render and click, refuse so we
-        // don't silently ack the unseen error (banner/dot would vanish).
-        if (currentMetadata.lastModelError.atTs !== atTs) {
-            throw new Error('Model error changed; refresh before acknowledging.')
-        }
-
-        const newMetadata = {
-            ...currentMetadata,
-            lastModelError: {
-                ...currentMetadata.lastModelError,
-                acknowledgedAt: Date.now()
-            }
-        }
-
-        const result = this.store.sessions.updateSessionMetadata(
-            sessionId,
-            newMetadata,
-            session.metadataVersion,
-            session.namespace,
-            { touchUpdatedAt: false }
-        )
-
-        if (result.result === 'error') {
-            throw new Error('Failed to update session metadata')
-        }
-
-        if (result.result === 'version-mismatch') {
-            throw new Error('Session was modified concurrently. Please try again.')
-        }
-
-        this.refreshSession(sessionId)
-    }
-
-    async setSessionExternalRefs(
-        sessionId: string,
-        externalRefs: ExternalRef[],
-        options?: { skipStatusEnrichment?: boolean }
-    ): Promise<void> {
-        // tiann/hapi#1162: same metadata-version retry contract as renameSession.
-        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
-            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-            if (!session) {
-                throw new Error('Session not found')
-            }
-
-            const currentMetadata = session.metadata ?? { path: '', host: '' }
-            const newMetadata = { ...currentMetadata, externalRefs }
-
-            const result = this.store.sessions.updateSessionMetadata(
-                sessionId,
-                newMetadata,
-                session.metadataVersion,
-                session.namespace,
-                // Caller already computed the full authoritative externalRefs
-                // array — bypass the sparse-write reconcile, which would keep
-                // prior's role/identity on a tie and never remove an entry
-                // missing from `externalRefs` (hapi#238, confirmed live).
-                { touchUpdatedAt: false, replaceExternalRefs: true }
-            )
-
-            if (result.result === 'error') {
-                throw new Error('Failed to update session metadata')
-            }
-
-            if (result.result === 'success') {
-                this.refreshSession(sessionId)
-                if (!options?.skipStatusEnrichment) {
-                    // First-attach / dialog identity-only writes: fill chip status
-                    // async via Meta batch (does not block the PUT response).
-                    void import('@/github/enrichExternalRefsStatus')
-                        .then(({ enrichSessionExternalRefsStatus }) => (
-                            enrichSessionExternalRefsStatus(this, sessionId)
-                        ))
-                        .catch(() => undefined)
-                }
-                return
-            }
-
-            this.refreshSession(sessionId)
-        }
-
-        throw new Error('Session was modified concurrently. Please try again.')
+    async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
+        await this.mutateSessionExternalRefs(sessionId, () => externalRefs)
     }
 
     /**
@@ -1463,12 +1482,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         sessionId: string,
         mutate: (current: ExternalRef[]) => ExternalRef[]
     ): Promise<ExternalRef[]> {
+        // tiann/hapi#1162: same metadata-version retry contract as renameSession.
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
             if (!session) {
                 throw new Error('Session not found')
             }
 
+            // Prefer the on-disk blob over the cache. refreshSession nulls
+            // metadata when MetadataSchema fails; spreading `{ path: '', host: '' }`
+            // would then wipe name/summary/worktree/etc. on link/unlink.
             const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
             const storedMetadata = stored?.metadata
             if (
@@ -1500,7 +1523,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 // reconcile so upsert/remove-primary actually persist
                 // (hapi#238, confirmed live: a role-only change or an
                 // explicit removal was a silent no-op without this).
-                { touchUpdatedAt: false, replaceExternalRefs: true }
+                // Hub-authored PR attach must not release the machine-spawn stub
+                // tag either; adoptPreallocatedSession still needs it after the write.
+                { touchUpdatedAt: false, replaceExternalRefs: true, preservePreallocation: true }
             )
 
             if (result.result === 'error') {
@@ -1599,6 +1624,150 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
 
         throw new Error('Session was modified concurrently. Please try again.')
+    }
+
+    async markModelErrorBridged(sessionId: string, eventId: string): Promise<void> {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) {
+            throw new Error('Session not found')
+        }
+
+        const currentMetadata = session.metadata ?? { path: '', host: '' }
+        const currentError = currentMetadata.lastModelError
+        if (!currentError || currentError.eventId !== eventId) {
+            return
+        }
+        if (currentError.bridgedForEventId === eventId) {
+            return
+        }
+
+        const newMetadata = {
+            ...currentMetadata,
+            lastModelError: {
+                ...currentError,
+                bridgedForEventId: eventId
+            }
+        }
+
+        const result = this.store.sessions.updateSessionMetadata(
+            sessionId,
+            newMetadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false }
+        )
+
+        if (result.result === 'error') {
+            throw new Error('Failed to update session metadata')
+        }
+
+        if (result.result === 'version-mismatch') {
+            throw new Error('Session was modified concurrently. Please try again.')
+        }
+
+        this.refreshSession(sessionId)
+    }
+
+    async acknowledgeModelError(sessionId: string, eventId: string): Promise<void> {
+        // Bind dismiss to the error the client actually showed. If a newer
+        // lastModelError replaced it between render and click, refuse so we
+        // don't silently ack the unseen error (banner/dot would vanish).
+        // Identity is eventId (not wall-clock atTs). Retry version-mismatch
+        // (CLI metadata race) like markModelErrorNotified.
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) {
+                throw new Error('Session not found')
+            }
+
+            const currentMetadata = session.metadata ?? { path: '', host: '' }
+            const currentError = currentMetadata.lastModelError
+            if (!currentError) {
+                return
+            }
+            if (currentError.eventId !== eventId) {
+                throw new Error('Model error changed; refresh before acknowledging.')
+            }
+            if (typeof currentError.acknowledgedAt === 'number') {
+                return
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                {
+                    ...currentMetadata,
+                    lastModelError: {
+                        ...currentError,
+                        acknowledgedAt: Date.now()
+                    }
+                },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+            if (result.result === 'error') {
+                throw new Error('Failed to update session metadata')
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        throw new Error('Session was modified concurrently. Please try again.')
+    }
+
+    /**
+     * Persist delivery watermark on lastModelError so hub restarts do not
+     * re-page the same unacknowledged eventId (in-memory Map alone is lost).
+     * No-ops when the error changed under us — a different eventId owns the page.
+     * Retries on version-mismatch (same pattern as renameSession / #919).
+     */
+    async markModelErrorNotified(sessionId: string, eventId: string): Promise<void> {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) {
+                return
+            }
+
+            const currentMetadata = session.metadata ?? { path: '', host: '' }
+            const currentError = currentMetadata.lastModelError
+            if (!currentError || currentError.eventId !== eventId) {
+                return
+            }
+            if (typeof currentError.notifiedAt === 'number') {
+                return
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                {
+                    ...currentMetadata,
+                    lastModelError: {
+                        ...currentError,
+                        notifiedAt: Date.now()
+                    }
+                },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+            if (result.result === 'error') {
+                throw new Error('Failed to persist model-error notification')
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        throw new Error('Model-error notification metadata stayed contended')
     }
 
     /**
@@ -1998,7 +2167,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // Merge from the *latest* target metadata (not the pre-transfer snapshot).
         // recordJobKeyRedirects already wrote onto the target; rebuilding from
         // stale newStored.metadata would drop jobKeyRedirects whenever the
-        // source contributes name/summary/path/etc.
+        // source contributes name/summary/path/etc. Recomputing per attempt also
+        // picks up a newer lastModelError that landed on newSessionId between the
+        // initial read and this write (version-mismatch retry).
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
             if (!latest) break
@@ -2023,7 +2194,6 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // mergeSessionMetadata rebuilds from the stale pre-merge snapshot).
         // Source transfer pointer was installed immediately after job transfer.
         this.recordJobsAcceptedFromSession(newSessionId, oldSessionId, namespace)
-
         if (newStored.model === null && oldStored.model !== null) {
             const updated = this.store.sessions.setSessionModel(newSessionId, oldStored.model, namespace, {
                 touchUpdatedAt: false
@@ -2703,33 +2873,55 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // coalesce this trigger and run one more pass afterwards. This matters
         // for active duplicates: a session can become inactive while the first
         // pass is only allowed to move history, and the follow-up pass should
-        // then be allowed to delete the inactive duplicate record.
-        if (this.deduplicateInProgress.has(agentId.value)) {
-            this.deduplicatePending.add(agentId.value)
+        // then be allowed to delete the inactive duplicate record. The pass
+        // re-runs from each session that asked: Codex and Claude candidates
+        // are filtered by the triggering session's machine, so a trigger from
+        // another machine needs its own pass.
+        if (this.deduplicateInProgress.has(agentId.dedupeKey)) {
+            const pending = this.deduplicatePending.get(agentId.dedupeKey) ?? new Set<string>()
+            pending.add(sessionId)
+            this.deduplicatePending.set(agentId.dedupeKey, pending)
             return
         }
         this.deduplicateInProgress.add(agentId.value)
 
+        let passSessionId = sessionId
+        const queued: string[] = []
+        const takeNextPass = (): boolean => {
+            const pending = this.deduplicatePending.get(agentId.dedupeKey)
+            this.deduplicatePending.delete(agentId.dedupeKey)
+            for (const id of pending ?? []) {
+                if (!queued.includes(id)) queued.push(id)
+            }
+            while (queued.length > 0) {
+                const next = queued.shift()!
+                const nextSession = this.sessions.get(next)
+                if (nextSession?.metadata && this.extractAgentSessionId(nextSession.metadata)?.dedupeKey === agentId.dedupeKey) {
+                    passSessionId = next
+                    return true
+                }
+            }
+            return false
+        }
+
         try {
             do {
-                this.deduplicatePending.delete(agentId.value)
-
-                const currentSession = this.sessions.get(sessionId)
+                const currentSession = this.sessions.get(passSessionId)
+                const passSession = currentSession ?? session
+                const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
                 if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
-                    candidates.push({ id: sessionId, session: currentSession })
+                    if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
+                        candidates.push({ id: passSessionId, session: currentSession })
+                    }
                 }
                 for (const [existingId, existing] of this.sessions) {
-                    if (existingId === sessionId) continue
-                    if (existing.namespace !== session.namespace) continue
+                    if (existingId === passSessionId) continue
+                    if (existing.namespace !== passSession.namespace) continue
                     if (!existing.metadata) continue
                     if (existing.metadata[agentId.field] !== agentId.value) continue
-                    // Native Pi ids are machine-local; same id on another host is not a duplicate.
-                    if (agentId.field === 'piSessionId') {
-                        const a = session.metadata.machineId
-                        const b = existing.metadata.machineId
-                        if (a && b && a !== b) continue
-                    }
+                    if (machineScoped && existing.metadata.machineId !== agentId.machineId) continue
+                    if (isDistinctNativeIdentity(agentId.field, passMetadata, existing.metadata)) continue
                     candidates.push({ id: existingId, session: existing })
                 }
 
@@ -2751,8 +2943,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     if (a.session.active !== b.session.active) return a.session.active ? -1 : 1
                     const updatedDelta = b.session.updatedAt - a.session.updatedAt
                     if (updatedDelta !== 0) return updatedDelta
-                    if (a.id === sessionId) return -1
-                    if (b.id === sessionId) return 1
+                    if (a.id === passSessionId) return -1
+                    if (b.id === passSessionId) return 1
                     return b.session.activeAt - a.session.activeAt
                 })
                 const targetId = candidates[0].id
@@ -2777,7 +2969,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                         // best-effort: duplicate remains if merge fails
                     }
                 }
-            } while (this.deduplicatePending.has(agentId.value))
+            } while (takeNextPass())
         } finally {
             this.deduplicateInProgress.delete(agentId.value)
             this.deduplicatePending.delete(agentId.value)

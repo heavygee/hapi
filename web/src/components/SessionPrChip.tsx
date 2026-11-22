@@ -12,6 +12,45 @@ type RelativeTimeTFunc = (key: string, params?: Record<string, string | number>)
 /** Chip cache older than this is treated as honesty-❓ (muted tone).
  *  Default 3h — Meta refreshes hourly; see config/pr-chip-states.yaml staleMs. */
 export const GITHUB_PR_CHIP_STALE_MS = 3 * 60 * 60 * 1000
+import type { ExternalRef, GithubPrExternalRef } from '@/types/api'
+import {
+    DEFAULT_PR_CHIP_DISPLAY,
+    formatGithubPrChipLabel,
+    getPrimaryGithubPrRef,
+    resolveGithubPrChipDisplay,
+    type PrChipDisplayProfile,
+    type PrChipTone,
+    type ResolvedPrChipDisplay
+} from '@hapi/protocol'
+import { cn } from '@/lib/utils'
+import { formatRelativeTime } from '@/lib/relativeTime'
+import { useTranslation } from '@/lib/use-translation'
+import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
+import { useMinuteTick } from '@/hooks/useMinuteTick'
+
+type TFunc = (key: string, params?: Record<string, string | number>) => string
+
+/** Built-in forge labels from DEFAULT_PR_CHIP_DISPLAY → i18n keys. Estate labels pass through. */
+const DEFAULT_PR_STATUS_LABEL_KEYS: Readonly<Record<string, string>> = {
+    'merged': 'session.item.prStatus.merged',
+    'closed': 'session.item.prStatus.closed',
+    'draft': 'session.item.prStatus.draft',
+    'checks failed': 'session.item.prStatus.checksFailed',
+    'conflicts': 'session.item.prStatus.conflicts',
+    'merge blocked': 'session.item.prStatus.mergeBlocked',
+    'checks running': 'session.item.prStatus.checksRunning',
+    'unstable': 'session.item.prStatus.unstable',
+    'behind base': 'session.item.prStatus.behindBase',
+    'ready to merge': 'session.item.prStatus.readyToMerge',
+    'mergeable': 'session.item.prStatus.mergeable',
+    'checks passed': 'session.item.prStatus.checksPassed',
+}
+
+function localizePrStatusLabel(label: string | undefined, t: TFunc): string | undefined {
+    if (!label) return undefined
+    const key = DEFAULT_PR_STATUS_LABEL_KEYS[label]
+    return key ? t(key) : label
+}
 
 export type SessionPrChipProps = {
     refs: readonly ExternalRef[] | null | undefined
@@ -150,6 +189,10 @@ export function formatGithubPrChipTitle(
 export function SessionPrChip(props: SessionPrChipProps) {
     const { t } = useTranslation()
     const tooltipId = useId()
+    const clockTick = useMinuteTick(props.nowMs === undefined)
+    void clockTick
+    const nowMs = props.nowMs ?? Date.now()
+    const profile = props.displayProfile ?? DEFAULT_PR_CHIP_DISPLAY
 
     const primary = getPrimaryGithubPrRef(props.refs)
     if (!primary) return null

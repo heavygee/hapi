@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
     buildModelErrorBridgePrompt,
     canBridgeModelError,
-    MODEL_ERROR_BRIDGE_HEADER,
-    truncateLastUserMessage
+    mergeBridgeGateFields,
+    MODEL_ERROR_BRIDGE_HEADER
 } from './cursorModelErrorBridge';
 
 describe('buildModelErrorBridgePrompt', () => {
@@ -38,7 +38,7 @@ describe('buildModelErrorBridgePrompt', () => {
 describe('canBridgeModelError', () => {
     const base = {
         transient: true,
-        atTs: 1000
+        eventId: 'evt-1000'
     };
 
     it('allows transient errors that have not been bridged', () => {
@@ -57,6 +57,78 @@ describe('canBridgeModelError', () => {
         })).toBe(false);
     });
 
+    it('dedupes when this eventId was already bridged', () => {
+        expect(canBridgeModelError({
+            ...base,
+            bridgedForEventId: 'evt-1000'
+        })).toBe(false);
+    });
+
+    it('allows a new error after a prior bridge on a different eventId', () => {
+        expect(canBridgeModelError({
+            ...base,
+            eventId: 'evt-2000',
+            bridgedForEventId: 'evt-1000'
+        })).toBe(true);
+    });
+
+    it('blocks when bridge already failed', () => {
+        expect(canBridgeModelError({
+            ...base,
+            retriedAndFailed: true
+        })).toBe(false);
+    });
+
+    it('blocks when a newer normal turn superseded the error', () => {
+        expect(canBridgeModelError({
+            ...base,
+            supersededByUserTurn: true
+        })).toBe(false);
+    });
+
+    it('blocks when bridgeable is explicitly false', () => {
+        expect(canBridgeModelError({
+            ...base,
+            bridgeable: false
+        })).toBe(false);
+    });
+});
+
+describe('mergeBridgeGateFields', () => {
+    it('keeps prior bridgedForEventId when hub snapshot omits it', () => {
+        const merged = mergeBridgeGateFields(
+            { bridgedForEventId: 'evt-1000', retriedAndFailed: false },
+            { bridgedForEventId: undefined, retriedAndFailed: false }
+        );
+        expect(merged.bridgedForEventId).toBe('evt-1000');
+        expect(canBridgeModelError({
+            transient: true,
+            eventId: 'evt-1000',
+            ...merged
+        })).toBe(false);
+    });
+
+    it('preserves retriedAndFailed when hub sends false', () => {
+        const merged = mergeBridgeGateFields(
+            { bridgedForEventId: 'evt-1000', retriedAndFailed: true },
+            { bridgedForEventId: undefined, retriedAndFailed: false }
+        );
+        expect(merged.retriedAndFailed).toBe(true);
+    });
+
+    it('preserves supersededByUserTurn when hub omits it', () => {
+        const merged = mergeBridgeGateFields(
+            { supersededByUserTurn: true },
+            { bridgedForEventId: undefined, retriedAndFailed: false, supersededByUserTurn: undefined }
+        );
+        expect(merged.supersededByUserTurn).toBe(true);
+        expect(canBridgeModelError({
+            transient: true,
+            eventId: 'evt-1000',
+            ...merged
+        })).toBe(false);
+    });
+
     it('dedupes when this atTs was already bridged', () => {
         expect(canBridgeModelError({
             ...base,
@@ -72,15 +144,6 @@ describe('canBridgeModelError', () => {
         })).toBe(true);
     });
 
-    it('blocks when bridge already failed', () => {
-        expect(canBridgeModelError({
-            ...base,
-            retriedAndFailed: true
-        })).toBe(false);
-    });
-});
-
-describe('truncateLastUserMessage', () => {
     it('passes through short messages unchanged', () => {
         expect(truncateLastUserMessage('hello')).toBe('hello');
     });

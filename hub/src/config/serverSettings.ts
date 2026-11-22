@@ -41,6 +41,7 @@ export interface ServerSettings {
     listenPort: number
     publicUrl: string
     corsOrigins: string[]
+    githubPrAwareness: boolean
     androidPushMode: string | null
     fcmServiceAccountPath: string | null
     iosPushMode: string | null
@@ -137,6 +138,7 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             listenPort: 'default',
             publicUrl: 'default',
             corsOrigins: 'default',
+            githubPrAwareness: 'default',
             androidPushMode: 'default',
             fcmServiceAccountPath: 'default',
             iosPushMode: 'default',
@@ -282,6 +284,23 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             corsOrigins = deriveCorsOrigins(publicUrl)
         }
 
+        // githubPrAwareness: env > file > false (opt-in). tiann/hapi#1162.
+        let githubPrAwareness = false
+        if (process.env.HAPI_GITHUB_PR_AWARENESS !== undefined) {
+            const raw = process.env.HAPI_GITHUB_PR_AWARENESS.trim().toLowerCase()
+            githubPrAwareness = raw === '1' || raw === 'true' || raw === 'yes'
+            sources.githubPrAwareness = 'env'
+            if (settings.githubPrAwareness === undefined) {
+                settings.githubPrAwareness = githubPrAwareness
+                needsSave = true
+            }
+        } else if (typeof settings.githubPrAwareness === 'boolean') {
+            githubPrAwareness = settings.githubPrAwareness
+            sources.githubPrAwareness = 'file'
+        } else if (settings.githubPrAwareness !== undefined) {
+            throw new Error('githubPrAwareness must be a boolean')
+        }
+
         // Push settings: env > file > null, env persisted on first sight —
         // one loop instead of nine copies of the per-field block above.
         const push: Record<PushSettingKey, string | null> = {
@@ -339,6 +358,7 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
                     listenPort,
                     publicUrl,
                     corsOrigins,
+                    githubPrAwareness,
                     ...push,
                     githubPrAwareness,
                 },

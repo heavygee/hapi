@@ -32,6 +32,8 @@ export interface SpawnSessionOptions {
      * by the runner; HAPI_RUNNER_WEBHOOK_TIMEOUT_MS on this host still wins.
      */
     sessionStartTimeoutMs?: number
+    /** Claude: resume truncated to the entry with this uuid (v2.1.223+). */
+    resumeSessionAt?: string
     /** Runner-internal post-create containment revalidation. Never serialized. */
     validateDirectory?: (path: string) => Promise<boolean>
 }

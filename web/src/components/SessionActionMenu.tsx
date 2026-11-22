@@ -15,6 +15,14 @@ export type SessionActionMenuLinkedPr = {
     href: string
 }
 
+export type SessionActionMenuLinkedPr = {
+    /** Chip glyph (emoji / `PR` / `?`) — leading the status explanation. */
+    glyph: string
+    /** Status line without glyph: `owner/repo#N · status · …` */
+    detail: string
+    href: string
+}
+
 type SessionActionMenuProps = {
     isOpen: boolean
     onClose: () => void

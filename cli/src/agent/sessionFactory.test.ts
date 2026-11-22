@@ -5,28 +5,23 @@ const {
     getSessionMock,
     getOrCreateSessionMock,
     getOrCreateMachineMock,
-    getMachineMock,
-    confirmMachineTagMock,
     sessionSyncClientMock,
     notifyRunnerSessionStartedMock,
     readSettingsMock,
-    readRunnerStateMock,
-    isProcessAliveMock,
-    spawnHappyCLIMock,
-    getHapiRunnerProcessIdentityMock
+    getProcessStartMarkerMock
 } = vi.hoisted(() => ({
     getSessionMock: vi.fn(),
     getOrCreateSessionMock: vi.fn(),
     getOrCreateMachineMock: vi.fn(),
-    getMachineMock: vi.fn(async (_id?: string): Promise<{ id: string } | null> => null),
-    confirmMachineTagMock: vi.fn(async () => {}),
     sessionSyncClientMock: vi.fn(),
     notifyRunnerSessionStartedMock: vi.fn(async () => ({})),
     readSettingsMock: vi.fn(),
-    readRunnerStateMock: vi.fn(async (): Promise<{ pid: number; hubReadyAt?: number; startTime?: string } | null> => ({ pid: 4242, hubReadyAt: 1 })),
-    isProcessAliveMock: vi.fn(() => true),
-    spawnHappyCLIMock: vi.fn(() => ({ unref: vi.fn(), on: vi.fn(), pid: 1 })),
-    getHapiRunnerProcessIdentityMock: vi.fn((): 'runner' | 'foreign' | 'unknown' | 'dead' => 'runner')
+    getProcessStartMarkerMock: vi.fn<(pid: number) => string | null>(() => null)
+}))
+
+vi.mock('@/utils/process', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/process')>()),
+    getProcessStartMarker: getProcessStartMarkerMock
 }))
 
 vi.mock('@/api/api', () => ({
@@ -35,8 +30,6 @@ vi.mock('@/api/api', () => ({
             getSession: getSessionMock,
             getOrCreateSession: getOrCreateSessionMock,
             getOrCreateMachine: getOrCreateMachineMock,
-            getMachine: getMachineMock,
-            confirmMachineTag: confirmMachineTagMock,
             sessionSyncClient: sessionSyncClientMock
         })
     }
@@ -48,17 +41,7 @@ vi.mock('@/runner/controlClient', () => ({
 }))
 
 vi.mock('@/persistence', () => ({
-    readSettings: readSettingsMock,
-    readRunnerState: readRunnerStateMock
-}))
-
-vi.mock('@/utils/process', () => ({
-    isProcessAlive: isProcessAliveMock,
-    getHapiRunnerProcessIdentity: getHapiRunnerProcessIdentityMock
-}))
-
-vi.mock('@/utils/spawnHappyCLI', () => ({
-    spawnHappyCLI: spawnHappyCLIMock
+    readSettings: readSettingsMock
 }))
 
 vi.mock('@/configuration', () => ({
@@ -79,7 +62,6 @@ import {
     HAPI_SESSION_ID_ENV,
     bootstrapExistingSession,
     bootstrapLazySession,
-    resetRunnerStartForTests,
     bootstrapSession,
     buildMachineMetadata,
     buildSessionMetadata
@@ -121,28 +103,43 @@ describe('bootstrapExistingSession', () => {
         getSessionMock.mockReset()
         getOrCreateSessionMock.mockReset()
         getOrCreateMachineMock.mockReset()
-        getMachineMock.mockReset()
-        getMachineMock.mockResolvedValue({ id: 'machine-1' })
-        confirmMachineTagMock.mockReset()
-        confirmMachineTagMock.mockResolvedValue(undefined)
         sessionSyncClientMock.mockReset()
         notifyRunnerSessionStartedMock.mockClear()
         readSettingsMock.mockReset()
-        readRunnerStateMock.mockReset()
-        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
-        isProcessAliveMock.mockReset()
-        isProcessAliveMock.mockReturnValue(true)
-        spawnHappyCLIMock.mockClear()
-        resetRunnerStartForTests()
-        getHapiRunnerProcessIdentityMock.mockReset()
-        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
+        getProcessStartMarkerMock.mockClear()
         delete process.env[HAPI_SESSION_ID_ENV]
     })
 
-    it('loads an existing HAPI session and reports it to the runner', async () => {
+    it.each([false, true])('refuses unsafe attached session bootstrap before creating a socket (diverged=%s)', async diverged => {
+        const session = createSession();
+        const codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'detached' } as const;
+        session.metadata = { ...session.metadata!, codexRuntime, conversationHistoryDiverged: diverged };
+        getSessionMock.mockResolvedValue(session);
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' });
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' });
+        await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project',
+            ...(diverged ? { metadataOverrides: { codexRuntime } } : {}) })).rejects.toThrow(diverged ? 'history changed' : 'hapi attach');
+        expect(sessionSyncClientMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses local Codex resume of a CLI-archived source with a pending fork before creating a socket or changing metadata', async () => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, lifecycleState: 'archived', archivedBy: 'cli',
+            codexArchivedFork: { operationId: '11111111-1111-4111-8111-111111111111', childSessionId: '22222222-2222-4222-8222-222222222222' } }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project' }))
+            .rejects.toThrow('pending archived fork')
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
+    })
+
+    it('does not wait for metadata when an existing session has no stale history capabilities', async () => {
         const session = createSession()
         const sessionClient = {
-            updateMetadata: vi.fn()
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => false)
         }
         getSessionMock.mockResolvedValue(session)
         getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
@@ -152,7 +149,8 @@ describe('bootstrapExistingSession', () => {
         const result = await bootstrapExistingSession({
             sessionId: 'hapi-session-1',
             flavor: 'codex',
-            workingDirectory: '/tmp/project'
+            workingDirectory: '/tmp/project',
+            requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory)
         })
 
         expect(result.sessionInfo.id).toBe('hapi-session-1')
@@ -160,6 +158,7 @@ describe('bootstrapExistingSession', () => {
         expect(result.workingDirectory).toBe('/tmp/project')
         expect(sessionSyncClientMock).toHaveBeenCalledWith(session)
         expect(sessionClient.updateMetadata).toHaveBeenCalledOnce()
+        expect(sessionClient.flushMetadata).not.toHaveBeenCalled()
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
             'hapi-session-1',
             expect.objectContaining({
@@ -263,6 +262,7 @@ describe('bootstrapExistingSession', () => {
     })
 
     it('preserves existing native resume metadata when reactivating a session', async () => {
+        const checkpoint = { sessionId: 'native-child', messageIds: ['m1'], userMessageIds: ['m1'], localMessageIds: ['m2'], localPublicationPending: true as const }
         const session = createSession()
         const existingMetadata = session.metadata
         if (!existingMetadata) throw new Error('expected test session metadata')
@@ -271,21 +271,13 @@ describe('bootstrapExistingSession', () => {
             ...existingMetadata,
             claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            codexUsage: {
-                contextWindow: {
-                    usedTokens: 1200,
-                    limitTokens: 128000,
-                    percent: 1,
-                    updatedAt: 456
-                },
-                rateLimits: {}
-            },
             geminiSessionId: 'gemini-thread-1',
             opencodeSessionId: 'opencode-thread-1',
             grokSessionId: 'grok-thread-1',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piSessionId: 'pi-thread-1',
+            dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {
                 state: 'resuming',
                 machineId: 'machine-1',
@@ -304,6 +296,8 @@ describe('bootstrapExistingSession', () => {
             tools: ['read_file'],
             slashCommands: ['/compact'],
             conversationHistoryPoints: { 'local-user-1': true },
+            opencodeHistoryCheckpoint: checkpoint,
+            opencodeForkPending: true,
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             capabilities: {
                 terminal: true,
@@ -311,7 +305,8 @@ describe('bootstrapExistingSession', () => {
             }
         }
         const sessionClient = {
-            updateMetadata: vi.fn()
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true)
         }
         getSessionMock.mockResolvedValue(session)
         getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
@@ -328,21 +323,13 @@ describe('bootstrapExistingSession', () => {
             acpManualTitle: true,
             claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            codexUsage: {
-                contextWindow: {
-                    usedTokens: 1200,
-                    limitTokens: 128000,
-                    percent: 1,
-                    updatedAt: 456
-                },
-                rateLimits: {}
-            },
             geminiSessionId: 'gemini-thread-1',
             opencodeSessionId: 'opencode-thread-1',
             grokSessionId: 'grok-thread-1',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piSessionId: 'pi-thread-1',
+            dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {
                 state: 'resuming',
                 machineId: 'machine-1',
@@ -360,6 +347,8 @@ describe('bootstrapExistingSession', () => {
             tools: ['read_file'],
             slashCommands: ['/compact'],
             conversationHistoryPoints: { 'local-user-1': true },
+            opencodeHistoryCheckpoint: checkpoint,
+            opencodeForkPending: true,
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             capabilities: {
                 terminal: true,
@@ -371,34 +360,198 @@ describe('bootstrapExistingSession', () => {
         expect(updateHandler(session.metadata)).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
-            codexUsage: {
-                contextWindow: {
-                    usedTokens: 1200,
-                    limitTokens: 128000,
-                    percent: 1,
-                    updatedAt: 456
-                },
-                rateLimits: {}
-            },
             grokSessionId: 'grok-thread-1',
-            conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
+            conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
+            opencodeHistoryCheckpoint: checkpoint,
+            opencodeForkPending: true
         }))
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
             'hapi-session-1',
             expect.objectContaining({
                 acpManualTitle: true,
                 codexSessionId: 'codex-thread-1',
-                codexUsage: {
-                    contextWindow: {
-                        usedTokens: 1200,
-                        limitTokens: 128000,
-                        percent: 1,
-                        updatedAt: 456
-                    },
-                    rateLimits: {}
-                },
                 grokSessionId: 'grok-thread-1',
                 conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
+            })
+        )
+    })
+
+    it('preserves a pending claudeRewind intent when reactivating a session', async () => {
+        const session = createSession()
+        session.metadata = {
+            ...session.metadata!,
+            claudeSessionId: 'claude-thread-1',
+            claudeRewind: {
+                targetLocalId: 'local-2',
+                truncateFromLocalId: 'local-2',
+                keepBoundary: 'keep-boundary-uuid',
+                droppedPrompts: ['prompt-uuid-2']
+            }
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true)
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })
+
+        // The durable rewind intent must survive the reopen: runClaude's
+        // reconcilePendingRewind() reads it right after bootstrap and re-arms
+        // the native boundary. Dropping it here resumes the un-rewound JSONL
+        // tail while the hub transcript stays truncated - permanent drift.
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect(updateHandler(session.metadata)).toEqual(expect.objectContaining({
+            claudeSessionId: 'claude-thread-1',
+            claudeRewind: {
+                targetLocalId: 'local-2',
+                truncateFromLocalId: 'local-2',
+                keepBoundary: 'keep-boundary-uuid',
+                droppedPrompts: ['prompt-uuid-2']
+            }
+        }))
+    })
+
+    it('preserves externalRefs when bootstrap rebuild omits them', async () => {
+        const session = createSession()
+        const existingMetadata = session.metadata
+        if (!existingMetadata) throw new Error('expected test session metadata')
+        const externalRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary' as const
+        }]
+        session.metadata = {
+            ...existingMetadata,
+            externalRefs
+        }
+        const sessionClient = { updateMetadata: vi.fn() }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(result.metadata.externalRefs).toEqual(externalRefs)
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect(updateHandler(session.metadata).externalRefs).toEqual(externalRefs)
+    })
+
+    it('lets metadataOverrides replace or clear externalRefs on bootstrap', async () => {
+        const session = createSession()
+        const existingMetadata = session.metadata
+        if (!existingMetadata) throw new Error('expected test session metadata')
+        session.metadata = {
+            ...existingMetadata,
+            externalRefs: [{
+                kind: 'github_pr',
+                repo: 'tiann/hapi',
+                number: 1160,
+                url: 'https://github.com/tiann/hapi/pull/1160',
+                role: 'primary'
+            }]
+        }
+        const replacement = [{
+            kind: 'github_pr' as const,
+            repo: 'owner/other',
+            number: 9,
+            url: 'https://github.com/owner/other/pull/9',
+            role: 'primary' as const
+        }]
+        const sessionClient = { updateMetadata: vi.fn() }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const replaced = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            workingDirectory: '/tmp/project',
+            metadataOverrides: { externalRefs: replacement }
+        })
+        expect(replaced.metadata.externalRefs).toEqual(replacement)
+
+        const cleared = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            workingDirectory: '/tmp/project',
+            metadataOverrides: { externalRefs: [] }
+        })
+        expect(cleared.metadata.externalRefs).toEqual([])
+    })
+
+    it('clears stale history capabilities before reporting a Codex session as started', async () => {
+        const session = createSession()
+        const existingMetadata = session.metadata
+        if (!existingMetadata) throw new Error('expected test session metadata')
+
+        session.metadata = {
+            ...existingMetadata,
+            capabilities: {
+                terminal: true,
+                conversationHistory: { forkCurrent: true }
+            }
+        }
+        let releaseMetadataFlush: (() => void) | undefined
+        let resolveMetadataFlushStarted: (() => void) | undefined
+        const metadataFlushStarted = new Promise<void>((resolve) => {
+            resolveMetadataFlushStarted = resolve
+        })
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => {
+                resolveMetadataFlushStarted?.()
+                await new Promise<void>((resolve) => {
+                    releaseMetadataFlush = resolve
+                })
+                return true
+            })
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const bootstrapPromise = bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            workingDirectory: '/tmp/project',
+            metadataOverrides: {
+                capabilities: {
+                    terminal: true,
+                    conversationHistory: undefined
+                }
+            },
+            requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory)
+        })
+        await metadataFlushStarted
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
+        releaseMetadataFlush!()
+        const result = await bootstrapPromise
+
+        expect(result.metadata.capabilities).toEqual({ terminal: true })
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect(updateHandler(session.metadata).capabilities).toEqual({ terminal: true })
+        expect(sessionClient.flushMetadata).toHaveBeenCalledOnce()
+        expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
+            'hapi-session-1',
+            expect.objectContaining({
+                capabilities: { terminal: true }
             })
         )
     })
@@ -414,27 +567,65 @@ describe('bootstrapExistingSession', () => {
 
         expect(metadata.capabilities?.terminal).toBe(true)
     })
+
+    it('reports the start marker of its own process next to hostPid', () => {
+        // The runner compares this against the live PID before adopting an
+        // untracked webhook, so a reused PID is never pinned to this session.
+        getProcessStartMarkerMock.mockReturnValueOnce('Mon Sep 28 10:00:00 2026')
+
+        const metadata = buildSessionMetadata({
+            flavor: 'claude',
+            startedBy: 'runner',
+            workingDirectory: '/tmp/project',
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(getProcessStartMarkerMock).toHaveBeenCalledWith(process.pid)
+        expect(metadata.hostPid).toBe(process.pid)
+        expect(metadata.hostStartMarker).toBe('Mon Sep 28 10:00:00 2026')
+    })
+
+    it('omits the start marker when the platform probe fails', () => {
+        // null from the probe must not reach the hub as a null string.
+        getProcessStartMarkerMock.mockReturnValueOnce(null)
+
+        const metadata = buildSessionMetadata({
+            flavor: 'claude',
+            startedBy: 'runner',
+            workingDirectory: '/tmp/project',
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(metadata.hostStartMarker).toBeUndefined()
+    })
+
+    it('does not probe the start marker for terminal sessions', () => {
+        // The runner only reads the marker of runner-started sessions; the
+        // probe is a synchronous process spawn (PowerShell on Windows) that a
+        // terminal start must not pay for.
+        const metadata = buildSessionMetadata({
+            flavor: 'cursor',
+            startedBy: 'terminal',
+            workingDirectory: '/tmp/project',
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(getProcessStartMarkerMock).not.toHaveBeenCalled()
+        expect(metadata.hostPid).toBe(process.pid)
+        expect(metadata).not.toHaveProperty('hostStartMarker')
+    })
 })
 
 describe('bootstrapLazySession', () => {
     beforeEach(() => {
         getOrCreateSessionMock.mockReset()
         getOrCreateMachineMock.mockReset()
-        getMachineMock.mockReset()
-        getMachineMock.mockResolvedValue({ id: 'machine-1' })
-        confirmMachineTagMock.mockReset()
-        confirmMachineTagMock.mockResolvedValue(undefined)
         sessionSyncClientMock.mockReset()
         notifyRunnerSessionStartedMock.mockClear()
         readSettingsMock.mockReset()
-        readRunnerStateMock.mockReset()
-        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
-        isProcessAliveMock.mockReset()
-        isProcessAliveMock.mockReturnValue(true)
-        spawnHappyCLIMock.mockClear()
-        resetRunnerStartForTests()
-        getHapiRunnerProcessIdentityMock.mockReset()
-        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
         delete process.env[HAPI_SESSION_ID_ENV]
     })
 
@@ -491,7 +682,6 @@ describe('bootstrapLazySession', () => {
 
         const materialized = createSession()
         materialized.id = provisional.id
-        getMachineMock.mockResolvedValue({ id: 'machine-1' })
         getOrCreateSessionMock.mockResolvedValue(materialized)
         const snapshot = {
             metadata: {
@@ -502,19 +692,176 @@ describe('bootstrapLazySession', () => {
         }
         await options.materialize(snapshot, new AbortController().signal)
 
-        expect(getOrCreateMachineMock).not.toHaveBeenCalled()
         expect(getOrCreateSessionMock).toHaveBeenCalledWith(expect.objectContaining({
             id: provisional.id,
             metadata: snapshot.metadata,
             state: snapshot.agentState,
             timeoutMs: 10_000,
+            machine: expect.objectContaining({ id: 'machine-1' })
         }))
-        expect(getOrCreateSessionMock.mock.calls[0][0].machine).toBeUndefined()
 
         options.onMaterialized(materialized, snapshot)
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
             provisional.id,
             expect.objectContaining({ codexSessionId: 'codex-thread-1' })
+        )
+    })
+})
+
+describe('bootstrapSession HAPI_SESSION_ID export', () => {
+    beforeEach(() => {
+        getOrCreateSessionMock.mockReset()
+        getOrCreateMachineMock.mockReset()
+        sessionSyncClientMock.mockReset()
+        notifyRunnerSessionStartedMock.mockClear()
+        readSettingsMock.mockReset()
+        delete process.env[HAPI_SESSION_ID_ENV]
+    })
+
+    it('exports the hub session id so spawned agents inherit it', async () => {
+        const session = createSession()
+        session.id = 'hub-session-42'
+        getOrCreateSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapSession({
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(result.sessionInfo.id).toBe('hub-session-42')
+        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('hub-session-42')
+    })
+
+    it('passes reservedSessionId as getOrCreateSession id (adopt-stub, #1911)', async () => {
+        const session = createSession()
+        session.id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        getOrCreateSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapSession({
+            flavor: 'claude',
+            workingDirectory: '/tmp/project',
+            reservedSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        })
+
+        expect(getOrCreateSessionMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+                adopt: true,
+            })
+        )
+        expect(result.sessionInfo.id).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+    })
+
+    it('does not bind non-UUID reservedSessionId (reap stamp only; hub rejects non-uuid id)', async () => {
+        const session = createSession()
+        session.id = 'minted-hub-id'
+        getOrCreateSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await bootstrapSession({
+            flavor: 'claude',
+            workingDirectory: '/tmp/project',
+            reservedSessionId: 'spawned-test-456'
+        })
+
+        expect(getOrCreateSessionMock).toHaveBeenCalledWith(
+            expect.not.objectContaining({ id: expect.anything() })
+        )
+        // Call args should omit `id` entirely:
+        const call = getOrCreateSessionMock.mock.calls[0][0] as { id?: string }
+        expect(call.id).toBeUndefined()
+    })
+
+    it('throws when hub returns a different id than reservedSessionId', async () => {
+        const session = createSession()
+        session.id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        getOrCreateSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await expect(bootstrapSession({
+            flavor: 'claude',
+            workingDirectory: '/tmp/project',
+            reservedSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        })).rejects.toThrow(/unexpected session id/)
+    })
+})
+
+describe('buildMachineMetadata runner-only capabilities', () => {
+    const originalSupervised = process.env.HAPI_RUNNER_SUPERVISED
+
+    afterEach(() => {
+        if (originalSupervised === undefined) {
+            delete process.env.HAPI_RUNNER_SUPERVISED
+        } else {
+            process.env.HAPI_RUNNER_SUPERVISED = originalSupervised
+        }
+    })
+
+    it('omits machine RPC capabilities for terminal bootstrap metadata', () => {
+        delete process.env.HAPI_RUNNER_SUPERVISED
+        const metadata = buildMachineMetadata()
+        expect(metadata.capabilities).toBeUndefined()
+        expect(metadata.startedCliMtimeMs).toBeUndefined()
+        expect(metadata.installedCliMtimeMs).toBeUndefined()
+        expect(metadata.supervisedRestart).toBeUndefined()
+    })
+
+    it('advertises capabilities and supervisedRestart only for asRunner', () => {
+        process.env.HAPI_RUNNER_SUPERVISED = '1'
+        const metadata = buildMachineMetadata({ asRunner: true, startedCliMtimeMs: 42 })
+        expect(metadata.capabilities).toEqual(expect.arrayContaining(['cursor-chat-store-status', 'stop-runner', 'workspace-file-access']))
+        expect(metadata.startedCliMtimeMs).toBe(42)
+        expect(metadata.installedCliMtimeMs).toBe(1_700_000_000_000)
+        expect(metadata.supervisedRestart).toBe(true)
+    })
+
+    it('always sends supervisedRestart boolean for asRunner so sticky true can clear', () => {
+        delete process.env.HAPI_RUNNER_SUPERVISED
+        const metadata = buildMachineMetadata({ asRunner: true })
+        expect(metadata.capabilities).toEqual(expect.arrayContaining(['stop-runner']))
+        expect(metadata.supervisedRestart).toBe(false)
+    })
+
+    it('loads an existing HAPI session and reports it to the runner', async () => {
+        const session = createSession()
+        const sessionClient = {
+            updateMetadata: vi.fn()
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(result.sessionInfo.id).toBe('hapi-session-1')
+        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('hapi-session-1')
+        expect(result.workingDirectory).toBe('/tmp/project')
+        expect(sessionSyncClientMock).toHaveBeenCalledWith(session)
+        expect(sessionClient.updateMetadata).toHaveBeenCalledOnce()
+        expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
+            'hapi-session-1',
+            expect.objectContaining({
+                path: '/tmp/project',
+                flavor: 'codex',
+                startedBy: 'terminal',
+                startedFromRunner: false,
+                machineId: 'machine-1'
+            })
         )
     })
 
@@ -536,46 +883,6 @@ describe('bootstrapLazySession', () => {
             agentState: {}
         }, controller.signal)).rejects.toThrow(/abort/i)
         expect(getOrCreateSessionMock).not.toHaveBeenCalled()
-    })
-})
-
-describe('bootstrapSession HAPI_SESSION_ID export', () => {
-    beforeEach(() => {
-        getOrCreateSessionMock.mockReset()
-        getOrCreateMachineMock.mockReset()
-        getMachineMock.mockReset()
-        getMachineMock.mockResolvedValue({ id: 'machine-1' })
-        confirmMachineTagMock.mockReset()
-        confirmMachineTagMock.mockResolvedValue(undefined)
-        sessionSyncClientMock.mockReset()
-        notifyRunnerSessionStartedMock.mockClear()
-        readSettingsMock.mockReset()
-        readRunnerStateMock.mockReset()
-        readRunnerStateMock.mockResolvedValue({ pid: 4242, hubReadyAt: 1 })
-        isProcessAliveMock.mockReset()
-        isProcessAliveMock.mockReturnValue(true)
-        spawnHappyCLIMock.mockClear()
-        resetRunnerStartForTests()
-        getHapiRunnerProcessIdentityMock.mockReset()
-        getHapiRunnerProcessIdentityMock.mockReturnValue('runner')
-        delete process.env[HAPI_SESSION_ID_ENV]
-    })
-
-    it('exports the hub session id so spawned agents inherit it', async () => {
-        const session = createSession()
-        session.id = 'hub-session-42'
-        getOrCreateSessionMock.mockResolvedValue(session)
-        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
-        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
-        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
-
-        const result = await bootstrapSession({
-            flavor: 'claude',
-            workingDirectory: '/tmp/project'
-        })
-
-        expect(result.sessionInfo.id).toBe('hub-session-42')
-        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('hub-session-42')
     })
 
     it('references an existing hub machine without re-registering (#2038)', async () => {
@@ -777,102 +1084,5 @@ describe('bootstrapSession HAPI_SESSION_ID export', () => {
 
         expect(result.machineId).toBe('machine-1')
         expect(getMachineMock).toHaveBeenCalledTimes(2)
-    })
-
-    it('passes reservedSessionId as getOrCreateSession id (adopt-stub, #1911)', async () => {
-        const session = createSession()
-        session.id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-        getOrCreateSessionMock.mockResolvedValue(session)
-        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
-        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
-        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
-
-        const result = await bootstrapSession({
-            flavor: 'claude',
-            workingDirectory: '/tmp/project',
-            reservedSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-        })
-
-        expect(getOrCreateSessionMock).toHaveBeenCalledWith(
-            expect.objectContaining({
-                id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-                adopt: true,
-            })
-        )
-        expect(result.sessionInfo.id).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
-    })
-
-    it('does not bind non-UUID reservedSessionId (reap stamp only; hub rejects non-uuid id)', async () => {
-        const session = createSession()
-        session.id = 'minted-hub-id'
-        getOrCreateSessionMock.mockResolvedValue(session)
-        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
-        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
-        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
-
-        await bootstrapSession({
-            flavor: 'claude',
-            workingDirectory: '/tmp/project',
-            reservedSessionId: 'spawned-test-456'
-        })
-
-        expect(getOrCreateSessionMock).toHaveBeenCalledWith(
-            expect.not.objectContaining({ id: expect.anything() })
-        )
-        // Call args should omit `id` entirely:
-        const call = getOrCreateSessionMock.mock.calls[0][0] as { id?: string }
-        expect(call.id).toBeUndefined()
-    })
-
-    it('throws when hub returns a different id than reservedSessionId', async () => {
-        const session = createSession()
-        session.id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-        getOrCreateSessionMock.mockResolvedValue(session)
-        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
-        sessionSyncClientMock.mockReturnValue({ isPending: () => false })
-        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
-
-        await expect(bootstrapSession({
-            flavor: 'claude',
-            workingDirectory: '/tmp/project',
-            reservedSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-        })).rejects.toThrow(/unexpected session id/)
-    })
-})
-
-describe('buildMachineMetadata runner-only capabilities', () => {
-    const originalSupervised = process.env.HAPI_RUNNER_SUPERVISED
-
-    afterEach(() => {
-        if (originalSupervised === undefined) {
-            delete process.env.HAPI_RUNNER_SUPERVISED
-        } else {
-            process.env.HAPI_RUNNER_SUPERVISED = originalSupervised
-        }
-    })
-
-    it('omits machine RPC capabilities for terminal bootstrap metadata', () => {
-        delete process.env.HAPI_RUNNER_SUPERVISED
-        const metadata = buildMachineMetadata()
-        expect(metadata.capabilities).toBeUndefined()
-        expect(metadata.startedCliMtimeMs).toBeUndefined()
-        expect(metadata.installedCliMtimeMs).toBeUndefined()
-        expect(metadata.supervisedRestart).toBeUndefined()
-    })
-
-    it('advertises capabilities and supervisedRestart only for asRunner', () => {
-        process.env.HAPI_RUNNER_SUPERVISED = '1'
-        const metadata = buildMachineMetadata({ asRunner: true, startedCliMtimeMs: 42 })
-        expect(metadata.capabilities).toEqual(expect.arrayContaining(['cursor-chat-store-status', 'stop-runner']))
-        expect(metadata.startedCliMtimeMs).toBe(42)
-        expect(metadata.installedCliMtimeMs).toBe(1_700_000_000_000)
-        expect(metadata.supervisedRestart).toBe(true)
-    })
-
-    it('always sends supervisedRestart boolean for asRunner so sticky true can clear', () => {
-        delete process.env.HAPI_RUNNER_SUPERVISED
-        const metadata = buildMachineMetadata({ asRunner: true })
-        expect(metadata.capabilities).toEqual(expect.arrayContaining(['stop-runner']))
-        expect(metadata.supervisedRestart).toBe(false)
     })
 })

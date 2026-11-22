@@ -7,6 +7,7 @@ const baseNotification = (overrides: Partial<ModelErrorNotification> = {}): Mode
     transient: false,
     rawSnippet: 'Error: T: [resource_exhausted] capacity exceeded for the day',
     priorAssistantClaimsDone: false,
+    eventId: 'evt-copy-1',
     atTs: 1700000000000,
     ...overrides
 })
@@ -19,6 +20,7 @@ describe('formatModelErrorTitle', () => {
         expect(formatModelErrorTitle('agent_crashed')).toBe('Agent crashed')
         expect(formatModelErrorTitle('rpc_timeout')).toBe('Agent request timed out')
         expect(formatModelErrorTitle('context_window')).toBe('Context window exceeded')
+        expect(formatModelErrorTitle('internal')).toBe('Internal agent error')
     })
 
     it('falls back to generic Model error for unknown kinds', () => {
@@ -50,12 +52,13 @@ describe('formatModelErrorBody', () => {
         expect(body).toContain('Cursor - feature-x')
     })
 
-    it('appends the transient hint when transient', () => {
+    it('appends a neutral transient hint when transient', () => {
         const body = formatModelErrorBody(
             baseNotification({ transient: true }),
             ctx
         )
-        expect(body).toContain('(transient - safe to retry)')
+        expect(body).toContain('(transient)')
+        expect(body).not.toContain('safe to retry')
     })
 
     it('omits the transient hint when not transient', () => {
@@ -86,5 +89,13 @@ describe('formatModelErrorBody', () => {
         expect(body).not.toContain('AAAA')
         expect(body).not.toContain('line 1')
         expect(body.split('\n')).toEqual(['Cursor - feature-x'])
+    })
+
+    it('appends the transient hint when transient', () => {
+        const body = formatModelErrorBody(
+            baseNotification({ transient: true }),
+            ctx
+        )
+        expect(body).toContain('(transient - safe to retry)')
     })
 })

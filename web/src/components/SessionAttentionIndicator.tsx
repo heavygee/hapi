@@ -1,7 +1,9 @@
+import { useRef, type ReactNode } from 'react'
 import type { PendingRequest, SessionSummary } from '@/types/api'
 import type { SessionAttention } from '@/lib/sessionAttention'
 import { getSessionAttentionLabelKey } from '@/lib/sessionAttention'
 import { useTranslation } from '@/lib/use-translation'
+import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { LoaderIcon } from '@/components/icons'
 
@@ -9,12 +11,31 @@ const ATTENTION_DOT_CLASS: Record<Exclude<SessionAttention['kind'], 'background'
     permission: 'bg-amber-500 animate-pulse',
     input: 'bg-blue-500',
     unread: 'bg-[var(--app-link)]'
+/**
+ * Pending-request symbol: amber hand (permission) or bubble (input). Symbols,
+ * not dots, so the row's presence badge stays its only dot.
+ */
+export function SessionRequestIcon(props: { kind: 'permission' | 'input'; label?: string; requestId?: string }) {
+    const Icon = props.kind === 'permission' ? HandIcon : MessageIcon
+    return (
+        <span
+            className="inline-flex shrink-0 text-[var(--app-badge-warning-text)]"
+            title={props.label}
+            aria-label={props.label}
+            data-session-pending-request-id={props.requestId}
+        >
+            <Icon className="h-3.5 w-3.5" />
+        </span>
+    )
 }
 
 /** Row spinner: green while a turn runs, blue while only background work runs. */
 export function SessionSpinner(props: { background?: boolean }) {
     const color = props.background ? 'text-blue-400' : 'text-[var(--app-badge-success-text)]'
-    return <LoaderIcon className={`h-3.5 w-3.5 shrink-0 animate-spin-slow ${color}`} />
+    const ref = useRef<SVGSVGElement | null>(null)
+    // Rotation comes from the shared low-rate ticker, not a CSS animation.
+    useLowRateAnimation(ref, 'spin')
+    return <LoaderIcon ref={ref} className={`h-3.5 w-3.5 shrink-0 ${color}`} />
 }
 
 /**
@@ -29,14 +50,20 @@ export function SessionAttentionIndicator(props: {
     summary: SessionSummary
     label: string
     tooltipId: string
+    target?: ReactNode
+    pendingRequestId?: string
 }) {
     const { t } = useTranslation()
     const dot = props.attention.kind === 'background' ? (
         <SessionSpinner background />
     ) : (
-        <span
-            className={`inline-flex h-2 w-2 shrink-0 rounded-full ${ATTENTION_DOT_CLASS[props.attention.kind]}`}
-        />
+        props.attention.kind === 'unread' ? (
+            <span
+                className={`inline-flex h-2 w-2 shrink-0 rounded-full ${ATTENTION_DOT_CLASS.unread}`}
+            />
+        ) : (
+            <SessionRequestIcon kind={props.attention.kind} requestId={props.pendingRequestId} />
+        )
     )
 
     return (
@@ -44,7 +71,7 @@ export function SessionAttentionIndicator(props: {
             id={props.tooltipId}
             target={dot}
             side="bottom"
-            align="start"
+            align={kind === 'background' ? 'start' : 'end'}
             className="shrink-0"
             revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
         >

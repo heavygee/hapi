@@ -134,6 +134,43 @@ describe('listSkills', () => {
         expect(skills.map((skill) => skill.name)).toEqual(['copilot-user', 'github-skill', 'shared'])
     })
 
+    it('lists DSH user and project skills alongside shared .agents skills', async () => {
+        const repoRoot = join(sandboxDir, 'dsh-repo')
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(homeDir, '.dsh', 'skills', 'dsh-user'), 'dsh-user', 'DSH user skill')
+        await writeSkill(join(homeDir, '.agents', 'skills', 'shared'), 'shared', 'Shared skill')
+        await writeSkill(join(repoRoot, '.dsh', 'skills', 'dsh-project'), 'dsh-project', 'DSH project skill')
+
+        const skills = await listSkills(repoRoot, { flavor: 'dsh' })
+
+        expect(skills.map((skill) => skill.name)).toEqual(['dsh-project', 'dsh-user', 'shared'])
+    })
+
+    it('lists Antigravity (agy) user and project skills across .gemini and .agent roots', async () => {
+        const repoRoot = join(sandboxDir, 'agy-repo')
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(homeDir, '.gemini', 'config', 'skills', 'agy-config-skill'), 'agy-config-skill', 'AGY config skill')
+        await writeSkill(join(homeDir, '.gemini', 'antigravity-cli', 'skills', 'agy-cli-skill'), 'agy-cli-skill', 'AGY CLI skill')
+        await writeSkill(join(repoRoot, '.agent', 'skills', 'agy-project-skill'), 'agy-project-skill', 'AGY project skill')
+
+        const skills = await listSkills(repoRoot, { flavor: 'agy' })
+
+        expect(skills.map((skill) => skill.name)).toEqual(['agy-cli-skill', 'agy-config-skill', 'agy-project-skill'])
+    })
+
+    it('uses a configured DSH_HOME for DSH user skills', async () => {
+        const dshHome = join(sandboxDir, 'custom-dsh')
+        process.env.DSH_HOME = dshHome
+
+        await writeSkill(join(homeDir, '.agents', 'skills', 'shared'), 'shared', 'Shared skill')
+        await writeSkill(join(homeDir, '.dsh', 'skills', 'default-dsh'), 'default-dsh', 'Default DSH skill')
+        await writeSkill(join(dshHome, 'skills', 'custom-dsh'), 'custom-dsh', 'Custom DSH skill')
+
+        const skills = await listSkills(undefined, { flavor: 'dsh' })
+
+        expect(skills.map((skill) => skill.name)).toEqual(['custom-dsh', 'shared'])
+    })
+
     it('scopes user skills to the requested flavor', async () => {
         await writeSkill(join(homeDir, '.agents', 'skills', 'shared'), 'shared', 'Shared skill')
         await writeSkill(join(homeDir, '.claude', 'skills', 'claude-only'), 'claude-only', 'Claude skill')

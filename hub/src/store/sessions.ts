@@ -242,6 +242,98 @@ function preserveExternalRefsStatusCache(
     return base
 }
 
+function preserveForkSummary(
+    prior: Record<string, unknown>,
+    next: Record<string, unknown>,
+    merged: Record<string, unknown> | null
+): Record<string, unknown> | null {
+    // A fork or branch's provisional title is Hub-generated. CLI bootstrap
+    // writes are sparse and historically drop it, leaving the child titled by
+    // its path. Explicit `summary: null` or a replacement summary still wins.
+    if (next.summary !== undefined) return merged
+    const summary = prior.summary
+    if (!isPlainObject(summary) || typeof summary.text !== 'string'
+        || !(summary.text.startsWith('Fork: ') || summary.text.startsWith('Branch: '))) {
+        return merged
+    }
+    const result = merged ?? { ...next }
+    result.summary = summary
+    return result
+}
+
+/**
+ * Hub-owned fields on lastModelError (ack + delivery watermark) must survive
+ * stale CLI metadata rewrites of the same eventId. Web ack / NotificationHub
+ * write these on the hub copy; the CLI's local snapshot often lacks them.
+ * Identity is eventId — wall-clock atTs is display-only.
+ */
+function preserveModelErrorHubFields(
+    prior: Record<string, unknown>,
+    next: Record<string, unknown>,
+    merged: Record<string, unknown> | null
+): Record<string, unknown> | null {
+    const oldError = isPlainObject(prior.lastModelError) ? prior.lastModelError : null
+    const newError = isPlainObject(next.lastModelError) ? next.lastModelError : null
+    if (
+        !oldError
+        || !newError
+        || typeof oldError.eventId !== 'string'
+        || oldError.eventId !== newError.eventId
+    ) {
+        return merged
+    }
+
+    const preserved: Record<string, unknown> = { ...newError }
+    let changed = false
+    if (typeof oldError.acknowledgedAt === 'number' && newError.acknowledgedAt === undefined) {
+        preserved.acknowledgedAt = oldError.acknowledgedAt
+        changed = true
+    }
+    if (typeof oldError.notifiedAt === 'number' && newError.notifiedAt === undefined) {
+        preserved.notifiedAt = oldError.notifiedAt
+        changed = true
+    }
+    if (typeof oldError.bridgedForEventId === 'string' && newError.bridgedForEventId === undefined) {
+        preserved.bridgedForEventId = oldError.bridgedForEventId
+        changed = true
+    }
+    if (oldError.retriedAndFailed === true && newError.retriedAndFailed !== true) {
+        preserved.retriedAndFailed = true
+        changed = true
+    }
+    if (oldError.supersededByUserTurn === true && newError.supersededByUserTurn !== true) {
+        preserved.supersededByUserTurn = true
+        changed = true
+    }
+    if (oldError.bridgeable === false && newError.bridgeable !== false) {
+        preserved.bridgeable = false
+        changed = true
+    }
+    if (typeof oldError.lastUserMessage === 'string' && newError.lastUserMessage === undefined) {
+        preserved.lastUserMessage = oldError.lastUserMessage
+        changed = true
+    }
+    if (!changed) {
+        return merged
+    }
+
+    const result = merged ?? { ...next }
+    result.lastModelError = preserved
+    return result
+}
+
+
+const HUB_OWNED_METADATA_FIELDS = [
+    'codexArchivedFork',
+    'codexResumePending',
+    'titleSuggestionAutoAttemptedAt',
+    'titleSuggestionTurn',
+    'promptTitle',
+    'forkedFrom',
+    'conversationBranch'
+] as const
+
+
 export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { replaceExternalRefs?: boolean }): unknown {
     if (!isPlainObject(prior) || !isPlainObject(next)) {
         return next
@@ -251,9 +343,19 @@ export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { 
     merged = carryForwardIfMissing(prior, next, merged, ROUTING_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, SIMPLE_RESUME_TOKENS)
     merged = carryForwardIfMissing(prior, next, merged, ALERT_STATE_FIELDS)
+    merged = carryForwardIfMissing(prior, next, merged, HUB_OWNED_METADATA_FIELDS)
+    merged = preserveForkSummary(prior, next, merged)
+    // A stale CLI cache may still contain the pre-launch branch state. Once
+    // delivery succeeded, sparse/full CLI updates must not regress its outcome.
+    if (isPlainObject(prior.conversationBranch) && isPlainObject(next.conversationBranch)
+        && prior.conversationBranch.requestFingerprint === next.conversationBranch.requestFingerprint
+        && prior.conversationBranch.state === 'started') {
+        merged = { ...(merged ?? next), conversationBranch: prior.conversationBranch }
+    }
     merged = mergeContributionFields(prior, next, merged, options)
     merged = preserveExternalRefsStatusCache(prior, next, merged)
     merged = preserveCursorProtocolPair(prior, next, merged)
+    merged = preserveModelErrorHubFields(prior, next, merged)
     return merged ?? next
 }
 
@@ -552,7 +654,7 @@ export function updateSessionMetadata(
     metadata: unknown,
     expectedVersion: number,
     namespace: string,
-    options?: { touchUpdatedAt?: boolean; allowUnarchive?: boolean; replaceExternalRefs?: boolean; allowTitleUpdate?: boolean; titleLocked?: boolean; inheritTitleLockFrom?: string }
+    options?: { touchUpdatedAt?: boolean; allowUnarchive?: boolean; replaceExternalRefs?: boolean; allowTitleUpdate?: boolean; preservePreallocation?: boolean; titleLocked?: boolean; inheritTitleLockFrom?: string }
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
     const touchUpdatedAt = options?.touchUpdatedAt !== false
@@ -626,6 +728,9 @@ export function updateSessionMetadata(
                 result.result === 'success'
                 && isMachineSpawnPreallocatedStub(existing)
                 && !isHubArchivedSessionMetadata(merged)
+                // Hub-authored writes (e.g. PR attach) must not release the stub
+                // tag — adoptPreallocatedSession still needs it afterwards.
+                && !options?.preservePreallocation
             ) {
                 const liveTag = randomUUID()
                 prepareCached(db, `
@@ -1224,3 +1329,10 @@ export function deleteArchivedSessions(
         return rows.map(toStoredSession)
     })()
 }
+
+// ---------------------------------------------------------------------------
+// Fork-only definitions carried across the upstream absorb.
+// Appended rather than interleaved so the diff against upstream stays
+// readable and the next absorb can see exactly what is fork-local.
+// ---------------------------------------------------------------------------
+

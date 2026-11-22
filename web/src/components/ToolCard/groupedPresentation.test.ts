@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { en, zhCN } from '@/lib/locales'
 import type { ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock } from '@/chat/toolGroups'
-import { formatGroupedHeaderSubtitle, formatGroupedHeaderTitle, formatGroupedRowLabel, inferGroupedSummaryIntent } from '@/components/ToolCard/groupedPresentation'
+import { formatGroupedHeaderSubtitle, formatGroupedHeaderTitle, inferGroupedSummaryIntent } from '@/components/ToolCard/groupedPresentation'
 
 type Dict = Record<string, string>
 
@@ -98,22 +98,6 @@ describe('inferGroupedSummaryIntent', () => {
     it('treats content search shell commands as search-content intent', () => {
         const tool = makeTool('shell-2', 'Bash', { command: 'rg "TodoWrite" web/src' })
         expect(inferGroupedSummaryIntent(tool)).toBe('search-content')
-    })
-})
-
-describe('formatGroupedRowLabel', () => {
-    it('returns a friendly english label without leaking raw shell command text', () => {
-        const tool = makeTool('shell-3', 'shell_command', { command: 'Get-ChildItem src -Recurse' })
-        const label = formatGroupedRowLabel(tool, tEn)
-
-        expect(label).toBe('Inspect project files')
-        expect(label).not.toContain('Get-ChildItem')
-        expect(label).not.toContain('src')
-    })
-
-    it('returns a friendly chinese label for command execution', () => {
-        const tool = makeTool('shell-4', 'Bash', { command: 'bun run build:web' })
-        expect(formatGroupedRowLabel(tool, tZh)).toBe('执行项目命令')
     })
 })
 

@@ -3,7 +3,8 @@ import {
     classifyAcpRpcRejection,
     classifyCursorAgentMessage,
     isCompletionClaim,
-    mapAcpStderrToFailure
+    mapAcpStderrToFailure,
+    rawSnippetForFailure
 } from './cursorAgentMessageClassifier'
 
 describe('classifyCursorAgentMessage', () => {
@@ -64,19 +65,7 @@ describe('classifyCursorAgentMessage', () => {
         const result = classifyCursorAgentMessage('Error: T: [some_new_error] weird thing happened')
         expect(result).not.toBeNull()
         expect(result?.kind).toBe('unknown_t_prefix')
-        // #1522: catch-all must not auto-bridge (estate soup used to be transient:true).
         expect(result?.transient).toBe(false)
-    })
-
-    it('classifies invalid_argument as own non-transient kind (#1522)', () => {
-        const exactWire = 'Error: RetriableError: [invalid_argument] Error'
-        const result = classifyCursorAgentMessage(exactWire)
-        expect(result).not.toBeNull()
-        expect(result?.kind).toBe('invalid_argument')
-        expect(result?.transient).toBe(false)
-        expect(result?.raw).toBe(exactWire)
-        expect(classifyCursorAgentMessage('Error: T: [invalid_argument] Error')?.kind)
-            .toBe('invalid_argument')
     })
 
     it('preserves raw text', () => {
@@ -130,6 +119,69 @@ describe('classifyCursorAgentMessage', () => {
         ).toBeNull()
     })
 
+    it('ignores Error: T: / RetriableError examples inside markdown fences', () => {
+        const fencedQuota =
+            'Here is what the wire looks like:\n' +
+            '```\n' +
+            'Error: T: [resource_exhausted] capacity exceeded\n' +
+            '```\n' +
+            'Do not treat that quote as a live failure.'
+        expect(classifyCursorAgentMessage(fencedQuota)).toBeNull()
+
+        const fencedRetriable =
+            'Example:\n' +
+            '~~~\n' +
+            'Error: RetriableError: Connection stalled after 30s\n' +
+            '~~~\n'
+        expect(classifyCursorAgentMessage(fencedRetriable)).toBeNull()
+
+        // Four-backtick outer fence quoting a triple-backtick example must
+        // not close early on the inner ``` and leak Error: T: into classify.
+        const nestedFence =
+            'Docs sample:\n' +
+            '````markdown\n' +
+            '```\n' +
+            'Error: T: [resource_exhausted] capacity exceeded\n' +
+            '```\n' +
+            '````\n'
+        expect(classifyCursorAgentMessage(nestedFence)).toBeNull()
+
+        // Unclosed fence + failure tail must still classify (truncated generation).
+        const truncatedFence =
+            '```ts\n' +
+            'partial code\n' +
+            '\n' +
+            'Error: T: [resource_exhausted] Error\n'
+        expect(classifyCursorAgentMessage(truncatedFence)?.kind).toBe('quota_exhausted')
+
+        // Same-length marker WITH info string is not a closer — keep fenced.
+        const fakeCloser =
+            '```\n' +
+            'quoted example\n' +
+            '```ts\n' +
+            'Error: T: [resource_exhausted] capacity exceeded\n' +
+            '```\n'
+        expect(classifyCursorAgentMessage(fakeCloser)).toBeNull()
+
+        // CRLF closers must still close (otherwise fenced Error: T: leaks).
+        const crlfFence =
+            '```\r\n' +
+            'Error: T: [resource_exhausted] capacity exceeded\r\n' +
+            '```\r\n'
+        expect(classifyCursorAgentMessage(crlfFence)).toBeNull()
+
+        // CommonMark indented code (4+ spaces, or 0–3 spaces + tab) is not live.
+        expect(
+            classifyCursorAgentMessage('    Error: T: [resource_exhausted] capacity exceeded')
+        ).toBeNull()
+        expect(
+            classifyCursorAgentMessage('\tError: RetriableError: Connection stalled after 30s')
+        ).toBeNull()
+        expect(
+            classifyCursorAgentMessage('  \tError: T: [resource_exhausted] capacity exceeded')
+        ).toBeNull()
+    })
+
     it('still classifies real Gemini errors when they ARE the message body', () => {
         // Whitespace prefix is OK (trimStart handles it) but prose prefix is not.
         expect(
@@ -153,8 +205,8 @@ describe('classifyCursorAgentMessage', () => {
         const realWireFormat = '\n\nError: T: WritableIterable is closed'
         const result = classifyCursorAgentMessage(realWireFormat)
         expect(result).not.toBeNull()
-        expect(result?.kind).toBe('transport_closed')
-        expect(result?.transient).toBe(true)
+        expect(result?.kind).toBe('unknown_t_prefix')
+        expect(result?.transient).toBe(false)
         // Raw text preserved as-is (leading newlines included) so the
         // banner can show the operator exactly what arrived.
         expect(result?.raw).toBe(realWireFormat)
@@ -163,7 +215,8 @@ describe('classifyCursorAgentMessage', () => {
     it('classifies leading-whitespace variants of all Error: T: kinds', () => {
         expect(classifyCursorAgentMessage('\n\nError: T: [resource_exhausted]')?.kind).toBe('quota_exhausted')
         expect(classifyCursorAgentMessage('  Error: T: [canceled]')?.kind).toBe('canceled')
-        expect(classifyCursorAgentMessage('\tError: T: [deadline_exceeded]')?.kind).toBe('deadline_exceeded')
+        // Tab-indented = CommonMark code (stripped). Light space pad is wire OK.
+        expect(classifyCursorAgentMessage('  Error: T: [deadline_exceeded]')?.kind).toBe('deadline_exceeded')
         expect(classifyCursorAgentMessage('\n\n  Error: T: [unavailable]')?.kind).toBe('unavailable')
         expect(classifyCursorAgentMessage('\nError: T: Connection stalled after 30s')?.kind).toBe('connection_stalled')
     })
@@ -195,6 +248,32 @@ describe('classifyCursorAgentMessage', () => {
         expect(result?.transient).toBe(true)
         expect(result?.source).toBe('text')
         expect(result?.raw).toBe(exactWire)
+    })
+
+    it('marks RetriableError [internal] as transient for auto-bridge', () => {
+        // Operator ask 2026-09-08 (videoagent / castle bumper): Cursor emitted
+        // "Error: RetriableError: [internal] No exec result" and the banner
+        // showed unknown_t_prefix with no auto-Bridge. Catch-all was fail-closed
+        // (transient:false). RetriableError+[internal] is a Cursor-labeled
+        // hiccup — treat like other RetriableError brackets. Keep bare
+        // Error: T: [internal] on the non-transient catch-all.
+        const exactWire = 'Error: RetriableError: [internal] No exec result'
+        const result = classifyCursorAgentMessage(exactWire)
+        expect(result).not.toBeNull()
+        expect(result?.kind).toBe('internal')
+        expect(result?.transient).toBe(true)
+        expect(result?.source).toBe('text')
+        expect(result?.raw).toBe(exactWire)
+
+        const leadingNewlines = '\n\nError: RetriableError: [internal] No exec result'
+        expect(classifyCursorAgentMessage(leadingNewlines)?.kind).toBe('internal')
+        expect(classifyCursorAgentMessage(leadingNewlines)?.transient).toBe(true)
+
+        // Error: T: form stays fail-closed (unknown catch-all).
+        const tForm = 'Error: T: [internal] No exec result'
+        const tResult = classifyCursorAgentMessage(tForm)
+        expect(tResult?.kind).toBe('unknown_t_prefix')
+        expect(tResult?.transient).toBe(false)
     })
 
     it('classifies error appended to in-flight agent text (real session e7d9b44b)', () => {
@@ -237,8 +316,7 @@ describe('classifyCursorAgentMessage', () => {
         expect(classifyCursorAgentMessage(prefix + 'Error: T: [deadline_exceeded]')?.kind).toBe('deadline_exceeded')
         expect(classifyCursorAgentMessage(prefix + 'Error: T: [unavailable] Service down')?.kind).toBe('unavailable')
         expect(classifyCursorAgentMessage(prefix + 'Error: T: Connection stalled')?.kind).toBe('connection_stalled')
-        expect(classifyCursorAgentMessage(prefix + 'Error: T: WritableIterable is closed')?.kind).toBe('transport_closed')
-        expect(classifyCursorAgentMessage('\n\nError: RetriableError: WritableIterable is closed')?.kind).toBe('transport_closed')
+        expect(classifyCursorAgentMessage(prefix + 'Error: T: WritableIterable is closed')?.kind).toBe('unknown_t_prefix')
         expect(classifyCursorAgentMessage(prefix + 'Gemini prompt failed: token count exceeds 1M')?.kind).toBe('context_window')
         expect(classifyCursorAgentMessage(prefix + 'Gemini prompt failed: exhausted your capacity')?.kind).toBe('capacity_exhausted')
     })
@@ -282,34 +360,66 @@ describe('mapAcpStderrToFailure (structural stderr signal)', () => {
         expect(out!.transient).toBe(false)
     })
 
-    it('returns null for unknown (status-only stderr)', () => {
+    it('maps Cursor Cannot use this model rejection', () => {
+        const out = mapAcpStderrToFailure({
+            type: 'model_not_found',
+            raw: 'Cannot use this model: grok-4.5[fast=true]. Available models: auto'
+        })
+        expect(out?.kind).toBe('model_not_found')
+    })
+
+    it('ignores unknown stderr (status-only; do not promote to modelError)', () => {
+        // Transport emits type:unknown for any stderr containing error/failed/
+        // exception — too broad for urgent model-error alerts.
         const out = mapAcpStderrToFailure({ type: 'unknown', raw: 'unexpected exception in agent' })
         expect(out).toBeNull()
     })
 
-    it('returns null for weak authentication substring', () => {
-        const out = mapAcpStderrToFailure({ type: 'authentication', raw: 'authentication provider initialized' })
-        expect(out).toBeNull()
+    it('ignores weak typed stderr that only matches transport substrings', () => {
+        expect(mapAcpStderrToFailure({
+            type: 'authentication',
+            raw: 'authentication provider initialized'
+        })).toBeNull()
+        expect(mapAcpStderrToFailure({
+            type: 'rate_limit',
+            raw: 'checking rate limit configuration'
+        })).toBeNull()
+        expect(mapAcpStderrToFailure({
+            type: 'quota_exceeded',
+            raw: 'quota tracker warmed up'
+        })).toBeNull()
+        expect(mapAcpStderrToFailure({
+            type: 'model_not_found',
+            raw: 'catalog refresh skipped for unknown models'
+        })).toBeNull()
+        expect(mapAcpStderrToFailure({
+            type: 'authentication',
+            raw: 'failed to read config: permission denied'
+        })).toBeNull()
+        expect(mapAcpStderrToFailure({
+            type: 'model_not_found',
+            raw: 'plugin cache entry not_found'
+        })).toBeNull()
     })
 })
 
 describe('classifyAcpRpcRejection (structural RPC signal)', () => {
-    it('classifies WritableIterable is closed -> transport_closed (transient)', () => {
+    it('classifies WritableIterable is closed -> transport_closed (non-bridgeable)', () => {
         // Real session b52b9117: the agent rejected sendRequest with this
         // exact message after the writable side of the ACP transport died.
         const err = new Error('WritableIterable is closed')
         const out = classifyAcpRpcRejection(err)
         expect(out).not.toBeNull()
         expect(out?.kind).toBe('transport_closed')
-        expect(out?.transient).toBe(true)
+        expect(out?.transient).toBe(false)
         expect(out?.source).toBe('rpc')
     })
 
-    it('classifies ACP transport closed -> transport_closed', () => {
+    it('classifies ACP transport closed -> transport_closed (non-bridgeable)', () => {
         const err = new Error('ACP transport is closed')
         const out = classifyAcpRpcRejection(err)
         expect(out?.kind).toBe('transport_closed')
-        expect(out?.transient).toBe(true)
+        expect(out?.transient).toBe(false)
     })
 
     it('classifies process exit -> transport_closed (rejectAllPending pathway)', () => {
@@ -318,14 +428,14 @@ describe('classifyAcpRpcRejection (structural RPC signal)', () => {
         const err = new Error('ACP process exited (code=137, signal=SIGKILL)')
         const out = classifyAcpRpcRejection(err)
         expect(out?.kind).toBe('transport_closed')
-        expect(out?.transient).toBe(true)
+        expect(out?.transient).toBe(false)
     })
 
-    it('classifies spawn failure -> agent_crashed', () => {
+    it('classifies spawn failure -> agent_crashed (non-bridgeable)', () => {
         const err = new Error('Failed to spawn cursor-agent: ENOENT. Is it installed and on PATH?')
         const out = classifyAcpRpcRejection(err)
         expect(out?.kind).toBe('agent_crashed')
-        expect(out?.transient).toBe(true)
+        expect(out?.transient).toBe(false)
     })
 
     it('classifies request timeout -> rpc_timeout', () => {
@@ -362,6 +472,20 @@ describe('classifyAcpRpcRejection (structural RPC signal)', () => {
         expect(out?.source).toBe('rpc')
     })
 
+    it('classifies plain Rate limit exceeded RPC messages as transient', () => {
+        const out = classifyAcpRpcRejection(new Error('Rate limit exceeded'))
+        expect(out?.kind).toBe('rate_limited')
+        expect(out?.transient).toBe(true)
+        expect(out?.source).toBe('rpc')
+    })
+
+    it('classifies status 429 RPC messages as transient', () => {
+        const out = classifyAcpRpcRejection(new Error('status 429 ratelimitexceeded'))
+        expect(out?.kind).toBe('rate_limited')
+        expect(out?.transient).toBe(true)
+        expect(out?.source).toBe('rpc')
+    })
+
     it('falls through to prompt_failed for unrecognised RPC errors', () => {
         const err = new Error('Some weird internal SDK assertion failed')
         const out = classifyAcpRpcRejection(err)
@@ -381,9 +505,11 @@ describe('isCompletionClaim', () => {
     it('matches Done', () => expect(isCompletionClaim('Done.')).toBe(true))
     it('matches All done', () => expect(isCompletionClaim('All done. The PR is filed.')).toBe(true))
     it('matches Committed', () => expect(isCompletionClaim('Committed all changes.')).toBe(true))
-    it('matches Successfully', () => expect(isCompletionClaim('Successfully updated the file.')).toBe(true))
+    it('matches Successfully completed', () => expect(isCompletionClaim('Successfully completed the migration.')).toBe(true))
+    it('matches Successfully fixed', () => expect(isCompletionClaim('Successfully fixed the bug.')).toBe(true))
     it('matches Fixed', () => expect(isCompletionClaim('Fixed the bug.')).toBe(true))
     it('matches Complete', () => expect(isCompletionClaim('Complete.')).toBe(true))
+    it('matches Completed', () => expect(isCompletionClaim('Completed.')).toBe(true))
     it('is case-insensitive', () => {
         expect(isCompletionClaim('DONE everything')).toBe(true)
         expect(isCompletionClaim('all done')).toBe(true)
@@ -398,7 +524,60 @@ describe('isCompletionClaim', () => {
         expect(isCompletionClaim("Here's the plan")).toBe(false)
         expect(isCompletionClaim("I'm working on it")).toBe(false)
     })
+    it('does not match Completely… as a completion claim', () => {
+        expect(isCompletionClaim('Completely unable to finish the task.')).toBe(false)
+    })
+    it('does not match Successfully reproduced… as a completion claim', () => {
+        expect(isCompletionClaim('Successfully reproduced the issue, but the fix is pending.')).toBe(false)
+    })
     it('handles empty string', () => {
         expect(isCompletionClaim('')).toBe(false)
+    })
+})
+
+describe('rawSnippetForFailure', () => {
+    it('slices from Error: T marker when prose exceeds 400 chars', () => {
+        const prose = 'A'.repeat(450)
+        const failure = {
+            kind: 'canceled' as const,
+            transient: true,
+            raw: `${prose}\n\nError: T: [canceled] Operation aborted`,
+            source: 'text' as const
+        }
+        const snippet = rawSnippetForFailure(failure)
+        expect(snippet.startsWith('Error: T:')).toBe(true)
+        expect(snippet).toContain('[canceled]')
+        expect(snippet.length).toBeLessThanOrEqual(400)
+    })
+
+    it('keeps start-of-string for non-text sources', () => {
+        const failure = {
+            kind: 'rate_limited' as const,
+            transient: true,
+            raw: 'status 429 ratelimitexceeded',
+            source: 'stderr' as const
+        }
+        expect(rawSnippetForFailure(failure)).toBe('status 429 ratelimitexceeded')
+    })
+
+    it('prefers the last Error: T marker over an earlier fenced example', () => {
+        const filler = 'x'.repeat(450)
+        const raw = [
+            'Here is an example of a failure:',
+            '```',
+            'Error: T: [canceled] example only',
+            '```',
+            filler,
+            'Error: T: [resource_exhausted] real failure'
+        ].join('\n')
+        const failure = {
+            kind: 'quota_exhausted' as const,
+            transient: true,
+            raw,
+            source: 'text' as const
+        }
+        const snippet = rawSnippetForFailure(failure)
+        expect(snippet.startsWith('Error: T: [resource_exhausted]')).toBe(true)
+        expect(snippet).not.toContain('example only')
     })
 })

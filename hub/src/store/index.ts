@@ -23,6 +23,8 @@ import { SessionJobsStore } from './sessionJobsStore'
 import { SessionRedirectStore } from './sessionRedirectStore'
 import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
+import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
+import { TurnStore } from './turnStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { scanUnverifiedPeerMessages as scanUnverifiedPeerMessagesInDb } from './provenanceMessageScan'
@@ -64,6 +66,10 @@ export type { ListInboxItemsOptions, StoredInboxItem } from './inboxStore'
 export { SessionJobsStore } from './sessionJobsStore'
 export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
+export { PasskeyStore } from './passkeyStore'
+export type { StoredPasskeyCredential } from './passkeyStore'
+export { TurnStore } from './turnStore'
+export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
 export { WorkGraphStore } from './workGraphStore'
 export {
@@ -72,7 +78,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 35
+const SCHEMA_VERSION: number = 36
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -98,7 +104,8 @@ const REQUIRED_TABLES = [
     'inbox_operator_actions',
     'overseer_settings',
     'session_turns',
-    'session_redirects'
+    'session_redirects',
+    'passkey_credentials'
 ] as const
 
 export class Store {
@@ -112,6 +119,7 @@ export class Store {
     readonly machines: MachineStore
     readonly messages: MessageStore
     readonly users: UserStore
+    readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
     readonly scratchlist: ScratchlistStore
@@ -181,6 +189,7 @@ export class Store {
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
         this.users = new UserStore(this.db)
+        this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
@@ -423,7 +432,8 @@ export class Store {
             // upstream session_turns at v27→v28; last_user_message_at at v28→v29;
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
-            // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35
+            // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
+            // passkey_credentials at v35→v36
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -440,6 +450,7 @@ export class Store {
             32: () => this.migrateFromV32ToV33(),
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
+            35: () => this.migrateFromV35ToV36(),
         })
 
         if (currentVersion === 0) {
@@ -490,6 +501,7 @@ export class Store {
             // extended it to v35 + the usage-scan parser version.
             this.migrateFromV33ToV34()
             this.migrateFromV34ToV35()
+            this.migrateFromV35ToV36()
             this.ensureUsageScanParserVersion()
             this.setUserVersion(SCHEMA_VERSION)
             this.finishSchemaInit()
@@ -905,6 +917,8 @@ export class Store {
             );
             CREATE INDEX IF NOT EXISTS idx_session_redirects_namespace_new
                 ON session_redirects(namespace, new_id);
+
+            ${PASSKEY_CREDENTIALS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -1637,6 +1651,11 @@ export class Store {
             CREATE INDEX IF NOT EXISTS idx_session_redirects_namespace_new
                 ON session_redirects(namespace, new_id);
         `)
+    }
+
+    /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
+    private migrateFromV35ToV36(): void {
+        this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
     }
 
     private ensureUsageScanParserVersion(): void {

@@ -3,10 +3,14 @@ export * from './peerSpawnDefaults'
 export * from './scratchlistAttachments'
 export * from './workGraph'
 export * from './apiTypes'
+export * from './forkBoundary'
+export * from './codexTranscript'
 export * from './cursorCliSku'
 export * from './cursorInlineModelError'
 export * from './externalRefs'
 export * from './issueTemplates'
+export * from './projectRegistry'
+export * from './prChipDisplay'
 export * from './messages'
 export * from './overseerEvents'
 export * from './overseerInbox'
@@ -45,6 +49,7 @@ export * from './slashCommands'
 export * from './toolFileAccess'
 export * from './utils'
 export * from './usage'
+export * from './usageQuery'
 export * from './version'
 export {
     AttachedJobSchema,
@@ -59,3 +64,5 @@ export type {
     AttachedJobStatus
 } from './schemas'
 export type * from './types'
+
+export * from './passkey'

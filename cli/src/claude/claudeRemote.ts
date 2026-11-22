@@ -18,6 +18,41 @@ import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 
 export { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 
+export interface CompactSummaryPayload {
+    summary: string;
+    tokensBefore?: number;
+    tokensAfter?: number;
+}
+
+interface CompactCompletion {
+    completionEvent?: string;
+    compactSummary?: CompactSummaryPayload;
+    contextTokens?: number;
+}
+
+/**
+ * Injects plain user messages into the running turn. Claude picks a message up
+ * at its next tool boundary, or opens a follow-up turn for it when the current
+ * one ends first.
+ */
+export interface ClaudeSteerTarget {
+    /**
+     * Null when the turn can no longer accept a message. `delivered` resolves
+     * true once Claude echoes the message (it is processing it), false when the
+     * stream closes first. `uuid` is the native transcript entry id assigned to
+     * the injected user message.
+     */
+    steer(message: string): { delivered: Promise<boolean>; uuid: string } | null;
+}
+
+interface ActiveCompact {
+    baseline: number | null;
+    failure: string | null;
+    sawCompactSignal: boolean;
+    tokensBefore?: number;
+    tokensAfter?: number;
+}
+
 // acceptEdits/bypassPermissions are emulated in canCallTool so they can change
 // mid-session. Launching Claude natively in them skips canCallTool, so a later
 // downgrade (e.g. Yolo -> Default) would never take effect.
@@ -50,6 +85,13 @@ export async function claudeRemote(opts: {
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
     onFirstResult?: (initialMessage: string) => void,
+    /**
+     * The delivered input finished at the SDK boundary although onReady is
+     * still deferred (compact summary lookup, or a steer follow-up turn).
+     */
+    onResultAccepted?: () => void,
+    /** The native prompt uuid of a just-submitted user message (queue batches only). */
+    onInputSubmitted?: (nativePromptUuid: string) => void,
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void
 }) {
@@ -101,6 +143,21 @@ export async function claudeRemote(opts: {
     }
     const forkedFrom = forkSession ? startFrom : null;
 
+    // Spawn-derived rewind/fork-at-message boundary passes through claudeArgs;
+    // filterCatalogAffectingClaudeArgs strips it from additionalArgs, so it is
+    // parsed here into the first-class SDK option.
+    let resumeSessionAt: string | undefined;
+    if (opts.claudeArgs) {
+        for (let i = 0; i < opts.claudeArgs.length; i++) {
+            if (opts.claudeArgs[i] === '--resume-session-at' && i + 1 < opts.claudeArgs.length) {
+                resumeSessionAt = opts.claudeArgs[++i];
+            }
+        }
+    }
+    if (resumeSessionAt) {
+        logger.debug(`[claudeRemote] --resume-session-at ${resumeSessionAt}`);
+    }
+
     // Mode starts from the persisted session for fork bootstrap; updated when
     // the first child prompt arrives. plan/auto must be present at process start.
     const bootstrapMode: EnhancedMode = opts.bootstrapMode ?? { permissionMode: 'default' };
@@ -114,8 +171,145 @@ export async function claudeRemote(opts: {
     let isCompactCommand = false;
     let compactFailure: string | null = null;
     let awaitingForkInit = forkSession;
+    // A resume-at spawn (fork-at-message child, or a rewind restart) must start
+    // query() immediately: the native truncation materializes once the new
+    // process starts with the resume flags. Like --fork-session, stream-json
+    // input stays open for later turns.
+    let awaitingResumeAtInit = resumeSessionAt !== undefined;
+    if (awaitingResumeAtInit && !startFrom) {
+        throw new Error('Pending resume-at request has no native session to resume');
+    }
 
     const messages = new PushableAsyncIterable<SDKUserMessage>();
+    // Every stdin message carries a uuid that `--replay-user-messages` echoes
+    // back. The echoes are acks only: relaying them would duplicate prompts.
+    const pushedUuids = new Set<string>();
+    const pushUserMessage = (content: string, uuid: string = randomUUID()) => {
+        pushedUuids.add(uuid);
+        messages.push({ type: 'user', uuid, message: { role: 'user', content } });
+        return uuid;
+    };
+    // Steered messages Claude has not echoed yet. A result while any is
+    // pending is not the end of the turn: Claude runs a follow-up turn for it.
+    const pendingSteers = new Map<string, (delivered: boolean) => void>();
+    let steerTarget: ClaudeSteerTarget | null = null;
+    let responseClosed = false;
+    let inputEnded = false;
+    const setSteerable = (open: boolean) => {
+        if (open === (steerTarget !== null)) return;
+        if (!open) {
+            steerTarget = null;
+            opts.onSteerTargetChange?.(null);
+            return;
+        }
+        const target: ClaudeSteerTarget = {
+            steer: (message) => {
+                if (steerTarget !== target || responseClosed || inputEnded) return null;
+                const uuid = randomUUID();
+                const delivered = new Promise<boolean>((resolve) => pendingSteers.set(uuid, resolve));
+                pushUserMessage(message, uuid);
+                logger.debug(`${debugPrefix} steered message pushed uuid=${uuid} length=${message.length}`);
+                return { delivered, uuid };
+            }
+        };
+        steerTarget = target;
+        opts.onSteerTargetChange?.(target);
+    };
+    // Once no reader drains stdin, close the target and settle every
+    // unacknowledged steer as undelivered.
+    const closeSteering = () => {
+        responseClosed = true;
+        setSteerable(false);
+        for (const resolveSteer of pendingSteers.values()) {
+            resolveSteer(false);
+        }
+        pendingSteers.clear();
+    };
+
+    // Success-only: a failed compaction keeps its failure line, an unknown
+    // session id or any transcript read problem falls back to the plain
+    // completion line. Never propagates errors into the result flow.
+    // Null means the baseline could not be established (unknown session id or
+    // unreadable transcript) — summary promotion is skipped entirely, because
+    // reading from offset 0 could promote a previous compaction's summary row.
+    const getTranscriptBytes = (): number | null => {
+        if (!currentSessionId) return null;
+        try {
+            return statSync(join(getProjectPath(opts.path), `${currentSessionId}.jsonl`)).size;
+        } catch {
+            return null;
+        }
+    };
+    const beginCompactCommand = () => {
+        logger.debug('[claudeRemote] /compact command detected - will process as normal but with compaction behavior');
+        // Keep baseline capture, state arming, and command enqueue in one event
+        // loop turn so an autonomous result cannot claim the pending compact.
+        compactState.active = {
+            baseline: getTranscriptBytes(),
+            failure: null,
+            sawCompactSignal: false
+        };
+        if (opts.onCompletionEvent) {
+            opts.onCompletionEvent('📦 Compaction started');
+        }
+    };
+    // Manual /compact keeps two kinds of CLI bookkeeping out of the chat
+    // relay, and both must be scoped by the armed command state so identical
+    // output from other slash commands stays visible:
+    // - the compact_boundary system message: its only web rendering is a
+    //   "Conversation compacted" status line that would duplicate the
+    //   completion output (summary card or token-delta line) right below it.
+    //   Auto-compact boundaries keep relaying as before.
+    // - the command's own stdout echo, which opens with the compact result.
+    //   PostCompact hook output is appended to the same echo (measured:
+    //   `Compacted PostCompact [script]`), so any echo opening with the
+    //   compact result is compact bookkeeping, not just the bare one.
+    const isManualCompactBoundaryMessage = (message: SDKMessage): boolean => {
+        if (compactState.active === null) return false;
+        return message.type === 'system'
+            && message.subtype === 'compact_boundary'
+            && (message as { compact_metadata?: { trigger?: string } }).compact_metadata?.trigger === 'manual';
+    };
+    const isCompactEchoMessage = (message: SDKMessage): boolean => {
+        if (compactState.active === null) return false;
+        if (message.type !== 'user') return false;
+        const content = (message as SDKUserMessage).message?.content;
+        return typeof content === 'string'
+            && /^<local-command-stdout>\s*Compacted\b/.test(content.trim());
+    };
+
+    const lookupCompactSummary = async (
+        failure: string | null,
+        sessionId: string | null,
+        baseline: number | null,
+        tokensBefore: number | undefined,
+        tokensAfter: number | undefined,
+        signal?: AbortSignal
+    ): Promise<CompactSummaryPayload | undefined> => {
+        if (failure !== null || !sessionId || baseline === null) return undefined;
+        try {
+            const transcriptPath = join(getProjectPath(opts.path), `${sessionId}.jsonl`);
+            const summary = await findLatestCompactSummary(transcriptPath, { minBytes: baseline, signal });
+            if (summary === null) return undefined;
+            return { summary, tokensBefore, tokensAfter };
+        } catch (e) {
+            logger.debug('[claudeRemote] compact summary lookup failed', e);
+            return undefined;
+        }
+    };
+
+    // Track thinking state. Declared before applyInitialTurn, which asserts
+    // the busy signal at the dequeue point.
+    let thinking = false;
+    const updateThinking = (newThinking: boolean) => {
+        if (thinking !== newThinking) {
+            thinking = newThinking;
+            logger.debug(`[claudeRemote] Thinking state changed to: ${thinking}`);
+            if (opts.onThinkingChange) {
+                opts.onThinkingChange(thinking);
+            }
+        }
+    };
 
     const applyInitialTurn = async (): Promise<{ message: string; mode: EnhancedMode } | null> => {
         let next: { message: string; mode: EnhancedMode } | null;
@@ -156,15 +350,52 @@ export async function claudeRemote(opts: {
         }
 
         mode = next.mode;
-        messages.push({
-            type: 'user',
-            message: {
-                role: 'user',
-                content: next.message,
-            },
-        });
+        // Push first: an optional call would short-circuit its argument when
+        // no hook is set, and the message must reach the prompt regardless.
+        const submittedUuid = pushUserMessage(next.message);
+        // Only a plain prompt becomes a resolvable native history point:
+        // command turns (/compact) write XML the transcript classifier
+        // filters out, so advertising them sends rewind/fork at a boundary
+        // that can never resolve.
+        if (specialCommand.type === null) {
+            opts.onInputSubmitted?.(submittedUuid);
+        }
+        setSteerable(specialCommand.type === null);
+        // A turn is now actually in flight: the dequeue, not the query()
+        // spawn, is what makes the session busy. On a resume-at/fork spawn
+        // this only runs once the unlock delivered a prompt, so the idle
+        // wait before it reports thinking:false.
+        updateThinking(true);
         return next;
     };
+
+    // One shared unlock for spawn-gated first delivery: a --fork-session child
+    // or a --resume-at respawn starts query() before any prompt exists, and the
+    // SDK only emits `init` after the first prompt is sent. The SessionStart
+    // hooks (fork / resume) are the boot signal that the native state
+    // (fork branch or resume-at truncation) materialized, so the first queued
+    // prompt is accepted there instead of deadlocking on an `init` that will
+    // not arrive until the prompt below is sent. Clears BOTH waits so a spawn
+    // carrying both flags consumes the queue exactly once.
+    const unlockInitialDelivery = async (): Promise<boolean> => {
+        if (!awaitingForkInit && !awaitingResumeAtInit) {
+            return true;
+        }
+        awaitingForkInit = false;
+        awaitingResumeAtInit = false;
+        const first = await applyInitialTurn();
+        if (!first) {
+            return false;
+        }
+        initial = first;
+        return true;
+    };
+
+    // The resume-at boundary is decided at SPAWN TIME by
+    // deriveSpawnArgs (see conversationHistory): the durable rewind intent
+    // plus a fresh transcript evaluation, or a fork-at-message request while
+    // the child is unbuilt. Nothing consumes or re-arms the flag here —
+    // claudeRemote just parses the args the launcher derived (below).
 
     // Prepare SDK options. For --fork-session, start query() before waiting for the
     // first child prompt so the native fork materializes at the clicked source state.
@@ -174,6 +405,7 @@ export async function claudeRemote(opts: {
         cwd: opts.path,
         resume: startFrom ?? undefined,
         forkSession,
+        ...(resumeSessionAt ? { resumeSessionAt } : {}),
         mcpServers: opts.mcpServers,
         permissionMode: nativePermissionMode(bootstrapMode.permissionMode),
         model: bootstrapMode.model,
@@ -196,7 +428,7 @@ export async function claudeRemote(opts: {
         additionalDirectories: [getHapiBlobsDir()],
     }
 
-    if (!awaitingForkInit) {
+    if (!awaitingForkInit && !awaitingResumeAtInit) {
         const first = await applyInitialTurn();
         if (!first) {
             return;
@@ -218,22 +450,80 @@ export async function claudeRemote(opts: {
         sdkOptions.disallowedTools = first.mode.disallowedTools;
     }
 
-    // Track thinking state
-    let thinking = false;
-    const updateThinking = (newThinking: boolean) => {
-        if (thinking !== newThinking) {
-            thinking = newThinking;
-            logger.debug(`[claudeRemote] Thinking state changed to: ${thinking}`);
-            if (opts.onThinkingChange) {
-                opts.onThinkingChange(thinking);
-            }
-        }
-    };
-
     // Start the loop
-    const response = query({
-        prompt: messages,
-        options: sdkOptions,
+    let response: ReturnType<typeof query>;
+    try {
+        response = query({
+            prompt: messages,
+            options: sdkOptions,
+        });
+    } catch (e) {
+        // The initial prompt already flipped thinking on and opened the steer target.
+        updateThinking(false);
+        closeSteering();
+        throw e;
+    }
+
+    // plan/auto are enforced by Claude itself, so a mid-turn switch into or out
+    // of them must reach the running process; otherwise it waits for a restart.
+    let nativeMode = sdkOptions.permissionMode ?? 'default';
+    let requestedMode = mode.permissionMode;
+    let switchesInFlight = 0;
+    let modeChangeSeq = 0;
+    opts.setPermissionModeListener?.((next) => {
+        const previous = requestedMode;
+        if (next !== previous) {
+            modeChangeSeq += 1;
+        }
+        const seq = modeChangeSeq;
+        requestedMode = next;
+        const native = nativePermissionMode(next);
+        if (native === nativeMode) {
+            return;
+        }
+        const previousNative = nativeMode;
+        nativeMode = native;
+        switchesInFlight += 1;
+        response.setPermissionMode(native).catch((e) => {
+            logger.debug(`[claudeRemote] set_permission_mode ${native} failed`, e);
+            // A later mode change supersedes this one, even if it returned to the same mode.
+            if (seq !== modeChangeSeq) {
+                return;
+            }
+            nativeMode = previousNative;
+            opts.onPermissionModeRejected?.(previous, e instanceof Error ? e.message : String(e));
+        }).finally(() => {
+            switchesInFlight -= 1;
+        });
+    });
+
+    // Effort applies to the next request of the running process, so an
+    // effort-only change does not need the --resume restart other modes do.
+    let nativeEffort: string | null = sdkOptions.effort ?? null;
+    opts.setEffortApplier?.(async (effort) => {
+        if (effort === nativeEffort) {
+            return true;
+        }
+        // Control responses are not rejected when the process exits; never let
+        // a lost reply hold the next prompt. Timing out falls back to a restart.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                response.setEffort(effort),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('timed out')), EFFORT_APPLY_TIMEOUT_MS);
+                })
+            ]);
+            nativeEffort = effort;
+            // A process that closed while we waited cannot take the prompt;
+            // report a restart so the launcher keeps the batch for the next one.
+            return !responseClosed && !inputEnded;
+        } catch (e) {
+            logger.debug(`[claudeRemote] apply_flag_settings effortLevel=${effort ?? 'default'} failed`, e);
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
     });
 
     let nextMessageFetchInFlight = false;
@@ -267,7 +557,16 @@ export async function claudeRemote(opts: {
                     return;
                 }
                 mode = next.mode;
-                messages.push({ type: 'user', message: { role: 'user', content: next.message } });
+                specialCommand = nextSpecialCommand;
+                const followUpUuid = pushUserMessage(next.message);
+                // See applyInitialTurn: only plain prompts are resolvable
+                // history points.
+                if (nextSpecialCommand.type === null) {
+                    opts.onInputSubmitted?.(followUpUuid);
+                }
+                setSteerable(nextSpecialCommand.type === null);
+                // A follow-up prompt starts a new turn; only the first turn gets system/init.
+                updateThinking(true);
                 logger.debug(
                     `${debugPrefix} nextMessage resolved fetchId=${fetchId} elapsedMs=${Date.now() - startedAt} ` +
                     `messageLength=${next.message.length} permissionMode=${next.mode.permissionMode}`
@@ -288,7 +587,11 @@ export async function claudeRemote(opts: {
         })();
     };
 
-    updateThinking(true);
+    // Thinking is asserted at the dequeue points (applyInitialTurn above and
+    // the follow-up branch of scheduleNextMessage), not here: a resume-at or
+    // fork spawn starts query() before any prompt exists, and asserting here
+    // reported a busy session while it idled waiting for the user's first
+    // prompt.
     try {
         logger.debug(`[claudeRemote] Starting to iterate over response`);
 
@@ -300,34 +603,104 @@ export async function claudeRemote(opts: {
             );
             logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
 
-            // Handle messages
-            opts.onMessage(message);
+            // Autonomous rounds (background tasks, scheduled follow-ups) stream
+            // assistant messages after the previous result flipped thinking off;
+            // the SDK never re-fires its own thinking signal for them. Re-bump
+            // here so the hub renders the round as working, not waiting.
+            if (message.type === 'assistant') {
+                updateThinking(true);
+            }
+
+            if (message.type === 'user' && (message as SDKUserMessage).isReplay === true) {
+                const uuid = (message as SDKUserMessage).uuid;
+                if (uuid && pushedUuids.delete(uuid)) {
+                    const resolveSteer = pendingSteers.get(uuid);
+                    if (resolveSteer) {
+                        pendingSteers.delete(uuid);
+                        logger.debug(`${debugPrefix} steered message picked up uuid=${uuid}`);
+                        resolveSteer(true);
+                    }
+                    continue;
+                }
+            }
+
+            const compactMetadata =
+                message.type === 'system' && message.subtype === 'compact_boundary'
+                    ? (message as any).compact_metadata
+                    : undefined;
+            // The result of the manual /compact turn describes the compaction
+            // call, not an assistant round: mark it so the log converter skips
+            // tok/s fields for it (everything else flows as before). The
+            // pending-compaction state alone is not enough — the result
+            // handler below treats only the first result AFTER the compaction
+            // signal as the compact result, so an autonomous round completing
+            // between /compact and the signal must stay unmarked.
+            const isCompactTurnResult = compactState.active !== null
+                && compactState.active.sawCompactSignal === true
+                && message.type === 'result';
+            if (!isManualCompactBoundaryMessage(message) && !isCompactEchoMessage(message)) {
+                opts.onMessage(isCompactTurnResult ? { ...message, hapi_compact_turn: true } : message);
+            }
 
             // Handle special system messages
             if (
                 message.type === 'system'
                 && message.subtype === 'hook_response'
-                && (message as { hook_name?: string }).hook_name === 'SessionStart:fork'
-                && awaitingForkInit
+                && typeof (message as { hook_name?: string }).hook_name === 'string'
+                && ((message as { hook_name?: string }).hook_name ?? '').startsWith('SessionStart:')
             ) {
-                // A forked child starts query() before any prompt exists, and the
-                // SDK only emits `init` after the first prompt is sent. The fork
-                // itself materializes on the SessionStart:fork hook, so accept the
-                // first child prompt from that signal instead of deadlocking on
-                // an `init` that will not arrive until the prompt below is sent.
-                awaitingForkInit = false;
-                const first = await applyInitialTurn();
-                if (!first) {
+                if (!(await unlockInitialDelivery())) {
                     return;
                 }
-                initial = first;
             }
 
             if (message.type === 'system' && message.subtype === 'init') {
-                // Start thinking when session initializes
-                updateThinking(true);
+                // Keep the busy signal only when a turn is actually in flight
+                // (a normal attempt dequeued its first prompt before the
+                // spawn). A resume-at/fork spawn reaches init while still
+                // waiting for the unlock to dequeue anything.
+                if (initial) updateThinking(true);
 
                 const systemInit = message as SDKSystemMessage;
+
+                if (opts.onContextUsage) {
+                    // Older CLIs may not support get_context_usage; the converter's seed stays.
+                    response.getContextUsage().then(opts.onContextUsage, (e) => {
+                        logger.debug('[claudeRemote] get_context_usage failed', e);
+                    });
+                }
+
+                if (
+                    opts.onAccountIdentity
+                    && typeof (response as { getAccountIdentity?: () => Promise<string | null> }).getAccountIdentity === 'function'
+                ) {
+                    response.getAccountIdentity().then(opts.onAccountIdentity, (e) => {
+                        logger.debug('[claudeRemote] getAccountIdentity failed', e);
+                    });
+                }
+
+                // Claude silently starts in default when plan/auto is unavailable
+                // (e.g. auto disabled by settings); surface it instead of
+                // showing a mode that is not in effect.
+                const launchedMode = systemInit.permissionMode;
+                if (
+                    switchesInFlight === 0
+                    && (nativeMode === 'auto' || nativeMode === 'plan')
+                    && launchedMode
+                    && launchedMode !== nativeMode
+                ) {
+                    const requested = nativeMode;
+                    nativeMode = 'default';
+                    opts.onPermissionModeRejected?.('default', `Claude could not start in ${requested} mode, so it is running in default mode`);
+                }
+
+                // Fallback unlock when no SessionStart hook ran: only accept
+                // the first prompt once the native branch exists (init). No
+                // flag consumption happens here at all - the boundary is
+                // re-derived at every spawn from the durable state.
+                if (!(await unlockInitialDelivery())) {
+                    return;
+                }
 
                 // Session id is still in memory, wait until session file is written to disk
                 // Start a watcher for to detect the session id
@@ -343,16 +716,6 @@ export async function claudeRemote(opts: {
                         ? { forkedFrom }
                         : undefined;
                     opts.onSessionFound(systemInit.session_id, extras);
-                }
-
-                // Fork: only accept the first child prompt after the native branch exists.
-                if (awaitingForkInit) {
-                    awaitingForkInit = false;
-                    const first = await applyInitialTurn();
-                    if (!first) {
-                        return;
-                    }
-                    initial = first;
                 }
             }
 

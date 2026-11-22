@@ -23,6 +23,10 @@ import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_LINKS_PROMPT_CURSOR, DISPLAY_MEDIA
 import { buildDisplayLinksPayload, parseDisplayLinksInput, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { resolveSkill } from '@/modules/common/skills'
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools'
+import type { InlineMediaSource } from "@/modules/common/inlineMediaSource"
+import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions"
+import { resolveSkill } from "@/modules/common/skills"
+import { isPeerToolsDisabled } from "@/modules/common/peerTools"
 import {
     ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -33,6 +37,9 @@ import {
     SESSION_ID_PREFIX_PARAM_DESCRIPTION,
     SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation'
+import { buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from "@hapi/protocol";
+import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
+import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
@@ -58,6 +65,19 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { SpawnPeerError, spawnPeer } from '@/modules/spawnPeer/spawnPeer'
 
+export type HapiMcpToolName =
+    | 'change_title'
+    | 'link_pr'
+    | 'display_image'
+    | 'display_video'
+    | 'display_media'
+    | 'list_peers'
+    | 'ping_peer'
+    | 'inspect_peer'
+    | 'spawn_peer'
+    | 'search_content'
+    | 'session_job'
+    | 'skill_lookup';
 
 const SEARCH_CONTENT_DESCRIPTION =
     'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
@@ -177,12 +197,25 @@ function createHapiMcpServer(
     client: ApiSessionClient,
     emitTitleSummary: boolean,
     enableChangeTitle: boolean,
+    /**
+     * `true`/`false` pin registration. `'dynamic'` registers `link_pr` and
+     * toggles list visibility via RegisteredTool.enable/disable + list_changed
+     * without destroying the MCP transport (stdio bridge caches its session).
+     */
     enableLinkPr: LinkPrMode,
     skillLookup: StartHappyServerOptions['skillLookup'],
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
-): { mcp: McpServer; setLinkPrVisible?: (enabled: boolean) => void } {
+): {
+    mcp: McpServer
+    setLinkPrVisible?: (enabled: boolean) => void
+} {
+    const registerTool = (name: HapiMcpToolName, config: any, handler: any): void => {
+        if (enabledTools.has(name)) {
+            mcp.registerTool<any, any>(name, config, handler);
+        }
+    };
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
@@ -312,7 +345,7 @@ function createHapiMcpServer(
         effort: z.string().trim().min(1).optional()
             .describe('Effort override (flavor-dependent).'),
         sessionType: z.enum(['simple', 'worktree']).optional()
-            .describe('simple or worktree. Default simple (use directory as cwd). worktree creates a new tree from directory.'),
+            .describe('simple or worktree. Default simple (use directory as cwd). worktree creates a new tree from directory, which must be a git repository.'),
         permissionMode: PermissionModeSchema.optional()
             .describe(
                 'Permission mode for the new session. Omit to use hub/stock default (yolo). '
@@ -1131,6 +1164,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const emitTitleSummary = options.emitTitleSummary ?? true;
     const enableChangeTitle = options.enableChangeTitle ?? true;
     const enableDisplayLinks = resolveEnableDisplayLinks(options);
+    // Pin false/true for tests. Production omits the option → 'dynamic': keep
+    // link_pr registered and toggle list visibility without destroying sessions.
+    const linkPrMode: LinkPrMode = options.enableLinkPr === undefined
+        ? 'dynamic'
+        : options.enableLinkPr;
     const requestedTools = options.enabledTools ? new Set(options.enabledTools) : null;
     const includeTool = (name: HapiMcpToolName): boolean =>
         requestedTools === null || requestedTools.has(name);
@@ -1162,9 +1200,17 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         throw new Error('startHappyServer requires at least one enabled tool');
     }
     const enabledTools = new Set(toolNames);
-
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
+    const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
+
+    const syncLinkPrVisibility = async (): Promise<void> => {
+        if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
+        const enabled = await fetchGithubPrAwarenessEnabled();
+        for (const sync of linkPrVisibilitySyncers) {
+            sync(enabled);
+        }
+    };
 
     // An explicit enabledTools allowlist that omits link_pr must genuinely
     // exclude it, not merely hide it from the advertised toolNames -- that was
@@ -1206,12 +1252,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             },
             onsessionclosed: (sessionId) => {
                 transports.delete(sessionId);
-                const server = mcps.get(sessionId);
                 mcps.delete(sessionId);
                 if (setLinkPrVisible) {
                     linkPrVisibilitySyncers.delete(setLinkPrVisible);
                 }
-                void server?.close();
+                void mcp.close();
             },
         });
         void mcp.connect(transport);
@@ -1292,7 +1337,10 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');
-            if (awarenessPollTimer) clearInterval(awarenessPollTimer);
+            if (awarenessPollTimer) {
+                clearInterval(awarenessPollTimer);
+                awarenessPollTimer = undefined;
+            }
             for (const mcp of mcps.values()) {
                 mcp.close();
             }

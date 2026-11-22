@@ -49,54 +49,59 @@ const removedGeminiCommand: CommandDefinition = {
     }
 }
 
-const COMMANDS: CommandDefinition[] = [
-    agyCommand,
-    authCommand,
-    claudeCommand,
-    connectCommand,
-    codexCommand,
-    dshCommand,
-    cursorCommand,
-    removedGeminiCommand,
-    grokCommand,
-    kimiCommand,
-    copilotCommand,
-    opencodeCommand,
-    piCommand,
-    mcpCommand,
-    mcpProxyCommand,
-    hubCommand,
-    { ...hubCommand, name: 'server' },
-    hookForwarderCommand,
-    doctorCommand,
-    resumeCommand,
-    runnerCommand,
-    notifyCommand,
-    linkPrCommand,
-    pingPeerCommand,
-    inspectPeerCommand,
-    archivePeerCommand,
-    jobCommand,
-    spawnPeerCommand,
-    displayLinksCommand,
-    searchPeersCommand,
-    searchContentCommand,
-    helpCommand,
-    versionCommand,
-    linkIssueCommand,
-    setModeCommand,
-    jobCommand,
-]
+const commandMap = new Map<string, () => Promise<CommandDefinition>>([
+    ['agy', async () => (await import('./agy')).agyCommand],
+    ['auth', async () => (await import('./auth')).authCommand],
+    ['attach', async () => (await import('./attach')).attachCommand],
+    ['detach', async () => (await import('./attach')).detachCommand],
+    ['claude', async () => (await import('./claude')).claudeCommand],
+    ['connect', async () => (await import('./connect')).connectCommand],
+    ['codex', async () => (await import('./codex')).codexCommand],
+    ['dsh', async () => (await import('./dsh')).dshCommand],
+    ['cursor', async () => (await import('./cursor')).cursorCommand],
+    ['gemini', async () => removedGeminiCommand],
+    ['grok', async () => (await import('./grok')).grokCommand],
+    ['kimi', async () => (await import('./kimi')).kimiCommand],
+    ['copilot', async () => (await import('./copilot')).copilotCommand],
+    ['opencode', async () => (await import('./opencode')).opencodeCommand],
+    ['pi', async () => (await import('./pi')).piCommand],
+    ['mcp', async () => (await import('./mcp')).mcpCommand],
+    ['mcp-proxy', async () => (await import('./mcpProxy')).mcpProxyCommand],
+    ['hub', async () => (await import('./hub')).hubCommand],
+    ['server', async () => ({ ...(await import('./hub')).hubCommand, name: 'server' })],
+    ['hook-forwarder', async () => (await import('./hookForwarder')).hookForwarderCommand],
+    ['doctor', async () => (await import('./doctor')).doctorCommand],
+    ['resume', async () => (await import('./resume')).resumeCommand],
+    ['runner', async () => (await import('./runner')).runnerCommand],
+    ['notify', async () => (await import('./notify')).notifyCommand],
+    ['link-pr', async () => (await import('./linkPr')).linkPrCommand],
+    ['ping-peer', async () => (await import('./pingPeer')).pingPeerCommand],
+    ['inspect-peer', async () => (await import('./inspectPeer')).inspectPeerCommand],
+    ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
+    // Fork-only: upstream's lazy-map rewrite has no search-content entry.
+    // Dropping it costs a served CLI command while still typechecking.
+    ['search-content', async () => (await import('./searchContent')).searchContentCommand],
+    ['set-mode', async () => (await import('./setMode')).setModeCommand],
+    ['job', async () => (await import('./job')).jobCommand],
+    ['usage', async () => (await import('./usage')).usageCommand],
+    // Fork-only commands. Upstream's lazy-map rewrite has no entries for these,
+    // and resolveCommand only consults commandMap, so omitting them silently
+    // unregisters served CLI commands while still typechecking. `version` is
+    // needed as a bare word: runCli handles -v/--version before resolveCommand
+    // but not `hapi version`, which the fork's own help documents (semver,
+    // artifact generation, hub target, skew). `help` is already covered there.
+    ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
+    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
+    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
+    ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
+    ['version', async () => (await import('./version')).versionCommand],
+])
 
-const commandMap = new Map<string, CommandDefinition>()
-for (const command of COMMANDS) {
-    commandMap.set(command.name, command)
-}
-
-export function resolveCommand(args: string[]): { command: CommandDefinition; context: CommandContext } | null {
+export async function resolveCommand(args: string[]): Promise<{ command: CommandDefinition; context: CommandContext } | null> {
     const subcommand = args[0]
-    const command = subcommand ? commandMap.get(subcommand) : undefined
-    if (!command) return null
+    const loadCommand = subcommand ? commandMap.get(subcommand) : undefined
+    if (!loadCommand) return null
+    const command = await loadCommand()
 
     return {
         command,

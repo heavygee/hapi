@@ -111,6 +111,60 @@ struct SettingsView: View {
 
     // MARK: - Sections
 
+    /// Every action here except Passkeys leaves Settings: switching or signing
+    /// out replaces the home screen (it is keyed by hub), and pairing opens
+    /// from home. Passkeys manages the active hub's passkeys in place.
+    private var hubsSection: some View {
+        Section("Hubs") {
+            ForEach(appModel.hubs, id: \.self) { hub in
+                let isActive = hub == session.hubUrl
+                Button {
+                    guard !isActive else { return }
+                    dismiss()
+                    appModel.switchHub(to: hub)
+                } label: {
+                    HStack {
+                        Text(HubDisplay.host(hub))
+                            .foregroundStyle(Color.primary)
+                        Spacer()
+                        if isActive {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+            }
+            NavigationLink {
+                PasskeysView(session: session)
+            } label: {
+                detailRow(title: "Passkeys", detail: "Sign in to this hub without the access token")
+            }
+            .accessibilityIdentifier("settings.passkeys")
+            Button("Add Hub…") {
+                // Pairing opens from home, where an incoming bind link can
+                // close it to make room for the root confirm sheet.
+                dismiss()
+                appModel.showAddHub = true
+            }
+            Button("Sign Out…", role: .destructive) {
+                confirmSignOut = true
+            }
+            .confirmationDialog(
+                "Sign out of \(HubDisplay.host(session.hubUrl))?",
+                isPresented: $confirmSignOut,
+                titleVisibility: .visible
+            ) {
+                Button("Sign Out", role: .destructive) {
+                    dismiss()
+                    appModel.signOut(hub: session.hubUrl)
+                }
+            } message: {
+                Text("Removes the stored access token for this hub. Pair again to reconnect.")
+            }
+        }
+    }
+
     private var appearanceSection: some View {
         Section("Appearance") {
             Picker("Theme", selection: themeBinding) {
@@ -167,6 +221,8 @@ struct SettingsView: View {
                     UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
                 case .russian:
                     UserDefaults.standard.set(["ru"], forKey: "AppleLanguages")
+                case .japanese:
+                    UserDefaults.standard.set(["ja"], forKey: "AppleLanguages")
                 }
             }
         )

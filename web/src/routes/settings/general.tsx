@@ -14,10 +14,12 @@ import { useAppContext } from '@/lib/app-context'
 import { isDefaultNamespaceToken } from '@/lib/tokenNamespace'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
+import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { disableAllFue, enableAllFue, isFueDisabledGlobally } from '@/lib/use-fue'
 import { isOwnerNamespace } from '@/lib/namespace'
+import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { queryKeys } from '@/lib/query-keys'
 import { useOperatorDock } from '@/hooks/useOperatorDock'
 
@@ -25,6 +27,7 @@ const locales: ReadonlyArray<{ value: Locale; label: string }> = [
     { value: 'en', label: 'English' },
     { value: 'zh-CN', label: '简体中文' },
     { value: 'ru', label: 'Русский' },
+    { value: 'ja', label: '日本語' },
 ]
 
 export default function SettingsGeneralPage() {
@@ -130,6 +133,26 @@ export default function SettingsGeneralPage() {
             <SettingsSection title={t('settings.notifications.title')}>
                 <PushNotificationsControl />
             </SettingsSection>
+            {isOwner ? (
+                <SettingsSection title={t('settings.general.githubPrAwareness')}>
+                    <SettingsSwitch
+                        label={t('settings.general.githubPrAwareness')}
+                        description={featureError
+                            ?? (envPinned
+                                ? t('settings.general.githubPrAwareness.envPinned')
+                                : t('settings.general.githubPrAwareness.desc'))}
+                        checked={Boolean(awareness?.enabled)}
+                        disabled={featuresLoading || !awareness || envPinned || isPending}
+                        onChange={(checked) => {
+                            void setGithubPrAwareness(checked)
+                                .then(() => setFeatureError(null))
+                                .catch((error) => {
+                                    setFeatureError(error instanceof Error ? error.message : t('dialog.error.default'))
+                                })
+                        }}
+                    />
+                </SettingsSection>
+            ) : null}
             {isOwner ? (
                 <SettingsSection
                     title={t('settings.general.sessionSummary.title')}
@@ -269,6 +292,12 @@ export default function SettingsGeneralPage() {
                     ) : null}
                 </SettingsSection>
             ) : null}
+            <SettingsSection title={t('settings.passkeys.title')}>
+                <div className="px-3 py-3">
+                    <PasskeySettings />
+                </div>
+            </SettingsSection>
+
             <SettingsSection title={t('settings.onboarding.title')}>
                 <SettingsSwitch
                     label={t('settings.onboarding.toggle.label')}

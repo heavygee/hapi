@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import SettingsHubPage from './index'
 import SettingsGeneralPage from './general'
-import SettingsRunnerManagementPage from './runner-management'
 import SettingsDisplayPage from './display'
 import SettingsChatPage from './chat'
 import SettingsAboutPage from './about'
@@ -13,7 +12,7 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setFleetPolicy, setAppBadgeEnabled, setFixedSessionOrder } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -23,14 +22,13 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setComposerEnterBehavior: vi.fn(),
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
-    setFleetPolicy: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
-    setFixedSessionOrder: vi.fn(),
 }))
 
 const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
+    autoBridgeTransientModelErrors: false,
     peerSpawnDefaults: {
         agent: 'claude' as const,
         permissionMode: 'bypassPermissions' as const,
@@ -116,43 +114,11 @@ vi.mock('@/hooks/useColorTheme', () => ({
 
 vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => navigate,
-    Navigate: ({ to, replace }: { to: string; replace?: boolean }) => {
-        navigate({ to, replace: Boolean(replace) })
-        return null
-    },
 }))
 
-// About still mounts Overseer debug panels that call useAppContext; this suite only
-// asserts metadata, so stub the panels instead of wiring a full AppContext.
-vi.mock('@/components/settings/EventsDebugControls', () => ({ EventsDebugControls: () => null }))
-vi.mock('@/components/settings/InboxDebugControls', () => ({ InboxDebugControls: () => null }))
-vi.mock('@/components/settings/OverseerChatDebugControls', () => ({ OverseerChatDebugControls: () => null }))
-
-vi.mock('@hapi/protocol', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@hapi/protocol')>()
-    return { ...actual, PROTOCOL_VERSION: 1 }
-})
-
-vi.mock('@/lib/app-context', () => ({
-    useAppContext: () => ({ api: null, token: context.token }),
-}))
-
-vi.mock('@/hooks/queries/useFeatures', () => ({
-    useFeatures: () => ({
-        features: { githubPrAwareness: { enabled: false, source: 'default' } },
-        isLoading: false,
-        error: null,
-        refetch: async () => undefined,
-    }),
-    usePatchFeatures: () => ({
-        setGithubPrAwareness: vi.fn(),
-        isPending: false,
-    }),
-}))
-
-vi.mock('@/hooks/queries/useUpgradeInfo', () => ({
-    useUpgradeInfo: () => ({ info: null, isLoading: false }),
-    useSetFleetUpgradePolicy: () => ({ mutate: setFleetPolicy }),
+vi.mock('@hapi/protocol', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@hapi/protocol')>(),
+    PROTOCOL_VERSION: 1,
 }))
 
 vi.mock('@/hooks/useTheme', () => ({
@@ -202,10 +168,6 @@ vi.mock('@/hooks/usePinInProgressSessions', () => ({
     }),
 }))
 
-vi.mock('@/hooks/useFixedSessionOrder', () => ({
-    useFixedSessionOrder: () => ({ fixedSessionOrder: false, setFixedSessionOrder }),
-}))
-
 vi.mock('@/hooks/useKeepUnreadSessionsVisible', () => ({
     useKeepUnreadSessionsVisible: () => ({ keepUnreadSessionsVisible: true, setKeepUnreadSessionsVisible: vi.fn() }),
 }))
@@ -219,6 +181,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
         preferences: {
             showLabels: true,
             agent: true,
+            project: true,
             model: true,
             reasoning: true,
             fastMode: true,
@@ -233,6 +196,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
 }))
 
 vi.mock('@/hooks/useSessionPreviewLimit', () => ({
+    DEFAULT_SESSION_PREVIEW_LIMIT: 8,
     MIN_SESSION_PREVIEW_LIMIT: 1,
     MAX_SESSION_PREVIEW_LIMIT: 99,
     normalizeSessionPreviewLimit: (value: number) => Math.max(1, Math.min(99, Math.round(value))),
@@ -259,14 +223,6 @@ vi.mock('@/hooks/useComposerEnterBehavior', () => ({
     ],
 }))
 
-vi.mock('@/hooks/useTerminalToolDisplayMode', () => ({
-    useTerminalToolDisplayMode: () => ({ terminalToolDisplayMode: 'compact', setTerminalToolDisplayMode: vi.fn() }),
-    getTerminalToolDisplayModeOptions: () => [
-        { value: 'compact', labelKey: 'settings.chat.terminalToolDisplay.compact' },
-        { value: 'detailed', labelKey: 'settings.chat.terminalToolDisplay.detailed' },
-    ],
-}))
-
 vi.mock('@/hooks/useCodexExplorationCollapse', () => ({
     useCodexExplorationCollapse: () => ({ codexExplorationCollapsed: true, setCodexExplorationCollapsed }),
 }))
@@ -290,15 +246,36 @@ vi.mock('@/hooks/useChatSurfaceColors', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
-            getSessions: vi.fn(async () => ({ sessions: [] })),
-            setModelErrorAutoBridge: vi.fn(async () => {}),
             getHubSettings,
             updateHubSettings,
             getUsageSummary,
             getUsageQuotas,
+            getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+            listPasskeys: vi.fn().mockResolvedValue({
+                passkeys: [{ id: 'pk1', name: 'Chrome on macOS', rpId: 'hub.example.com', createdAt: 1, lastUsedAt: null, valid: false }]
+            }),
+            deletePasskey: vi.fn()
         },
         baseUrl: 'http://127.0.0.1:3006',
         token: context.token,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: {
+            githubPrAwareness: { enabled: false, source: 'default' },
+            prChipDisplay: {
+                staleMs: 7_200_000,
+                forge: {},
+                estateCodes: {}
+            },
+        },
+        isLoading: false,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
     }),
 }))
 
@@ -312,11 +289,6 @@ vi.mock('@/components/settings/VoiceAdvancedControls', () => ({
     VoicePersonaControls: () => <div>Persona controls</div>,
     VoiceDiagnosticsControls: () => <div>Diagnostics controls</div>,
 }))
-
-// About mounts Overseer debug panels that call useAppContext; this suite only
-// asserts metadata, so stub the panels instead of wiring a full AppContext.
-vi.mock('@/components/settings/EventsDebugControls', () => ({ EventsDebugControls: () => null }))
-vi.mock('@/components/settings/InboxDebugControls', () => ({ InboxDebugControls: () => null }))
 
 vi.mock('./useVoiceSettings', () => ({
     useVoiceSettings: () => ({
@@ -357,13 +329,12 @@ describe('responsive settings pages', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         localStorage.clear()
-        getHubSettings.mockResolvedValue({ sessionSummaryContract: false })
-        updateHubSettings.mockResolvedValue({ sessionSummaryContract: true })
+        getHubSettings.mockResolvedValue(hubSettingsFixture)
+        updateHubSettings.mockResolvedValue({
+            ...hubSettingsFixture,
+            sessionSummaryContract: true
+        })
         context.token = `x.${btoa(JSON.stringify({ ns: 'default' }))}.x`
-        vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"error":"hapi inline disabled"}', {
-            status: 404,
-            headers: { 'Content-Type': 'application/json' }
-        }))
     })
 
     it('renders the mobile hub categories with current summaries', () => {
@@ -390,11 +361,218 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsGeneralPage />)
         expect(screen.getByText('Companion')).toBeInTheDocument()
         expect(screen.getByText('Companion pairing')).toBeInTheDocument()
+        expect(screen.getByText('Passkeys')).toBeInTheDocument()
+        expect(await screen.findByText('Chrome on macOS')).toBeInTheDocument()
+        expect(screen.getByText('Inactive: the access token was rotated after this passkey was added.')).toBeInTheDocument()
         expect(await screen.findByRole('checkbox', { name: 'Emit status summaries' })).toBeInTheDocument()
         expect(screen.getByRole('checkbox', { name: 'Show status summaries in chat' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
         expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
+    })
+
+    it('explains and keeps summary generation separate from chat display', async () => {
+        updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => ({
+            sessionSummaryContract: patch.sessionSummaryContract ?? false,
+            sessionSummaryInChat: patch.sessionSummaryInChat ?? false,
+        }))
+
+        renderPage(<SettingsGeneralPage />)
+
+        expect(await screen.findByRole('heading', { name: 'Session status summaries' })).toBeInTheDocument()
+        expect(screen.getByText('Choose whether supported agents emit status summaries and whether they appear in chat.')).toBeInTheDocument()
+        expect(await screen.findByRole('checkbox', { name: 'Emit status summaries' })).toBeInTheDocument()
+        expect(screen.getByText('Off by default. When enabled, supported agents are asked to add a trailing AGENT_NOTIFY_SUMMARY line after each turn for notifications and background work records. Applies to new/resumed sessions. (Supported: Claude, Codex, OpenCode, remote Grok, Cursor ACP; not yet supported: local Grok)')).toBeInTheDocument()
+        expect(screen.queryByRole('heading', { name: 'Chat display', level: 3 })).not.toBeInTheDocument()
+        expect(screen.getByText('Only affects display in chat and copied content; it does not affect summary generation, notifications, or background work records. When on, a status row is shown; when off, it is hidden. Stored messages remain unchanged.')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Emit status summaries' }))
+        await waitFor(() => {
+            expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryContract: true })
+        })
+
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Show status summaries in chat' }))
+        await waitFor(() => {
+            expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryInChat: true })
+        })
+    })
+
+    it('renders compact display controls without dropdown popovers', () => {
+        renderPage(<SettingsDisplayPage />)
+        expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
+        expect(setColorTheme).toHaveBeenCalledWith('nord')
+        expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
+        expect(screen.getByRole('spinbutton', { name: 'Sessions Before Folding' })).toHaveValue(8)
+        const appBadgeToggle = screen.getByRole('checkbox', { name: 'Taskbar unread badge' })
+        expect(appBadgeToggle).not.toBeChecked()
+        fireEvent.click(appBadgeToggle)
+        expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
+        expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+        // Fixed session order removed — SessionListView owns list order (#2263).
+        expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'Long-running jobs' })).toBeInTheDocument()
+    })
+
+    it('keeps the session status description visible with its choice group', () => {
+        renderPage(<SettingsDisplayPage />)
+
+        const description = screen.getByText('Choose which status hints appear in the session list. Basic shows runtime state; Extended also shows permission, input, background-task, new-activity, and scheduled-message hints (clock icon).')
+        const choices = screen.getByRole('radiogroup', { name: 'Session list status hints' })
+        expect(screen.getByRole('radio', { name: 'Basic' })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'Extended' })).toBeInTheDocument()
+        expect(description.parentElement?.parentElement).toBe(choices.parentElement)
+        expect(description.compareDocumentPosition(choices) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('keeps chat enum choices inline', async () => {
+        renderPage(<SettingsChatPage />)
+        fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
+        expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
+        expect(screen.getByText('Combined Tool Use Background')).toBeInTheDocument()
+        expect(await screen.findByRole('checkbox', { name: 'Automatically bridge transient model errors' })).toBeInTheDocument()
+    })
+
+    it('hides the auto-bridge setting from tenant namespaces', () => {
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        renderPage(<SettingsChatPage />)
+        expect(screen.queryByRole('checkbox', { name: 'Automatically bridge transient model errors' })).not.toBeInTheDocument()
+        expect(getHubSettings).not.toHaveBeenCalled()
+    })
+
+    it('shows one three-level tool card control with a persistent live preview', () => {
+        renderPage(<SettingsChatPage />)
+        fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
+        expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
+
+        expect(screen.getByRole('radiogroup', { name: 'Display Style' })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'Combined' })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'Combined' })).toBeChecked()
+        expect(screen.getByRole('radio', { name: 'Compact' })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'Detailed' })).toBeInTheDocument()
+        expect(screen.getByText('Combine consecutive tool calls into one card')).toBeInTheDocument()
+        expect(screen.getByText('Edit project files')).toBeInTheDocument()
+        expect(screen.getByText('Edit 2')).toBeInTheDocument()
+        const groupedPreview = screen.getByTestId('tool-card-display-preview')
+        const groupedPreviewContent = screen.getByTestId('tool-card-display-preview-content')
+        expect(groupedPreview.className).toContain('bg-[var(--app-bg)]')
+        expect(groupedPreviewContent.className).not.toContain('min-h-')
+        expect(groupedPreviewContent).not.toHaveAttribute('inert')
+        expect(groupedPreviewContent).not.toHaveAttribute('aria-hidden')
+
+        fireEvent.click(within(groupedPreviewContent).getByText('Edit project files'))
+        expect(within(groupedPreviewContent).getAllByText('Apply changes')).toHaveLength(2)
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
+        expect(screen.getByText('Show each tool separately; terminal cards show commands only')).toBeInTheDocument()
+        expect(screen.getByText('bun run test:web -- toolGroups.test.ts')).toBeInTheDocument()
+        expect(screen.getByText('git diff --stat')).toBeInTheDocument()
+        expect(screen.queryByText('12 tests passed')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Detailed' }))
+        expect(screen.getByText('Show each tool separately; terminal cards include an output preview')).toBeInTheDocument()
+        const detailedPreview = within(screen.getByTestId('tool-card-display-preview-content'))
+        expect(detailedPreview.getByText('Input')).toBeInTheDocument()
+        expect(detailedPreview.getByText('Result')).toBeInTheDocument()
+        expect(detailedPreview.getByText('12 tests passed')).toBeInTheDocument()
+        expect(screen.getByText('Combined Tool Use Background')).toBeInTheDocument()
+    })
+
+    it('only enables the Codex exploration collapse switch outside grouped mode', () => {
+        renderPage(<SettingsChatPage />)
+
+        const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
+        expect(toggle).toBeChecked()
+        expect(toggle).toBeDisabled()
+        expect(screen.getByText('Collapse Codex read and search activity; click to view details.')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
+        expect(toggle).toBeEnabled()
+        fireEvent.click(toggle)
+        expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
+    })
+
+    it('renders About metadata on its own route page', () => {
+        renderPage(<SettingsAboutPage />)
+        expect(screen.queryByText('Companion')).not.toBeInTheDocument()
+        expect(screen.getByText('App Version')).toBeInTheDocument()
+        expect(screen.getByText(String(__APP_VERSION__))).toBeInTheDocument()
+        expect(screen.getByText('Protocol Version')).toBeInTheDocument()
+        expect(screen.getByRole('link', { name: 'hapi.run' })).toHaveAttribute('rel', 'noopener noreferrer')
+        // OverseerChatDebugControls is stubbed null in this suite; deep-link to
+        // /overseer was removed in favor of the embedded About panel.
+    })
+
+    it('reports an invalid settings import file and keeps current settings', async () => {
+        localStorage.setItem('hapi-appearance', 'dark')
+        const { container } = renderPage(<SettingsAboutPage />)
+        expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument()
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement
+        fireEvent.change(input, { target: { files: [new File(['{}'], 'other.json', { type: 'application/json' })] } })
+        expect(await screen.findByRole('alert')).toHaveTextContent('not a HAPI settings export')
+        expect(localStorage.getItem('hapi-appearance')).toBe('dark')
+    })
+
+    it('links common voice settings to full-page voices and advanced pages', () => {
+        renderPage(<SettingsVoicePage />)
+        fireEvent.click(screen.getByRole('button', { name: /Voice/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/voices' })
+        fireEvent.click(screen.getByRole('button', { name: /Advanced voice settings/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/advanced' })
+    })
+
+    it('selects a voice from the full-page picker', () => {
+        renderPage(<SettingsVoiceVoicesPage />)
+        fireEvent.click(screen.getByRole('radio', { name: /Jessica/ }))
+        expect(setVoice).toHaveBeenCalledWith('voice-1')
+    })
+
+    it('keeps persona, tuning, and diagnostics on the advanced route page', () => {
+        renderPage(<SettingsVoiceAdvancedPage />)
+        expect(screen.getByText('Persona controls')).toBeInTheDocument()
+        expect(screen.getByText('Sound controls')).toBeInTheDocument()
+        expect(screen.getByText('Diagnostics controls')).toBeInTheDocument()
+    })
+
+    it('renders CLI account quotas and supports manual quota refresh on the usage page', async () => {
+        renderPage(<SettingsUsagePage />)
+
+        expect(await screen.findByText('CLI account quotas')).toBeInTheDocument()
+        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
+        expect(screen.getByText('Pro')).toBeInTheDocument()
+        expect(screen.getByText('500 credits · 1 free reset')).toBeInTheDocument()
+        expect(screen.getByText('82% remaining (18% used)')).toBeInTheDocument()
+        expect(screen.getByText('Endpoint: https://any.s6o.org · Auth: apiKeyHelper')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh quotas' }))
+        await waitFor(() => {
+            expect(getUsageQuotas).toHaveBeenCalledWith(true)
+        })
+    })
+
+    it('renders quota errors instead of the empty state and preserves existing quota cards when refresh fails', async () => {
+        getUsageQuotas.mockRejectedValueOnce(new Error('Quota endpoint unreachable'))
+        const firstRender = renderPage(<SettingsUsagePage />)
+
+        expect(await screen.findByText('Quota endpoint unreachable')).toBeInTheDocument()
+        expect(screen.queryByText('No online machines with installed CLI accounts')).not.toBeInTheDocument()
+        firstRender.unmount()
+
+        renderPage(<SettingsUsagePage />)
+        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
+
+        getUsageQuotas.mockRejectedValueOnce(new Error('Refresh quota timeout'))
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh quotas' }))
+
+        expect(await screen.findByText('Refresh quota timeout')).toBeInTheDocument()
+        expect(screen.getByText('dev@example.com')).toBeInTheDocument()
     })
 
     it('shows an owner-only operator dock switch when /hapi/config is enabled', async () => {
@@ -475,148 +653,11 @@ describe('responsive settings pages', () => {
         expect(screen.queryByRole('radio', { name: /^Auto-upgrade/ })).not.toBeInTheDocument()
     })
 
-    it('explains and keeps summary generation separate from chat display', async () => {
-        updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => ({
-            sessionSummaryContract: patch.sessionSummaryContract ?? false,
-            sessionSummaryInChat: patch.sessionSummaryInChat ?? false,
-        }))
-
-        renderPage(<SettingsGeneralPage />)
-
-        expect(await screen.findByRole('heading', { name: 'Session status summaries' })).toBeInTheDocument()
-        expect(screen.getByText('Choose whether supported agents emit status summaries and whether they appear in chat.')).toBeInTheDocument()
-        expect(await screen.findByRole('checkbox', { name: 'Emit status summaries' })).toBeInTheDocument()
-        expect(screen.getByText('Off by default. When enabled, supported agents are asked to add a trailing AGENT_NOTIFY_SUMMARY line after each turn for notifications and background work records. Applies to new/resumed sessions. (Supported: Claude, Codex, OpenCode, remote Grok, Cursor ACP; not yet supported: local Grok)')).toBeInTheDocument()
-        expect(screen.queryByRole('heading', { name: 'Chat display', level: 3 })).not.toBeInTheDocument()
-        expect(screen.getByText('Only affects display in chat and copied content; it does not affect summary generation, notifications, or background work records. When on, a status row is shown; when off, it is hidden. Stored messages remain unchanged.')).toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Emit status summaries' }))
-        await waitFor(() => {
-            expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryContract: true })
-        })
-
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show status summaries in chat' }))
-        await waitFor(() => {
-            expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryInChat: true })
-        })
-    })
-
-    it('renders compact display controls without dropdown popovers', () => {
-        renderPage(<SettingsDisplayPage />)
-        expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
-        expect(setColorTheme).toHaveBeenCalledWith('nord')
-        expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
-        expect(screen.getByRole('spinbutton', { name: 'Sessions Before Folding' })).toHaveValue(8)
-        const appBadgeToggle = screen.getByRole('checkbox', { name: 'Taskbar unread badge' })
-        expect(appBadgeToggle).not.toBeChecked()
-        fireEvent.click(appBadgeToggle)
-        expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
-        expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Reasoning effort' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
-        expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-        // Upstream removed Fixed session order in #2263 and asserts it is gone.
-        // The fork still ships it as a Settings -> Display toggle, and deleting
-        // a shipped setting to satisfy an upstream assertion is an operator
-        // call, not a merge one. Asserting the fork's actual surface; see the
-        // matching note in SessionList.order.test.tsx.
-        expect(screen.getByRole('checkbox', { name: 'Fixed session order' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Long-running jobs' })).toBeInTheDocument()
-    })
-
-    it('keeps the session status description visible with its choice group', () => {
-        renderPage(<SettingsDisplayPage />)
-
-        const description = screen.getByText('Choose which status hints appear in the session list. Basic shows runtime state; Extended also shows permission, input, background-task, new-activity, and scheduled-message hints (clock icon).')
-        const choices = screen.getByRole('radiogroup', { name: 'Session list status hints' })
-        expect(screen.getByRole('radio', { name: 'Basic' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Extended' })).toBeInTheDocument()
-        expect(description.parentElement?.parentElement).toBe(choices.parentElement)
-        expect(description.compareDocumentPosition(choices) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    })
-
-    it('keeps chat enum choices inline', () => {
-        renderPage(<SettingsChatPage />)
-        fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
-        expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
-        expect(screen.getByText('Grouped Tool Use Background')).toBeInTheDocument()
-    })
-
     it('renders the default-collapse switch for Codex exploration groups', () => {
         renderPage(<SettingsChatPage />)
         const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups by default' })
         expect(toggle).toBeChecked()
         fireEvent.click(toggle)
         expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
-    })
-
-    it('renders About metadata on its own route page', () => {
-        renderPage(<SettingsAboutPage />)
-        expect(screen.queryByText('Companion')).not.toBeInTheDocument()
-        expect(screen.getByText('App Version')).toBeInTheDocument()
-        expect(screen.getByText(String(__APP_VERSION__))).toBeInTheDocument()
-        expect(screen.getByText('Protocol Version')).toBeInTheDocument()
-        expect(screen.getByRole('link', { name: 'hapi.run' })).toHaveAttribute('rel', 'noopener noreferrer')
-        // OverseerChatDebugControls is stubbed null in this suite; deep-link to
-        // /overseer was removed in favor of the embedded About panel.
-    })
-
-    it('links common voice settings to full-page voices and advanced pages', () => {
-        renderPage(<SettingsVoicePage />)
-        fireEvent.click(screen.getByRole('button', { name: /Voice/ }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/voices' })
-        fireEvent.click(screen.getByRole('button', { name: /Advanced voice settings/ }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/advanced' })
-    })
-
-    it('selects a voice from the full-page picker', () => {
-        renderPage(<SettingsVoiceVoicesPage />)
-        fireEvent.click(screen.getByRole('radio', { name: /Jessica/ }))
-        expect(setVoice).toHaveBeenCalledWith('voice-1')
-    })
-
-    it('keeps persona, tuning, and diagnostics on the advanced route page', () => {
-        renderPage(<SettingsVoiceAdvancedPage />)
-        expect(screen.getByText('Persona controls')).toBeInTheDocument()
-        expect(screen.getByText('Sound controls')).toBeInTheDocument()
-        expect(screen.getByText('Diagnostics controls')).toBeInTheDocument()
-    })
-
-    it('renders CLI account quotas and supports manual quota refresh on the usage page', async () => {
-        renderPage(<SettingsUsagePage />)
-
-        expect(await screen.findByText('CLI account quotas')).toBeInTheDocument()
-        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
-        expect(screen.getByText('Pro')).toBeInTheDocument()
-        expect(screen.getByText('500 credits · 1 free reset')).toBeInTheDocument()
-        expect(screen.getByText('82% remaining (18% used)')).toBeInTheDocument()
-        expect(screen.getByText('Endpoint: https://any.s6o.org · Auth: apiKeyHelper')).toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Refresh quotas' }))
-        await waitFor(() => {
-            expect(getUsageQuotas).toHaveBeenCalledWith(true)
-        })
-    })
-
-    it('renders quota errors instead of the empty state and preserves existing quota cards when refresh fails', async () => {
-        getUsageQuotas.mockRejectedValueOnce(new Error('Quota endpoint unreachable'))
-        const firstRender = renderPage(<SettingsUsagePage />)
-
-        expect(await screen.findByText('Quota endpoint unreachable')).toBeInTheDocument()
-        expect(screen.queryByText('No online machines with installed CLI accounts')).not.toBeInTheDocument()
-        firstRender.unmount()
-
-        renderPage(<SettingsUsagePage />)
-        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
-
-        getUsageQuotas.mockRejectedValueOnce(new Error('Refresh quota timeout'))
-        fireEvent.click(screen.getByRole('button', { name: 'Refresh quotas' }))
-
-        expect(await screen.findByText('Refresh quota timeout')).toBeInTheDocument()
-        expect(screen.getByText('dev@example.com')).toBeInTheDocument()
     })
 })

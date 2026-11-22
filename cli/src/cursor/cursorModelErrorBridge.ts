@@ -1,6 +1,6 @@
 export const MODEL_ERROR_BRIDGE_HEADER = '[HAPI bridge — transient model error]';
 
-const MAX_LAST_USER_MESSAGE_CHARS = 32_000;
+export const MAX_LAST_USER_MESSAGE_CHARS = 32_000;
 const MAX_EXCERPT_CHARS = 120;
 
 export type ModelErrorBridgeInput = {
@@ -12,9 +12,12 @@ export type ModelErrorBridgeInput = {
 
 export type ModelErrorBridgeGate = {
     transient: boolean;
-    atTs: number;
-    bridgedForAtTs?: number;
+    eventId: string;
+    bridgedForEventId?: string;
     retriedAndFailed?: boolean;
+    supersededByUserTurn?: boolean;
+    /** Explicit false blocks Bridge (e.g. idle stderr after a successful turn). */
+    bridgeable?: boolean;
 };
 
 export function truncateLastUserMessage(message: string): string {
@@ -23,7 +26,6 @@ export function truncateLastUserMessage(message: string): string {
     }
     return message.slice(0, MAX_LAST_USER_MESSAGE_CHARS);
 }
-
 export function buildModelErrorBridgePrompt(input: ModelErrorBridgeInput): string {
     const excerpt = input.rawSnippet
         .replace(/\s+/g, ' ')
@@ -55,11 +57,34 @@ export function canBridgeModelError(gate: ModelErrorBridgeGate): boolean {
     if (!gate.transient) {
         return false;
     }
+    if (gate.bridgeable === false) {
+        return false;
+    }
     if (gate.retriedAndFailed) {
         return false;
     }
-    if (gate.bridgedForAtTs === gate.atTs) {
+    if (gate.supersededByUserTurn) {
+        return false;
+    }
+    if (gate.bridgedForEventId === gate.eventId) {
         return false;
     }
     return true;
+}
+
+/** Merge hub RPC snapshot gates into local state without clobbering. */
+export function mergeBridgeGateFields(
+    prior: Pick<ModelErrorBridgeGate, 'bridgedForEventId' | 'retriedAndFailed' | 'supersededByUserTurn' | 'bridgeable'> | null | undefined,
+    incoming: Pick<ModelErrorBridgeGate, 'bridgedForEventId' | 'retriedAndFailed' | 'supersededByUserTurn' | 'bridgeable'>
+): Pick<ModelErrorBridgeGate, 'bridgedForEventId' | 'retriedAndFailed' | 'supersededByUserTurn' | 'bridgeable'> {
+    return {
+        bridgedForEventId: incoming.bridgedForEventId ?? prior?.bridgedForEventId,
+        retriedAndFailed: incoming.retriedAndFailed === true || prior?.retriedAndFailed === true,
+        supersededByUserTurn: incoming.supersededByUserTurn === true
+            || prior?.supersededByUserTurn === true,
+        // false wins — never re-open Bridge from a stale hub omit.
+        bridgeable: incoming.bridgeable === false || prior?.bridgeable === false
+            ? false
+            : (incoming.bridgeable ?? prior?.bridgeable)
+    };
 }
