@@ -121,7 +121,8 @@ export function parseGithubPrInput(raw: string): ParseGithubPrInputResult {
         ok: true,
         repo: repoParsed.data,
         number,
-        url: githubPrUrl(repoParsed.data, number)
+        // Preserve GHES / custom host — do not rewrite to github.com.
+        url: githubPrUrl(repoParsed.data, number, url.hostname)
     }
 }
 
@@ -190,18 +191,32 @@ export function buildGithubPrExternalRef(input: {
     status?: GithubPrStatus
     statusCheckedAt?: number
     statusAction?: string
+    openState?: string
+    checks?: string
+    merge?: string
+    estateCode?: string
+    /** Forge host when not github.com (e.g. lhs.ghe.com). Ignored if `url` is set. */
+    host?: string
+    /** Full PR URL; when set, wins over host+repo+number construction. */
+    url?: string
 }): GithubPrExternalRef {
+    const url = input.url
+        ?? githubPrUrl(input.repo, input.number, input.host ?? 'github.com')
     return {
         kind: 'github_pr',
         repo: input.repo,
         number: input.number,
-        url: githubPrUrl(input.repo, input.number),
+        url,
         role: input.role ?? 'primary',
         ...(input.source ? { source: input.source } : {}),
         ...(input.linkedAt ? { linkedAt: input.linkedAt } : {}),
         ...(input.status ? { status: input.status } : {}),
         ...(input.statusCheckedAt ? { statusCheckedAt: input.statusCheckedAt } : {}),
-        ...(input.statusAction ? { statusAction: input.statusAction } : {})
+        ...(input.statusAction ? { statusAction: input.statusAction } : {}),
+        ...(input.openState ? { openState: input.openState } : {}),
+        ...(input.checks ? { checks: input.checks } : {}),
+        ...(input.merge ? { merge: input.merge } : {}),
+        ...(input.estateCode ? { estateCode: input.estateCode } : {})
     }
 }
 

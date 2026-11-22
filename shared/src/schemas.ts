@@ -726,7 +726,7 @@ export const MetadataSchema = z.object({
     // a session whose only problem is one bad externalRef.
     externalRefs: z.preprocess(
         value => (value === undefined ? undefined : toValidExternalRefs(value)),
-        z.array(ExternalRefSchema).optional()
+        ExternalRefsSchema.optional()
     ),
     codexUsage: CodexUsageSchema.optional(),
     codexArchivedFork: z.object({
