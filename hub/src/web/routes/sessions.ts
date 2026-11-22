@@ -1284,7 +1284,8 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine)
+        // Bridge needs a live CLI RPC target; inactive -> 409 session_inactive.
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -1294,8 +1295,14 @@ export function createSessionsRoutes(
             return c.json({ error: 'Model error bridge is only supported for Cursor sessions' }, 400)
         }
 
+        const body = await c.req.json().catch(() => null)
+        const parsed = BridgeModelErrorRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
+        }
+
         try {
-            const result = await engine.bridgeModelError(sessionResult.sessionId)
+            const result = await engine.bridgeModelError(sessionResult.sessionId, parsed.data.eventId)
             if (!result.ok) {
                 return c.json({ ok: false, reason: result.reason ?? 'not_bridgeable' }, 409)
             }
@@ -1711,8 +1718,15 @@ export function createSessionsRoutes(
             }
         }
 
+        // Pi commits the model before setting its thinking level, so a failure
+        // in between would leave half of the request applied.
+        const { model, effort } = parsed.data
+        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy') {
+            return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        }
+
         try {
-            await engine.applySessionConfig(sessionResult.sessionId, { model: parsed.data.model })
+            await engine.applySessionConfig(sessionResult.sessionId, effort === undefined ? { model } : { model, effort })
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply model'
