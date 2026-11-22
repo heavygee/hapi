@@ -3389,9 +3389,6 @@ export function SessionList(props: {
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
-    const [filterCollapseOverrides, setFilterCollapseOverrides] = useState<Map<string, boolean>>(
-        () => new Map()
-    )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [activeSectionCollapsed, setActiveSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
@@ -3819,8 +3816,7 @@ export function SessionList(props: {
             let expanding = false
             if (collapsed && !peekingUnread) {
                 expanding = true
-                const setOverrides = isFiltering ? setFilterCollapseOverrides : setCollapseOverrides
-                setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
+                setCollapseOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
             }
 
             const targetIndex = targetGroup.sessions.findIndex((session) => session.id === target.sessionId)
@@ -3858,7 +3854,7 @@ export function SessionList(props: {
         quickUnpinFocusRef.current = null
     }, [
         pinnedSessions, runningSessions, groups, runningSectionCollapsed,
-        collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
+        collapseOverrides, sessionVisibleCounts,
         isFiltering, selectedSessionId, keepUnreadSessionsVisible,
         isSessionUnread, sessionPreviewLimit, previewIsUnread,
     ])
@@ -4648,7 +4644,9 @@ export function SessionList(props: {
                                             showDetailedStatus={showDetailedStatus}
                                             inRunningSection
                                             projectLabel={getPathDisplayName(resolveSessionGroupDirectory(s.metadata ?? {}))}
-                                            machineLabel={resolveMachineLabel(s.metadata?.machineId ?? null)}
+                                            machineLabel={showMachineFilterBar && activeMachineFilter === null
+                                                ? resolveMachineLabel(s.metadata?.machineId ?? null)
+                                                : undefined}
                                             lastSeenVersion={lastSeenVersion}
                                             flashHighlight={s.id === flashBlockedSessionId}
                                         />

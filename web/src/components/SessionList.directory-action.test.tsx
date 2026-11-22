@@ -1604,8 +1604,8 @@ describe('SessionList collapse behavior', () => {
 
         // Establish a manual collapsed state before filtering. The filter
         // still opens the group by default so matching sessions remain visible.
-        fireEvent.click(projectHeader)
-        fireEvent.click(projectHeader)
+        toggleGroupHeader(projectHeader)
+        toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBeNull()
 
         fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
@@ -1616,10 +1616,12 @@ describe('SessionList collapse behavior', () => {
 
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
-        fireEvent.click(projectHeader)
-        expect(projectPanel?.getAttribute('data-open')).toBeNull()
-
-        fireEvent.click(projectHeader)
+        // FORK BEHAVIOUR: header clicks do not collapse a filtered group, so a
+        // match can never hide behind a closed group. Upstream collapses
+        // mid-search via a filter-scoped override map; the fork short-circuits
+        // on isFiltering. See 'keeps a directory group open while searching,
+        // and restores its collapse after' for the decision record.
+        toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
         fireEvent.change(searchInput, { target: { value: '' } })
