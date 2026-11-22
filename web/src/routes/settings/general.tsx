@@ -19,7 +19,6 @@ import { PushNotificationsControl } from '@/components/settings/PushNotification
 import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { disableAllFue, enableAllFue, isFueDisabledGlobally } from '@/lib/use-fue'
 import { isOwnerNamespace } from '@/lib/namespace'
-import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { queryKeys } from '@/lib/query-keys'
 import { useOperatorDock } from '@/hooks/useOperatorDock'
 

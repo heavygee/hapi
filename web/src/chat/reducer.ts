@@ -1,6 +1,5 @@
-import type { AgentState } from '@/types/api'
+import type { AgentState, ThreadGoal } from '@/types/api'
 import type { AgentEvent, ChatBlock, NormalizedMessage, UsageData } from '@/chat/types'
-import type { ThreadGoal } from '@/types/api'
 import { traceMessages, type TracedMessage } from '@/chat/tracer'
 import { dedupeAgentEvents, foldApiErrorEvents } from '@/chat/reducerEvents'
 import { collectTitleChanges, collectToolIdsFromMessages, ensureToolBlock, getPermissions } from '@/chat/reducerTools'

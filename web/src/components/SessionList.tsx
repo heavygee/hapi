@@ -17,8 +17,8 @@ import {
 } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
-import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import { SESSION_LIFECYCLE_IDLE } from '@hapi/protocol'
+import type { SessionContentSearchResponse, SessionSummary, Machine } from '@/types/api'
+import { SESSION_LIFECYCLE_IDLE, getPrimaryGithubPrRef } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import {
     buildSessionSearchScoreIndex,
@@ -115,32 +115,24 @@ import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getGroupDisplayName, getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
 import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
 import { useSessionListMachineFilter } from '@/hooks/useSessionListMachineFilter'
 import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
 import { useScrollSelectedSessionIntoView } from '@/hooks/useScrollSelectedSessionIntoView'
 import { useCursorChatStoreStatus } from '@/hooks/queries/useCursorChatStoreStatus'
-import { useFeatures } from '@/hooks/queries/useFeatures'
-import { getPrimaryGithubPrRef } from '@hapi/protocol'
+import { useFeatures, type FeaturesResponse } from '@/hooks/queries/useFeatures'
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
 import { KitchenStatusChip } from '@/components/KitchenStatusChip'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
-import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
-import { useIsMutating } from '@tanstack/react-query'
-import { ArchiveIcon, LoaderIcon } from '@/components/icons'
-import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { IssueRefChip } from '@/components/IssueRefChip'
 import { getLinkedGithubIssue } from '@/lib/externalRefs'
 import { Spinner } from '@/components/Spinner'
-import { useToast } from '@/lib/toast-context'
+import { useToast, useAddToast } from '@/lib/toast-context'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getPathDisplayName } from '@/utils/path'
-import { useFue } from '@/lib/use-fue'
-import { FueCallout, FueDot } from '@/components/Fue'
 import {
     shedToolbarSlots,
     toolbarActionBudget,
@@ -208,13 +200,6 @@ function SessionListHeaderOverflow(props: { children: ReactNode }) {
         </Popover.Root>
     )
 }
-import { cn } from '@/lib/utils'
-import { useTranslation } from '@/lib/use-translation'
-import { DEFAULT_SESSION_PREVIEW_LIMIT, useSessionPreviewLimit } from '@/hooks/useSessionPreviewLimit'
-import { useSessionListStatusMode } from '@/hooks/useSessionListStatusMode'
-import { DEFAULT_SESSION_LIST_VIEW, useSessionListView, type SessionListView } from '@/hooks/useSessionListView'
-import { SessionListViewMenu } from '@/components/SessionListViewMenu'
-import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import {
     usePinInProgressSessions,
     type PinInProgressMode
@@ -227,7 +212,6 @@ import {
     compareDescWithKeyTiebreak,
     compareSessionsByOrderKeyDesc
 } from '@hapi/protocol'
-import { createSessionComparator, getSessionSortKey } from '@/lib/sessionListOrder'
 import { classifySessionAttention, sessionIsUnread } from '@/lib/sessionAttention'
 import {
     getSessionLastSeenAt,
@@ -238,35 +222,14 @@ import {
     markSessionUnread,
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
-import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
-import { resolveCursorReopenGate } from '@/lib/sessionResume'
-import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
-import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
-import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
-import type { Machine } from '@/types/api'
-import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
-import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
-import { useSessionListMachineFilter } from '@/hooks/useSessionListMachineFilter'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
-import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
-import { useCursorChatStoreStatus } from '@/hooks/queries/useCursorChatStoreStatus'
-import { useFeatures, type FeaturesResponse } from '@/hooks/queries/useFeatures'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
-import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
-import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
-import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
-import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
-import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
     toolbarActionBudget,

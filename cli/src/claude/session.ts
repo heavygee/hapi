@@ -5,8 +5,7 @@ import { logger } from '@/ui/logger';
 import { AgentSessionBase } from '@/agent/sessionBase';
 import { appendClaudeSessionIdHistory } from '@hapi/protocol';
 import type { Metadata, SessionEffort, SessionModel } from '@/api/types';
-import type { EnhancedMode } from './loop';
-import type { PermissionMode } from './loop';
+import type { EnhancedMode, PermissionMode } from './loop'
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
 import { decideClaudeSessionFound, resolveClaudeResumeGuardId } from './utils/claudeResumeGuard';
 

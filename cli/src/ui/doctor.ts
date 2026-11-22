@@ -7,10 +7,9 @@
 
 import chalk from 'chalk'
 import { configuration } from '@/configuration'
-import { readSettings } from '@/persistence'
+import { readSettings, readRunnerState } from '@/persistence'
 import { checkIfRunnerRunningAndCleanupStaleState } from '@/runner/controlClient'
 import { findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
-import { readRunnerState } from '@/persistence'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'

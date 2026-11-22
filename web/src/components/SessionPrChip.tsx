@@ -4,7 +4,7 @@ import { getPrimaryGithubPrRef, githubPrStatusEmoji } from '@hapi/protocol'
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
-import { HoverTooltip } from '@/components/HoverTooltip'
+import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { FueDot } from '@/components/Fue'
 
 type RelativeTimeTFunc = (key: string, params?: Record<string, string | number>) => string
@@ -12,7 +12,6 @@ type RelativeTimeTFunc = (key: string, params?: Record<string, string | number>)
 /** Chip cache older than this is treated as honesty-❓ (muted tone).
  *  Default 3h — Meta refreshes hourly; see config/pr-chip-states.yaml staleMs. */
 export const GITHUB_PR_CHIP_STALE_MS = 3 * 60 * 60 * 1000
-import type { ExternalRef, GithubPrExternalRef } from '@/types/api'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
     formatGithubPrChipLabel,
@@ -22,10 +21,6 @@ import {
     type PrChipTone,
     type ResolvedPrChipDisplay
 } from '@hapi/protocol'
-import { cn } from '@/lib/utils'
-import { formatRelativeTime } from '@/lib/relativeTime'
-import { useTranslation } from '@/lib/use-translation'
-import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string

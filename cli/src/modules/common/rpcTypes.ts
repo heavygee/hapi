@@ -1,5 +1,4 @@
-import type { AgentFlavor } from '@hapi/protocol'
-import type { CopilotAgentMode } from '@hapi/protocol'
+import type { AgentFlavor, CopilotAgentMode } from '@hapi/protocol'
 
 export interface SpawnSessionOptions {
     machineId?: string

@@ -1,5 +1,4 @@
-import type { AttachmentMetadata, MessageStatus } from '@/types/api'
-import type { ThreadGoal } from '@/types/api'
+import type { AttachmentMetadata, MessageStatus, ThreadGoal } from '@/types/api'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 
 export type UsageData = {

@@ -1,7 +1,6 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import type { ClientToServerEvents, CopilotAgentMode, SessionEndReason } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import type { CopilotAgentMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
 import {
     getReasoningStreamId,
@@ -18,7 +17,6 @@ import { tryPromoteCursorInlineModelErrorFromMessage } from '../../../sync/curso
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import { extractFailingMermaidBlocks, buildMermaidRenderIssueHint } from '../../../sync/mermaid'
 import type { CliSocketWithData } from '../../socketTypes'
-import type { SessionEndReason } from '@hapi/protocol'
 import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 

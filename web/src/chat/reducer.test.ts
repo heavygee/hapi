@@ -5,8 +5,7 @@ import { buildVisibleChatBlocks, type VisibleChatBlock } from './toolGroups'
 import { aggregateResponseGroups, assignThreadMessageIdsWithStableWrappers, type BlockWithThreadMessageId } from '@/lib/assistant-runtime'
 import { normalizeDecryptedMessage } from './normalize'
 import type { AgentTextBlock, NormalizedMessage } from './types'
-import type { DecryptedMessage } from '@/types/api'
-import type { AgentState, ThreadGoal, ThreadGoalStatus } from '@/types/api'
+import type { DecryptedMessage, AgentState, ThreadGoal, ThreadGoalStatus } from '@/types/api'
 
 function userMessage(id: string, text: string, createdAt: number): NormalizedMessage {
     return {

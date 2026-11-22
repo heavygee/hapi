@@ -1,4 +1,4 @@
-import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
+import type { MarkdownTextPrimitiveProps, CodeHeaderProps, SyntaxHighlighterProps } from '@assistant-ui/react-markdown'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { TextMessagePartProvider } from '@assistant-ui/react'
 import { Children, isValidElement, useMemo, type ComponentPropsWithoutRef, type ComponentType } from 'react'
@@ -16,7 +16,6 @@ import {
     UriConfirmProvider,
 } from '@/components/assistant-ui/markdown-text'
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
-import type { CodeHeaderProps, SyntaxHighlighterProps } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
 
 interface MarkdownRendererProps {

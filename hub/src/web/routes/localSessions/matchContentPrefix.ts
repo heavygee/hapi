@@ -1,6 +1,5 @@
 import type { LocalTranscript } from '@hapi/protocol/localTranscript'
-import type { Store } from '../../../store'
-import type { StoredMessage } from '../../../store'
+import type { Store, StoredMessage } from '../../../store'
 import type { SyncEngine } from '../../../sync/syncEngine'
 import { truncateOversizedMessageContent } from '../../../store/contentCodec'
 import { stableSerializeContent } from './compare'

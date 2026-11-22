@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import type { ChatBlock } from '@/chat/types'
-import type { DisplayLinksBlock, GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
+import type { ChatBlock, DisplayLinksBlock, GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock } from '@/chat/toolGroups'
 import { isDisplayableHttpHref, isObject, safeStringify } from '@hapi/protocol'
 import { safeCopyToClipboard } from '@/lib/clipboard'

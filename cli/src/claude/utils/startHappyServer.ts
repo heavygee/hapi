@@ -20,13 +20,10 @@ import {
 } from "@/modules/common/generatedImages";
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource'
 import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_LINKS_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from '@/modules/common/displayImagePrompt'
-import { buildDisplayLinksPayload, parseDisplayLinksInput, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
+import { buildDisplayLinksPayload, parseDisplayLinksInput, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata, buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from '@hapi/protocol'
 import { resolveSkill } from '@/modules/common/skills'
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools'
-import type { InlineMediaSource } from "@/modules/common/inlineMediaSource"
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions"
-import { resolveSkill } from "@/modules/common/skills"
-import { isPeerToolsDisabled } from "@/modules/common/peerTools"
 import {
     ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -37,9 +34,8 @@ import {
     SESSION_ID_PREFIX_PARAM_DESCRIPTION,
     SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation'
-import { buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from "@hapi/protocol";
-import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
-import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
+import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness"
+import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
@@ -60,9 +56,6 @@ import {
     sessionJobInputSchema,
     type SessionJobToolArgs,
 } from "@/modules/sessionJob/sessionJobMcp";
-import { buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from "@hapi/protocol";
-import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
-import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { SpawnPeerError, spawnPeer } from '@/modules/spawnPeer/spawnPeer'
 
 export type HapiMcpToolName =

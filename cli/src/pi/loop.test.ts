@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { parsePiModels, parsePiCommands, parsePiContextUsage, PiRpcTimeoutError, sendPiRpcAndWait, wireTransportEvents } from './loop';
-import type { PiResponseEvent } from './types';
+import type { PiResponseEvent, PiThinkingLevel } from './types'
 import { PiSession } from './session';
 import { PiTransport } from './piTransport';
 import { PiConversationHistory } from './conversationHistory';
-import type { PiThinkingLevel } from './types';
 import { PiAgentEventSchema } from './schemas';
 
 // Mock logger

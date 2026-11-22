@@ -1,8 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { clearGardenSeenForTests } from '@/garden/store/gardenSeenStore'
+import { clearGardenSeenForTests, markGardenSeen } from '@/garden/store/gardenSeenStore'
 import { renderHook } from '@testing-library/react'
 import type { SessionSummary } from '@/types/api'
-import { markGardenSeen } from '@/garden/store/gardenSeenStore'
 import { useGardenAttention } from '@/garden/hooks/useGardenAttention'
 
 const useXRMock = vi.fn()

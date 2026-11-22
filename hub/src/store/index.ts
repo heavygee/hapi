@@ -29,7 +29,6 @@ import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { scanUnverifiedPeerMessages as scanUnverifiedPeerMessagesInDb } from './provenanceMessageScan'
 import type { ProvenanceMessageScanOptions } from '@hapi/protocol/provenanceMessageAudit'
-import { TurnStore } from './turnStore'
 import {
     backfillMessageContentSearchLookup,
     backfillMessageContentSearchShortIndex,

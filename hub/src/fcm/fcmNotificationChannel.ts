@@ -4,8 +4,6 @@ import type { NotificationSendContext } from '../notifications/notificationSendC
 import { formatModelErrorBody, formatModelErrorTitle } from '../notifications/modelErrorCopy'
 import { getAgentName, getSessionName } from '../notifications/sessionInfo'
 import { NATIVE_CONTRACT_VERSION, NativeNotificationComposer, type ComposedNativeNotification } from '../notifications/nativeNotificationComposer'
-import { formatModelErrorBody, formatModelErrorTitle } from '../notifications/modelErrorCopy'
-import { getAgentName, getSessionName } from '../notifications/sessionInfo'
 import type { Store } from '../store'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
