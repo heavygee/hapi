@@ -14,14 +14,21 @@ import {
 } from './externalRefs'
 import { DEFAULT_PR_CHIP_DISPLAY, mergePrChipDisplayProfile } from './prChipDisplay'
 
+// Shared fixtures. These sat inside describe('ExternalRefSchema') on the fork,
+// where every test that used them lived too; the merge relocated some of
+// those tests into describe('pr chip display profile') and they lost scope.
+// Nothing mutates either one, so module scope is the honest home.
+const validPr = {
+    kind: 'github_pr' as const,
+    repo: 'tiann/hapi',
+    number: 1160,
+    url: 'https://github.com/tiann/hapi/pull/1160',
+    role: 'primary' as const
+}
+
+const base = { path: '/tmp', host: 'test' }
+
 describe('ExternalRefSchema', () => {
-    const validPr = {
-        kind: 'github_pr' as const,
-        repo: 'tiann/hapi',
-        number: 1160,
-        url: 'https://github.com/tiann/hapi/pull/1160',
-        role: 'primary' as const
-    }
 
     it('accepts a github_pr ref', () => {
         const parsed = ExternalRefSchema.safeParse(validPr)
@@ -113,7 +120,6 @@ describe('ExternalRefSchema', () => {
 })
 
 describe('MetadataSchema.externalRefs', () => {
-    const base = { path: '/tmp', host: 'test' }
 
     it('accepts optional externalRefs array', () => {
         const parsed = MetadataSchema.safeParse({
