@@ -74,6 +74,11 @@ function truncateText(value: string, maxLength: number): string {
     return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value
 }
 
+function shouldIgnoreSyntheticUserMessage(text: string): boolean {
+    const normalized = text.trim()
+    return normalized.startsWith('# AGENTS.md instructions') || normalized.startsWith('<environment_context>')
+}
+
 function inferSessionIdFromFileName(filePath: string): string | null {
     // Basename only: parent dirs (e.g. CODEX_HOME) may contain unrelated UUIDs.
     return /([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/
@@ -326,7 +331,7 @@ function buildImportedAgentMessage(data: unknown): CodexImportedMessageContent {
 function convertCodexRecordToImportedMessage(
     record: Record<string, unknown>,
     parentSessionId: string | null = null
-): CodexImportedMessageContent | null {
+): CodexImportedMessageEntry | null {
     const type = asString(record.type)
     const payload = asRecord(record.payload)
     if (!type || !payload) return null
@@ -355,13 +360,13 @@ function convertCodexRecordToImportedMessage(
                 ?? asString(asRecord(payload.scope)?.role)
             const scopeRole = explicitScopeRole
                 ?? (threadId && parentSessionId && threadId !== parentSessionId ? 'child' : null)
-            return buildImportedAgentMessage({
+            return { source, message: buildImportedAgentMessage({
                 type: 'token_count',
                 info,
                 id: randomUUID(),
                 ...(threadId ? { thread_id: threadId, threadId } : {}),
                 ...(scopeRole ? { scope_role: scopeRole, scopeRole } : {})
-            })
+            }) }
         }
         return null
     }
@@ -433,9 +438,7 @@ function parseCodexLocalSession(
             let record: Record<string, unknown> | null = null
             try { record = asRecord(JSON.parse(line)) } catch { continue }
             if (!record) continue
-            const message = convertCodexRecordToImportedMessage(record, parentSessionId)
-            if (message) messages.push(message)
-            const entry = convertCodexRecordToImportedMessage(record)
+            const entry = convertCodexRecordToImportedMessage(record, parentSessionId)
             if (entry) entries.push(entry)
         }
     }
