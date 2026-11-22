@@ -1,7 +1,9 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { SharedCodexProjection, inputText } from './projection';
 import { codexPlanProposalId } from './plan';
+import { asyncQuestionsForItem } from './asyncQuestions';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 
 describe('shared history projection', () => {
