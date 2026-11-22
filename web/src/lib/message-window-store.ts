@@ -1382,6 +1382,29 @@ export function syncTailMessages(
 }
 
 /**
+ * A resume after a dropped connection: catch up the missed interval, then
+ * reconcile an authoritative latest page as an UPSERT so already-loaded
+ * history outside that page (and the oldest cursor) survives. Falls back to a
+ * plain tail sync when there is no usable window to recover into.
+ */
+export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
+    if (messageWindowTargetLocks.has(sessionId)) {
+        return Promise.resolve()
+    }
+    const previous = states.get(sessionId)
+    if (
+        !previous
+        || previous.requiresLatestReset
+        || getNewestCursor(previous) === null
+        || previous.epoch === null
+    ) {
+        return syncTailMessages(api, sessionId)
+    }
+    updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
+    return syncTailMessages(api, sessionId)
+}
+
+/**
  * Mark a session as being opened for a specific historical search target.
  * Background reconnect/SSE refreshes must not reclaim that window before the
  * targeted context has rendered.

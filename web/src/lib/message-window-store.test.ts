@@ -32,6 +32,7 @@ import {
     subscribeMessageWindow,
     syncTailMessages,
     updateMessageStatus,
+    recoverWindowAfterGapResume
 } from '@/lib/message-window-store'
 
 const touchedSessions = new Set<string>()
