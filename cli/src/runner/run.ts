@@ -17,7 +17,8 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -121,9 +122,14 @@ export function createSpawnDeduplicator(
 export function classifyRecoveredProcessGeneration(
   processAlive: boolean,
   currentMarker: string | null,
-  persistedMarker: string
+  persistedMarker: string,
+  evidence?: { pid: number; threadGroupId: number | null; currentBootId: string | null; persistedBootId?: string }
 ): 'verified' | 'quarantined' | 'exited' {
   if (!processAlive) return 'exited';
+  if (evidence?.persistedBootId && evidence.currentBootId && evidence.persistedBootId !== evidence.currentBootId) return 'exited';
+  // A runner child is a process leader. kill(pid, 0) also succeeds for Linux
+  // thread IDs, while ps -p does not report their start time.
+  if (evidence?.threadGroupId != null && evidence.threadGroupId !== evidence.pid) return 'exited';
   if (currentMarker === null) return 'quarantined';
   return currentMarker === persistedMarker ? 'verified' : 'exited';
 }
@@ -2137,8 +2143,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
       ]);
+      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
+      // can block their acknowledgements even after tree shutdown is async.
+      const heartbeatTable = isWindows() && pidsToCheck.size
+        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
       for (const pid of pidsToCheck) {
-        if (!isProcessAlive(pid)) {
+        if (heartbeatTable === null) continue; // Failed query is not exit proof.
+        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid);
           continue;
