@@ -1071,6 +1071,7 @@ const VersionedAttachedJobPatchSchema = z.object({
 export const SessionPatchSchema = z.object({
     contentRevision: z.number().int().nonnegative().safe().optional(),
     readState: SessionReadStateSchema.optional(),
+    lastUserMessageAt: z.number().optional(),
     active: z.boolean().optional(),
     thinking: z.boolean().optional(),
     activeTurnStartedAt: z.number().nullable().optional(),

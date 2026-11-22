@@ -2,6 +2,10 @@ import { mergeClaudeSessionIdHistory, SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_
 import { MAX_EXTERNAL_REFS, mergeExternalRefs, upsertExternalRef, toValidExternalRefs, ExternalRefsSchema, type ExternalRef, AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
+
+// A turn the hub closed when it restarted is picked up again if the agent
+// carries on with it this soon after the restart, instead of starting a new one.
+const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
@@ -214,6 +218,12 @@ export class SessionCache {
      * so a hub restart re-derives it from the last human turn on disk.
      */
     private readonly agentProgressAtBySessionId: Map<string, number> = new Map()
+    /**
+     * Sessions whose turn the previous hub process left open. It continues if
+     * the agent reports thinking before the hub sees it idle or a new prompt
+     * arrives; see `recordTurn`.
+     */
+    private readonly interruptedTurnSessionIds: Set<string> = new Set()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
 
     constructor(
@@ -1214,11 +1224,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
     expireInactive(now: number = Date.now()): string[] {
         const sessionTimeoutMs = 30_000
+        // Keepalives are coalesced while a turn runs (the runner flushes them on
+        // reconnect), so expiring on the plain timeout flips sessions offline
+        // mid-turn only for them to come back when the socket reconnects.
+        // Bounded so a genuinely dead process still expires.
+        const thinkingSessionTimeoutMs = 300_000
         const expired: string[] = []
 
         for (const session of this.sessions.values()) {
             if (!session.active) continue
-            if (now - session.activeAt <= sessionTimeoutMs) continue
+            const timeoutMs = session.thinking ? thinkingSessionTimeoutMs : sessionTimeoutMs
+            if (now - session.activeAt <= timeoutMs) continue
+            const wasThinking = session.thinking
             session.active = false
             this.store.sessions.setSessionActive(session.id, false, now, session.namespace)
             session.thinking = false
@@ -2842,19 +2859,81 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         return { ...oldObj, ...newObj, requests, completedRequests }
     }
 
+    /**
+     * Closes turns the previous hub process left open; `thinking` starts out
+     * false here, so nothing else would. Call once at startup.
+     */
+    closeTurnsLeftOpen(now: number = Date.now()): void {
+        try {
+            for (const sessionId of this.store.turns.closeDangling(now, TURN_RECOVERY_WINDOW_MS)) {
+                this.interruptedTurnSessionIds.add(sessionId)
+            }
+        } catch (error) {
+            console.warn('[SessionCache] Failed to close turns left open', { error })
+        }
+    }
+
+    private recordTurn(
+        session: Session,
+        wasThinking: boolean,
+        at: number,
+        trigger: SessionTurnTrigger,
+        reason: SessionTurnEndReason
+    ): void {
+        if (wasThinking === session.thinking) return
+        try {
+            if (session.thinking) {
+                // Only the agent itself carrying on continues an interrupted
+                // turn; a new prompt starts a new one.
+                const resumed = trigger === 'agent'
+                    && this.interruptedTurnSessionIds.has(session.id)
+                    && this.store.turns.resumeInterrupted(session.id, at)
+                this.forgetInterruptedTurn(session.id)
+                if (!resumed) {
+                    this.store.turns.open(session.id, session.namespace, at, trigger)
+                }
+            } else {
+                this.store.turns.close(session.id, at, reason)
+            }
+        } catch (error) {
+            console.warn('[SessionCache] Failed to record turn', { sessionId: session.id, error })
+        }
+    }
+
+    private forgetInterruptedTurn(sessionId: string): void {
+        if (!this.interruptedTurnSessionIds.delete(sessionId)) return
+        try {
+            this.store.turns.abandonRecovery(sessionId)
+        } catch (error) {
+            console.warn('[SessionCache] Failed to drop turn recovery', { sessionId, error })
+        }
+    }
+
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'copilotSessionId' | 'agySessionId' | 'kimiSessionId'; value: string } | null {
-        if (metadata.codexSessionId) return { field: 'codexSessionId', value: metadata.codexSessionId }
-        if (metadata.claudeSessionId) return { field: 'claudeSessionId', value: metadata.claudeSessionId }
-        if (metadata.geminiSessionId) return { field: 'geminiSessionId', value: metadata.geminiSessionId }
-        if (metadata.opencodeSessionId) return { field: 'opencodeSessionId', value: metadata.opencodeSessionId }
-        if (metadata.grokSessionId) return { field: 'grokSessionId', value: metadata.grokSessionId }
-        if (metadata.cursorSessionId) return { field: 'cursorSessionId', value: metadata.cursorSessionId }
-        if (metadata.piSessionId) return { field: 'piSessionId', value: metadata.piSessionId }
-        if (metadata.copilotSessionId) return { field: 'copilotSessionId', value: metadata.copilotSessionId }
-        if (metadata.agySessionId) return { field: 'agySessionId', value: metadata.agySessionId }
-        if (metadata.kimiSessionId) return { field: 'kimiSessionId', value: metadata.kimiSessionId }
+    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'copilotSessionId' | 'agySessionId' | 'kimiSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'copilotSessionId' | 'agySessionId' | 'kimiSessionId', value: string) => {
+            // pi and opencode session ids are only unique per machine, so the
+            // dedupe key has to carry the machine or two machines' sessions
+            // collapse into one another.
+            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
+            return {
+                field,
+                value,
+                dedupeKey: machineScoped ? `${field}:${metadata.machineId ?? 'unscoped'}:${value}` : `${field}:${value}`,
+                ...(machineScoped && metadata.machineId ? { machineId: metadata.machineId } : {})
+            }
+        }
+        if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
+        if (metadata.claudeSessionId) return scoped('claudeSessionId', metadata.claudeSessionId)
+        if (metadata.geminiSessionId) return scoped('geminiSessionId', metadata.geminiSessionId)
+        if (metadata.opencodeSessionId) return scoped('opencodeSessionId', metadata.opencodeSessionId)
+        if (metadata.grokSessionId) return scoped('grokSessionId', metadata.grokSessionId)
+        if (metadata.cursorSessionId) return scoped('cursorSessionId', metadata.cursorSessionId)
+        if (metadata.piSessionId) return scoped('piSessionId', metadata.piSessionId)
+        if (metadata.copilotSessionId) return scoped('copilotSessionId', metadata.copilotSessionId)
+        if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
+        if (metadata.kimiSessionId) return scoped('kimiSessionId', metadata.kimiSessionId)
         return null
     }
 
@@ -2906,6 +2985,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 const passSession = currentSession ?? session
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
+                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
                 if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
                     if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
                         candidates.push({ id: passSessionId, session: currentSession })
