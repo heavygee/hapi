@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import {
     MessageActions,
+    selectHideShareButton,
     selectThreadIsRunning,
 } from './MessageActions'
 import { MESSAGE_ACTION_BUTTON_CLASS } from './MessageActionButton'
@@ -15,6 +16,7 @@ const auiState = {
     thread: {
         isRunning: false,
         messages: [],
+        extras: { shareHiddenByMessageId: new Set<string>() } as { shareHiddenByMessageId: Set<string> },
     },
 }
 
@@ -210,38 +212,6 @@ describe('MessageActions', () => {
         expect(screen.getByRole('button', { name: '分叉' })).toHaveAttribute('title', '分叉')
     })
 
-    it('invokes Fork directly without a confirmation dialog', async () => {
-        localStorage.setItem('hapi-lang', 'zh-CN')
-        const onFork = vi.fn(async () => {})
-
-        renderActions({
-            align: 'end',
-            copyText: 'body',
-            showFork: true,
-            onFork
-        })
-
-        fireEvent.click(screen.getByRole('button', { name: '分叉' }))
-        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
-        expect(screen.queryByRole('dialog')).toBeNull()
-    })
-
-    it('invokes Rewind directly without a confirmation dialog', async () => {
-        localStorage.setItem('hapi-lang', 'zh-CN')
-        const onRewind = vi.fn(async () => {})
-
-        renderActions({
-            align: 'end',
-            copyText: 'body',
-            showRewind: true,
-            onRewind
-        })
-
-        fireEvent.click(screen.getByRole('button', { name: '回退' }))
-        await waitFor(() => expect(onRewind).toHaveBeenCalledTimes(1))
-        expect(screen.queryByRole('dialog')).toBeNull()
-    })
-
     it('hides Fork and Rewind while the thread is running', () => {
         auiState.thread.isRunning = true
 
@@ -265,7 +235,11 @@ describe('MessageActions', () => {
             showRewind: true, onFork, onRewind: async () => {} })
         expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        expect(screen.queryByRole('dialog')).toBeNull()
+        // The fork keeps a confirmation on history rewrites, so the click opens
+        // the dialog rather than invoking onFork.
+        expect(onFork).not.toHaveBeenCalled()
+        expect(screen.getByText('Fork conversation')).toBeTruthy()
+        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
         await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
     })
 
@@ -377,23 +351,13 @@ describe('MessageActions', () => {
         }
     })
 
-    it('calls onFork immediately when the Fork action is clicked', async () => {
-        const onFork = vi.fn(async () => {})
-        renderActions({ align: 'start', copyText: 'body', showFork: true, onFork })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
-        expect(screen.queryByText('Fork conversation')).toBeNull()
-    })
-
-    it('calls onRewind immediately when the Rewind action is clicked', async () => {
-        const onRewind = vi.fn(async () => {})
-        renderActions({ align: 'end', copyText: 'body', showRewind: true, onRewind })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-        await waitFor(() => expect(onRewind).toHaveBeenCalledTimes(1))
-        expect(screen.queryByText('Rewind conversation')).toBeNull()
-    })
+    const base = {
+        message: { id: 'msg-1' },
+        thread: {
+            isRunning: false,
+            extras: { shareHiddenByMessageId: new Set<string>(['msg-hidden']) },
+        },
+    }
 
     it('returns Object.is-stable primitives so useSyncExternalStore cannot loop', () => {
         const hideA = selectHideShareButton(base)

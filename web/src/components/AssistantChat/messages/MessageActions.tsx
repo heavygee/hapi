@@ -39,6 +39,7 @@ type MessageActionsProps = {
     messageElementId?: string
     onBranch?: () => void
     showFork?: boolean
+    allowForkWhileRunning?: boolean
     showRewind?: boolean
     historyActionPending?: boolean
     onFork?: () => Promise<void>
@@ -82,6 +83,7 @@ export function MessageActions({
     messageElementId,
     onBranch,
     showFork = false,
+    allowForkWhileRunning = false,
     showRewind = false,
     historyActionPending = false,
     onFork,
@@ -99,7 +101,7 @@ export function MessageActions({
     const [rewindOpen, setRewindOpen] = useState(false)
     const [forkPending, setForkPending] = useState(false)
     const [rewindPending, setRewindPending] = useState(false)
-    const actionsLocked = historyActionPending || forkPending || rewindPending || threadIsRunning
+    const actionsLocked = historyActionPending || forkPending || rewindPending
 
     const shareButton = messageElementId && !hideShareButton ? (
         <ShareTurnButton
@@ -119,16 +121,16 @@ export function MessageActions({
             {showRewind && onRewind && !threadIsRunning ? (
                 <MessageActionButton
                     label={t('message.rewind')}
-                    onClick={() => { void onRewind() }}
+                    onClick={() => setRewindOpen(true)}
                 >
                     <RewindIcon className="h-3.5 w-3.5" />
                 </MessageActionButton>
             ) : null}
-            {showFork && onFork ? (
+            {showFork && onFork && (!threadIsRunning || allowForkWhileRunning) ? (
                 <MessageActionButton
                     label={t('message.fork')}
                     data-testid="message-fork"
-onClick={() => { void onFork() }}
+                    onClick={() => setForkOpen(true)}
                 >
                     <ForkIcon className="h-3.5 w-3.5" />
                 </MessageActionButton>
