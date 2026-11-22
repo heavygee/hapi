@@ -8,34 +8,34 @@ import {
 
 describe('codexStatusLabels', () => {
     it('formats unset and default effort as reasoning default', () => {
-        expect(formatCodexReasoningLabel(null)).toBe('reasoning default')
-        expect(formatCodexReasoningLabel(undefined)).toBe('reasoning default')
-        expect(formatCodexReasoningLabel('default')).toBe('reasoning default')
-        expect(formatCodexReasoningLabel('  DEFAULT  ')).toBe('reasoning default')
+        expect(formatReasoningLabel(null)).toBe('reasoning default')
+        expect(formatReasoningLabel(undefined)).toBe('reasoning default')
+        expect(formatReasoningLabel('default')).toBe('reasoning default')
+        expect(formatReasoningLabel('  DEFAULT  ')).toBe('reasoning default')
     })
 
     it('formats selected efforts', () => {
-        expect(formatCodexReasoningLabel('xhigh')).toBe('reasoning xhigh')
-        expect(formatCodexReasoningLabel('Ultra')).toBe('reasoning ultra')
+        expect(formatReasoningLabel('xhigh')).toBe('reasoning xhigh')
+        expect(formatReasoningLabel('Ultra')).toBe('reasoning ultra')
     })
 
     it('can omit the reasoning field label', () => {
-        expect(formatCodexReasoningLabel('xhigh', false)).toBe('xhigh')
-        expect(formatCodexReasoningLabel(null, false)).toBe('default')
+        expect(formatReasoningLabel('xhigh', false)).toBe('xhigh')
+        expect(formatReasoningLabel(null, false)).toBe('default')
     })
 
     it('formats compact effort-only labels', () => {
-        expect(formatCompactCodexReasoningLabel(null)).toBe('default')
-        expect(formatCompactCodexReasoningLabel('default')).toBe('default')
-        expect(formatCompactCodexReasoningLabel('xhigh')).toBe('xhigh')
-        expect(formatCompactCodexReasoningLabel(' Ultra ')).toBe('ultra')
+        expect(formatCompactReasoningLabel(null)).toBe('default')
+        expect(formatCompactReasoningLabel('default')).toBe('default')
+        expect(formatCompactReasoningLabel('xhigh')).toBe('xhigh')
+        expect(formatCompactReasoningLabel(' Ultra ')).toBe('ultra')
     })
 
     it('only shows the label for codex and opencode', () => {
-        expect(shouldShowCodexReasoningLabel('codex')).toBe(true)
-        expect(shouldShowCodexReasoningLabel('opencode')).toBe(true)
-        expect(shouldShowCodexReasoningLabel('claude')).toBe(false)
-        expect(shouldShowCodexReasoningLabel(null)).toBe(false)
+        expect(shouldShowReasoningStatusLabel('codex')).toBe(true)
+        expect(shouldShowReasoningStatusLabel('opencode')).toBe(true)
+        expect(shouldShowReasoningStatusLabel('claude')).toBe(false)
+        expect(shouldShowReasoningStatusLabel(null)).toBe(false)
     })
 })
 

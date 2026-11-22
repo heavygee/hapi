@@ -30,7 +30,7 @@ import {
     SessionLogPanel,
     sessionLogTargetMessageIds
 } from '@/components/AssistantChat/SessionLogPanel'
-import { formatCodexReasoningLabel, shouldShowCodexReasoningLabel } from '@/lib/codexStatusLabels'
+import { formatReasoningLabel, shouldShowReasoningStatusLabel } from '@/lib/codexStatusLabels'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'

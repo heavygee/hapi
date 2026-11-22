@@ -29,7 +29,7 @@ import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
-import { classifyNoSchemeHref } from '@/lib/markdown-href-policy'
+import { classifyNoSchemeHref, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
@@ -553,11 +553,18 @@ function Code(props: ComponentPropsWithoutRef<'code'>) {
     )
 }
 
-function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & { filePath: string; sessionId: string }) {
-    const { filePath, sessionId, ...anchorProps } = props
+function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
+    filePath: string
+    sessionId: string
+    fileSearch?: MarkdownFileSearch
+}) {
+    const { filePath, sessionId, fileSearch = { origin: 'chat' }, ...anchorProps } = props
     const navigate = useNavigate()
     const rel = anchorProps.target === '_blank' ? (anchorProps.rel ?? 'noreferrer') : anchorProps.rel
-    const search = new URLSearchParams({ path: encodeBase64(filePath), origin: 'chat' }).toString()
+    const fileRouteSearch = { path: encodeBase64(filePath), ...fileSearch }
+    const search = new URLSearchParams(
+        Object.entries(fileRouteSearch).filter((entry): entry is [string, string] => entry[1] !== undefined)
+    ).toString()
     const href = `/sessions/${encodeURIComponent(sessionId)}/file?${search}`
 
     const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -737,6 +744,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     const candidatePath =
         typeof props.href === 'string' ? decodeFilePathCandidateHref(props.href) : null
     const targetSessionId = typeof props.href === 'string' ? parseSessionPathHref(props.href) : null
+    const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
 
     if (filePath) {
