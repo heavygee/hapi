@@ -487,29 +487,6 @@ export function sessionMatchesTimeRange(
 }
 
 
-export type SessionTimeRange = {
-    start: number | null
-    end: number | null
-}
-
-export function getSessionTimeRange(start: string, end: string): SessionTimeRange | null {
-    const startDate = parseLocalDate(start)
-    const endDate = parseLocalDate(end)
-    if (!startDate || !endDate) return null
-    if (endDate) endDate.setDate(endDate.getDate() + 1)
-    return { start: startDate.getTime(), end: endDate.getTime() }
-}
-
-export function sessionMatchesTimeRange(
-    session: SessionSummary,
-    range: SessionTimeRange | null,
-    selectedSessionId?: string | null
-): boolean {
-    if (!range || session.id === selectedSessionId) return true
-    if (range.start !== null && session.updatedAt < range.start) return false
-    if (range.end !== null && session.updatedAt >= range.end) return false
-    return true
-}
 function SessionsEmptyState(props: {
     onNewSession: () => void
     onBrowse?: () => void
@@ -813,17 +790,6 @@ export function filterActiveSessionsOnly(sessions: SessionSummary[], selectedSes
  * mid-turn (`thinking`) or running background agent tasks. Keep the open
  * session visible so toggling never yanks the main pane.
  */
-export function filterWorkingSessionsOnly(
-    sessions: SessionSummary[],
-    selectedSessionId?: string | null
-): SessionSummary[] {
-    return sessions.filter(session =>
-        session.id === selectedSessionId
-        || (session.active === true
-            && (session.thinking || (session.backgroundTaskCount ?? 0) > 0))
-    )
-}
-
 // Transient unread lens: hide sessions the operator has already seen.
 // Keep the open session visible. Not Overseer / "needs attention" — just unread.
 export function filterUnreadSessionsOnly(
@@ -927,17 +893,6 @@ export function filterWorkingSessionsOnly(
 
 // Keep the open session visible while filtering so changing the lens never
 // removes the conversation currently shown in the main pane.
-export function filterScratchlistSessionsOnly(
-    sessions: SessionSummary[],
-    selectedSessionId: string | null | undefined,
-    scratchlistSessionIds: ReadonlySet<string>
-): SessionSummary[] {
-    return sessions.filter(session =>
-        session.id === selectedSessionId
-        || scratchlistSessionIds.has(session.id)
-    )
-}
-
 // Paginated session previews move one batch at a time in either direction.
 // Counts always stay within the configured preview floor and the group total.
 export function getNextSessionVisibleCount(current: number, step: number, total: number): number {
@@ -1533,51 +1488,6 @@ const TICK_RECOMPUTE_THROTTLE_MS = 100
  * on the session-list scroll rail. Returns null when a mark would lie: nothing
  * overflows (no scrollbar), or the row has no laid-out height yet.
  */
-export function computeOpenSessionTickRatio(input: {
-    scrollHeight: number
-    clientHeight: number
-    contentOffsetTop: number
-    targetHeight: number
-}): number | null {
-    const { scrollHeight, clientHeight, contentOffsetTop, targetHeight } = input
-    if (!(scrollHeight > 0) || !(clientHeight > 0)) return null
-    if (scrollHeight <= clientHeight) return null
-    if (!(targetHeight > 0)) return null
-    const ratio = (contentOffsetTop + targetHeight / 2) / scrollHeight
-    if (!Number.isFinite(ratio)) return null
-    return Math.min(1, Math.max(0, ratio))
-}
-
-export function shouldShowOpenSessionTick(input: {
-    selectedSessionId: string | null | undefined
-    rowFound: boolean
-    insideCollapsedPanel: boolean
-    tickRatio: number | null
-}): boolean {
-    if (!input.selectedSessionId) return false
-    if (!input.rowFound) return false
-    if (input.insideCollapsedPanel) return false
-    return input.tickRatio != null
-}
-
-/** True when the row sits inside a closed `.collapsible-panel` (group collapsed). */
-export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
-    const panel = row.closest('.collapsible-panel')
-    return panel ? !panel.hasAttribute('data-open') : false
-}
-
-export function measureOpenSessionTickContentOffset(
-    container: HTMLElement,
-    row: HTMLElement
-): { contentOffsetTop: number; targetHeight: number } {
-    const containerRect = container.getBoundingClientRect()
-    const rowRect = row.getBoundingClientRect()
-    return {
-        contentOffsetTop: rowRect.top - containerRect.top + container.scrollTop,
-        targetHeight: rowRect.height,
-    }
-}
-
 export function SessionListSearch(props: {
     value: string
     onChange: (value: string) => void

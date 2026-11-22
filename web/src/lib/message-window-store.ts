@@ -1811,20 +1811,6 @@ export function getMessageWindowState(sessionId: string): MessageWindowState {
     return getState(sessionId)
 }
 
-export function subscribeMessageWindow(sessionId: string, listener: () => void): () => void {
-    const subscribers = listeners.get(sessionId) ?? new Set()
-    subscribers.add(listener)
-    listeners.set(sessionId, subscribers)
-    return () => {
-        const current = listeners.get(sessionId)
-        if (!current) return
-        current.delete(listener)
-        if (current.size === 0) {
-            listeners.delete(sessionId)
-        }
-    }
-}
-
 export function setMessageViewMode(sessionId: string, mode: MessageViewMode): void {
     if (mode === 'tail') {
         messageWindowTargetLocks.delete(sessionId)
@@ -1932,10 +1918,6 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
         })
         return merged
     })
-}
-
-export function getMessageWindowState(sessionId: string): MessageWindowState {
-    return getState(sessionId)
 }
 
 export function subscribeMessageWindow(sessionId: string, listener: () => void): () => void {

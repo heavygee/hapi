@@ -353,17 +353,21 @@ export type ClaudeLocalSessionSummary = {
     file: string
     modifiedAt: number
     messageCount?: number
+    originator?: string | null
+    cliVersion?: string | null
+    /** Set once the local session has been imported into a hub session. */
     hapiSessionId?: string
+    machineId?: string
 }
 
 export type ClaudeLocalSessionsResponse = {
     success: true
     sessions: ClaudeLocalSessionSummary[]
-    machineId: string
+    machineId?: string
 } | {
     success: false
     error: string
-    sessions: []
+    sessions: ClaudeLocalSessionSummary[]
     machineId?: string
 }
 
@@ -481,27 +485,6 @@ export type ClaudeImportScriptResponse = {
     syncedCount?: number
     // 中文注释：这里存放本次导入对应的 Claude session ID 列表，方便日志和排查 direct import 结果。
     sessionIds?: string[]
-}
-
-export type ClaudeLocalSessionSummary = {
-    id: string
-    title: string
-    lastUserMessage?: string | null
-    cwd?: string | null
-    file: string
-    modifiedAt: number
-    originator?: string | null
-    cliVersion?: string | null
-    machineId?: string
-}
-
-export type ClaudeLocalSessionsResponse = {
-    success: true
-    sessions: ClaudeLocalSessionSummary[]
-} | {
-    success: false
-    error: string
-    sessions: ClaudeLocalSessionSummary[]
 }
 
 export type ClaudeImportSyncRequest = {

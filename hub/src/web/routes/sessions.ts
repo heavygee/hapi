@@ -81,18 +81,6 @@ function defaultGithubPrAwarenessEnabled(): boolean {
     }
 }
 
-export type SessionsRouteOptions = {
-    isGithubPrAwarenessEnabled?: () => boolean
-}
-
-function defaultGithubPrAwarenessEnabled(): boolean {
-    try {
-        return getConfiguration().githubPrAwareness
-    } catch {
-        return false
-    }
-}
-
 function uploadErrorStatus(code?: string): 400 | 404 | 409 | 413 | 500 | 503 {
     switch (code) {
         case 'upload_too_large':

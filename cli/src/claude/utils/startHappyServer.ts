@@ -58,20 +58,6 @@ import {
 } from "@/modules/sessionJob/sessionJobMcp";
 import { SpawnPeerError, spawnPeer } from '@/modules/spawnPeer/spawnPeer'
 
-export type HapiMcpToolName =
-    | 'change_title'
-    | 'link_pr'
-    | 'display_image'
-    | 'display_video'
-    | 'display_media'
-    | 'list_peers'
-    | 'ping_peer'
-    | 'inspect_peer'
-    | 'spawn_peer'
-    | 'search_content'
-    | 'session_job'
-    | 'skill_lookup';
-
 const SEARCH_CONTENT_DESCRIPTION =
     'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
     'Uses this session\'s CLI credentials — never hand-mint a JWT (expired JWT previously returned an empty list, ' +
