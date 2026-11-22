@@ -1213,21 +1213,6 @@ export class ApiClient {
     }
 
 
-    async getFeatures(): Promise<{
-        githubPrAwareness: { enabled: boolean; source: 'env' | 'file' | 'default' }
-    }> {
-        return await this.request('/api/features')
-    }
-
-    async patchFeatures(patch: { githubPrAwareness?: boolean }): Promise<{
-        githubPrAwareness: { enabled: boolean; source: 'env' | 'file' | 'default' }
-    }> {
-        return await this.request('/api/features', {
-            method: 'PATCH',
-            body: JSON.stringify(patch)
-        })
-    }
-
     async setSessionExternalRefs(
         sessionId: string,
         externalRefs: import('@/types/api').ExternalRef[]

@@ -71,6 +71,38 @@ function renderActions(props: ComponentProps<typeof MessageActions>) {
 }
 
 describe('MessageActions useAuiState selector (#1380)', () => {
+    it('invokes Fork directly without a confirmation dialog', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const onFork = vi.fn(async () => {})
+
+        renderActions({
+            align: 'end',
+            copyText: 'body',
+            showFork: true,
+            onFork
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: '分叉' }))
+        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
+        expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('invokes Rewind directly without a confirmation dialog', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const onRewind = vi.fn(async () => {})
+
+        renderActions({
+            align: 'end',
+            copyText: 'body',
+            showRewind: true,
+            onRewind
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: '回退' }))
+        await waitFor(() => expect(onRewind).toHaveBeenCalledTimes(1))
+        expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
     it('returns an Object.is-stable primitive so useSyncExternalStore cannot loop', () => {
         const state = {
             message: { id: 'msg-1' },
@@ -235,11 +267,7 @@ describe('MessageActions', () => {
             showRewind: true, onFork, onRewind: async () => {} })
         expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        // The fork keeps a confirmation on history rewrites, so the click opens
-        // the dialog rather than invoking onFork.
-        expect(onFork).not.toHaveBeenCalled()
-        expect(screen.getByText('Fork conversation')).toBeTruthy()
-        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
+        expect(screen.queryByRole('dialog')).toBeNull()
         await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
     })
 
@@ -391,62 +419,6 @@ describe('MessageActions', () => {
         })).toBe(true)
     })
 
-    it('localizes the Fork confirmation dialog in Simplified Chinese', async () => {
-        localStorage.setItem('hapi-lang', 'zh-CN')
-        let resolveFork: (() => void) | undefined
-        const onFork = vi.fn(() => new Promise<void>((resolve) => {
-            resolveFork = resolve
-        }))
-
-        renderActions({
-            align: 'end',
-            copyText: 'body',
-            showFork: true,
-            onFork
-        })
-
-        fireEvent.click(screen.getByRole('button', { name: '分叉' }))
-        const dialog = screen.getByRole('dialog')
-        expect(dialog.textContent).toContain('分叉对话')
-        expect(dialog.textContent).toContain('从此处创建新会话？')
-        expect(dialog.textContent).toContain('当前会话不会被修改。')
-
-        fireEvent.click(within(dialog).getByRole('button', { name: '分叉' }))
-        expect(onFork).toHaveBeenCalledTimes(1)
-        expect(within(dialog).getByRole('button', { name: '分叉中…' })).not.toBeNull()
-
-        resolveFork?.()
-        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    })
-
-    it('localizes the Rewind confirmation dialog in Simplified Chinese', async () => {
-        localStorage.setItem('hapi-lang', 'zh-CN')
-        let resolveRewind: (() => void) | undefined
-        const onRewind = vi.fn(() => new Promise<void>((resolve) => {
-            resolveRewind = resolve
-        }))
-
-        renderActions({
-            align: 'end',
-            copyText: 'body',
-            showRewind: true,
-            onRewind
-        })
-
-        fireEvent.click(screen.getByRole('button', { name: '回退' }))
-        const dialog = screen.getByRole('dialog')
-        expect(dialog.textContent).toContain('回退对话')
-        expect(dialog.textContent).toContain('将此会话回退到此处？')
-        expect(dialog.textContent).toContain('之后的对话历史将永久移除。文件不会被修改。')
-
-        fireEvent.click(within(dialog).getByRole('button', { name: '回退' }))
-        expect(onRewind).toHaveBeenCalledTimes(1)
-        expect(within(dialog).getByRole('button', { name: '回退中…' })).not.toBeNull()
-
-        resolveRewind?.()
-        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    })
-
     it('hides the share action while the thread is running when shareHiddenByMessageId extras are absent', () => {
         auiState.thread.isRunning = true
         auiState.thread.extras = {} as typeof auiState.thread.extras
@@ -479,62 +451,4 @@ describe('MessageActions', () => {
         })
     })
 
-    it('hides all history actions while a confirmation is pending', async () => {
-        let resolveFork: (() => void) | undefined
-        const onFork = vi.fn(() => new Promise<void>((resolve) => {
-            resolveFork = resolve
-        }))
-
-        renderActions({
-            align: 'end',
-            copyText: 'body',
-            showFork: true,
-            showRewind: true,
-            onFork,
-            onRewind: async () => {}
-        })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
-
-        await waitFor(() => {
-            expect(document.querySelector('.happy-message-actions')?.querySelectorAll('button')).toHaveLength(1)
-        })
-        expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
-
-        resolveFork?.()
-        await waitFor(() => expect(onFork).toHaveBeenCalledTimes(1))
-    })
-
-    it('shows Fork confirm dialog and calls onFork only after confirm', async () => {
-        const onFork = vi.fn(async () => {})
-        renderActions({ align: 'start', copyText: 'body', showFork: true, onFork })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        expect(onFork).not.toHaveBeenCalled()
-        expect(screen.getByText('Fork conversation')).toBeTruthy()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-        expect(onFork).not.toHaveBeenCalled()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
-        fireEvent.click(screen.getAllByRole('button', { name: 'Fork' }).at(-1)!)
-        expect(onFork).toHaveBeenCalledTimes(1)
-    })
-
-    it('shows Rewind destructive confirm and calls onRewind only after confirm', async () => {
-        const onRewind = vi.fn(async () => {})
-        renderActions({ align: 'end', copyText: 'body', showRewind: true, onRewind })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-        expect(onRewind).not.toHaveBeenCalled()
-        expect(screen.getByText('Rewind conversation')).toBeTruthy()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-        expect(onRewind).not.toHaveBeenCalled()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-        fireEvent.click(screen.getAllByRole('button', { name: 'Rewind' }).at(-1)!)
-        expect(onRewind).toHaveBeenCalledTimes(1)
-    })
 })
