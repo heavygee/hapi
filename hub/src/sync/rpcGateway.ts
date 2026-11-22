@@ -110,6 +110,13 @@ export class RpcTargetMissingError extends Error {
  * it was already answered, or canceled on the agent side (e.g. Claude Code
  * sent a control_cancel_request for it) before this answer arrived.
  */
+export class RunnerStopRpcError extends Error {
+    constructor(readonly timedOut: boolean, cause: unknown) {
+        super('Runner stop acknowledgement was not received', { cause })
+        this.name = 'RunnerStopRpcError'
+    }
+}
+
 export class PermissionRequestNotFoundError extends Error {
     constructor(requestId: string) {
         super(`Permission request is no longer active: ${requestId}`)
@@ -263,12 +270,22 @@ export class RpcGateway {
     async stopRunnerSession(
         machineId: string,
         sessionId: string,
-        opts?: { processStartMarker?: string }
+        opts?: { processStartMarker?: string; timeoutMs?: number }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> {
-        const result = await this.machineRpc(machineId, RPC_METHODS.StopSession, {
-            sessionId,
-            ...(opts?.processStartMarker ? { processStartMarker: opts.processStartMarker } : {}),
-        })
+        const timeoutMs = opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+        const started = performance.now()
+        let result: unknown
+        try {
+            result = await this.machineRpc(machineId, RPC_METHODS.StopSession, {
+                sessionId,
+                ...(opts?.processStartMarker ? { processStartMarker: opts.processStartMarker } : {}),
+            }, timeoutMs)
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) throw error
+            // Ack timeout does not cancel the remote stop. Preserve uncertainty
+            // instead of claiming that the process is definitely still alive.
+            throw new RunnerStopRpcError(performance.now() - started >= timeoutMs, error)
+        }
         const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
         if (status === 'stopped' || status === 'already_gone' || status === 'still_alive' || status === 'unknown') return status
         throw new Error('Unexpected stop-session response')

@@ -34,6 +34,7 @@ import {
     minFutureScheduledAtBySessionIds,
     countMessages,
     markMessagesInvoked,
+    markDispatchingMessagesIndeterminate,
     markMessagesIndeterminate,
     setMessagesDeliveryState,
     markUninvokedImmediateMessages,
@@ -292,6 +293,10 @@ export class MessageStore {
 
     markMessagesIndeterminate(sessionId: string, localIds: string[]): number {
         return markMessagesIndeterminate(this.db, sessionId, localIds)
+    }
+
+    markDispatchingMessagesIndeterminate(sessionId: string): string[] {
+        return markDispatchingMessagesIndeterminate(this.db, sessionId)
     }
 
     setMessagesDeliveryState(sessionId: string, localIds: string[], state: 'queued' | 'dispatching' | 'indeterminate'): number {

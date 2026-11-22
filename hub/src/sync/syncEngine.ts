@@ -61,37 +61,8 @@ import { selectForkTranscriptPrefix } from './forkBoundary'
 import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
-import {
-    RpcGateway,
-    RpcTargetMissingError,
-    type FileSearchOptions,
-    type RpcCodexModel,
-    type RpcCommandResponse,
-    type RpcDeleteUploadResponse,
-    type RpcGeneratedImageResponse,
-    type RpcListDirectoryResponse,
-    type RpcStatFilesResponse,
-    type RpcListAgyModelsResponse,
-    type RpcListPiModelsResponse,
-    type RpcListClaudeModelsResponse,
-    type RpcListCodexModelsResponse,
-    type RpcArchiveCodexSessionResponse,
-    type RpcListCursorModelsResponse,
-    type RpcListOpencodeModelsResponse,
-    type RpcListOpencodeModelVariantsResponse,
-    type RpcListGrokModelsResponse,
-    type RpcListDshModelsResponse,
-    type RpcListCopilotModelsResponse,
-    type RpcListKimiModelsResponse,
-    type RpcListGrokReasoningEffortOptionsResponse,
-    type RpcListOpencodeReasoningEffortOptionsResponse,
-    type RpcCursorModel,
-    type RpcCursorChatStoreStatus,
-    type RpcOpencodeModel,
-    type RpcPathExistsResponse,
-    type RpcReadFileResponse,
-    type RpcUploadFileResponse
-} from './rpcGateway'
+import { RpcGateway, RpcTargetMissingError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse, RunnerStopRpcError } from './rpcGateway'
+import { ArchiveCleanupError } from './archiveCleanupError'
 import { SessionCache } from './sessionCache'
 import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
 import { OverseerEventRecorder, toSessionSnapshot } from './overseerEventRecorder'
@@ -1143,9 +1114,6 @@ export class SyncEngine {
         const before = this.sessionCache.getSession(payload.sid)
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
-        if (!wasThinking && payload.thinking === true) {
-            this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
-        }
         this.sessionCache.handleSessionAlive(payload)
         this.messageService.replayImmediateQueuedMessages(payload.sid)
         this.triggerDedupIfNeeded(payload.sid)
@@ -4185,6 +4153,28 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     }
 
     /** Idempotently reconcile a persisted claudeRewind intent when no matching rewind RPC is active. */
+    private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
+        const current = after?.metadata
+        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
+            || current?.flavor !== before.flavor) return
+        // Steer admission closes before an existing request finishes draining.
+        // Only replacement of the owning worker ends its confirmation lease.
+        if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
+            || before.hostStartMarker !== current.hostStartMarker) {
+            this.markSteerDispatchesUncertain(after)
+        }
+    }
+
+    private markSteerDispatchesUncertain(session: Session | undefined): void {
+        // These launchers own confirmation through a single worker. Shared-client
+        // runtimes have separate delivery ownership and are not fenced here.
+        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
+        if (localIds.length > 0) {
+            this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
+        }
+    }
+
     private reconcilePendingClaudeRewind(session: Session | undefined): void {
         if (!session) {
             return
@@ -5199,7 +5189,6 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             collaborationMode?: CodexCollaborationMode
             autoBridgeTransientModelErrors?: boolean
             copilotAgentMode?: CopilotAgentMode
-            autoBridgeTransientModelErrors?: boolean
         }
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)

@@ -1656,6 +1656,21 @@ export function setMessagesDeliveryState(
     ).run(state, sessionId, ...localIds).changes
 }
 
+/**
+ * Fence every row still dispatching on this session: the worker that owned
+ * their confirmation has been replaced, so the hub can no longer claim they
+ * were delivered. Returns the local ids it moved, for the SSE fan-out.
+ */
+export function markDispatchingMessagesIndeterminate(db: Database, sessionId: string): string[] {
+    const rows = prepareCached(db, `
+        UPDATE messages SET delivery_state = 'indeterminate'
+        WHERE session_id = ? AND delivery_state = 'dispatching'
+          AND invoked_at IS NULL AND local_id IS NOT NULL
+        RETURNING local_id
+    `).all(sessionId) as Array<{ local_id: string }>
+    return rows.map(row => row.local_id)
+}
+
 /** Hold an ambiguous steer out of automatic replay without claiming delivery. */
 export function markMessagesIndeterminate(
     db: Database,
