@@ -1,8 +1,15 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { PropsWithChildren } from 'react'
+import type { PropsWithChildren, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+
+// Hoisted so the @assistant-ui/react mock below can read it: each test sets
+// the thread extras and the rendered messages before rendering.
+const searchTargetTestState = vi.hoisted(() => ({
+    extras: undefined as unknown,
+    renderMessages: (() => null) as () => ReactNode
+}))
 
 vi.mock('@/hooks/queries/useMachines', () => ({
     useMachines: () => ({ machines: [] })
@@ -183,6 +190,7 @@ function renderSearchThread(options: {
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
                 <HappyThread
+                    tailRevision={0}
                     api={api}
                     session={{ metadata: {} } as Session}
                     sessionId="search-target-session"
@@ -1065,6 +1073,7 @@ function createSwitchThreadRenderer(initialProps: SwitchThreadProps) {
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
                 <HappyThread
+                    tailRevision={0}
                     key={props.keyBySession ? props.sessionId : undefined}
                     api={api}
                     session={{ metadata: {} } as Session}
@@ -1559,6 +1568,7 @@ describe('cached re-entry tail-sync indicator', () => {
             <QueryClientProvider client={queryClient}>
                 <I18nProvider>
                     <HappyThread
+                        tailRevision={0}
                         api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
                         session={{ metadata: {} } as Session}
                         sessionId="catch-up-session"
