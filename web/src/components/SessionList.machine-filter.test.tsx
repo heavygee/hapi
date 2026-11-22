@@ -344,6 +344,7 @@ describe('SessionList machine filter', () => {
             'Updateddate',
             'Activenow',
             'Workingonly',
+            'Blockedonly',
             'Withdraftsonly',
             'All(2)',
             'Mint(1)',
@@ -375,6 +376,7 @@ describe('SessionList session filter menu', () => {
             'Updated date',
             'Active now',
             'Working only',
+            'Blocked only',
             'With drafts only'
         ])
 
@@ -659,6 +661,7 @@ describe('SessionList session filter menu', () => {
             'Archived only',
             'Unread only',
             'Updated date',
+            'Active now',
             'Working only',
             'Blocked only',
             'With drafts only'
