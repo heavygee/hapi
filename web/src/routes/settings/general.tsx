@@ -36,10 +36,11 @@ export default function SettingsGeneralPage() {
     const queryClient = useQueryClient()
     const isOwner = isOwnerNamespace(token)
     const showRunnerManagement = isDefaultNamespaceToken(token)
-    const { features } = useFeatures(api)
+    const { features, isLoading: featuresLoading } = useFeatures(api)
     const { setGithubPrAwareness, isPending } = usePatchFeatures(api)
     const awareness = features?.githubPrAwareness
     const envPinned = awareness?.source === 'env'
+    const [featureError, setFeatureError] = useState<string | null>(null)
     const [onboardingTipsEnabled, setOnboardingTipsEnabled] = useState(() => !isFueDisabledGlobally())
 
     const hubSettingsQuery = useQuery({

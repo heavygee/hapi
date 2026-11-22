@@ -11,8 +11,9 @@ import SettingsVoicePage from './voice'
 import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
+import SettingsRunnerManagementPage from './runner-management'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setFleetPolicy, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -22,6 +23,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setComposerEnterBehavior: vi.fn(),
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
+    setFleetPolicy: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
 
@@ -119,6 +121,11 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@hapi/protocol', async (importOriginal) => ({
     ...await importOriginal<typeof import('@hapi/protocol')>(),
     PROTOCOL_VERSION: 1,
+}))
+
+vi.mock('@/hooks/queries/useUpgradeInfo', () => ({
+    useUpgradeInfo: () => ({ info: null, isLoading: false }),
+    useSetFleetUpgradePolicy: () => ({ mutate: setFleetPolicy }),
 }))
 
 vi.mock('@/hooks/useTheme', () => ({
