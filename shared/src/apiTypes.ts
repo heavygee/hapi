@@ -11,7 +11,8 @@ import {
     PermissionModeSchema,
     SessionSchema,
     MetadataSchema,
-    OpenCodeRewindSchema
+    OpenCodeRewindSchema,
+    GithubRepoSlugSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
 import {
@@ -590,6 +591,9 @@ export const SCRATCHLIST_MAX_TEXT_LENGTH = 10_000
 export const SCRATCHLIST_MAX_ENTRY_ID_LENGTH = 128
 
 import { ScratchlistAttachmentsArraySchema } from './scratchlistAttachments'
+import { SESSION_START_TIMEOUT_MS_MAX, SESSION_START_TIMEOUT_MS_MIN } from './sessionStartTimeout'
+import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
+import type { IssueTemplate } from './issueTemplates'
 
 export const ScratchlistEntryCreateRequestSchema = z.object({
     /**

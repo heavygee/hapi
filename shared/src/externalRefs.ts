@@ -1,5 +1,7 @@
 import type { ExternalRef, GithubPrExternalRef, GithubPrStatus } from './schemas'
 import { GithubRepoSlugSchema } from './schemas'
+import { getGitHubUrlForRepo, hostFromGithubPrUrl, isValidGitHubHost } from './projectRegistry'
+import { DEFAULT_PR_CHIP_DISPLAY, resolvePrChipDisplay, type PrChipDisplayProfile, type ResolvedPrChipDisplay } from './prChipDisplay'
 
 /**
  * Primary GitHub PR chip source. Title/emoji parsing is intentionally not used.
@@ -123,15 +125,18 @@ export function parseGithubPrInput(raw: string): ParseGithubPrInputResult {
     }
 }
 
-/** GitHub owner/repo paths are case-insensitive; compare identity that way. */
+/** GitHub owner/repo paths are case-insensitive; forge host is part of identity. */
 export function isSameGithubPrIdentity(
     candidate: ExternalRef,
     repo: string,
-    number: number
+    number: number,
+    host: string = 'github.com'
 ): boolean {
-    return candidate.kind === 'github_pr'
-        && candidate.repo.toLowerCase() === repo.toLowerCase()
-        && candidate.number === number
+    if (candidate.kind !== 'github_pr') return false
+    if (candidate.repo.toLowerCase() !== repo.toLowerCase() || candidate.number !== number) {
+        return false
+    }
+    return hostFromGithubPrUrl(candidate.url).toLowerCase() === host.toLowerCase()
 }
 
 /**

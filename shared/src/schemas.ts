@@ -192,7 +192,9 @@ export const GithubPrExternalRefSchema = z.object({
     linkedAt: z.number().int().positive().optional(),
     status: z.string().optional(),
     statusCheckedAt: z.number().int().positive().optional(),
-    statusAction: z.string().max(400).optional()
+    statusAction: z.string().max(400).optional(),
+    // Opaque estate classifier code; only pr-chip-display estateCodes interpret it.
+    estateCode: z.string().min(1).max(64).optional()
 }).passthrough().superRefine((ref, ctx) => {
     const match = PR_URL_RE.exec(ref.url)
     const matchesRepoAndNumber = match !== null
@@ -674,17 +676,6 @@ export const MetadataSchema = z.object({
     // the provider so web can resolve the exact model when two providers
     // share a modelId.
     piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
-lastModelError: z.object({
-        kind: z.string(),
-        transient: z.boolean(),
-        rawSnippet: z.string(),
-        atTs: z.number(),
-        priorAssistantClaimsDone: z.boolean(),
-        lastUserMessage: z.string().optional(),
-        bridgedForAtTs: z.number().optional(),
-        retriedAndFailed: z.boolean().optional(),
-        acknowledgedAt: z.number().optional()
-    }).optional(),
     // Preprocessed through toValidExternalRefs rather than validated as a
     // plain z.array(ExternalRefSchema) (Codex review, hapi#238): a bare
     // z.array fails the entire MetadataSchema.safeParse over a single
@@ -695,7 +686,47 @@ lastModelError: z.object({
         value => (value === undefined ? undefined : toValidExternalRefs(value)),
         z.array(ExternalRefSchema).optional()
     ),
-    codexUsage: CodexUsageSchema.optional()
+    codexUsage: CodexUsageSchema.optional(),
+    codexArchivedFork: z.object({
+        operationId: z.string().uuid(), childSessionId: z.string().uuid(),
+        boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
+        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
+    }).optional(),
+    // A timed-out resume can still activate later; retain until native ready or proven stopped.
+    codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
+    dshSessionId: z.string().optional(),
+    lastModelError: z.object({
+        /** Stable identity for this error event (not wall-clock order). */
+        eventId: z.string().min(1),
+        kind: z.string(),
+        transient: z.boolean(),
+        rawSnippet: z.string(),
+        /** Display / telemetry timestamp only — not used for notify/ack identity. */
+        atTs: z.number(),
+        priorAssistantClaimsDone: z.boolean(),
+        lastUserMessage: z.string().optional(),
+        bridgedForEventId: z.string().optional(),
+        retriedAndFailed: z.boolean().optional(),
+        /**
+         * Set when a non-bridge user turn starts after this error was recorded.
+         * Blocks Bridge so a later retry cannot replay work the newer turn already handled.
+         */
+        supersededByUserTurn: z.boolean().optional(),
+        /**
+         * Explicit false blocks Bridge (idle stderr after a successful turn).
+         * Omitted / true keeps the existing transient gate.
+         */
+        bridgeable: z.boolean().optional(),
+        acknowledgedAt: z.number().optional(),
+        /** Hub-owned: successful push/FCM/Telegram delivery watermark. */
+        notifiedAt: z.number().optional()
+    }).optional(),
+    promptTitle: z.string().optional(),
+    titleSuggestionAutoAttemptedAt: z.number().int().positive().optional(),
+    // Hub-owned lifecycle snapshot used to recognize a first turn after restart.
+    titleSuggestionTurn: z.object({ first: z.boolean(), completed: z.boolean() }).optional(),
+    // Hub-owned provisional title from the first user prompt. Shown only until
+    // `name` or `summary` exists; it never blocks generated/native titles.
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>
@@ -1340,3 +1371,7 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+export type GithubPrOpenState = z.infer<typeof GithubPrOpenStateSchema>
+export type GithubPrChecks = z.infer<typeof GithubPrChecksSchema>
+export type GithubPrMerge = z.infer<typeof GithubPrMergeSchema>

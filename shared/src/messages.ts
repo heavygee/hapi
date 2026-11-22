@@ -832,7 +832,44 @@ export type NotifySummary = {
  * stored messages): Cursor drops one of a doubled letter in roughly 1 of 7
  * turns, mangling `AGENT_NOTIFY_SUMMARY` -> `AGENT_NOTIFY_SUMARY`.
  */
-export function collapseRepeats(value: string): string {
+export const NOTIFY_SUMMARY_PREFIX = 'AGENT_NOTIFY_SUMMARY '
+
+/**
+ * Match a well-formed `AGENT_NOTIFY_SUMMARY {...}` footer on a single line.
+ *
+ * Allows an optional *glued* prose prefix on the same line (agents sometimes
+ * omit the newline: `Done.AGENT_NOTIFY_SUMMARY {...}`). Whitespace-delimited
+ * mentions (`Example: AGENT_NOTIFY_SUMMARY {...}`) are not treated as footers.
+ * Scans left-to-right and returns the first token occurrence whose remainder
+ * is valid JSON through end of line - so a literal `AGENT_NOTIFY_SUMMARY `
+ * inside a JSON string value does not steal the match from the real footer.
+ */
+
+/**
+ * Token offsets on a line that are positionally eligible to start a footer.
+ *
+ * Shared by the strict matcher and near-miss detection so both agree on what
+ * counts as an *attempted* footer regardless of whether the payload parses.
+ */
+
+function findNotifyTokenStart(before: string): number {
+    for (let i = 0; i < before.length; i++) {
+        const candidate = before.slice(i)
+        if (/\s/.test(candidate)) continue
+        if (collapseRepeats(candidate) === NOTIFY_SUMMARY_TOKEN_NORM) return i
+    }
+    return -1
+}
+
+/**
+ * Match a well-formed `AGENT_NOTIFY_SUMMARY {...}` footer on a single line.
+ *
+ * Corruption-tolerant token match plus upstream glued-prose / whitespace rules.
+ */
+
+const NOTIFY_SUMMARY_TOKEN_NORM = collapseRepeats(NOTIFY_SUMMARY_TOKEN)
+
+function collapseRepeats(value: string): string {
     return value.replace(/(.)\1+/g, '$1')
 }
 
@@ -1199,3 +1236,10 @@ export function stripNotifySummaryFooter(text: string): string {
 }
 
 export type { RoleWrappedRecord }
+
+export type NotifySummaryLineMatch = {
+    jsonPart: string
+    start: number
+    /** Index just past the footer's closing `}` — prose after this is visible. */
+    endExclusive: number
+}
