@@ -125,6 +125,7 @@ const HUB_OWNED_METADATA_KEYS = [
     'opencodeRewind',
     'supersededBySessionId',
     'opencodeClearOperation',
+    'opencodeForkPending',
     // machineId gates local-resume-capability mint (#1473). Client-writable
     // rewrite would let a sibling redirect the mint to its own proven machine.
     'machineId',
@@ -276,7 +277,15 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const callId = getToolCallId(content)
         const stored = callId !== null && !wasStored
             ? store.messages.upsertToolCallMessage(sid, content, callId, localId, clientCreatedAt)
-            : { message: store.messages.addMessage(sid, content, localId, undefined, clientCreatedAt), updated: false }
+            // Sweeping, not a plain addMessage: a reasoning or text stream
+            // arrives as a series of growing snapshots under one stable id, and
+            // this retires the earlier live snapshots of the incoming message's
+            // own streams in the SAME transaction (INSERT then DELETE, so a
+            // crash rolls back both). store/messages.ts had the sweep and
+            // messageStore.ts exposed it; only this call site still used the
+            // plain add, so every interval of a stream kept its own row and the
+            // settled message arrived behind 'th', 'thin', 'think'.
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, clientCreatedAt)
         const msg = stored.message
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
