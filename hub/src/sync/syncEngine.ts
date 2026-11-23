@@ -258,6 +258,14 @@ export class SyncEngine {
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
+    // Tails for in-flight resume/reopen so concurrent callers SHARE one startup
+    // instead of each starting its own. Without these the second caller saw the
+    // codexResumePending fence the first had just written, read it as a stale
+    // pending resume, and tried to reconcile it — stopping the very startup it
+    // was supposed to join. isPtySession() existed here but was called from
+    // nowhere, which is what gave the omission away.
+    private readonly resumeTails = new Map<string, Promise<ResumeSessionResult>>()
+    private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly ptyResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
     private readonly ptyResumeQuarantinedIds = new Set<string>()
@@ -4759,6 +4767,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 if (
                     stored
                     && isMachineSpawnPreallocatedStub(stored)
+                    && !sessionMeta?.codexResumePending
                     && !(typeof sessionMeta?.hostPid === 'number' && sessionMeta.hostPid > 0)
                 ) {
                     status = 'already_gone'
@@ -4773,6 +4782,20 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 // SessionArchiveUncontrollableError (409 session_uncontrollable).
                 const live = this.sessionCache.getSession(sessionId)
                 if (!live || !canSoftStandDownUnconfirmedStop(live)) {
+                    // Both sides refuse; they differ on the class, and the two
+                    // tests that pin it describe different states. The fork's
+                    // archiveSession.test.ts uses still_alive on a WORKING
+                    // session — the runner positively asserts the process is up,
+                    // so the session is connected-but-uncontrollable and the 409
+                    // session_uncontrollable contract applies. Upstream's
+                    // archivedFork.test.ts uses `unknown` while a codex resume is
+                    // still pending — nobody claims the process is alive, the
+                    // cleanup is merely unproven, which is what
+                    // archive-cleanup-unconfirmed means. Splitting on the status
+                    // keeps both contracts instead of trading one for the other.
+                    if (status === 'unknown') {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
                     throw new SessionArchiveUncontrollableError(sessionId)
                 }
                 // Fall through: hub-author archive metadata below.
@@ -4803,6 +4826,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
+        // Archive is the proof the fence was waiting for: the Runner is gone, so
+        // an unconfirmed resume can no longer be in flight.
+        const archivedSession = this.sessionCache.getSession(sessionId)
+        if (archivedSession?.metadata?.codexResumePending) this.writeCodexResumePending(sessionId, archivedSession.namespace, undefined)
     }
 
     /**
@@ -5830,7 +5857,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (flavor === 'pi') return metadata.piSessionId ?? null
         // The official DSH ACP server creates fresh sessions only; never fall
         // through to a stale Claude id and advertise a false resume path.
-        if (flavor === 'dsh') return null
+        // Upstream now returns the recorded DSH id when there is one, which
+        // honours that same rule — the guard was against the CLAUDE fallthrough,
+        // not against DSH resume — and adds the native resume the fork's
+        // `return null` silently refused.
+        if (flavor === 'dsh') return metadata.dshSessionId ?? null
 
         return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
     }
@@ -6282,6 +6313,38 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         /** When false, refuse never-started stubs that would fresh-spawn (Overseer relay). Default true. */
         allowFreshSpawn?: boolean
     }): Promise<ResumeSessionResult> {
+        if (this.archivedForkPending(sessionId, namespace)) {
+            return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
+        }
+        const isPty = this.isPtySession(sessionId, namespace)
+        if (!isPty) {
+            const existing = this.resumeTails.get(sessionId)
+            if (existing) return await existing
+        }
+
+        if (this.historyActionsInFlight.has(sessionId)) {
+            return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
+        }
+        this.historyActionsInFlight.add(sessionId)
+        const promise = (async () => {
+            try {
+                return await this.resumeSessionUnlocked(sessionId, namespace, opts)
+            } finally {
+                this.historyActionsInFlight.delete(sessionId)
+                this.resumeTails.delete(sessionId)
+            }
+        })()
+        if (!isPty) {
+            this.resumeTails.set(sessionId, promise)
+        }
+        return await promise
+    }
+
+    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: {
+        permissionMode?: PermissionMode
+        /** When false, refuse never-started stubs that would fresh-spawn (Overseer relay). Default true. */
+        allowFreshSpawn?: boolean
+    }): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -6371,7 +6434,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             namespace,
             // Cursor + native Pi bind to a recorded machineId; same-host
             // siblings must not steal resume when the recorded runner is offline.
-            { strictMachineId: flavor === 'cursor' || flavor === 'pi' }
+            {
+                strictMachineId: flavor === 'cursor'
+                    // A native resume token is only valid on the machine that
+                    // minted it; opencode and dsh need the same pinning pi has,
+                    // or the resume lands on a same-host machine that never saw
+                    // that session.
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+            }
         )
         if (!targetMachine) {
             return { type: 'error', message: 'No machine online', code: 'no_machine_online' }
@@ -6541,6 +6611,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             )
                 ? armResumePeerMint(access.sessionId)
                 : undefined
+
+            // The pending record is written BEFORE the spawn, not after it: the
+            // whole point is to survive a spawn whose outcome is unknown, so
+            // that a fork/reopen/delete arriving later is fenced rather than
+            // racing an unproven native child. The clear-on-childStarted-false
+            // path below was present without this write, so the fence could
+            // only ever be lifted, never raised, and archivedFork.test.ts saw
+            // codexResumePending as undefined in all 7 of its cases.
+            if (flavor === 'codex' && resumeToken) {
+                this.sessionReadyIds.delete(access.sessionId)
+                this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
+            }
             const spawnResult = await this.rpcGateway.spawnSession(
                 targetMachine.id,
                 directory,
@@ -6811,6 +6893,44 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      * needed to resume is missing.
      */
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+        if (this.archivedForkPending(sessionId, namespace)) {
+            return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
+        }
+        const isPty = this.isPtySession(sessionId, namespace)
+        if (!isPty) {
+            const existing = this.reopenTails.get(sessionId)
+            if (existing) return await existing
+
+            // A reopen that arrives while a resume is already running adopts that
+            // resume's result rather than queueing a second startup behind it.
+            const existingResume = this.resumeTails.get(sessionId)
+            if (existingResume) {
+                const result = await existingResume
+                return result.type === 'error'
+                    ? { type: 'error', message: result.message, code: result.code }
+                    : { type: 'success', sessionId: result.sessionId, resumed: true }
+            }
+        }
+
+        if (this.historyActionsInFlight.has(sessionId)) {
+            return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
+        }
+        this.historyActionsInFlight.add(sessionId)
+        const promise = (async () => {
+            try {
+                return await this.reopenSessionUnlocked(sessionId, namespace)
+            } finally {
+                this.historyActionsInFlight.delete(sessionId)
+                this.reopenTails.delete(sessionId)
+            }
+        })()
+        if (!isPty) {
+            this.reopenTails.set(sessionId, promise)
+        }
+        return await promise
+    }
+
+    private async reopenSessionUnlocked(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -6821,6 +6941,13 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
 
         let session = access.session
+        // Reopen while a resume is still unproven must JOIN that resume rather
+        // than start a second startup against the same native session; this is
+        // what makes the concurrent reopen callers coalesce.
+        if (session.metadata?.codexResumePending) {
+            const result = await this.resumeSessionUnlocked(sessionId, namespace)
+            return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
+        }
         if (await this.recoverInactiveReservedClear(session, namespace)) {
             session = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? session
         }
@@ -6905,7 +7032,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // (after Pi/PTY attempt rows capture archiveSnapshot). Hub restart
             // between clear and spawn leaves a non-archived inactive row;
             // archiveSnapshot still rolls back on resume failure while alive.
-            const resumeResult = await this.resumeSession(access.sessionId, namespace)
+            const resumeResult = await this.resumeSessionUnlocked(access.sessionId, namespace)
             if (resumeResult.type === 'error') {
                 // Never restore archived metadata over a live Pi child. A live
                 // row blocks retry by itself and must remain visible as active.
@@ -6937,7 +7064,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // Not active and not archived (e.g. brand-new session that has not yet connected,
         // or one that ended without writing archive metadata). Forward to resume so the
         // operator still gets one-click revival.
-        const resumeResult = await this.resumeSession(access.sessionId, namespace)
+        const resumeResult = await this.resumeSessionUnlocked(access.sessionId, namespace)
         if (resumeResult.type === 'error') {
             return resumeResult
         }

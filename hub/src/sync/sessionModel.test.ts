@@ -1261,7 +1261,7 @@ describe('session model', () => {
         expect(activity[0].updatedAt).toBe(messages[0]?.createdAt)
     })
 
-    it('sets backgroundTaskCount from Claude background_tasks_changed snapshots', () => {
+    it('sets background tasks from Claude background_tasks_changed snapshots', () => {
         const store = new Store(':memory:')
         const events: SyncEvent[] = []
         const cache = new SessionCache(store, createPublisher(events))
@@ -1295,11 +1295,15 @@ describe('session model', () => {
             type: 'system',
             subtype: 'background_tasks_changed',
             uuid: `snapshot-${taskIds.length}`,
-            tasks: taskIds.map((task_id) => ({ task_id, task_type: 'local_bash' }))
+            tasks: taskIds.map((task_id) => ({ task_id, task_type: 'local_bash', description: `run ${task_id}` }))
         })
 
         snapshot(['b1', 'b2'])
         expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(2)
+        expect(cache.getSession(session.id)?.backgroundTasks).toEqual([
+            { id: 'b1', type: 'local_bash', description: 'run b1' },
+            { id: 'b2', type: 'local_bash', description: 'run b2' }
+        ])
 
         // The Bash tool result that announces a background task is not a count signal.
         send({
@@ -1907,58 +1911,6 @@ describe('session model', () => {
         }
     })
 
-    it('does not arm resume peer mint when routing via host-spoofed machine (#1473)', async () => {
-        const store = new Store(':memory:')
-        const engine = new SyncEngine(
-            store,
-            {} as never,
-            new RpcRegistry(),
-            { broadcast() {} } as never
-        )
-
-        try {
-            const session = engine.getOrCreateSession(
-                'session-claude-host-spoof',
-                {
-                    path: '/tmp/project',
-                    host: 'victim-host',
-                    machineId: 'machine-victim',
-                    flavor: 'claude',
-                    claudeSessionId: 'claude-session-spoof'
-                },
-                null,
-                'default',
-                'sonnet'
-            )
-            // Victim machine stays offline; attacker advertises the same host.
-            engine.getOrCreateMachine(
-                'machine-attacker',
-                { host: 'victim-host', platform: 'linux', happyCliVersion: '0.1.0' },
-                null,
-                'default',
-                'attacker-tag'
-            )
-            engine.handleMachineAlive({ machineId: 'machine-attacker', time: Date.now() })
-
-            let capturedMint: string | undefined
-            let capturedMachineId: string | undefined
-            ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => {
-                capturedMachineId = args[0] as string
-                capturedMint = args[17] as string | undefined
-                return { type: 'success', sessionId: session.id }
-            }
-            ;(engine as any).waitForSessionActive = async () => true
-
-            const result = await engine.resumeSession(session.id, 'default')
-
-            expect(result).toEqual({ type: 'success', sessionId: session.id })
-            expect(capturedMachineId).toBe('machine-attacker')
-            expect(capturedMint).toBeUndefined()
-        } finally {
-            engine.stop()
-        }
-    })
-
     it('recovers claude resume session ID from stored messages when metadata is missing it', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
@@ -2168,6 +2120,7 @@ describe('session model', () => {
 
         expect(outcome.result).toEqual({ type: 'success', sessionId: outcome.after.id })
         expect(outcome.capturedResumeSessionIds).toEqual([rootThreadId])
+        expect(outcome.after.metadata).toMatchObject({ codexResumePending: { nativeSessionId: rootThreadId } })
         expect([
             outcome.persistedCodexSessionId,
             outcome.cachedCodexSessionId,
@@ -2176,7 +2129,7 @@ describe('session model', () => {
         ]).toEqual([
             rootThreadId,
             rootThreadId,
-            outcome.before.metadataVersion + 1,
+            outcome.before.metadataVersion + 2, // recovered identity + durable startup fence
             outcome.before.updatedAt
         ])
     })
@@ -2192,8 +2145,8 @@ describe('session model', () => {
         expect(outcome.result).toEqual({ type: 'success', sessionId: outcome.after.id })
         expect(outcome.capturedResumeSessionIds).toEqual([metadataThreadId])
         expect(outcome.after).toMatchObject({
-            metadata: { codexSessionId: metadataThreadId },
-            metadataVersion: outcome.before.metadataVersion,
+            metadata: { codexSessionId: metadataThreadId, codexResumePending: { nativeSessionId: metadataThreadId } },
+            metadataVersion: outcome.before.metadataVersion + 1,
             updatedAt: outcome.before.updatedAt
         })
     })
@@ -2262,7 +2215,7 @@ describe('session model', () => {
         ]).toEqual([
             concurrentThreadId,
             concurrentThreadId,
-            outcome.before.metadataVersion,
+            outcome.before.metadataVersion + 1,
             outcome.before.updatedAt
         ])
     })
@@ -2289,7 +2242,7 @@ describe('session model', () => {
             outcome.after.updatedAt
         ]).toEqual([
             messageThreadId,
-            outcome.before.metadataVersion + 1,
+            outcome.before.metadataVersion + 2,
             outcome.before.updatedAt
         ])
     })
@@ -3628,7 +3581,7 @@ describe('session model', () => {
         }
     })
 
-    it('does not infer a DSH resume target from stale Claude metadata', () => {
+    it('uses the DSH native resume target instead of stale Claude metadata', () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -3645,17 +3598,66 @@ describe('session model', () => {
                     host: 'localhost',
                     machineId: 'machine-1',
                     flavor: 'dsh',
-                    claudeSessionId: 'stale-claude-id'
+                    claudeSessionId: 'stale-claude-id',
+                    dshSessionId: 'dsh-session-1'
                 },
                 null,
                 'default'
             )
 
-            expect(engine.resolveLocalResumeTarget(session.id, 'default')).toEqual({
-                type: 'error',
-                message: 'Resume session ID unavailable. Start a new session in this directory, or retry after the agent has initialized.',
-                code: 'resume_unavailable'
+            expect(engine.resolveLocalResumeTarget(session.id, 'default')).toMatchObject({
+                type: 'success',
+                target: {
+                    flavor: 'dsh',
+                    agentSessionId: 'dsh-session-1'
+                }
             })
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('passes the DSH native session id to the runner on resume', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-dsh-resume',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'dsh',
+                    dshSessionId: 'dsh-session-1'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            let capturedResumeSessionId: string | undefined
+            ;(engine as any).rpcGateway.spawnSession = async (...args: Parameters<SyncEngine['spawnSession']>) => {
+                capturedResumeSessionId = args[8]
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedResumeSessionId).toBe('dsh-session-1')
         } finally {
             engine.stop()
         }
@@ -4116,6 +4118,116 @@ describe('session model', () => {
                 'wrong-same-host-machine',
                 { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
                 { status: 'running', capabilities: { piExistingSessionResume: true } },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'wrong-same-host-machine', time: Date.now() })
+
+            let spawnCalled = false
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'No machine online',
+                code: 'no_machine_online'
+            })
+            expect(spawnCalled).toBe(false)
+            expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not resume a native OpenCode session on a same-host machine when its recorded machine is offline', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'opencode-offline-recorded-machine-resume',
+                {
+                    path: '/remote/project',
+                    host: 'shared-host-label',
+                    machineId: 'recorded-machine-offline',
+                    flavor: 'opencode',
+                    opencodeSessionId: 'opencode-native-offline',
+                    lifecycleState: 'archived'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'recorded-machine-offline',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'wrong-same-host-machine',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'wrong-same-host-machine', time: Date.now() })
+
+            let spawnCalled = false
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'No machine online',
+                code: 'no_machine_online'
+            })
+            expect(spawnCalled).toBe(false)
+            expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not resume a native DSH session on a same-host machine when its recorded machine is offline', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'dsh-offline-recorded-machine-resume',
+                {
+                    path: '/remote/project',
+                    host: 'shared-host-label',
+                    machineId: 'recorded-machine-offline',
+                    flavor: 'dsh',
+                    dshSessionId: 'dsh-native-offline',
+                    lifecycleState: 'archived'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'recorded-machine-offline',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'wrong-same-host-machine',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
                 'default'
             )
             engine.handleMachineAlive({ machineId: 'wrong-same-host-machine', time: Date.now() })
@@ -5457,4 +5569,57 @@ describe('session model', () => {
             expect(meta?.name).toBe('parallel-rename')
         })
     })
+
+    it('does not arm resume peer mint when routing via host-spoofed machine (#1473)', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-claude-host-spoof',
+                {
+                    path: '/tmp/project',
+                    host: 'victim-host',
+                    machineId: 'machine-victim',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-session-spoof'
+                },
+                null,
+                'default',
+                'sonnet'
+            )
+            // Victim machine stays offline; attacker advertises the same host.
+            engine.getOrCreateMachine(
+                'machine-attacker',
+                { host: 'victim-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default',
+                'attacker-tag'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-attacker', time: Date.now() })
+
+            let capturedMint: string | undefined
+            let capturedMachineId: string | undefined
+            ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => {
+                capturedMachineId = args[0] as string
+                capturedMint = args[17] as string | undefined
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedMachineId).toBe('machine-attacker')
+            expect(capturedMint).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
 })
