@@ -1,0 +1,31 @@
+# Adjudicated identifier supersessions for `hapi-sentinel-check.sh --auto`.
+#
+# Format: <layer branch>  TAB  <identifier>  TAB  <reason>
+#
+# WHAT BELONGS HERE: an identifier a layer added that is legitimately absent
+# from the composed tree because the OTHER side renamed or relocated the thing
+# carrying it. The behaviour survives; only the name does not.
+#
+# WHAT DOES NOT BELONG HERE: an identifier that is absent because its content
+# was dropped. There is no "accepted loss" tier. The first absorb was promoted
+# green while missing 209 of 293 upstream-added files, because every lost
+# implementation had its test emptied in the same pass — nothing was suppressed
+# on purpose, and it still read clean. An entry added to quiet a finding you
+# have not traced to a rename or a move reproduces that outcome deliberately.
+#
+# Every entry is PRINTED on each run (as `adjudged`), and an entry that matches
+# nothing is reported STALE and fails the gate. Adding a line is not free.
+#
+# Each reason must name the evidence: the upstream commit that moved it, or the
+# surviving symbol that replaced it.
+
+driver/operator-hold-chip	GithubPrChipDisplay	fork-only exported type in web/src/components/SessionPrChip.tsx; upstream #2421-era chip code returns the shape inferred from resolveGithubPrChipDisplay() instead of naming it. The feature is intact: isGithubPrHoldPulse and holdPulse are both present (2 files / 1 file, same counts as the fork parent 360c9d58d).
+
+driver/doctor-provenance	forkTranscript	path token of hub/src/sync/forkTranscript.ts, which UPSTREAM deleted in e57df1822 (#2421) — its own message: "Move selectForkTranscriptPrefix into forkBoundary.ts as the single home ... the same function with identical behavior". syncEngine.ts imports selectForkTranscriptPrefix from './forkBoundary' and uses it; forkBoundary.ts exports it.
+driver/overseer-brain-active	forkTranscript	same deletion as driver/doctor-provenance above (upstream e57df1822 / #2421); this layer only referenced the module path.
+
+driver/doctor-provenance	restart_unsupported	upstream's error code for the supervisedRestart guard in restartMachineRunner. The FORK wins this competing edit with a superset: it keeps that guard AND adds a second (cliBinaryUpdatedOnDisk), so it names the code restart_unavailable to cover both. All four declared codes are produced, and hub/src/sync/runnerEnsure.test.ts expects restart_unavailable — no dead arm.
+
+driver/238-github-pr-schema-reconcile	KNOWN_GITHUB_PR_STATUSES	superseded by upstream's typed forge enums (hapi#238). Upstream's enum uses 'pass'; the fork's hapi-meta-daily.sh writes 'passing'. Adjudicated in docs/operator/2026-11-19-absorb-redo-checkpoint.md — externalRefs openState/checks/merge stay deliberately untyped so both vocabularies validate.
+driver/238-github-pr-schema-reconcile	toKnownGithubPrStatus	coercer for KNOWN_GITHUB_PR_STATUSES above; same hapi#238 adjudication.
+driver/238-github-pr-schema-reconcile	knownStatus	local binding inside toKnownGithubPrStatus; removed with it.
