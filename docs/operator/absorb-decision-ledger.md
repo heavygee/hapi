@@ -52,6 +52,8 @@ Each of these changes how the soup behaves versus what is running today.
 | B11 | Settings persistence | read → mutate → write | `updateSettings` (one operation) | The pair could lose a concurrent settings write landing between read and write. |
 | B12 | Session ordering | Inlined active-first/pending-count comparator | `compareSessionSummaries` (order key) | `shared/src/sessionOrder.ts` was already here with passing tests and the route simply never called it. |
 | B13 | `forkTranscript` module | Present | DELETED upstream (#2421), function moved to `forkBoundary.ts` | Upstream's own message: "the same function with identical behavior". |
+| B14 | Claude steering ack | Nothing — zero references on the fork tip | `replayUserMessages: true`, the pending-steer result branch, `closeSteering()` in finally, `onResultAccepted` wired to the launcher | **Not a fork decision.** The merge-base has the whole feature; a prior "keep tip" soup remat dropped it AND deleted `claudeRemote.steer.test.ts`, so no test failed to report the loss. The ack machinery (`pendingSteers`) was still here — only the flag that makes Claude echo was missing, so **every steer in the live driver today reports UNDELIVERED after delivering**. |
+| B15 | `/compact` summary + token delta | `isCompactCommand` boolean + `compactFailure` string → one text line, "Compaction completed" | Transcript summary promoted into a `compact-summary` session event, `📦 Compacted (N → M tokens)` fallback, context bar refreshed from the boundary's post-tokens | Same provenance as B14: base had it, the fork line dropped it. The merge kept upstream's **scaffolding** and ran the fork's **logic**, so `beginCompactCommand`, `lookupCompactSummary`, `compactState`, `compactMetadata` and the 3-arg `onReady` contract were all present and dead. **Operator-visible:** /compact output changes from a bare line to a summary card. Recovered 29 upstream tests. |
 
 ## C. SPLIT and OPEN
 
@@ -62,6 +64,24 @@ Each of these changes how the soup behaves versus what is running today.
 | C3 | `filterCollapseOverrides` | **OPEN-ish.** Decided for the fork (A12), but it still reports in the upstream-addition audit, so it needs an adjudication entry or a revisit. |
 
 ---
+
+## Structural finding: prior "keep tip" remats dropped features *and* their alarms
+
+B1, B14 and B15 are the same accident three times, and it is worth stating on
+its own because it changes how much the soup can be trusted:
+
+A previous soup remat resolved a conflict by keeping the fork tip wholesale.
+That deleted an upstream feature **and the test file that guarded it**, so the
+suite stayed green and the loss left no trace. B14 was found only because this
+absorb re-introduced upstream's test file; nothing in the fork's own suite
+could ever have reported it. The live driver's 100% green is therefore
+**silence about these, not proof** — steering has been reporting messages as
+undelivered after delivering them, for however long that resolution has stood.
+
+Practical consequence for this absorb: when a file is shorter here than in
+BOTH parents, that is a signal, not noise. The three clusters above were all
+found that way (`replayUserMessages` 2 files vs 3; `compactCompletion` 0 refs
+vs 21 in both parents; `orphanReap` 369 lines vs 389).
 
 ## What this ledger does NOT yet cover
 
