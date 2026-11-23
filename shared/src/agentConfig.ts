@@ -57,7 +57,15 @@ function fields(...fields: AgentConfigFieldDescriptor[]): AgentConfigFieldDescri
 }
 
 const BUILTIN_DESCRIPTORS: Record<AgentFlavor, AgentConfigFieldDescriptor[]> = {
-    agy: fields({ ...MODEL, optionSource: 'machine' }, PERMISSION),
+    // The effort field is upstream #2244's, dropped by the same prior absorb
+    // that reverted agy's Capabilities.Effort in flavors.ts. Without it
+    // EffortField bails at the descriptor lookup and renders no <select> at
+    // all, so the capability fix alone was not enough to restore the control.
+    agy: fields(
+        { ...MODEL, optionSource: 'machine' },
+        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
+        PERMISSION
+    ),
     claude: fields(MODEL, { id: 'effort', section: 'effort', kind: 'select', optionSource: 'static', availability: 'both' }, PERMISSION),
     codex: fields(
         { ...MODEL, optionSource: 'machine' },
