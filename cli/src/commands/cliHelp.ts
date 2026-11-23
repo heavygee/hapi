@@ -15,13 +15,18 @@ ${chalk.bold('Identity:')}
 ${chalk.bold('Hub / fleet:')}
   hapi auth              Login, status, token
   hapi hub               Start the API + web hub
+  hapi server            Alias for hapi hub
   hapi runner            Background daemon (spawn + self-upgrade)
   hapi doctor            Diagnostics
+  hapi usage [--json]    When agents were working, across machines
 
 ${chalk.bold('Sessions / peers:')}
   hapi                   Start Claude Code (default)
   hapi cursor|codex|pi|opencode|kimi|grok|copilot|agy
   hapi resume [id]       Resume a local HAPI session
+  hapi codex --yolo      Start Codex with automatic approvals
+  hapi attach …          Experimental bridge to an external Codex thread
+  hapi detach <id>       Detach HAPI without stopping the external engine
   hapi ping-peer         Message another session (prefer MCP ping_peer in-session)
   hapi inspect-peer      Read another session (no resume)
   hapi set-mode          Change a session's permission mode

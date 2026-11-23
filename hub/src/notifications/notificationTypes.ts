@@ -18,7 +18,8 @@ export type ModelErrorNotification = {
     transient: boolean                    // retryable hint (rate_limit / canceled / timeout)
     rawSnippet: string                    // first 400 chars of the raw error text
     priorAssistantClaimsDone: boolean     // agent said "Done"/"Committed" right before the error
-    atTs: number                          // metadata.lastModelError.atTs, used for dedup
+    eventId: string                       // metadata.lastModelError.eventId — notify/ack identity
+    atTs: number                          // display / telemetry only (not monotonic identity)
 }
 
 /**
@@ -50,4 +51,10 @@ export type NotificationChannel = {
 export type NotificationHubOptions = {
     readyCooldownMs?: number
     permissionDebounceMs?: number
+    /**
+     * Backoff delays (ms) for model-error delivery retries after a failed
+     * dispatch. Empty / omitted uses the default ladder. Exhausted delays
+     * keep the watermark so session-updated storms do not re-fire forever.
+     */
+    modelErrorRetryDelaysMs?: number[]
 }

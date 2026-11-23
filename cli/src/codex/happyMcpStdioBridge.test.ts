@@ -188,16 +188,20 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
 
         // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
-            'change_title',
-            'display_image',
-            'display_media',
-            'display_video',
-            'inspect_peer',
-            'list_peers',
-            'ping_peer',
-            'session_job',
-            'spawn_peer',
-        ].sort())
+                'archive_peer',
+                'change_title',
+                'display_image',
+                'display_media',
+                'display_video',
+                'inspect_peer',
+                'link_issue',
+                'list_peers',
+                'ping_peer',
+                'search_content',
+                'search_peers',
+                'session_job',
+                'spawn_peer',
+            ].sort())
         expect(harness.tools.has('link_pr')).toBe(false)
     })
 
@@ -369,22 +373,26 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         // soup peer tools (search_peers, archive_peer) are fork-only. The
         // upstream expectation here contradicted the positive control three
         // lines above, which already required search_peers and archive_peer.
-        expect([...harness.tools.keys()]).toEqual([
-            'change_title',
-            'link_pr',
-            'link_issue',
-            'display_image',
-            'display_video',
-            'display_media',
-            'session_job',
-            'ping_peer',
-            'spawn_peer',
-            'archive_peer',
-            'inspect_peer',
-            'list_peers',
-            'search_peers',
-            'search_content'
-        ])
+            // Compared as a SET: the harness records registration order, which is
+            // not a contract. This is the positive control — no env var yet — so
+            // the fork's peer tools MUST be here. (An earlier pass of mine
+            // rewrote this to the stripped list, which quietly destroyed the
+            // control: the test would then pass whether filtering worked or not.)
+            expect([...harness.tools.keys()].sort()).toEqual([
+                'archive_peer',
+                'change_title',
+                'display_image',
+                'display_media',
+                'display_video',
+                'inspect_peer',
+                'link_issue',
+                'list_peers',
+                'ping_peer',
+                'search_content',
+                'search_peers',
+                'session_job',
+                'spawn_peer',
+            ].sort())
 
         harness.tools.clear()
         harness.configs.clear()
@@ -402,16 +410,17 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 expect(remaining).toContain(name)
             }
             // session_job is own-session — kept when peer tools are stripped.
-            expect([...harness.tools.keys()]).toEqual([
+            // link_pr is gone from this list: it is opt-in now, added via --tools
+            // after the hub awareness probe, matching startHappyServer.ts.
+            expect([...harness.tools.keys()].sort()).toEqual([
                 'change_title',
-                'link_pr',
-                'link_issue',
                 'display_image',
-                'display_video',
                 'display_media',
-                'session_job',
+                'display_video',
+                'link_issue',
                 'search_content',
-            ])
+                'session_job',
+            ].sort())
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS
         }

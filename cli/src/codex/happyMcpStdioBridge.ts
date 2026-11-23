@@ -18,6 +18,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { z } from 'zod'
 import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_LINKS_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from '@/modules/common/displayImagePrompt'
+// Upstream's concise tool descriptions. The fork composed these inline from
+// its DISPLAY_*_PROMPT_CURSOR blocks, which produced a multi-paragraph
+// description per tool; upstream's constants carry the same delivery
+// contract in one line plus DELIVERY_SCOPE, and the bridge's own test
+// asserts that wording. startHappyServer.ts already uses these, so this
+// keeps the two MCP surfaces describing the tools identically.
+import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 import {
   ARCHIVE_PEER_TOOL_DESCRIPTION,
   INSPECT_PEER_TOOL_DESCRIPTION,
@@ -43,7 +50,10 @@ import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools
 const DEFAULT_TOOL_NAMES = [
   'change_title',
   'link_issue',
-  'link_pr',
+  // `link_pr` is opt-in; internal launchers add it via --tools after probing the hub.
+  // It was a DEFAULT here while startHappyServer.ts gates it behind the same
+  // awareness probe, so the two MCP surfaces disagreed and a standalone bridge
+  // advertised a tool the hub may have had PR awareness switched off for.
   'display_image',
   'display_video',
   'display_media',
@@ -260,7 +270,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       server.registerTool<any, any>(
         'display_image',
         {
-          description: `Display a local image file to the human user inline in the current HAPI chat session. ${DISPLAY_IMAGE_PROMPT_CURSOR}`,
+          description: DISPLAY_IMAGE_TOOL_DESCRIPTION,
           title: 'Display Image',
           inputSchema: displayImageInputSchema,
         },
@@ -290,7 +300,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       server.registerTool<any, any>(
         'display_video',
         {
-          description: `Display a local mp4 or webm file inline in the current HAPI chat session. ${DISPLAY_VIDEO_PROMPT_CURSOR}`,
+          description: DISPLAY_VIDEO_TOOL_DESCRIPTION,
           title: 'Display Video',
           inputSchema: displayVideoInputSchema,
         },
@@ -320,7 +330,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       server.registerTool<any, any>(
         'display_media',
         {
-          description: `Send a local image, video, audio, or other file to the current HAPI chat session. ${DISPLAY_MEDIA_PROMPT_CURSOR}`,
+          description: DISPLAY_MEDIA_TOOL_DESCRIPTION,
           title: 'Display Media',
           inputSchema: displayMediaInputSchema,
         },
