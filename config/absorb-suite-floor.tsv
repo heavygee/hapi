@@ -1,0 +1,9 @@
+# Minimum number of tests that must RUN per package. A ratchet: raise it
+# when the real total rises, never lower it to make a run pass. See
+# scripts/tooling/absorb/suite-census.sh for why a pass rate cannot
+# replace this.
+cli	6319
+hub	2870
+relay	118
+shared	765
+web	5186
