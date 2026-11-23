@@ -173,7 +173,18 @@ describe('BaseLocalLauncher Abort queue preservation', () => {
         expect(launch).not.toHaveBeenCalled()
     })
 
-    it('keeps Abort RPC abort-and-reset behavior', async () => {
+    // RESTATED (absorb 9a4822484). This was 'keeps Abort RPC abort-and-reset
+    // behavior' and asserted queue.size() === 0. The merge-base reset the queue in
+    // doAbort and the fork inherited that; upstream has since removed the reset
+    // deliberately — a plain Stop in local mode means "switch to remote", and the
+    // queue is shared with the remote launcher that takes over, so dropping it
+    // loses messages the operator already sent. The fork made no competing edit
+    // here, it simply never changed base, and upstream covers the new contract
+    // with three tests ('keeps pending queued messages … across Abort',
+    // 'preserves the queue across repeated Abort', 'preserves the queue across
+    // exit'). Kept this test for its still-valid assertion that Abort really does
+    // abort the process, with the queue expectation moved to the live contract.
+    it('aborts the process via the Abort RPC and preserves the queue for the remote launcher', async () => {
         const harness = createHarness()
         const launcher = new BaseLocalLauncher({
             label: 'local',
@@ -193,7 +204,7 @@ describe('BaseLocalLauncher Abort queue preservation', () => {
 
         await expect(runPromise).resolves.toBe('switch')
         expect(harness.abortLog[0]?.aborted).toBe(true)
-        expect(harness.queue.size()).toBe(0)
+        expect(harness.queue.size()).toBe(1)
     })
 
     it('keeps Switch RPC abort-and-keep-queue behavior', async () => {
