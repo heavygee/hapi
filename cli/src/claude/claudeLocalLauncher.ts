@@ -8,6 +8,7 @@ import { applySessionTitleFallback } from './utils/sessionTitleFallback';
 import { resolveClaudeLocalResumeGuardId } from "./utils/claudeResumeGuard";
 import { resolveClaudeLaunchModel } from './utils/claudeSettings';
 import type { RawJSONLines } from './types';
+import { ClaudeToolResultImages } from './utils/toolResultImages';
 
 // Local transcripts carry bare model ids and no context_window, so the web
 // guesses 200k. When the TUI runs a "[1m]" model, stamp 1M on messages from
@@ -21,7 +22,16 @@ function stampContextWindow(message: RawJSONLines, contextModel: string | null):
     }
 }
 
+function isInterruptMarker(message: RawJSONLines): boolean {
+    if (message.type !== 'user' || message.isSidechain) return false;
+    const content = message.message.content;
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    return Array.isArray(blocks) && blocks.some((block) =>
+        block.type === 'text' && typeof block.text === 'string' && block.text.startsWith('[Request interrupted by user'));
+}
+
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    const toolResultImages = new ClaudeToolResultImages();
 
     // Create scanner
     const scanner = await createSessionScanner({
@@ -29,6 +39,13 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
         workingDirectory: session.path,
         onMessage: (message) => {
             session.localPermissionBridge.onTranscript(message);
+            // Esc-interrupted turns fire no Stop hook; Claude Code only
+            // writes this marker to the transcript. The scanner can deliver it
+            // after the next prompt's hook, so skip markers older than that turn.
+            if (session.thinking && isInterruptMarker(message)
+                && !(Date.parse(message.timestamp ?? '') < session.localTurnStartedAt)) {
+                session.onThinkingChange(false);
+            }
             // Preserve the AI-generated title emitted by Claude Code's native
             // interactive CLI. It is metadata, not a visible chat message.
             if (message.type === 'ai-title') {
@@ -48,7 +65,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 return
             }
             stampContextWindow(message, session.localContextModel)
-            session.client.sendClaudeSessionMessage(message)
+            toolResultImages.send(session.client, message)
         }
     });
 
@@ -138,6 +155,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
         return await launcher.run();
     } finally {
         // Cleanup
+        session.onThinkingChange(false);
         session.localPermissionBridge.stop();
         session.removeSessionFoundCallback(handleSessionFound);
         await scanner.cleanup();

@@ -87,6 +87,11 @@ function createSessionStub() {
         client: {
             rpcHandlerManager: { registerHandler: () => {} },
             sendClaudeSessionMessage: () => {},
+            // Upstream's launcher reads client.getMetadata()?.claudeRewind when
+            // deciding resume intent. This fork-only retry test stubbed the
+            // client before that call existed, so it died with "getMetadata is
+            // not a function" rather than on anything it asserts.
+            getMetadata: () => null,
             sendSessionEvent: (event: SessionEvent) => { events.push(event); }
         },
         addSessionFoundCallback: () => {},

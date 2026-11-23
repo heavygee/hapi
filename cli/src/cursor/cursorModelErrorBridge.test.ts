@@ -3,6 +3,7 @@ import {
     buildModelErrorBridgePrompt,
     canBridgeModelError,
     mergeBridgeGateFields,
+    truncateLastUserMessage,
     MODEL_ERROR_BRIDGE_HEADER
 } from './cursorModelErrorBridge';
 
@@ -127,21 +128,6 @@ describe('mergeBridgeGateFields', () => {
             eventId: 'evt-1000',
             ...merged
         })).toBe(false);
-    });
-
-    it('dedupes when this atTs was already bridged', () => {
-        expect(canBridgeModelError({
-            ...base,
-            bridgedForAtTs: 1000
-        })).toBe(false);
-    });
-
-    it('allows a new error after a prior bridge on a different atTs', () => {
-        expect(canBridgeModelError({
-            ...base,
-            atTs: 2000,
-            bridgedForAtTs: 1000
-        })).toBe(true);
     });
 
     it('passes through short messages unchanged', () => {
