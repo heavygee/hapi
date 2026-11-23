@@ -193,6 +193,15 @@ export function HappyUserMessage() {
                             </div>
                         ) : null}
                         {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {/* importedReference was computed above and never rendered: a
+                            branched message's carried-over context got sliced off the
+                            visible text and then discarded, so the reader saw only the
+                            new instruction with no way to see what it branched from.
+                            The branch.importedReference locale key already existed. */}
+                        {importedReference ? <details className="mt-2 text-xs">
+                            <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
+                            <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>
+                        </details> : null}
                         {hasAttachments ? <MessageAttachments attachments={attachments} /> : null}
                     </div>
                     {showStatus && (
