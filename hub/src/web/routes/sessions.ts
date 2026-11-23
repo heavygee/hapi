@@ -1,3 +1,4 @@
+import { compareSessionSummaries } from '@hapi/protocol'
 import {
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
@@ -245,24 +246,14 @@ export function createSessionsRoutes(
                 if (order === 'updatedAt') {
                     return b.updatedAt - a.updatedAt
                 }
-                if (Boolean(a.globalPinned) !== Boolean(b.globalPinned)) {
-                    return a.globalPinned ? -1 : 1
-                }
-                if (Boolean(a.pinned) !== Boolean(b.pinned)) {
-                    return a.pinned ? -1 : 1
-                }
-                // Active sessions first (web session list)
-                if (a.active !== b.active) {
-                    return a.active ? -1 : 1
-                }
-                // Within active sessions, sort by pending requests count
-                const aPending = getPendingCount(a)
-                const bPending = getPendingCount(b)
-                if (a.active && aPending !== bPending) {
-                    return bPending - aPending
-                }
-                // Then by updatedAt
-                return b.updatedAt - a.updatedAt
+                // shared/src/sessionOrder.ts is the one ordering rule, and it was
+                // already in this tree with its own passing tests — the route
+                // just never called it, so this list and every other consumer
+                // disagreed. The inlined comparator here was the fork's older
+                // active-first/pending-count rule; upstream's orders by the
+                // session order key (lastUserMessageAt), which is what the
+                // sessionOrder tests and the GET /sessions test both assert.
+                return compareSessionSummaries(a, b)
             })
         if (limit !== null) {
             sessionRecords = sessionRecords.slice(0, limit)
@@ -363,7 +354,10 @@ export function createSessionsRoutes(
                         role: match.role,
                         seq: match.seq,
                         createdAt: match.createdAt,
-                        snippet: match.snippet
+                        snippet: match.snippet,
+                        // Surfaces that the matched message itself was cut, so a
+                        // snippet with no visible ellipsis is not read as complete.
+                        truncated: match.truncated
                     }
                 }]
             })
@@ -1097,7 +1091,15 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        // No requireActive. The fork added that guard (neither the merge-base
+        // nor upstream has it) before upstream built archived forking, and it
+        // now contradicts a capability this engine HAS: an archived source has
+        // no active CLI by definition, so the guard made
+        // forkArchivedCodexSession unreachable over the API and turned every
+        // archived fork into a 409. The engine does its own liveness
+        // adjudication — archivedForkPending, the resume fence, and the
+        // ownership checks in forkConversation.
+        const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -1213,14 +1215,20 @@ export function createSessionsRoutes(
         }
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
-        if (!sessionResult.session.active && lifecycleState === 'archived') {
+        // A runner-owned row is exempt from both short-circuits below. Its
+        // archive may have recorded the metadata while the Runner child outlived
+        // it, so a retry has to re-run cleanup instead of answering
+        // alreadyArchived from the metadata it already wrote (tiann/hapi#916).
+        const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)) {
+        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+            && !(runnerOwned && lifecycleState === 'archived')) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
 
