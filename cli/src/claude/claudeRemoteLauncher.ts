@@ -724,6 +724,14 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onFirstResult: (initialMessage) => {
                             applySessionTitleFallback(session.client, initialMessage);
                         },
+                        onResultAccepted: () => {
+                            // The input has completed at the SDK boundary even if
+                            // ready is deferred (a steer follow-up turn). A later
+                            // stream failure must recover only the outstanding
+                            // steer, not replay the prompt that already ran.
+                            reachedReadyThisAttempt = true;
+                            inFlightMessage = null;
+                        },
                         onCompletionEvent: (message: string) => {
                             logger.debug(`[remote]: Completion event: ${message}`);
                             session.client.sendSessionEvent({ type: 'message', message });

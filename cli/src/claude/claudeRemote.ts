@@ -448,6 +448,11 @@ export async function claudeRemote(opts: {
         pathToClaudeCodeExecutable: getDefaultClaudeCodePath(),
         settingsPath: opts.hookSettingsPath,
         additionalDirectories: [getHapiBlobsDir()],
+        // Steering acks a mid-turn message by its echo: `pendingSteers` above is
+        // only resolved(true) when Claude replays the user message back to us.
+        // Without this flag no echo ever arrives, so every steer falls through to
+        // closeSteering() and reports UNDELIVERED even when it was delivered.
+        replayUserMessages: true,
     }
 
     if (!awaitingForkInit && !awaitingResumeAtInit) {
@@ -764,15 +769,30 @@ export async function claudeRemote(opts: {
             // Handle result messages
             if (message.type === 'result') {
                 resultSeq += 1;
+                // Before the pending-steer check below, which `continue`s: a first
+                // result still has to be reported even if a steer is outstanding.
+                if (resultSeq === 1 && specialCommand.type === null && initial) {
+                    opts.onFirstResult?.(initial.message);
+                }
+
+                if (pendingSteers.size > 0) {
+                    // The turn ended before Claude reached a tool boundary for
+                    // a steered message; it starts a follow-up turn for it. So
+                    // this result must NOT end the turn: no updateThinking(false),
+                    // no setSteerable(false), no next-message scheduling.
+                    logger.debug(`${debugPrefix} result #${resultSeq} received with ${pendingSteers.size} pending steer(s); turn continues`);
+                    // The delivered prompt is complete; a later stream failure
+                    // must recover only the outstanding steer, not replay it.
+                    opts.onResultAccepted?.();
+                    continue;
+                }
+
                 updateThinking(false);
+                setSteerable(false);
                 logger.debug(
                     `${debugPrefix} result #${resultSeq} received; scheduling next user message ` +
                     `(nextInFlight=${nextMessageFetchInFlight}, inputEnded=${inputEnded})`
                 );
-
-                if (resultSeq === 1 && specialCommand.type === null && initial) {
-                    opts.onFirstResult?.(initial.message);
-                }
 
                 let completionEvent: string | undefined;
                 if (isCompactCommand) {
@@ -818,10 +838,19 @@ export async function claudeRemote(opts: {
             throw e;
         }
     } finally {
+        // Any steer Claude never echoed resolves(false) here. Without this the
+        // caller's `delivered` promise is simply abandoned when the stream closes
+        // and a steering RPC hangs forever instead of reporting undelivered.
+        closeSteering();
         logger.debug(
             `${debugPrefix} finally ` +
             `(streamMessages=${streamMessageSeq}, results=${resultSeq}, nextFetches=${nextMessageFetchSeq}, inputEnded=${inputEnded})`
         );
+        // Both registered above and in neither case unregistered: the mode
+        // listener and effort applier outlived the stream they drive, so a
+        // post-turn mode switch reached a handler whose process is gone.
+        opts.setPermissionModeListener?.(null);
+        opts.setEffortApplier?.(null);
         updateThinking(false);
     }
 }
