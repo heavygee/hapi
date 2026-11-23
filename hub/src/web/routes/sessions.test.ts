@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import { SessionArchiveUncontrollableError } from '../../sync/syncEngine'
 import { parseIssueUrl } from '@hapi/protocol/schemas'
+import { getLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
@@ -1571,7 +1572,14 @@ describe('sessions routes', () => {
         ])
     })
 
-    it('rejects Safe Yolo for Codex', async () => {
+    // FORK DIVERGENCE (replaces upstream's 'rejects Safe Yolo for Codex').
+    // Neither the merge-base nor upstream lists safe-yolo in
+    // CODEX_PERMISSION_MODES; the fork ADDED it, so this is the fork's feature
+    // and not stale upstream. It stays, and the fork's own boundary is asserted
+    // in place of upstream's: an EXISTING codex session may be switched to Safe
+    // Yolo, while getLaunchPermissionModesForFlavor keeps it off NEW codex
+    // sessions, which use the native shared runtime.
+    it('allows Safe Yolo on an existing Codex session but not at launch', async () => {
         const session = createSession({
             active: false,
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' }
@@ -1584,9 +1592,12 @@ describe('sessions routes', () => {
             body: JSON.stringify({ mode: 'safe-yolo' })
         })
 
-        expect(response.status).toBe(400)
-        expect(await response.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
-        expect(applySessionConfigCalls).toEqual([])
+        expect(response.status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'safe-yolo' }]
+        ])
+        expect(getLaunchPermissionModesForFlavor('codex')).not.toContain('safe-yolo')
+        expect(getPermissionModesForFlavor('codex')).toContain('safe-yolo')
     })
 
     it('applies permission mode changes for inactive sessions', async () => {
