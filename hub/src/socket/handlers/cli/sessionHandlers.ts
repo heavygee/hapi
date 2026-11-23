@@ -19,6 +19,7 @@ import { extractFailingMermaidBlocks, buildMermaidRenderIssueHint } from '../../
 import type { CliSocketWithData } from '../../socketTypes'
 import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
+import { externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 
 /**
  * CLI `update-metadata` often sends a local cache snapshot. Empty
@@ -458,9 +459,25 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             omitEmptyExternalRefsOnCliMetadataWrite(metadata)
         )
 
+        // gatedMetadata was computed here and then DISCARDED — the write below
+        // used the un-stripped metadata, so with githubPrAwareness off a CLI
+        // socket write still persisted externalRefs while the HTTP path
+        // stripped them. Same one-path-hardened asymmetry as the ripgrep
+        // symlink guard.
+        //
+        // And validate before persisting, as hub/src/web/routes/cli.ts already
+        // does: externalRefsInMetadataValid rejects a malformed array rather
+        // than storing it, where a later MetadataSchema parse would null the
+        // whole metadata object out. The socket path had no such check, so the
+        // two writers disagreed about what was acceptable.
+        if (!externalRefsInMetadataValid(gatedMetadata)) {
+            cb({ result: 'error' })
+            return
+        }
+
         const result = store.sessions.updateSessionMetadata(
             sid,
-            preserveHubOwnedMetadata(omitEmptyExternalRefsOnCliMetadataWrite(metadata), sessionAccess.value.metadata),
+            preserveHubOwnedMetadata(gatedMetadata, sessionAccess.value.metadata),
             expectedVersion,
             sessionAccess.value.namespace
         )
