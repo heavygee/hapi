@@ -53,6 +53,18 @@ function renderSummary(showDetailedStatus: boolean) {
     )
 }
 
+// Fork-only helper, lost in the merge while its three call sites survived —
+// the suite died with "expectUnreadOnce is not defined" rather than on any
+// assertion. Upstream's copy of this file has no such helper.
+function expectUnreadOnce() {
+    expect(screen.getByTestId('session-unread')).toBeInTheDocument()
+    expect(screen.getByText('New activity')).toHaveClass('sr-only')
+    expect(document.querySelectorAll('[data-testid="session-unread"]')).toHaveLength(1)
+    expect(screen.queryAllByRole('tooltip', { hidden: true }).filter(node =>
+        node.textContent?.includes('New activity')
+    )).toHaveLength(0)
+}
+
 describe('SessionRowSummary background status', () => {
     beforeEach(() => {
         localStorage.clear()
@@ -1139,6 +1151,12 @@ describe('SessionRowSummary model-error + attention', () => {
 
         const badge = container.querySelector('[data-testid="session-presence"]')
         expect(badge).toHaveAttribute('data-presence', 'working')
-        expect(badge).toHaveClass('animate-pulse')
+        // Upstream moved this animation from a CSS class to the shared
+        // low-rate ticker, which this component implements — the sibling
+        // test 'animates the running spinner and presence badge from the
+        // low-rate ticker' asserts the class is ABSENT. The two
+        // expectations cannot both hold; this is the fork's older body
+        // for a test upstream also has, so it takes upstream's assertion.
+        expect(badge.style.opacity).toBe('1')
     })
 })
