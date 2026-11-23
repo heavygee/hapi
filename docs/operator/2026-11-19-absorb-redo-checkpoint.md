@@ -336,3 +336,43 @@ What is NOT yet proven, and the honest size of the gap:
 The remaining 11 need the same treatment, one at a time. Until each is either
 restored or written down as superseded, this tree is NOT provably complete and
 must not be promoted.
+
+## Inherited CI: #2574 is NOT this absorb's (2026-11-23)
+
+Meta's PR-watcher seat flagged that upstream main's `browser` check has been red
+since 05:16Z, bisected to `6989fd0a9` (the #2519 merge, which added
+`e2e/auth-network-recovery.spec.ts`), tracked at tiann/hapi#2574 — and warned
+that the absorb would inherit it once it took upstream's `test.yml` allowlist.
+
+Checked, and it does not apply to this merge:
+
+- `6989fd0a9` is **not** an ancestor of this absorb's upstream parent
+  `f288d8511` (2026-11-19). Upstream is 35 commits beyond that parent.
+- In the composed tree, `.github/workflows/test.yml` has **0**
+  `auth-network-recovery` references and `e2e/auth-network-recovery.spec.ts`
+  does not exist. Only current `upstream/main` (`fe6de3d26`) has either.
+- The remat does not change it: `6989fd0a9` is not an ancestor of
+  `origin/main` either, and fork main has neither the allowlist line nor the
+  spec file.
+
+So fork `browser` staying GREEN after this absorb is the expected result and is
+not evidence against the bisect. #2574 arrives with the next upstream absorb —
+the one that moves the base past `f288d8511`. Whoever holds that should not
+spend repair budget on `:141` / `:257` / `:91` of that spec.
+
+## Shadow ref removed (2026-11-23)
+
+`refs/heads/upstream/main` (`f24d04f67`) was shadowing
+`refs/remotes/upstream/main` (`fe6de3d26`), because git resolves `refs/heads`
+first; bare `upstream/main` silently meant a base 2 commits stale, with only a
+`warning: refname 'upstream/main' is ambiguous` on stderr that `--quiet` hides.
+Deleted from this seat after re-deriving the evidence (0 unique commits, strict
+ancestor, 0 worktree checkouts). Reversible: `git branch upstream/main f24d04f67`.
+
+It had also been feeding one measurement in this absorb: the per-layer commit
+counts taken with `git rev-list --count <layer> ^upstream/main`. No decision
+changed — the conclusion there (that `--auto` pooled only `${ref}^`, the
+layer's last commit) came from reading the script, and the finding that
+mattered was re-verified against explicit shas — but it is a reminder that a
+shadow ref contaminates every consumer of the bare name, not just the tool that
+surfaces it.
