@@ -302,10 +302,10 @@ export async function reapRunnerSpawnedOrphans(
         // Legacy: pids only — capture markers in a separate probe (tests / older callers).
         const orphanPids = await deps.findOrphans(sessionId)
         if (orphanPids === 'scan_failed') return 'still_alive'
-        targets = orphanPids.map((pid) => ({
+        targets = await Promise.all(orphanPids.map(async (pid) => ({
             pid,
-            startMarker: getStartMarker(pid),
-        }))
+            startMarker: await getStartMarker(pid),
+        })))
     } else {
         const found = await findRunnerSpawnedOrphanTargets(sessionId)
         if (found === 'scan_failed') return 'still_alive'
@@ -325,7 +325,7 @@ export async function reapRunnerSpawnedOrphans(
             // No generation identity from the match snapshot. If the PID is
             // already dead the orphan is gone; if still alive, skip kill and
             // continue other targets (do not abort the whole sweep).
-            if (!isAlive(orphanPid)) {
+            if (!await isAlive(orphanPid)) {
                 resolved++
                 continue
             }
@@ -333,12 +333,17 @@ export async function reapRunnerSpawnedOrphans(
             continue
         }
 
-        const currentMarker = getStartMarker(orphanPid)
+        // await: these deps are async upstream. The merge kept the fork's
+        // synchronous call sites, so getStartMarker returned a Promise that
+        // never equalled expectedMarker — every orphan took the "generation
+        // changed" branch, prepare() was never reached, and nothing was ever
+        // killed while the function still reported success.
+        const currentMarker = await getStartMarker(orphanPid)
         if (currentMarker === null) {
             // Probe failed mid-flight. Null is not proof of PID reuse (psutil
             // lesson: unknown create_time ≠ recycled). Skip kill; if still
             // alive, mark unconfirmed and continue.
-            if (!isAlive(orphanPid)) {
+            if (!await isAlive(orphanPid)) {
                 resolved++
                 continue
             }
