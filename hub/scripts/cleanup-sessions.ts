@@ -303,7 +303,10 @@ async function confirm(message: string): Promise<boolean> {
 }
 
 // Delete sessions by IDs
-function deleteSessions(db: Database, ids: string[]): number {
+// Exported for cleanup-sessions.test.ts, which upstream added alongside
+// this export; without it the whole suite failed to load as an "Unhandled
+// error between tests" rather than a test failure.
+export function deleteSessions(db: Database, ids: string[]): number {
     if (ids.length === 0) return 0
 
     const placeholders = ids.map(() => '?').join(', ')
@@ -410,7 +413,14 @@ Examples:
     }
 }
 
-main().catch(err => {
-    console.error('Error:', err.message)
-    process.exit(1)
-})
+// Guarded like upstream. cleanup-sessions.test.ts imports this module, and an
+// unguarded top-level main() runs the whole script on import: it opens the
+// configured database and exits the process. That only became visible once
+// exporting deleteSessions let the suite load at all, and it then aborted the
+// entire hub test run before any other file.
+if (import.meta.main) {
+    main().catch(err => {
+        console.error('Error:', err.message)
+        process.exit(1)
+    })
+}

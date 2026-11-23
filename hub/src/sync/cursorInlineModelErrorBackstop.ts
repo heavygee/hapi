@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
     classifyCursorAgentMessage,
     isCompletionClaim
@@ -131,6 +132,14 @@ export function tryPromoteCursorInlineModelErrorFromMessage(args: {
         kind: failure.kind,
         transient: failure.transient,
         rawSnippet,
+        // MetadataSchema REQUIRES eventId: upstream moved model-error identity
+        // off wall-clock atTs (clocks can move backwards) and the notification
+        // hub dedupes on it. This fork-only backstop predates that and built a
+        // lastModelError without one, so the store write failed validation and
+        // every promotion silently returned false. Minted here, like the CLI's
+        // own cursor bridge does, since the backstop IS the originator of this
+        // event — nothing upstream of it assigned an id.
+        eventId: randomUUID(),
         atTs: args.atTs,
         priorAssistantClaimsDone: priorAssistantClaimsDone(args.store, args.sessionId, args.messageSeq),
         ...(lastUserMessage ? { lastUserMessage } : {})

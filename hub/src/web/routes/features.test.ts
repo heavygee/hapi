@@ -124,7 +124,11 @@ describe('features routes', () => {
 
         const response = await app.request('/api/features')
         expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
+        // toMatchObject, not toEqual: this fork-only test was written when
+        // /api/features returned githubPrAwareness alone, and upstream's
+        // endpoint now also carries prChipDisplay. Its subject is the default,
+        // not the full payload shape, which features.test.ts already covers.
+        expect(await response.json()).toMatchObject({
             githubPrAwareness: { enabled: false, source: 'default' }
         })
     })

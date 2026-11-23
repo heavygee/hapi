@@ -384,7 +384,14 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    // The fork's #2062 hub-wide session-start wait. It was
+                    // RESOLVED above and then never put on the wire, so the
+                    // runner never received it and the setting did nothing.
+                    // Spread conditionally: with nothing configured the field
+                    // must be ABSENT, not null, so the runner keeps its own
+                    // HAPI_RUNNER_WEBHOOK_TIMEOUT_MS default.
+                    ...(typeof sessionStartTimeoutMs === 'number' ? { sessionStartTimeoutMs } : {})
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )

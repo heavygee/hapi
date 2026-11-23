@@ -344,11 +344,17 @@ describe('cli lazy session creation', () => {
         })
 
         expect(response.status).toBe(200)
+        // The trailing two are the fork's enrollment arguments — machine tag
+        // and runnerProof (#2038 / #287, which also added
+        // MachineTagConflictError) — absent from upstream's four-arg call and
+        // undefined here because this request carries neither.
         expect(getOrCreateMachine).toHaveBeenCalledWith(
             'machine-1',
             { host: 'localhost' },
             null,
-            'default'
+            'default',
+            undefined,
+            undefined
         )
         expect(getOrCreateSession).toHaveBeenCalledWith(
             'lazy-tag',

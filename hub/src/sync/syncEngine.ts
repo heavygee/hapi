@@ -59,6 +59,8 @@ import { MessageService, type RetryIndeterminateMessageResult } from './messageS
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { createPromptTitle } from './promptTitle'
+import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
+import { isUserInputMessage } from '../store/sessionUserActivity'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { RpcGateway, RpcTargetMissingError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse, RunnerStopRpcError } from './rpcGateway'
 import { ArchiveCleanupError } from './archiveCleanupError'
@@ -251,6 +253,9 @@ export class SyncEngine {
     private readonly machineCache: MachineCache
     private readonly messageService: MessageService
     private readonly titleSuggestionService: TitleSuggestionService
+    private readonly automaticTitleSuggestionService: AutomaticTitleSuggestionService
+    /** Sessions whose turn already reported completion, so one turn fires once. */
+    private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private readonly overseerEvents: OverseerEventRecorder
     private readonly overseerByNamespace: Map<string, OverseerEntity>
@@ -384,6 +389,10 @@ export class SyncEngine {
         })
         this.eventPublisher.subscribe((event) => {
             if (event.type === 'message-received') {
+                if (isUserInputMessage(event.message.content)) {
+                    this.sessionCache.refreshLastUserMessageAt(event.sessionId)
+                    this.recordPromptTitle(event.sessionId, event.message.content)
+                }
                 if (!this.sessionCache.getSession(event.sessionId)?.hasConversationContent
                     && hasConversationMessageContent(event.message.content)) {
                     this.sessionCache.refreshConversationContent(event.sessionId)
@@ -400,6 +409,12 @@ export class SyncEngine {
             (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt)
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
+        // The service, its own test, and every metadata field it writes were
+        // present; nothing constructed it, so no session was ever auto-titled.
+        this.automaticTitleSuggestionService = new AutomaticTitleSuggestionService(
+            this.sessionCache,
+            this.titleSuggestionService
+        )
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
         const llmFallbackConfig = loadOverseerLlmFallbackConfig()
         const llmFallback = llmFallbackConfig.enabled
@@ -433,6 +448,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.automaticTitleSuggestionService.stop()
         if (this.inactivityTimer) {
             clearInterval(this.inactivityTimer)
             this.inactivityTimer = null
@@ -1129,7 +1145,14 @@ export class SyncEngine {
         const before = this.sessionCache.getSession(payload.sid)
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
+        if (!wasThinking && payload.thinking === true) {
+            this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
+        }
         this.sessionCache.handleSessionAlive(payload)
+        if (wasThinking && !this.sessionCache.getSession(payload.sid)?.thinking) {
+            this.titleTurnCompletedIds.add(payload.sid)
+            void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
+        }
         this.messageService.replayImmediateQueuedMessages(payload.sid)
         this.triggerDedupIfNeeded(payload.sid)
         // First inactive → active: catch toggles while inactive (fanout is
@@ -5200,6 +5223,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             throw new Error('Archived fork is pending; reconcile it before deleting the source')
         }
         await this.sessionCache.deleteSession(sessionId)
+        this.titleTurnCompletedIds.delete(sessionId)
+        this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.overseerEvents.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
     }
@@ -7536,6 +7561,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.piResumeQuarantinedIds.delete(session.id)
         this.piUnexpectedTempOriginalIds.delete(childSessionId)
         return true
+    }
+
+    private recordPromptTitle(sessionId: string, content: unknown): void {
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
+        if (!metadata || metadata.name?.trim() || metadata.summary?.text?.trim() || metadata.promptTitle) return
+        const title = createPromptTitle(content)
+        if (!title) return
+        try {
+            this.sessionCache.updatePromptTitle(sessionId, title)
+        } catch {
+            // A display-only title must never interrupt message delivery.
+        }
     }
 
     private triggerDedupIfNeeded(sessionId: string): void {
