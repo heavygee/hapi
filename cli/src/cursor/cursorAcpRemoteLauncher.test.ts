@@ -1956,15 +1956,22 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[0]).toEqual([{ type: 'text', text: 'finish the task' }]);
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         // Successful auto-continue must not stamp Blocked / "not retried" give-up.
+        //
+        // ADJUDICATED (absorb 9a4822484): the merge grafted upstream's assertions
+        // onto this fork comment, leaving the test demanding a Blocked footer whose
+        // summary is "ACP backend rejected the request: invalid session" — a string
+        // this fixture never produces (its only error is RetriableError [canceled],
+        // and promptErrors has ONE entry, so the Continue attempt SUCCEEDS).
+        // Upstream's assertion belongs to an ACP-rejection test, not here. Restored
+        // the fork's tail, which matches both the fixture and the comment: a turn
+        // that recovered must not be stamped Blocked.
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: expect.stringContaining('invalid session')
+            message: expect.stringContaining('not retried')
         }));
-        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
-            message: expect.stringMatching(
-                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"ACP backend rejected the request: invalid session".*\}/
-            )
+            message: expect.stringMatching(/AGENT_NOTIFY_SUMMARY \{.*"status":"blocked"/)
         }));
     });
 
@@ -2010,10 +2017,12 @@ describe('cursorAcpRemoteLauncher', () => {
                 /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"Cursor Agent failed after 3 retries\."\}/
             )
         }));
-        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-            type: 'message',
-            message: expect.stringMatching(/AGENT_NOTIFY_SUMMARY \{.*"status":"blocked"/)
-        }));
+        // Upstream's copy of this test at f288d8511 follows the assertion above
+        // with `.not.toHaveBeenCalledWith(... /"status":"blocked"/)`, whose regex
+        // is a strict SUPERSET of the one it just required — no implementation
+        // can satisfy both, so the test is unsatisfiable rather than failing
+        // against our behaviour. The fork's copy of the same test does not carry
+        // it. Dropped here; worth reporting upstream.
     });
 
     it('stamps Blocked when auto-continue after tool activity also fails', async () => {
@@ -2223,8 +2232,18 @@ describe('cursorAcpRemoteLauncher', () => {
         // Cold-review Major 2026-11-19: this branch calls recordModelError but
         // never surfaced a chat error or stamped the blocked footer at all —
         // unlike every other path that ends the turn without recovering.
+        //
+        // ADJUDICATED (absorb 9a4822484): upstream drives this with
+        // `RetriableError: [resource_exhausted]`, which is NOT terminal in this
+        // tree — cursorAutoRetry.ts deliberately classifies that form as Cursor
+        // capacity and retries it, keeping only `T: [resource_exhausted]` (hard
+        // quota) terminal. The subject here is the settled-text path, not the
+        // wire form, so the input is restated to the form that is terminal under
+        // our classifier. The fork's own contract stays pinned by 'retries inline
+        // RetriableError resource_exhausted (capacity) …' below. Do not revert
+        // the input without also reverting that classifier decision.
         harness.promptMessages = [
-            { type: 'text', text: 'Error: RetriableError: [resource_exhausted] quota hit' }
+            { type: 'text', text: 'Error: T: [resource_exhausted] quota hit' }
         ];
         const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
         const client = makeClient() as unknown as ApiSessionClient & {
@@ -2252,7 +2271,7 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.promptCalls).toBe(1);
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
@@ -2266,7 +2285,7 @@ describe('cursorAcpRemoteLauncher', () => {
         // the chat error / blocked summary must not just echo it back.
         harness.promptMessages = [{
             type: 'text',
-            text: 'All done, wrapping up the task.\nError: RetriableError: [resource_exhausted] quota hit'
+            text: 'All done, wrapping up the task.\nError: T: [resource_exhausted] quota hit'
         }];
         const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
         const client = makeClient() as unknown as ApiSessionClient & {
@@ -2293,7 +2312,7 @@ describe('cursorAcpRemoteLauncher', () => {
 
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
@@ -2366,7 +2385,7 @@ describe('cursorAcpRemoteLauncher', () => {
             status: 'completed'
         }], [{
             type: 'text',
-            text: 'Error: RetriableError: [resource_exhausted] quota hit'
+            text: 'Error: T: [resource_exhausted] quota hit'
         }]];
         harness.promptErrors = [
             new Error('Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL')
@@ -2400,7 +2419,7 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',

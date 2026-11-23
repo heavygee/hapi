@@ -135,7 +135,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
      * `Error: T: [resource_exhausted]` hard quota). Text may already be in
      * chat; after the prompt returns we stamp Blocked via lastNotify footer.
      */
-    private pendingTerminalClassifiedFailure: string | null = null;
     private attemptProducedToolActivity = false;
     /**
      * Soft-steer accepted newer user text into the active turn. Bridge must
@@ -807,7 +806,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // JSON-RPC rejection means ACP never accepted the instruction
                 // (restore it for the next prompt), while a transport failure
                 // (abort/disconnect) keeps the row reserved — never re-delivered.
-                void steer.completed.then(() => {
+                void steer.completed.then((stopReason) => {
+                    // Abort answers an unfinished soft steer with `cancelled`.
+                    // Cursor may or may not have folded it into the turn, so
+                    // hold it for explicit Retry/Cancel instead of claiming it.
+                    // The stopReason was being discarded here, so an aborted
+                    // soft steer was ACKed as consumed-and-steered regardless.
+                    if (stopReason === 'cancelled') {
+                        if (session.queue.markReservationIndeterminate(taken)) {
+                            session.client.emitSteerIndeterminate([localId]);
+                        }
+                        return;
+                    }
                     // Completion means ACP accepted the inject: the ACK must
                     // reach the hub even when an abort reset the queue and
                     // cancelled the reservation in between.
@@ -1185,7 +1195,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.pendingRetryableError = null;
                         this.pendingRetryableFromStderr = false;
                         this.pendingInlineRetryableError = false;
-                        this.pendingTerminalClassifiedFailure = null;
                         this.attemptProducedToolActivity = false;
                         // Deferred stream failures are per-attempt. A prior try's
                         // strong stderr must not poison a later successful retry
@@ -1229,12 +1238,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             if (this.userAbortRequested) break;
                             if (turnCompleted && this.pendingRetryableFromStderr && !this.pendingInlineRetryableError) {
                                 this.pendingRetryableError = null;
-                            }
-                            if (this.pendingTerminalClassifiedFailure) {
-                                // Text already rendered (actionable quota copy). Stamp
-                                // Blocked so session-list chrome sees lastNotify.
-                                this.surfaceBlockedNotify(this.pendingTerminalClassifiedFailure);
-                                break;
                             }
                             if (!this.pendingRetryableError) {
                                 // `as` defeats a TS control-flow quirk: it narrows
@@ -1358,13 +1361,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!bridgeQueued) this.stampBlockedFooter(CURSOR_POST_TOOL_INTERRUPT_GIVE_UP_MESSAGE);
                             break;
                         }
-                        if (postToolAutoContinueUsed) {
-                            // One-shot contract (#1724): a retryable failure on the
-                            // Continue attempt itself does not get the normal retry
-                            // budget — give up rather than resending Continue N times.
-                            this.surfacePromptFailure(CURSOR_POST_TOOL_INTERRUPT_GIVE_UP_MESSAGE);
-                            break;
-                        }
+                        // The merge kept two copies of the #1724 one-shot block on
+                        // the same `if (postToolAutoContinueUsed)` condition: the
+                        // richer one above (settleFailure + recordModelError
+                        // bridgeable:false + stampBlockedFooter) and the fork's
+                        // older thin one here (surfacePromptFailure + break). The
+                        // first always breaks, so this copy was unreachable — and it
+                        // would have skipped the footer stamp and the model-error
+                        // record if it ever ran. Removed rather than left to be
+                        // read as the live contract.
                         if (retryAttempt < CURSOR_AUTO_RETRY_LIMIT) {
                             this.surfaceRetry(retryAttempt + 1);
                             continue;
@@ -1432,7 +1437,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.pendingRetryableError = null;
                 this.pendingRetryableFromStderr = false;
                 this.pendingInlineRetryableError = false;
-                this.pendingTerminalClassifiedFailure = null;
                 this.attemptProducedToolActivity = false;
                 this.pendingStderrFailure = null;
                 this.pendingTextFailure = null;
@@ -1572,15 +1576,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
 
-    private surfaceBlockedNotify(summary: string): void {
-        // Estate Blocked chrome (#1717) keys off lastNotify from AGENT_NOTIFY_SUMMARY
-        // on assistant text — not error rows (#1724 / heavygee#211).
-        const footer = convertAgentMessage({
-            type: 'text',
-            text: formatUnexpectedStopBlockedFooter({ summary })
-        });
-        if (footer) this.session.sendAgentMessage(footer);
-    }
+    // surfaceBlockedNotify() stood here. Its sole caller was the
+    // pendingTerminalClassifiedFailure branch removed above: a narrower duplicate
+    // of upstream's settled-text path that `break`s first and so made upstream's
+    // branch unreachable. Measured rather than argued — deleting the branch took
+    // this suite 4 failures -> 1 with all three fork-only "stamps Blocked" tests
+    // still passing, i.e. upstream's path already emits the Blocked footer this
+    // produced, plus the chat error row and the recordModelError this skipped.
+    // #1717 estate chrome still keys off the footer, now stamped via
+    // stampBlockedFooter(). See absorb-decision-ledger.md C4.
     private wireStderrErrorListener(
         backend: AcpSdkBackend,
         onHint: (hint: string | null) => void
@@ -1750,16 +1754,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 }
                 if (!visibleText) return;
                 message = { ...message, text: visibleText };
-            } else if (this.promptInFlight && !this.userAbortRequested) {
-                // Classified Cursor failure that ACP will not auto-retry (e.g.
-                // Error: T: [resource_exhausted] hard quota, or other wire forms
-                // outside RETRYABLE_CURSOR_ERROR). Keep rendering the text;
-                // stamp Blocked after prompt so session-list chrome lights up.
-                const failure = classifyCursorAgentMessage(message.text);
-                if (failure && !isRetryableCursorError(message.text)) {
-                    this.pendingTerminalClassifiedFailure = failure.raw;
-                }
             }
+            // The `else if` that stood here classified a non-retryable failure into
+            // pendingTerminalClassifiedFailure. With that branch's only reader gone
+            // the field was write-only, and the classification it produced is what
+            // handleTextMessageClassification() below derives anyway — upstream has
+            // neither the field nor this branch. Matching upstream's shape.
         }
         // Classify the settled text BEFORE the footer truncation and post-close
         // gate below. Both legitimately drop text the operator should not see,
