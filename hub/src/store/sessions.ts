@@ -605,7 +605,12 @@ export function adoptPreallocatedSession(
         }
 
         const now = Date.now()
-        const metadataJson = JSON.stringify(metadata)
+        // Adoption MERGES onto the stub's metadata instead of replacing it. A
+        // preallocated machine-spawn row can already carry hub-side state that
+        // the adopting CLI knows nothing about — externalRefs linked while the
+        // stub was waiting, a title lock — and a wholesale JSON.stringify of the
+        // CLI's own metadata silently dropped all of it.
+        const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
         const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
         const stubTag = machineSpawnPreallocTag(id)
 

@@ -610,7 +610,16 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
                 externalRefs: replacement
             },
             version,
-            'default'
+            'default',
+            // The fork reconciles a non-empty externalRefs write against
+            // what is already persisted (hapi#238): a CLI update-metadata
+            // snapshot can be stale and merely MISSING a ref, which is
+            // indistinguishable from an intentional replacement without
+            // this flag. Incident 2026-07-30 wiped live PR chips exactly
+            // that way. `replaceExternalRefs` is how this tree spells
+            // "explicit write", and setSessionExternalRefs (the PUT route)
+            // passes it; upstream's unimplemented-flag default differs.
+            { replaceExternalRefs: true }
         )
         expect(result.result).toBe('success')
         if (result.result === 'success') version = result.version
@@ -677,8 +686,8 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
             {
                 path: '/tmp/project',
                 host: 'example',
-                flavor: 'cursor',
-                externalRefs
+                titleSuggestionAutoAttemptedAt: 1234,
+                titleSuggestionTurn: { first: true, completed: false }
             },
             null,
             'default'
@@ -686,17 +695,14 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
 
         const result = store.sessions.updateSessionMetadata(
             session.id,
-            {
-                path: '/tmp/project',
-                host: 'example',
-                flavor: 'cursor',
-                lifecycleState: 'running'
-            },
+            { path: '/tmp/project', host: 'example', lifecycleState: 'archived' },
             session.metadataVersion,
             'default'
         )
+
         expect(result.result).toBe('success')
-        expect(getMetadata(store, session.id)?.externalRefs).toEqual(externalRefs)
+        expect(getMetadata(store, session.id)?.titleSuggestionAutoAttemptedAt).toBe(1234)
+        expect(getMetadata(store, session.id)?.titleSuggestionTurn).toEqual({ first: true, completed: false })
         store.close()
     })
 

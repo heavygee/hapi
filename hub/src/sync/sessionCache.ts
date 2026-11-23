@@ -2077,6 +2077,34 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             throw new Error('Session not found for merge')
         }
 
+        // A resume/dedup may replace the row. Transfer title ownership before
+        // moving data, preserving fresh source/destination metadata on retries.
+        //
+        // Both sides are re-read every attempt, which is the whole point: a
+        // version-mismatch means something else wrote the target, and replaying
+        // a pre-read snapshot would overwrite it. And the merge REFUSES rather
+        // than continuing — a source whose metadata could not be preserved must
+        // not then be deleted, or its externalRefs/links are gone for good.
+        // METADATA_RETRY_ATTEMPTS was already defined in this file and used by
+        // two other writers; only this one hand-rolled 2 attempts off a stale
+        // snapshot and proceeded regardless.
+        let metadataTransferred = false
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const source = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
+            const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+            if (!source || !latest) break
+            const result = this.store.sessions.updateSessionMetadata(
+                newSessionId,
+                this.mergeSessionMetadata(source.metadata, latest.metadata),
+                latest.metadataVersion,
+                namespace,
+                { touchUpdatedAt: false, inheritTitleLockFrom: options.deleteOldSession ? oldSessionId : undefined }
+            )
+            if (result.result === 'success') { metadataTransferred = true; break }
+            if (result.result === 'error') break
+        }
+        if (!metadataTransferred) throw new Error('Failed to preserve session metadata during merge')
+
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
         if (!options.deleteOldSession) this.syncReadState(oldSessionId)
