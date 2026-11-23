@@ -134,14 +134,23 @@ describe('NewSession preferences', () => {
         expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
     })
 
-    it('falls back when remembered static Claude options are no longer available', () => {
+    // CHANGED from the fork's original expectation (model -> 'auto'). Claude's
+    // catalog is machine-discovered, so validating a remembered model against
+    // the STATIC preset list resets models that are genuinely available — the
+    // reason upstream excluded claude from that check. The remembered model is
+    // kept and surfaced instead: getClaudeComposerModelOptions lists a
+    // non-preset active model as its own entry, and the "no longer listed"
+    // copy exists in en.ts for one that really has gone. Keeping a visible
+    // dead model beats silently resetting a live one. `effort` still falls
+    // back, because the Claude effort list IS static.
+    it('keeps a remembered non-preset Claude model and still resets a stale effort', () => {
         expect(resolvePreferredLaunchSettings('claude', {
             model: 'retired-model',
             cursorSelectedBase: 'auto',
             effort: 'ultra',
             modelReasoningEffort: 'default'
         })).toEqual({
-            model: 'auto',
+            model: 'retired-model',
             cursorSelectedBase: 'auto',
             effort: 'auto',
             modelReasoningEffort: 'default',

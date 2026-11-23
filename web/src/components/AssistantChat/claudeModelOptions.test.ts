@@ -12,6 +12,9 @@ describe('getClaudeComposerModelOptions', () => {
             { value: 'opus[1m]', label: 'Opus 1M' },
             { value: 'fable', label: 'Fable' },
             { value: 'fable[1m]', label: 'Fable 1M' },
+            // haiku is upstream's addition, kept alongside the fork's [1m]
+            // variants (see the adjudication comment in shared/src/models.ts).
+            { value: 'haiku', label: 'Haiku' },
         ])
     })
 
@@ -24,6 +27,9 @@ describe('getClaudeComposerModelOptions', () => {
             { value: 'opus[1m]', label: 'Opus 1M' },
             { value: 'fable', label: 'Fable' },
             { value: 'fable[1m]', label: 'Fable 1M' },
+            // haiku is upstream's addition, kept alongside the fork's [1m]
+            // variants (see the adjudication comment in shared/src/models.ts).
+            { value: 'haiku', label: 'Haiku' },
         ])
     })
 })
