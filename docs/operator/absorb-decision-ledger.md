@@ -1,0 +1,78 @@
+# Absorb decision ledger — 9a4822484 (fork 360c9d58d × upstream f288d8511)
+
+**Purpose: this is the list the operator reviews before anything goes upstream.**
+Every place the two sides genuinely disagreed and a winner had to be picked.
+Each row says what each side had, who won, and why — so a decision can be
+reversed, or promoted into an upstream PR, without reading 25 commit bodies.
+
+Rules applied throughout: upstream additions are always taken; the fork wins
+only genuine competing edits; a file is never emptied to clear an error.
+
+Status key — **FORK WINS** · **UPSTREAM WINS** · **SPLIT** (both kept, by
+scenario) · **OPEN** (not decided, still failing).
+
+---
+
+## A. Decisions where THE FORK WON — candidates to send upstream
+
+These are places our behaviour is deliberately different and arguably better.
+Each is a potential upstream PR.
+
+| # | Area | Upstream had | Fork has | Why the fork won |
+|---|------|--------------|----------|------------------|
+| A1 | Safe Yolo for Codex | `safe-yolo` absent from `CODEX_PERMISSION_MODES`; a test asserting it is rejected | `safe-yolo` allowed on an EXISTING codex session, filtered from NEW sessions by `getLaunchPermissionModesForFlavor` | Neither the merge-base nor upstream had it — the fork *added* it. Upstream's test replaced with one asserting the fork's actual boundary. |
+| A2 | Runner restart error code | `restart_unsupported`, guard on `supervisedRestart` only | `restart_unavailable`, same guard PLUS a `cliBinaryUpdatedOnDisk` guard | Fork is a strict superset: it refuses two cases where upstream refuses one. All four declared codes are produced; no dead arm. |
+| A3 | Transient model-error pushes | Pushes every model error | Transient errors stay in-session (banner only) unless the bridge retry persistently failed (`retriedAndFailed`) | Fork's contract, stated in `notificationTypes.ts`, which upstream's copy never mentions. It was documented here with NOTHING implementing it — every transient error was pushing. Restored. |
+| A4 | Local launcher follow-ups | Inbound message triggers an implicit `doSwitch()` | Follow-ups queue until the local process finishes; Abort/Switch RPCs still kill immediately | Documented fork decision with a comment explaining the intent, not drift. |
+| A5 | Codex import routing | `resolveCodexImportMachineObject` — pick ONE machine by cwd ownership | `fanOutImportAcrossOnlineMachines` — ask EVERY online machine | Fork invention across 4 files: the same path can exist on several machines and cwd metadata can be stale, so it does not trust cwd to pick. Upstream's 3 tests restated to the fork's contract. |
+| A6 | externalRefs sparse writes | An explicit non-empty array replaces | Non-empty writes RECONCILE against what is persisted; `replaceExternalRefs` is how a caller says "really replace" | hapi#238. A stale CLI snapshot merely MISSING a ref is otherwise indistinguishable from intentional replacement — incident 2026-07-30 wiped live PR chips exactly that way. |
+| A7 | PR chip forge fields | Typed enums for `openState`/`checks`/`merge` | Left deliberately UNTYPED | hapi#238 operator decision: upstream's enum says `pass`, our `hapi-meta-daily.sh` writes `passing`. Typing them would silently drop real estate data. |
+| A8 | Claude model presets | `sonnet`, `opus`, `fable`, `haiku` | Those PLUS the `[1m]` long-context variants | Fork feature; upstream's `haiku` also taken. Both kept — see B6. |
+| A9 | Inline media provenance | Types only | `inlineMediaSourceFromWire` wire parser (snake_case + legacy `path`) | Fork-only function; taking upstream's module deleted it outright. |
+| A10 | Launch permission modes | — | `getLaunchPermissionModesForFlavor` | Fork helper, kept and still used at 3 call sites. |
+| A11 | SessionList naming | `renderDateButton`, `globalPinnedSessions` | `renderDateFilter`, `pinnedSessions` | Pure renames; both variants and all call sites intact. Kept to avoid churn. |
+| A12 | Filter collapse overrides | Separate `filterCollapseOverrides` state | Single `collapseOverrides` | Fork test pins the single-state behaviour. Reverted my own reinstatement of upstream's split. **Still shows in the gap audit — see C3.** |
+
+## B. Decisions where UPSTREAM WON — our behaviour changed
+
+Each of these changes how the soup behaves versus what is running today.
+
+| # | Area | Fork had | Upstream has | Why upstream won |
+|---|------|----------|--------------|------------------|
+| B1 | `agy` reasoning effort | No `Capabilities.Effort`, no `effort` descriptor field | Both present (#2244) | **Not a fork decision at all.** The merge-base HAD it; a prior absorb's "soup wins" rule reverted it and renamed the test to match, so it stayed green. A regression, not a choice. |
+| B2 | ripgrep path containment | `validatePath` (string-based) | `resolveRealPathWithinWorkingDirectory` (realpath) + per-search-path validation | **Security.** The fork's guard let an explicit directory symlink escape the working directory before ripgrep spawned. |
+| B3 | DSH native resume | `resolveLocalResumeTarget` returned `null` for dsh | Returns `metadata.dshSessionId ?? null` | The fork's comment said this avoided a stale-Claude fallthrough; upstream's version honours that rule AND adds the resume the fork silently refused. |
+| B4 | `link_pr` in the Codex stdio bridge | A DEFAULT tool | Opt-in; launchers add it via `--tools` after probing the hub | `startHappyServer` already gated it. A standalone bridge was advertising a tool the hub may have had PR awareness switched off for. |
+| B5 | Remembered Claude model | A non-preset model resets to `auto` | Kept and surfaced ("no longer listed") | Claude's catalog is machine-discovered, so validating against the STATIC preset list resets models that genuinely exist. Fork's test updated and renamed. |
+| B6 | `haiku` preset | Absent | Present | Taken alongside the fork's `[1m]` variants. |
+| B7 | Transient copy wording | "(transient - safe to retry)" | "(transient)" | Under A3, a transient error only reaches a push AFTER its retry failed — so "safe to retry" is wrong exactly when the operator is paged. |
+| B8 | Markdown images in chat | Plain `<img>` with a relative src | `SessionFileImage` reads through the session, inlines as a data URL, bounded | The fork's version resolved workspace-relative images against the web origin: silently broken. |
+| B9 | Markdown file-base | No `MarkdownFileBaseContext` | Full context provider | Relative links/images resolve against the Markdown file's directory. |
+| B10 | Suggestion query racing | 273-line hook, 9 tests | 290-line hook, 12 tests | Upstream's test set is a strict superset; no fork-only test lost. |
+| B11 | Settings persistence | read → mutate → write | `updateSettings` (one operation) | The pair could lose a concurrent settings write landing between read and write. |
+| B12 | Session ordering | Inlined active-first/pending-count comparator | `compareSessionSummaries` (order key) | `shared/src/sessionOrder.ts` was already here with passing tests and the route simply never called it. |
+| B13 | `forkTranscript` module | Present | DELETED upstream (#2421), function moved to `forkBoundary.ts` | Upstream's own message: "the same function with identical behavior". |
+
+## C. SPLIT and OPEN
+
+| # | Area | Resolution |
+|---|------|------------|
+| C1 | Archive refusal class | **SPLIT by scenario.** `RpcTargetMissingError` (nothing can be told to stop) → fork's 409 `SessionArchiveUncontrollable`. `unknown` (cleanup merely unproven) → upstream's `ArchiveCleanupError('unconfirmed')`. `still_alive` on a WORKING session → fork's 409. Both sides' tests pass; neither traded. |
+| C2 | HappyThread search-target scrolling | **OPEN — 6 failures.** Both sides evolved the same subsystem: 116 lines only here (`searchTargetProgrammaticScrollRef`, `searchTargetScrollTimersRef`) vs 100 only upstream (`activeSearchMatchRequestIdRef`, `cancelSearchRecentering` × 7 sites). Splicing 11 interwoven sites in a 3000-line component would be inventing scroll semantics. Needs a behaviour decision first. |
+| C3 | `filterCollapseOverrides` | **OPEN-ish.** Decided for the fork (A12), but it still reports in the upstream-addition audit, so it needs an adjudication entry or a revisit. |
+
+---
+
+## What this ledger does NOT yet cover
+
+Stated plainly so the gaps are not mistaken for completeness:
+
+1. **Upstream currency.** This absorb's upstream parent is `f288d8511`
+   (2026-11-19). Current `upstream/main` is **36 commits ahead**. The soup
+   being built is NOT up-to-date upstream — it is up-to-date as of 19 Nov.
+   Any decision above may be re-litigated by those 36 commits.
+2. **28 upstream-added lines across 9 files** still unexplained by the
+   addition audit — not yet adjudicated either way.
+3. **31 true regressions** against the live driver (12 cli + 19 web): tests
+   that pass on what is running today and fail here. The live driver is 100%
+   green on hub/cli/web; this tree is green on hub only.
