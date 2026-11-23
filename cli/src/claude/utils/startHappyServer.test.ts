@@ -503,26 +503,44 @@ describe('startHappyServer skill_lookup', () => {
         await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
         const tools = await mcp.listTools()
 
+        // Upstream's list here omits the fork's own MCP tools, which upstream's
+        // builder has no notion of: set_voice_mode, link_issue, search_peers and
+        // archive_peer. Restated to this tree's catalog. link_pr stays ABSENT on
+        // purpose — `enableLinkPr: false` above must suppress it, and finding it
+        // here was a real defect: the fork's restore added link_pr to the catalog
+        // ungated while its registration honoured the flag, so the advertised
+        // list disagreed with what the server actually served.
         expect(server.toolNames).toEqual([
+            'set_voice_mode',
+            'link_issue',
             'display_image',
             'display_video',
             'display_media',
             'search_content',
             'list_peers',
+            'search_peers',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
+            'archive_peer',
             'session_job',
         ])
+        // Same fork tools as the catalog above, and the two lists now agree —
+        // which is the point of asserting both: the served set is what a client
+        // can actually call, the catalog is what we advertise.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'archive_peer',
             'display_image',
             'display_media',
             'display_video',
             'inspect_peer',
+            'link_issue',
             'list_peers',
             'ping_peer',
             'search_content',
+            'search_peers',
             'session_job',
+            'set_voice_mode',
             'spawn_peer',
         ])
     })

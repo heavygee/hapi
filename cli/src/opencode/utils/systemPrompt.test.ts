@@ -57,14 +57,18 @@ describe('OpenCode ACP title and peer instructions', () => {
 })
 
 describe('OpenCode media tool discovery', () => {
-    it('keeps media delivery out of the local and ACP prompt injections', async () => {
+    // RESTATED (absorb 9a4822484), same decision as
+    // claude/utils/systemPrompt.peerTools.test.ts: this tree keeps the
+    // media-delivery prompt injection that upstream moved into tool descriptions.
+    // Reasoning and the revert recipe live on that test; ledger row A14.
+    it('injects media delivery guidance into the local and ACP prompts (fork contract)', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'hapi-opencode-display-'))
         try {
             const { instructionsPath } = ensureOpencodeConfig(dir, { command: 'hapi', args: ['mcp'] }, getTitleInstruction({}))
             for (const prompt of [await readFile(instructionsPath, 'utf8'), getOpencodeNativeToolInstruction({})]) {
-                expect(prompt).not.toContain('display_image')
-                expect(prompt).not.toContain('display_video')
-                expect(prompt).not.toContain('display_media')
+                expect(prompt).toContain('display_image')
+                expect(prompt).toContain('display_video')
+                expect(prompt).toContain('display_media')
                 expect(prompt).toContain('hapi_change_title')
                 expect(prompt).toContain('skill_lookup')
             }

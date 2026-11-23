@@ -47,14 +47,45 @@ describe('peer-tools citation steer across flavors', () => {
         }
     })
 
-    it('leaves media delivery to tool contracts across flavors', async () => {
+    // RESTATED (absorb 9a4822484) — was 'leaves media delivery to tool contracts
+    // across flavors', asserting the prompts do NOT mention the display tools.
+    //
+    // Upstream deleted modules/common/displayImagePrompt.ts and moved the
+    // contract into displayToolDescriptions.ts ("Media delivery contracts belong
+    // to the tools, rather than every agent's prompt"). This tree keeps the
+    // injection, which the MERGE-BASE also had — the fork extended it by four
+    // lines rather than authoring it, so there is no fork edit to overrule here;
+    // this is a straight choice between two architectures.
+    //
+    // Kept because upstream's one-line DELIVERY_SCOPE cannot carry what this
+    // prose does: that HAPI Web/PWA renders local Markdown images while the
+    // native iOS/Android clients show placeholders, so Markdown is the wrong
+    // delivery method when the client is unknown. A tool description is only read
+    // once an agent has already decided to call that tool; this is the text that
+    // tells it to. Without it agents post Markdown image links that silently
+    // never render for the operator.
+    //
+    // REVERSIBLE: absorb-decision-ledger.md A14. To adopt upstream's shape,
+    // delete displayImagePrompt.ts with its four import sites and restore the
+    // `not.toContain` assertions.
+    it('injects media delivery guidance per flavor (fork contract)', async () => {
         const { claude, codex, opencode, restore } = await importFlavorPrompts(false)
         try {
+            // Claude and OpenCode carry the guidance in the prompt injection.
+            for (const prompt of [claude.getSystemPrompt(), opencode.getTitleInstruction({}), opencode.getOpencodeNativeToolInstruction({})]) {
+                expect(prompt).toContain('display_image')
+                expect(prompt).toContain('display_video')
+                expect(prompt).toContain('display_media')
+                // The client-rendering rule upstream's tool descriptions omit.
+                expect(prompt).toContain('Web/PWA')
+            }
+            // Codex is the exception and always was: its delivery contract rides
+            // the MCP bridge prompt (modules/common/hapiMcpBridgePrompt.ts via
+            // codex/happyMcpStdioBridge.ts), not this system prompt. Asserted so
+            // the asymmetry is deliberate rather than looking like a gap.
+            expect(codex.getCodexSystemPrompt({})).not.toContain('display_image')
+            // Steers every flavor does share.
             for (const prompt of [claude.getSystemPrompt(), codex.getCodexSystemPrompt({}), opencode.getTitleInstruction({}), opencode.getOpencodeNativeToolInstruction({})]) {
-                expect(prompt).not.toContain('display_image')
-                expect(prompt).not.toContain('display_video')
-                expect(prompt).not.toContain('display_media')
-                expect(prompt).not.toContain('Web/PWA')
                 expect(prompt).toContain('change_title')
                 expect(prompt).toContain('hapi job run')
             }

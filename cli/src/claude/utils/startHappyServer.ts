@@ -1078,6 +1078,11 @@ registerTool('spawn_peer', {
             const ref = buildGithubPrExternalRef({
                 repo: parsed.repo,
                 number: parsed.number,
+                // parseGithubPrInput already preserves the forge host. Dropping
+                // it here made the builder fall back to
+                // githubPrUrl(repo, number, 'github.com'), so an Enterprise PR
+                // was stored under a github.com URL that does not exist.
+                url: parsed.url,
                 role: args.role ?? 'primary',
                 source: 'agent',
                 linkedAt: Date.now(),
@@ -1088,9 +1093,14 @@ registerTool('spawn_peer', {
                 if (!response.ok) {
                     throw new Error(response.error ?? `HTTP ${response.status}`)
                 }
+                // The hostname argument is load-bearing: isSameGithubPrIdentity
+                // defaults `host` to 'github.com' and compares it against the
+                // candidate's URL host, so omitting it made every Enterprise ref
+                // fail to match and this call report "Hub did not persist the PR
+                // link" even when the hub had stored it correctly. (The kind
+                // check it replaces is already inside the helper.)
                 const persisted = response.externalRefs?.some((candidate) =>
-                    candidate.kind === 'github_pr'
-                    && isSameGithubPrIdentity(candidate, ref.repo, ref.number)
+                    isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
                     && candidate.role === ref.role
                 )
                 if (!persisted) {
@@ -1158,9 +1168,15 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     // dropped from this very list by e08eb8b69, whose restore inventory simply
     // omitted it -- the catalog stopped advertising it while the CLI command,
     // the docs and the hub route all kept working, so nothing went red.
-    for (const name of ['set_voice_mode', 'link_issue', 'link_pr'] as const) {
+    for (const name of ['set_voice_mode', 'link_issue'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
+    // link_pr is gated by linkPrMode, matching its registration below
+    // (`if (enableLinkPr !== false)`). The restore above put it in this catalog
+    // ungated, so with enableLinkPr:false the advertised toolNames claimed
+    // link_pr while the server never registered it — the catalog disagreed with
+    // what was actually served. 'dynamic' (production) still advertises it.
+    if (linkPrMode !== false && includeTool('link_pr')) toolNames.push('link_pr');
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
