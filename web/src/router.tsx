@@ -1423,6 +1423,12 @@ function SessionPage() {
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
+        // Increments whenever the (session, message, query) target changes, so
+        // re-opening the SAME search result is a NEW request rather than a
+        // no-op. The hook computed it and nothing here destructured or passed
+        // it on, which is why a consumed target could not be re-opened and the
+        // match-navigation arrows stayed disabled for a single result.
+        searchRequestId,
         consume: consumeMessageTarget,
         clear: clearConsumedMessageTarget,
     } = useConsumedMessageTarget(sessionId, messageId, messageQuery)
@@ -1990,6 +1996,7 @@ function SessionPage() {
             onInitialSessionLogConsumed={handleInitialSessionLogConsumed}
             initialTargetMessageId={effectiveInitialMessageId}
             initialTargetMessageQuery={effectiveInitialMessageQuery}
+            searchRequestId={searchRequestId}
             onLoadMessageContext={loadMessageContextForSession}
             onInitialTargetConsumed={handleInitialMessageConsumed}
             onSearchTargetDismissed={handleSearchTargetDismissed}

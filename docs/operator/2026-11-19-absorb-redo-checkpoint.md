@@ -376,3 +376,63 @@ layer's last commit) came from reading the script, and the finding that
 mattered was re-verified against explicit shas — but it is a reminder that a
 shadow ref contaminates every consumer of the bare name, not just the tool that
 surfaces it.
+
+## Known remaining gap: HappyThread search-target scrolling (2026-11-23)
+
+Six failures in `web/src/components/AssistantChat/HappyThread.mobile-scroll.test.ts`
+are NOT the "one missing wire" shape the rest of this absorb has been. Both
+sides independently evolved the same subsystem:
+
+- 116 lines present only in this tree (fork), including
+  `searchTargetProgrammaticScrollRef`, `searchTargetScrollTimersRef`, and
+  comments like "After a search jump, delayed settle scrolls must not fight"
+  and "Long delayed re-centers (formerly up to 45s) fought".
+- 100 lines present only upstream, including `activeSearchMatchRequestIdRef`
+  (4 sites, one of which gates `activeSearchTargetId` and therefore the whole
+  target flow) and `cancelSearchRecentering` (7 call sites).
+
+Taking either side wholesale loses real work; the file is ~3000 lines and the
+surrounding code differs on both sides, so splicing 11 interwoven sites would
+mean inventing scroll semantics rather than restoring them. Deliberately left
+for a focused pass with the behaviour decided first, not merged by guesswork.
+
+Already done in this area, and worth keeping separate from the above because
+these WERE single missing wires:
+
+- `useConsumedMessageTarget.ts` was the fork's 42-line subset of upstream's 59;
+  it lacked `searchRequestId`, which increments when the
+  (session, message, query) target changes so re-opening the SAME result is a
+  new request. Upstream's version taken — the fork's had nothing unique.
+- `router.tsx` neither destructured nor passed `searchRequestId`, so even with
+  the hook computing it the value never reached SessionChat/HappyThread.
+  Both sites wired; `useConsumedMessageTarget.test.tsx` now passes.
+
+## Markdown image/file-base resolution restored (2026-11-23)
+
+`MarkdownRenderer.tsx` was missing upstream's entire `MarkdownFileBaseContext`
+feature (the sessionId/filePath/workspacePath/fileSearch props and the
+provider). The only fork-unique content was a combined type import and two
+`as NonNullable<Components[...]>` casts, so upstream's file was taken whole.
+
+`markdown-text.tsx` mapped `img` to a plain `<img>` — the fork's version — so a
+workspace-relative image in a conversation (`![Chart](images/chart.png)`)
+resolved against the web origin and silently rendered broken. Upstream's
+`SessionFileImage` (reads the file through the session and inlines it as a data
+URL, bounded by MAX_MARKDOWN_IMAGE_BYTES) and its `Image` dispatcher restored.
+Every dependency already existed in the tree — useAppContext, queryKeys,
+useSessionDirectory, resolveImageMimeType, ChatMarkdownImage — none were
+imported here. MAX_MARKDOWN_IMAGE_BYTES is imported from
+`@/lib/markdown-file-assets` rather than redeclared locally as upstream does,
+because the test asserts against that module's value.
+
+MarkdownRenderer.file-base + markdown-image: 18/18, from 8 failures.
+
+## Runner note: `npx vitest` lies in web
+
+Scoping a web suite with `npx vitest run <file>` uses vitest 4.0.16 from the
+hoisted root, not the workspace version, and it reported 17 fabricated failures
+("Invalid Chai property: toBeInTheDocument / toHaveAttribute / toBeDisabled")
+for suites that are fine. `bun run test <file>` inside `web/` uses the right
+runner and accepts the same path filter. The real errors under that runner were
+completely different — null elements, not missing matchers — so the fabricated
+output would have sent a repair pass after a nonexistent jest-dom setup bug.

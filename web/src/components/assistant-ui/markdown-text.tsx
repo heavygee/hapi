@@ -30,6 +30,13 @@ import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
 import { classifyNoSchemeHref, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
+import { useQuery } from '@tanstack/react-query'
+import { useAppContext } from '@/lib/app-context'
+import { queryKeys } from '@/lib/query-keys'
+import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
+import { resolveImageMimeType } from '@/lib/file-markdown-preview'
+import { MAX_MARKDOWN_IMAGE_BYTES } from '@/lib/markdown-file-assets'
+import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
@@ -1052,8 +1059,39 @@ function Em(props: ComponentPropsWithoutRef<'em'>) {
     return <em {...props} className={cn('aui-md-em italic', props.className)} />
 }
 
+// Reads a workspace-relative image out of the session and inlines it. The
+// fork's Image below was a plain <img>, which silently rendered a broken
+// relative src: nothing fetched the file, so `![Chart](images/chart.png)` in a
+// conversation resolved against the web origin. MAX_MARKDOWN_IMAGE_BYTES is
+// imported from @/lib/markdown-file-assets rather than redeclared locally as
+// upstream does — the test asserts against that module's value, so one source.
+function SessionFileImage(props: ComponentPropsWithoutRef<'img'> & { sessionId: string; path: string }) {
+    const { sessionId, path, ...imgProps } = props
+    const { api } = useAppContext()
+    const mimeType = resolveImageMimeType(path)
+    const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+    const directory = useSessionDirectory(api, sessionId, path.slice(0, Math.max(slash, 0)), { enabled: Boolean(mimeType) })
+    const entry = directory.entries.find((candidate) => candidate.name === path.slice(slash + 1))
+    const query = useQuery({
+        queryKey: queryKeys.sessionFile(sessionId, path),
+        queryFn: async () => await api.readSessionFile(sessionId, path),
+        enabled: Boolean(mimeType) && entry?.type === 'file' && (entry.size ?? Infinity) <= MAX_MARKDOWN_IMAGE_BYTES,
+    })
+    const src = query.data?.success && query.data.content && mimeType
+        ? `data:${mimeType};base64,${query.data.content}`
+        : undefined
+    return <img {...imgProps} src={src} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+}
+
 function Image(props: ComponentPropsWithoutRef<'img'>) {
-    return <img {...props} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+    const fileBase = useContext(MarkdownFileBaseContext)
+    const path = fileBase && typeof props.src === 'string'
+        ? resolveMarkdownRelativePath(fileBase.filePath, props.src, fileBase.workspacePath)
+        : null
+    if (fileBase && path) {
+        return <SessionFileImage {...props} sessionId={fileBase.sessionId} path={path} />
+    }
+    return <ChatMarkdownImage {...props} />
 }
 
 type DefaultComponentsMap = {
