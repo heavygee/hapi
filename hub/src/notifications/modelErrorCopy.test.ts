@@ -90,12 +90,4 @@ describe('formatModelErrorBody', () => {
         expect(body).not.toContain('line 1')
         expect(body.split('\n')).toEqual(['Cursor - feature-x'])
     })
-
-    it('appends the transient hint when transient', () => {
-        const body = formatModelErrorBody(
-            baseNotification({ transient: true }),
-            ctx
-        )
-        expect(body).toContain('(transient - safe to retry)')
-    })
 })

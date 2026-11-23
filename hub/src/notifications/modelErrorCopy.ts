@@ -61,7 +61,13 @@ export function formatModelErrorBody(
     if (notification.kind === 'invalid_argument') {
         lines.push('Looks like a Cursor / model-route refusal. Retrying the same turn usually fails; trying another model (including leaving auto temporarily) is one option - auto stays the default unless you change it.')
     } else if (notification.transient) {
-        lines.push('(transient - safe to retry)')
+        // Upstream's neutral wording, not the fork's "(transient - safe to
+        // retry)". Under the fork's own notification policy a transient error
+        // only reaches a PUSH once its bridge retry has persistently failed
+        // (retriedAndFailed) — the in-session banner carries the rest — so
+        // "safe to retry" is advice that would be wrong exactly when the
+        // operator is being paged. The fork's text predates that suppression.
+        lines.push('(transient)')
     }
     return lines.join('\n')
 }

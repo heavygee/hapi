@@ -296,7 +296,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-2000',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'WritableIterable is closed',
                     atTs: 2000,
                     priorAssistantClaimsDone: false
@@ -342,7 +342,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-2000',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'second',
                     atTs: 2000,
                     priorAssistantClaimsDone: false
@@ -568,7 +568,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-5000',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'fallback-test',
                     atTs: 5000,
                     priorAssistantClaimsDone: false
@@ -701,7 +701,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-6600',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'status 429',
                     atTs: 6600,
                     priorAssistantClaimsDone: false
@@ -745,7 +745,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-7000',
                     kind: 'canceled',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'first',
                     atTs: 7000,
                     priorAssistantClaimsDone: false
@@ -795,7 +795,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-7000',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'status 429',
                     atTs: 7000,
                     priorAssistantClaimsDone: false
@@ -849,7 +849,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-clock-low',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'second',
                     atTs: 1_000,
                     priorAssistantClaimsDone: false
@@ -888,7 +888,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-wm-1',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'wm-retry',
                     atTs: 9000,
                     priorAssistantClaimsDone: false
@@ -1024,6 +1024,10 @@ describe('NotificationHub', () => {
                     kind: 'transport_closed',
                     transient: true,
                     rawSnippet: 'WritableIterable is closed',
+                    // eventId added for upstream's identity rule: notification
+                    // identity moved off wall-clock atTs (clocks can move
+                    // backwards) and the hub now ignores an error without one.
+                    eventId: 'evt-bridge-retry-failed',
                     atTs: 3000,
                     priorAssistantClaimsDone: false,
                     retriedAndFailed: true

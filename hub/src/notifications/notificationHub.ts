@@ -192,6 +192,22 @@ export class NotificationHub {
             this.clearModelErrorRetry(session.id)
             return
         }
+        // Recoverable transient errors (and successful bridges) stay in-session
+        // only: banner + chat event. Push/Telegram/overseer-adjacent channels
+        // fire only for non-transient failures, or a bridge that retried and
+        // failed. This is the fork's contract — notificationTypes.ts states it
+        // and upstream's copy of that file never mentions retriedAndFailed —
+        // and it survived here as DOCUMENTATION with nothing implementing it,
+        // so every transient error pushed. Re-keyed from the fork's
+        // `bridgedForAtTs` to bridgedForEventId, the only field the schema
+        // still carries, matching upstream's move off wall-clock identity.
+        const bridged = lastModelError.bridgedForEventId === lastModelError.eventId
+        if (lastModelError.transient && !lastModelError.retriedAndFailed) {
+            return
+        }
+        if (bridged && !lastModelError.retriedAndFailed) {
+            return
+        }
         const lastNotifiedId = this.lastModelErrorNotifiedId.get(session.id)
         if (lastNotifiedId === lastModelError.eventId) {
             return
