@@ -436,3 +436,40 @@ for suites that are fine. `bun run test <file>` inside `web/` uses the right
 runner and accepts the same path filter. The real errors under that runner were
 completely different — null elements, not missing matchers — so the fabricated
 output would have sent a repair pass after a nonexistent jest-dom setup bug.
+
+## The baseline I should have measured first (2026-11-23)
+
+Every failure count in this document until now was measured against ZERO. That
+is the wrong bar. The question that decides promotion is whether the composed
+tree is as good as **what is running right now**, and the live driver is
+360c9d58d — the absorb's own fork parent, deps installed, tree clean.
+
+Measured directly, in the live driver worktree:
+
+| package | LIVE DRIVER (360c9d58d) | this tree |
+|---------|-------------------------|-----------|
+| hub     | 2318 pass / **0 fail** (2329 tests, 185 files) | 2871 pass / **0 fail** (2882 tests, 225 files) |
+| cli     | 5031 pass / **0 fail** (5057 tests, 377 files) | 6256 pass / **41 fail** (6335 tests, 426 files) |
+| web     | 4720 pass / **0 fail** (4722 tests, 432 files) | 5152 pass / **46 fail** (5200 tests, 473 files) |
+
+**The live driver is 100% green on all three.** So "fewer failures than last
+week" was never the bar — the bar is zero, because that is what is deployed.
+
+Splitting this tree's 87 failures by whether the same test exists in the live
+driver (name match against its src/, a proxy but a sound one):
+
+- **31 TRUE REGRESSIONS** — 12 cli + 19 web tests that exist in the live
+  driver, pass there, and fail here. These are strictly worse. This is the
+  promotion blocker and the number that must reach zero.
+- **56 newly-visible gaps** — 29 cli + 27 web tests that do not exist in the
+  live driver at all (upstream tests this tree gained). Failing them is not a
+  regression: the live driver does not test that behaviour, so its green is
+  silence, not proof. They still need fixing, but they do not make the tree
+  worse than what is deployed.
+
+Note the hub row cuts the other way and is worth keeping in view: this tree
+runs 553 MORE hub tests across 40 more files and is still at zero. The
+restorations are real, they are just not yet matched in cli/web.
+
+Promotion gate, restated honestly: **31 regressions to zero**, then the 56,
+then the 28 remaining upstream-addition lines.
