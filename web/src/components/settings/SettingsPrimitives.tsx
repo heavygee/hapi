@@ -86,6 +86,9 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
     options: ReadonlyArray<{ value: T; label: string; description?: string }>
     onChange: (value: T) => void
     columns?: 2 | 3 | 4 | 5 | 6
+    /** Rendered below the choices — the tool-card display preview uses this.
+     *  Without the prop AND the render below, any child was silently dropped. */
+    children?: ReactNode
 }) {
     const columns = props.columns === 6
         ? 'grid-cols-6'
@@ -119,6 +122,7 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
                     )
                 })}
             </div>
+            {props.children}
         </div>
     )
 }

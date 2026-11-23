@@ -116,6 +116,12 @@ vi.mock('@/hooks/useColorTheme', () => ({
 
 vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => navigate,
+    // FORK FEATURE: runner-management redirects a tenant namespace away with
+    // <Navigate>, because PUT /api/upgrade/policy is default-namespace only.
+    // Upstream's page has no redirect at all, so upstream's mock (which this
+    // file inherited) never needed the export — the suite died with
+    // "No Navigate export is defined" rather than on the redirect behaviour.
+    Navigate: ({ to }: { to: string }) => <div data-testid="navigate" data-to={to} />,
 }))
 
 vi.mock('@hapi/protocol', async (importOriginal) => ({
@@ -417,14 +423,21 @@ describe('responsive settings pages', () => {
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
+            // FORK LABEL: the fork renamed settings.display.sessionHeader.reasoning
+            // from upstream's 'Effort' to 'Reasoning effort'. Base and upstream
+            // both say 'Effort'; the fork changed it and this tree ships that.
+        expect(screen.getByRole('checkbox', { name: 'Reasoning effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-        // Fixed session order removed — SessionListView owns list order (#2263).
-        expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
+        // FORK FEATURE: upstream removed its own fixed-order control in #2263
+        // because SessionListView owns list order there. This fork never had
+        // upstream's version — useFixedSessionOrder is fork-only (absent from
+        // the merge-base AND upstream) and is consumed by App.tsx and
+        // SessionList.tsx. So the control stays and the assertion is inverted.
+        expect(screen.getByRole('checkbox', { name: 'Fixed session order' })).toBeInTheDocument()
         expect(screen.getByRole('radio', { name: 'Long-running jobs' })).toBeInTheDocument()
     })
 
@@ -656,7 +669,11 @@ describe('responsive settings pages', () => {
     it('redirects tenant namespaces away from the runner management route', () => {
         context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
         renderPage(<SettingsRunnerManagementPage />)
-        expect(navigate).toHaveBeenCalledWith({ to: '/settings/general', replace: true })
+        // The fork redirects DECLARATIVELY with <Navigate to=… replace />, not
+        // by calling useNavigate(). Asserting the hook call tested a mechanism
+        // this component does not use, so it failed while the redirect itself
+        // worked. Assert the rendered redirect instead.
+        expect(screen.getByTestId('navigate')).toHaveAttribute('data-to', '/settings/general')
         expect(screen.queryByRole('radio', { name: /^Auto-upgrade/ })).not.toBeInTheDocument()
     })
 

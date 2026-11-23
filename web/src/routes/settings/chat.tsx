@@ -3,6 +3,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
 import { getTerminalToolDisplayModeOptions, useTerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
+import { getToolCardDisplayModeOptions, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
 import {
@@ -60,6 +61,7 @@ export default function SettingsChatPage() {
     const queryClient = useQueryClient()
     const { composerEnterBehavior, setComposerEnterBehavior } = useComposerEnterBehavior()
     const { terminalToolDisplayMode, setTerminalToolDisplayMode } = useTerminalToolDisplayMode()
+    const { toolCardDisplayMode, setToolCardDisplayMode } = useToolCardDisplayMode()
     const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
@@ -110,11 +112,27 @@ export default function SettingsChatPage() {
                     options={getTerminalToolDisplayModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setTerminalToolDisplayMode}
                 />
+                {/* The whole tool-card display control was missing: only the
+                    ToolCardDisplayModePreview IMPORT survived the merge, with no
+                    hook, no choice group and no render. The Codex exploration
+                    switch below is disabled in grouped mode because grouping
+                    already collapses exploration — without the control there was
+                    nothing to disable it against. */}
+                <SettingsChoiceGroup
+                    label={t('settings.chat.toolCardDisplay')}
+                    value={toolCardDisplayMode}
+                    options={getToolCardDisplayModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+                    onChange={setToolCardDisplayMode}
+                    columns={3}
+                >
+                    <ToolCardDisplayModePreview mode={toolCardDisplayMode} />
+                </SettingsChoiceGroup>
                 <SettingsSwitch
                     label={t('settings.chat.codexExplorationCollapsed')}
                     description={t('settings.chat.codexExplorationCollapsed.desc')}
                     checked={codexExplorationCollapsed}
                     onChange={setCodexExplorationCollapsed}
+                    disabled={toolCardDisplayMode === 'grouped'}
                 />
                 <SettingsSwitch
                     label={t('settings.chat.reasoningCollapsed')}

@@ -1532,6 +1532,16 @@ export default {
   'settings.chat.terminalToolDisplay': 'Terminal Tool Cards',
   'settings.chat.terminalToolDisplay.compact': 'Compact (command only)',
   'settings.chat.terminalToolDisplay.detailed': 'Detailed (show output preview)',
+  // Restored with the tool-card display control: the fork dropped the
+  // control and these keys with it, so the merged locale had neither.
+  'settings.chat.toolCardDisplay': 'Display Style',
+  'settings.chat.toolCardDisplay.grouped': 'Combined',
+  'settings.chat.toolCardDisplay.compact': 'Compact',
+  'settings.chat.toolCardDisplay.detailed': 'Detailed',
+  'settings.chat.toolCardDisplay.preview': 'Preview',
+  'settings.chat.toolCardDisplay.preview.grouped': 'Combine consecutive tool calls into one card',
+  'settings.chat.toolCardDisplay.preview.compact': 'Show each tool separately; terminal cards show commands only',
+  'settings.chat.toolCardDisplay.preview.detailed': 'Show each tool separately; terminal cards include an output preview',
   'settings.chat.codexExplorationCollapsed': 'Collapse explored tool groups by default',
   'settings.chat.codexExplorationCollapsed.desc': 'Keep Codex read and search activity collapsed until you open it.',
   'settings.chat.reasoningCollapsed': 'Collapse reasoning by default',
