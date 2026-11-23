@@ -353,8 +353,13 @@ describe('Codex generic import', () => {
         })
         const syncBody = await syncResponse.json() as { success: boolean }
         expect(syncBody.success).toBe(true)
-        // One list fetch for GET /codex/sessions and one for the sync.
-        expect(listCalls).toEqual(['m-1', 'm-1'])
+        // FORK ACCOUNTING: three fetches, not upstream's two. The fork fans the
+        // import out across every online machine rather than selecting one by
+        // cwd, so a sync with no machineId must first DISCOVER which machine
+        // holds the session and then import from it. The discovery pass already
+        // carries the transcripts, so importSelectedCodexSessions re-fetching
+        // them is redundant work this records rather than hides.
+        expect(listCalls).toEqual(['m-1', 'm-1', 'm-1'])
         expect(store.sessions.getSessionsByNamespace('team-a')).toHaveLength(1)
     })
 
@@ -392,8 +397,11 @@ describe('Codex generic import', () => {
         expect(syncBody.success).toBe(true)
         expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(1)
         expect(legacyCalls).toBe(0)
+        // The third payload is the fan-out's import fetch; see the
+        // FORK ACCOUNTING note on the namespace test above.
         expect(listCalls.map((call) => call.payload)).toEqual([
             { flavor: 'codex', cwd: null, sessionIds: null },
+            { flavor: 'codex', cwd: null, sessionIds: [CODex_SESSION_ID] },
             { flavor: 'codex', cwd: null, sessionIds: [CODex_SESSION_ID] }
         ])
     })

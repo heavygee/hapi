@@ -9,7 +9,7 @@ import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 import { fanOutImportAcrossOnlineMachines, mergeImportSessionsById } from './transcriptImport'
 import { importLocalTranscript } from './localSessions/importLocalTranscript'
-import { fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './localSessions/fetchLocalTranscripts'
+import { fetchLocalSessions, fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './localSessions/fetchLocalTranscripts'
 import { CODEX_LOCAL_SESSION_SOURCE } from './localSessions/sources'
 // The block below RE-EXPORTS these so this module stays the single Codex route
 // surface; a re-export does not bind them in this module's own scope, which is
@@ -243,18 +243,32 @@ async function listCodexSessionsViaMachine(options: {
         requestedMachineId: options.machineId,
         noOnlineError: 'No online machine available for Codex history import',
         run: async (machineId) => {
-            const result = await options.engine!.listCodexSessionsForMachine(machineId, options.cwd, options.sessionIds)
-            if (!result || typeof result !== 'object') {
-                throw new Error('Unexpected Codex sessions RPC response')
+            // Through fetchLocalSessions, not listCodexSessionsForMachine
+            // directly: that helper already picks the unified
+            // ListLocalSessions RPC for a runner advertising
+            // `local-session-import` and falls back to the legacy Codex RPC
+            // otherwise. Calling the legacy RPC here meant the fork's fan-out
+            // could never use the capability, so a capability-advertising
+            // runner answered the unified call with nothing and
+            // GET /codex/sessions returned an empty list. The fan-out stays —
+            // asking every online machine is the fork's deliberate design —
+            // it just speaks the right protocol to each one now.
+            const machine = options.engine!.getOnlineMachinesByNamespace(options.namespace)
+                .find((candidate) => candidate.id === machineId)
+            if (!machine) {
+                throw new Error('Machine went offline during Codex history import')
             }
-            if ((result as { success?: unknown }).success !== true) {
-                throw new Error(
-                    typeof (result as { error?: unknown }).error === 'string'
-                        ? (result as { error: string }).error
-                        : 'Failed to list local Codex sessions'
-                )
+            const result = await fetchLocalSessions({
+                source: CODEX_LOCAL_SESSION_SOURCE,
+                engine: options.engine!,
+                machine,
+                cwd: options.cwd ?? null,
+                sessionIds: options.sessionIds ?? null
+            })
+            if (!result.success) {
+                throw new Error(result.error ?? 'Failed to list local Codex sessions')
             }
-            return asRemoteCodexSessions((result as { sessions?: unknown }).sessions, Boolean(options.sessionIds?.length))
+            return asRemoteCodexSessions(result.sessions, Boolean(options.sessionIds?.length))
         }
     })
     if (fanOut.error) {
@@ -662,7 +676,11 @@ export function createCodexDesktopRoutes(options: {
         }
         return c.json({
             success: true,
-            sessions: remote.sessions.map(({ messages: _messages, ...summary }: RemoteCodexSession) => summary)
+            // toWebCodexSessionSummary flattens the normalized summary's `extra`
+            // bag into the web shape. It was defined in this file and called
+            // from nowhere, so this endpoint shipped the raw normalized record
+            // and clients saw `extra: { cliVersion }` instead of `cliVersion`.
+            sessions: remote.sessions.map((session) => toWebCodexSessionSummary(session as unknown as LocalTranscriptSummary))
         } satisfies CodexLocalSessionsResponse)
     })
 
