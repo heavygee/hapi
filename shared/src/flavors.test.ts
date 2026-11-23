@@ -10,9 +10,11 @@ import {
 } from './flavors'
 
 describe('hasCapability', () => {
-    test('agy supports model-change but not effort', () => {
+    test('agy supports model-change and effort', () => {
         expect(hasCapability('agy', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('agy', Capabilities.Effort)).toBe(false)
+        // Back to upstream #2244. The 'but not effort' wording this replaces was
+        // written to match a line a previous absorb had reverted, not a decision.
+        expect(hasCapability('agy', Capabilities.Effort)).toBe(true)
     })
 
     test('claude supports model-change', () => {

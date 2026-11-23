@@ -4667,6 +4667,20 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     timeoutMs, ...(processStartMarker ? { processStartMarker } : {}),
                 })
             } catch (error) {
+                // Both sides refuse here; they disagree only on the class, and
+                // the scenarios they pin are distinct. Upstream covers a
+                // RunnerStopRpcError timeout (503 archive-cleanup-timeout) and a
+                // plain transport failure ("Runner did not confirm session
+                // cleanup") in syncEngineArchiveSession.test.ts. The fork covers
+                // a handler-not-registered StopSession in archiveSession.test.ts
+                // (#1910/#1911/#2020) and refuses with its 409
+                // session_uncontrollable contract. A missing handler is not a
+                // failed cleanup — it means nothing on that machine can be told
+                // to stop — so it keeps the fork's class and the rest keep
+                // upstream's, and neither side's tests are traded for the other.
+                if (error instanceof RpcTargetMissingError) {
+                    throw new SessionArchiveUncontrollableError(id)
+                }
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }

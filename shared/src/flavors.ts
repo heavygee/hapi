@@ -10,7 +10,13 @@ export type Capability = typeof Capabilities[keyof typeof Capabilities]
 
 // --- Per-flavor capability sets ---
 const FLAVOR_CAPS: Record<AgentFlavor, ReadonlySet<Capability>> = {
-    agy: new Set([Capabilities.ModelChange]),
+    // Effort restored from upstream #2244 (5fcd4a067). This was NOT a fork
+    // decision to drop: at d9b6c54f4 ("absorb fork main into the soup") fork
+    // main carried Effort and the soup did not, and the merge kept the soup's
+    // line — "soup wins" applied to an upstream change, which is the documented
+    // cause of the first absorb's losses. It stayed green because the same pass
+    // renamed the test to 'agy supports model-change but not effort'.
+    agy: new Set([Capabilities.ModelChange, Capabilities.Effort]),
     claude: new Set([Capabilities.ModelChange, Capabilities.Effort]),
     gemini: new Set([Capabilities.ModelChange]),
     kimi: new Set([Capabilities.ModelChange, Capabilities.Effort]),
