@@ -83,15 +83,15 @@ function createSessionStub() {
             consumeOneTimeFlags: () => {},
             rpcHandlerManager: { registerHandler: () => {} }
         },
-        // Hoisted out of `client` above. claudeLocalLauncher.ts reads all three
-        // off the SESSION (lines 111/112/149) and Session declares all three, so
-        // nesting them under client left session.getClaudeResumeSessionId() as
-        // "not a function". The mocked BaseLocalLauncher swallows that throw, so
-        // four tests failed as `harness.launches[0]` being undefined rather than
-        // as a TypeError. Upstream's own stub at f288d8511 has the same nesting
+        // Hoisted out of `client` above. claudeLocalLauncher.ts reads these off
+        // the SESSION (lines 112/111) and Session declares them, so nesting them
+        // under client left session.getClaudeResumeSessionId() as "not a
+        // function". The mocked BaseLocalLauncher swallows that throw, so four
+        // tests failed as `harness.launches[0]` being undefined rather than as a
+        // TypeError. Upstream's own stub at f288d8511 has the same nesting
         // against the same launcher, so these four are red upstream too; the
         // fork's stub had them at session level. Worth reporting upstream.
-        recordLocalLaunchFailure: () => {},
+        // (recordLocalLaunchFailure was already present at session level below.)
         armResumeGuard: vi.fn(),
         // Dynamic, not the literal 'test-session' the nested copy used: the real
         // Session returns its durableResumeId, which tracks the live session id,
