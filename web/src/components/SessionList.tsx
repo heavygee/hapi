@@ -2437,6 +2437,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             <div
                 ref={rowRef}
                 data-session-row-id={s.id}
+                data-session-scroll-anchor
                 data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
@@ -2464,8 +2465,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         pendingRequestPressedRef.current = event.target instanceof Element
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
-                    data-session-scroll-anchor
                     data-session-id={s.id}
+                    data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                     className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-0.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
@@ -3847,7 +3848,12 @@ export function SessionList(props: {
             const findVisible = (selector: string) =>
                 Array.from(container?.querySelectorAll<HTMLElement>(selector) ?? [])
                     .find((el) => !el.closest('.collapsible-panel:not([data-open])'))
-            const fallback = findVisible('button[data-session-scroll-anchor]')
+            // The marker lives on the row SHELL (where the blocked rail is, so it
+            // escapes SessionRowSummary's opacity treatment — soup #1717), so this
+            // targets the ROW shell specifically. Keying off the anchor marker
+            // instead matched buttons inside the group-level wrappers that also
+            // carry it, which broke the quick-unpin focus fallbacks.
+            const fallback = findVisible('[data-session-row-id] button')
                 ?? findVisible('[role="button"], button')
             fallback?.focus({ preventScroll: true })
         }
