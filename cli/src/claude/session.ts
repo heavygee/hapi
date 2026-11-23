@@ -55,6 +55,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * updateMetadata is async and can lag behind adopt /clear.
      */
     private durableResumeId: string | null = null;
+    private permissionModeListener: ((mode: PermissionMode) => void) | null = null;
 
     constructor(opts: {
         api: ApiClient;
@@ -202,6 +203,11 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 
     setPermissionMode = (mode: PermissionMode): void => {
         this.permissionMode = mode;
+        this.permissionModeListener?.(mode);
+    };
+
+    setPermissionModeListener = (listener: ((mode: PermissionMode) => void) | null): void => {
+        this.permissionModeListener = listener;
     };
 
     // Override base getPermissionMode to return the Claude-narrow type. Safe

@@ -1,11 +1,13 @@
 import React from "react";
 import { Session } from "./session";
 import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
-import { claudeRemote } from "./claudeRemote";
+import { claudeRemote, type ClaudeSteerTarget, type CompactSummaryPayload } from "./claudeRemote";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
+import { hashObject } from "@/utils/deterministicJson";
+import { convertAgentMessage } from "@/agent/messageConverter";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
@@ -504,6 +506,11 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 this.abortFuture = new Future<void>();
                 let modeHash: string | null = null;
                 let mode: EnhancedMode | null = null;
+                // Assigned by setEffortApplier below and read by the effort-only
+                // fast path in nextMessage(); the declaration was missing, so the
+                // assignment wrote to an undeclared name and no live effort change
+                // could ever be applied.
+                let applyEffort: ((effort: string | null) => Promise<boolean>) | null = null;
                 // True once onReady() has fired at least once during this
                 // attempt. Used to distinguish an immediate/deterministic
                 // failure (never reached ready) from a failure after real
@@ -669,7 +676,24 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             let msg = await session.queue.waitForMessagesAndGetAsString(controller.signal);
 
                             if (msg) {
-                                if ((modeHash && msg.hash !== modeHash) || msg.isolate) {
+                                // An effort-only change is applied to the running process.
+                                // The batch is already dequeued, so park it first: if Claude
+                                // refuses, times out or exits meanwhile, it stays in `pending`
+                                // and the next attempt starts with the new effort instead.
+                                const effortOnlyChange = Boolean(modeHash && msg.hash !== modeHash && !msg.isolate && mode
+                                    && hashObject(claudeProcessModeKey(msg.mode)) === hashObject(claudeProcessModeKey(mode)));
+                                let effortApplied = false;
+                                if (effortOnlyChange && applyEffort !== null) {
+                                    const parked = msg;
+                                    pending = parked;
+                                    effortApplied = await applyEffort(parked.mode.effort ?? null) && pending === parked;
+                                    if (!effortApplied) {
+                                        logger.debug('[remote]: live effort change not applied, pending message');
+                                        return null;
+                                    }
+                                    pending = null;
+                                }
+                                if (((modeHash && msg.hash !== modeHash) || msg.isolate) && !effortApplied) {
                                     // Parked into `pending`, not handed to the
                                     // SDK -- deliberately NOT tracked as
                                     // inFlightMessage. `pending` is declared
@@ -754,7 +778,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             // nothing to strip here.
                             session.onConversationReset?.();
                         },
-                        onReady: async (completionEvent?: string) => {
+                        onReady: async (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => {
                             // Reaching ready at all means this attempt is not an
                             // immediate/deterministic failure -- reset the
                             // respawn-storm guard. The turn that led here is no
@@ -768,6 +792,36 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             if (completionEvent) {
                                 logger.debug(`[remote]: Completion event: ${completionEvent}`);
                                 session.client.sendSessionEvent({ type: 'message', message: completionEvent });
+                            }
+                            if (compactSummary) {
+                                logger.debug(`[remote]: Compact summary promoted (${compactSummary.summary.length} chars)`);
+                                session.client.sendSessionEvent({
+                                    type: 'compact-summary',
+                                    summary: compactSummary.summary,
+                                    tokensBefore: compactSummary.tokensBefore,
+                                    tokensAfter: compactSummary.tokensAfter
+                                });
+                            }
+                            if (compactContextTokens !== undefined) {
+                                // The status bar keeps the last pre-compaction
+                                // usage until the next model response; refresh
+                                // it with the boundary's post-tokens the same
+                                // way the Pi launcher does. Carry the resolved
+                                // context window along: the reducer replaces
+                                // latestUsage wholesale, so a context-only
+                                // sample would otherwise drop a known window
+                                // (e.g. 1M) and fall back to the heuristic.
+                                const convertedUsage = convertAgentMessage(
+                                    {
+                                        type: 'usage',
+                                        inputTokens: 0,
+                                        outputTokens: 0,
+                                        contextTokens: compactContextTokens,
+                                        contextWindow: sdkToLogConverter.currentContextWindow()
+                                    },
+                                    session.getModel()
+                                );
+                                if (convertedUsage) session.client.sendAgentMessage(convertedUsage);
                             }
 
                             logger.debug(

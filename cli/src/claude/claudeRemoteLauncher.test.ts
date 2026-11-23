@@ -108,6 +108,10 @@ vi.mock('./utils/permissionHandler', () => ({
 
 vi.mock('./utils/sdkToLogConverter', () => ({
     SDKToLogConverter: class {
+        static resolvedWindow: number | undefined = undefined
+        currentContextWindow(): number | undefined {
+            return (this.constructor as { resolvedWindow?: number }).resolvedWindow
+        }
         updateSessionId(): void {}
         resetParentChain(): void {}
         convert(): null { return null }
@@ -169,7 +173,8 @@ function createClientStub() {
         },
         emitMessagesConsumed: () => {},
         sendClaudeSessionMessage: () => {},
-        sendSessionEvent: () => {},
+        sendSessionEvent: (_event: unknown) => {},
+        sendAgentMessage: vi.fn(),
         notePendingHubPromptEcho: () => {},
         discardPendingHubPromptEcho: () => {},
         discardPendingHubPromptEchoText: () => {}

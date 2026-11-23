@@ -18,6 +18,7 @@ import { getDefaultClaudeCodePath } from "./sdk/utils";
 import { filterCatalogAffectingClaudeArgs } from "./sdk/metadataExtractor";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
+import { buildCompactCompletionEvent } from "./utils/compactCompletion";
 
 export { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 
@@ -180,12 +181,6 @@ export async function claudeRemote(opts: {
     let mode: EnhancedMode = bootstrapMode;
     let initial: { message: string; mode: EnhancedMode } | null = null;
     let specialCommand: ReturnType<typeof parseSpecialCommand> = { type: null };
-    // Claude reports the /compact outcome on a `system`/`status` message that
-    // arrives before the `result` message. Hold it here so the completion event
-    // can report what actually happened. Stays null unless a failure is
-    // reported, so an unseen or successful status keeps the success path.
-    let isCompactCommand = false;
-    let compactFailure: string | null = null;
     // Owns all mutable state from command enqueue through its result. Null
     // means no manual compact turn can claim stream status or boundaries.
     const compactState: { active: ActiveCompact | null } = { active: null };
@@ -364,11 +359,10 @@ export async function claudeRemote(opts: {
             return null;
         }
         if (specialCommand.type === 'compact') {
-            logger.debug('[claudeRemote] /compact command detected - will process as normal but with compaction behavior');
-            isCompactCommand = true;
-            if (opts.onCompletionEvent) {
-                opts.onCompletionEvent('Compaction started');
-            }
+            // beginCompactCommand() was defined and never called: this inlined
+            // flag ran in its place, so the transcript baseline was never
+            // captured and compactState was never armed.
+            beginCompactCommand();
         }
 
         mode = next.mode;
@@ -557,6 +551,11 @@ export async function claudeRemote(opts: {
     let nextMessageFetchSeq = 0;
     let streamMessageSeq = 0;
     let resultSeq = 0;
+    const compactCompletionAbort = new AbortController();
+    let compactCompletion: Promise<CompactCompletion> | null = null;
+    const abortCompactCompletion = () => compactCompletionAbort.abort();
+    opts.signal?.addEventListener('abort', abortCompactCompletion, { once: true });
+    if (opts.signal?.aborted) compactCompletionAbort.abort();
 
     const scheduleNextMessage = () => {
         if (nextMessageFetchInFlight || inputEnded) {
@@ -628,7 +627,91 @@ export async function claudeRemote(opts: {
     try {
         logger.debug(`[claudeRemote] Starting to iterate over response`);
 
-        for await (const message of response) {
+        // A manual iterator, not `for await`: the compact outcome is resolved by
+        // polling the transcript, so it has to be raced against the next stream
+        // message. `for await` can only await the stream, which is why the
+        // compact summary never had anywhere to be published from.
+        const responseIterator = response[Symbol.asyncIterator]();
+        let pendingResponseNext: Promise<IteratorResult<SDKMessage>> | null = null;
+        let pendingResponseDone = false;
+        let pendingResponseError: unknown;
+        let hasPendingResponseError = false;
+        while (true) {
+            if (!pendingResponseNext) {
+                pendingResponseDone = false;
+                pendingResponseError = undefined;
+                hasPendingResponseError = false;
+                pendingResponseNext = responseIterator.next().then(
+                    (result) => {
+                        pendingResponseDone = result.done === true;
+                        return result;
+                    },
+                    (error) => {
+                        pendingResponseError = error;
+                        hasPendingResponseError = true;
+                        throw error;
+                    }
+                );
+            }
+            let message: SDKMessage;
+            if (compactCompletion) {
+                const winner = await Promise.race([
+                    compactCompletion.then((result) => ({ type: 'compact' as const, result })),
+                    pendingResponseNext.then(
+                        (result) => ({ type: 'response' as const, result }),
+                        (error) => ({ type: 'response-error' as const, error })
+                    )
+                ]);
+                if (winner.type === 'response-error') {
+                    if (winner.error instanceof AbortError) throw winner.error;
+                    if (opts.signal?.aborted) throw new AbortError('Compaction completion aborted');
+                    const completion = await compactCompletion;
+                    compactCompletion = null;
+                    await opts.onReady(
+                        completion.completionEvent,
+                        completion.compactSummary,
+                        completion.contextTokens
+                    );
+                    throw winner.error;
+                }
+                if (winner.type === 'compact') {
+                    compactCompletion = null;
+                    await opts.onReady(
+                        winner.result.completionEvent,
+                        winner.result.compactSummary,
+                        winner.result.contextTokens
+                    );
+                    logger.debug(`${debugPrefix} compact completion published`);
+                    if (hasPendingResponseError) throw pendingResponseError;
+                    if (pendingResponseDone) {
+                        responseClosed = true;
+                        break;
+                    }
+                    scheduleNextMessage();
+                    continue;
+                }
+                pendingResponseNext = null;
+                if (winner.result.done) {
+                    responseClosed = true;
+                    const completion = await compactCompletion;
+                    compactCompletion = null;
+                    await opts.onReady(
+                        completion.completionEvent,
+                        completion.compactSummary,
+                        completion.contextTokens
+                    );
+                    break;
+                }
+                message = winner.result.value;
+            } else {
+                const next = await pendingResponseNext;
+                pendingResponseNext = null;
+                if (next.done) {
+                    responseClosed = true;
+                    break;
+                }
+                message = next.value;
+            }
             streamMessageSeq += 1;
             logger.debug(
                 `${debugPrefix} stream message #${streamMessageSeq} type=${message.type} ` +
@@ -738,6 +821,11 @@ export async function claudeRemote(opts: {
                 // Session id is still in memory, wait until session file is written to disk
                 // Start a watcher for to detect the session id
                 if (systemInit.session_id) {
+                    // Without this, currentSessionId keeps its `startFrom` seed
+                    // forever, so the transcript probe that sets the compaction
+                    // baseline measured the wrong session (or none at all, on a
+                    // fresh session where startFrom is null).
+                    currentSessionId = systemInit.session_id;
                     logger.debug(`[claudeRemote] Waiting for session file to be written to disk: ${systemInit.session_id}`);
                     const projectDir = getProjectPath(opts.path);
                     const found = await awaitFileExist(join(projectDir, `${systemInit.session_id}.jsonl`));
@@ -755,15 +843,30 @@ export async function claudeRemote(opts: {
             // Capture the /compact outcome. Only a reported failure is recorded:
             // anything else leaves the success path untouched, so a status shape
             // we do not recognise cannot invent a failure.
-            if (message.type === 'system' && message.subtype === 'status' && isCompactCommand) {
+            if (message.type === 'system' && message.subtype === 'status' && compactState.active) {
                 const systemStatus = message as SDKSystemMessage;
+                if (systemStatus.status === 'compacting' || systemStatus.compact_result !== undefined) {
+                    compactState.active.sawCompactSignal = true;
+                }
                 if (systemStatus.compact_result === 'failed') {
                     const reason = typeof systemStatus.compact_error === 'string'
                         ? systemStatus.compact_error.trim()
                         : '';
-                    compactFailure = reason.length > 0 ? reason : 'Compaction failed';
-                    logger.debug(`[claudeRemote] Compaction reported as failed: ${compactFailure}`);
+                    compactState.active.failure = reason;
+                    logger.debug(`[claudeRemote] Compaction reported as failed: ${compactState.active.failure}`);
                 }
+            }
+
+            // Capture the compaction token delta from the boundary metadata
+            // (pre_tokens/post_tokens are the context sizes on each side).
+            // compactMetadata was computed above and had no reader at all, so
+            // tokensBefore/tokensAfter were never populated and every compaction
+            // reported a bare acknowledgment with no delta.
+            if (isManualCompactBoundaryMessage(message) && compactState.active) {
+                compactState.active.sawCompactSignal = true;
+                if (typeof compactMetadata?.pre_tokens === 'number') compactState.active.tokensBefore = compactMetadata.pre_tokens;
+                if (typeof compactMetadata?.post_tokens === 'number') compactState.active.tokensAfter = compactMetadata.post_tokens;
+                logger.debug(`[claudeRemote] compact_boundary tokens: ${compactState.active.tokensBefore} -> ${compactState.active.tokensAfter}`);
             }
 
             // Handle result messages
@@ -794,18 +897,53 @@ export async function claudeRemote(opts: {
                     `(nextInFlight=${nextMessageFetchInFlight}, inputEnded=${inputEnded})`
                 );
 
-                let completionEvent: string | undefined;
-                if (isCompactCommand) {
-                    completionEvent = compactFailure
-                        ? `Compaction failed: ${compactFailure}`
-                        : 'Compaction completed';
-                    logger.debug(`[claudeRemote] ${completionEvent}`);
-                    isCompactCommand = false;
-                    compactFailure = null;
+                if (compactState.active) {
+                    if (!compactState.active.sawCompactSignal) continue;
+                    const compact = compactState.active;
+                    const sessionId = currentSessionId;
+                    const baseline = compact.baseline;
+                    const failure = compact.failure;
+                    const tokenCount = (value: number | undefined): number | undefined =>
+                        value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+                    const tokensBefore = tokenCount(compact.tokensBefore);
+                    const tokensAfter = tokenCount(compact.tokensAfter);
+                    // Preserve the post-compaction context size even when no
+                    // summary was found: the launcher refreshes the context
+                    // bar with it, since the next real usage only arrives
+                    // with the next model response.
+                    compactState.active = null;
+                    opts.onResultAccepted?.();
+
+                    compactCompletion = (async () => {
+                        let compactSummary = await lookupCompactSummary(
+                            failure,
+                            sessionId,
+                            baseline,
+                            tokensBefore,
+                            tokensAfter,
+                            compactCompletionAbort.signal
+                        );
+                        if (compactCompletionAbort.signal.aborted) {
+                            throw new AbortError('Compaction completion aborted');
+                        }
+                        if (!compactSummary && failure === null && (tokensBefore !== undefined || tokensAfter !== undefined)) {
+                            compactSummary = { summary: '', tokensBefore, tokensAfter };
+                        }
+                        const completionEvent = compactSummary
+                            ? undefined
+                            : buildCompactCompletionEvent(failure, tokensBefore, tokensAfter);
+                        logger.debug(`[claudeRemote] ${compactSummary ? `compact summary promoted (${compactSummary.summary.length} chars)` : completionEvent}`);
+                        return { completionEvent, compactSummary, contextTokens: tokensAfter };
+                    })();
+                    continue;
                 }
 
-                // Flush the result carrier before completion, then announce ready.
-                await opts.onReady(completionEvent);
+                // An autonomous result may arrive while transcript polling is
+                // pending. The coordinator keeps consuming it, but the compact
+                // outcome remains the sole owner of ready and the next prompt.
+                if (compactCompletion) continue;
+
+                await opts.onReady();
                 logger.debug(`${debugPrefix} onReady emitted for result #${resultSeq}`);
 
                 // Pull next user message without blocking response stream processing.
@@ -830,6 +968,9 @@ export async function claudeRemote(opts: {
         }
         logger.debug(`${debugPrefix} response stream exhausted`);
     } catch (e) {
+        responseClosed = true;
+        compactCompletionAbort.abort();
+        await Promise.allSettled(compactCompletion ? [compactCompletion] : []);
         if (e instanceof AbortError) {
             logger.debug(`[claudeRemote] Aborted`);
             // Ignore
@@ -842,6 +983,11 @@ export async function claudeRemote(opts: {
         // caller's `delivered` promise is simply abandoned when the stream closes
         // and a steering RPC hangs forever instead of reporting undelivered.
         closeSteering();
+        if (compactCompletion) {
+            compactCompletionAbort.abort();
+            await Promise.allSettled([compactCompletion]);
+        }
+        opts.signal?.removeEventListener('abort', abortCompactCompletion);
         logger.debug(
             `${debugPrefix} finally ` +
             `(streamMessages=${streamMessageSeq}, results=${resultSeq}, nextFetches=${nextMessageFetchSeq}, inputEnded=${inputEnded})`
