@@ -206,7 +206,10 @@ export default {
   'sessions.group.archiveAll': 'Archive All Sessions',
   'sessions.group.delete': 'Delete Group',
   'sessions.group.deleteHint': 'Archive every session first to delete the group',
-  'sessions.machineFilter.label': 'Filter sessions by machine',
+  // FORK WINS: shortened in 303021a5a for the #1772 combined filter menu,
+  // where the long form wrapped. The merge-base and upstream both carry
+  // 'Filter sessions by machine'; taking upstream's en.ts reverted ours.
+  'sessions.machineFilter.label': 'Filter by machine',
   'sessions.machineFilter.all': 'All',
   'sessions.modeSwitch.label': 'Switch between sessions and Boards view',
   'sessions.modeSwitch.sessions': 'Sessions',

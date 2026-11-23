@@ -1,3 +1,7 @@
+// Label is the fork's short 'Filter by machine' (shortened in 303021a5a for
+// the #1772 combined menu, where the long form wrapped). This file carried
+// upstream's longer wording while MachineFilterBar.test.tsx and the shipped
+// locale both used the short one — the tree held both expectations at once.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -136,8 +140,8 @@ describe('SessionList machine filter', () => {
         ])
 
         // One machine has nothing to filter — no bar, no mobile filter menu.
-        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
-        expect(screen.queryByRole('button', { name: 'Filter sessions by machine' })).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Filter by machine' })).toBeNull()
         // The machine label and session count stay visible.
         const summary = screen.getByText('Mint').parentElement!
         expect(within(summary).getByText('(1)')).toBeTruthy()
@@ -185,7 +189,7 @@ describe('SessionList machine filter', () => {
     it('shows the filter bar and machine-suffixed group titles with multiple machines', () => {
         renderSessionList(multiMachineSessions)
 
-        expect(screen.getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
+        expect(screen.getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
         // Mobile (below md) counterpart: the session and machine filters share
         // one compact filter icon and menu.
         const filterButtons = screen.getAllByRole('button', { name: 'Sort and filter' })
@@ -332,7 +336,7 @@ describe('SessionList machine filter', () => {
 
         const menu = screen.getByRole('menu', { name: 'Sort and filter' })
         expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
-        expect(within(menu).getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
+        expect(within(menu).getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
         expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent?.replace(/\s+/g, ''))).toEqual([
             'Lastmessage',
             'Datecreated',
@@ -626,8 +630,8 @@ describe('SessionList session filter menu', () => {
             })
         ])
 
-        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
-        expect(screen.queryByRole('button', { name: 'Filter sessions by machine' })).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Filter by machine' })).toBeNull()
         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
     })
 
@@ -638,7 +642,7 @@ describe('SessionList session filter menu', () => {
 
         const menu = screen.getByRole('menu', { name: 'Sort and filter' })
         expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
-        expect(within(menu).getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
+        expect(within(menu).getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /All \(2\)/ })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /Mint \(1\)/ })).toBeTruthy()
         expect(within(menu).getByRole('menuitemradio', { name: /Teemo \(1\)/ })).toBeTruthy()
