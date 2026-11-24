@@ -5,16 +5,32 @@ import {
 import { classifyGithubPrChipStatus } from '@hapi/protocol/runPrEmojiBatch'
 import type { ExternalRef } from '@hapi/protocol'
 import type { SessionCache } from '@/sync/sessionCache'
+import { getConfiguration } from '@/configuration'
 
 /**
  * After an identity-only attach (Link PR dialog / failed CLI classify), fill
  * chip status via Meta's hapi-pr-emoji-batch when the primary still lacks it.
- * Fire-and-forget from setSessionExternalRefs — never blocks the PUT.
+ * Fire-and-forget from mutateSessionExternalRefs — never blocks the PUT.
  */
 export async function enrichSessionExternalRefsStatus(
     sessionCache: SessionCache,
     sessionId: string
 ): Promise<void> {
+    // The four external-ref routes already gate on githubPrAwareness, but this
+    // hangs off the cache layer underneath them: anything calling the cache
+    // directly (tests, future callers) would otherwise execFile Meta's
+    // hapi-pr-emoji-batch.sh with a 45s timeout. Fail closed, same shape as
+    // stripExternalRefsWhenAwarenessDisabled (config may be uninitialized).
+    let awarenessEnabled = false
+    try {
+        awarenessEnabled = getConfiguration().githubPrAwareness
+    } catch {
+        awarenessEnabled = false
+    }
+    if (!awarenessEnabled) {
+        return
+    }
+
     const session = sessionCache.getSession(sessionId)
         ?? sessionCache.refreshSession(sessionId)
     if (!session) {

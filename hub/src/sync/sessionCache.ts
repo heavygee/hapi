@@ -235,6 +235,11 @@ export class SessionCache {
              *  the single notification point; owners keyed on the removed id
              *  (e.g. the hub's enumeration cache) release their entries here. */
             onSessionMergedAway?: (oldSessionId: string, newSessionId: string) => void
+            /** Fires after any successful externalRefs write that did not ask to
+             *  skip it. Defaults to the GitHub PR chip-status enrichment; the
+             *  seam exists so tests can observe the call without execFile-ing
+             *  Meta's batch script. */
+            onExternalRefsWritten?: (sessionId: string) => void
         } = {}
     ) {
     }
@@ -1631,8 +1636,12 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         throw new Error('Session was modified concurrently. Please try again.')
     }
 
-    async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
-        await this.mutateSessionExternalRefs(sessionId, () => externalRefs)
+    async setSessionExternalRefs(
+        sessionId: string,
+        externalRefs: ExternalRef[],
+        options?: { skipStatusEnrichment?: boolean }
+    ): Promise<void> {
+        await this.mutateSessionExternalRefs(sessionId, () => externalRefs, options)
     }
 
     /**
@@ -1642,7 +1651,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      */
     async mutateSessionExternalRefs(
         sessionId: string,
-        mutate: (current: ExternalRef[]) => ExternalRef[]
+        mutate: (current: ExternalRef[]) => ExternalRef[],
+        options?: { skipStatusEnrichment?: boolean }
     ): Promise<ExternalRef[]> {
         // tiann/hapi#1162: same metadata-version retry contract as renameSession.
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
@@ -1696,6 +1706,25 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
             if (result.result === 'success') {
                 this.refreshSession(sessionId)
+                if (!options?.skipStatusEnrichment) {
+                    // First-attach / dialog identity-only writes: fill chip status
+                    // async via Meta batch (does not block the PUT response).
+                    // Hooked here rather than in setSessionExternalRefs (where the
+                    // fork had it) because the POST upsert and remove-primary routes
+                    // call mutate directly — hooking only the replace path left the
+                    // enrichment dead for the CLI link_pr attach, which is the main
+                    // producer of identity-only refs. The enrichment's own write-back
+                    // passes skipStatusEnrichment so this cannot recurse.
+                    if (this.hooks.onExternalRefsWritten) {
+                        this.hooks.onExternalRefsWritten(sessionId)
+                    } else {
+                        void import('@/github/enrichExternalRefsStatus')
+                            .then(({ enrichSessionExternalRefsStatus }) => (
+                                enrichSessionExternalRefsStatus(this, sessionId)
+                            ))
+                            .catch(() => undefined)
+                    }
+                }
                 return externalRefs
             }
 

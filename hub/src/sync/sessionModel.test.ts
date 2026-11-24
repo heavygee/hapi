@@ -588,6 +588,67 @@ describe('session model', () => {
         expect(meta.externalRefs).toEqual(refs)
     })
 
+    // The absorb merge dropped the chip-status enrichment hook: the fork's
+    // setSessionExternalRefs fired it, upstream's 2-arg version did not, and
+    // enrichSessionExternalRefsStatus survived with ZERO callers. Nothing
+    // failed — neither parent had a test for the wiring — so an identity-only
+    // attach silently never filled chip status. These pin the call, not the
+    // classifier.
+    it('fires chip-status enrichment after an external-refs write', async () => {
+        const store = new Store(':memory:')
+        const enriched: string[] = []
+        const cache = new SessionCache(store, createPublisher([]), {
+            onExternalRefsWritten: (sessionId) => { enriched.push(sessionId) }
+        })
+
+        const session = cache.getOrCreateSession(
+            'session-enrich-hook',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        await cache.mutateSessionExternalRefs(session.id, () => [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }])
+
+        expect(enriched).toEqual([session.id])
+    })
+
+    it('does not re-enrich when the enrichment writes its own result back', async () => {
+        const store = new Store(':memory:')
+        const enriched: string[] = []
+        const cache = new SessionCache(store, createPublisher([]), {
+            onExternalRefsWritten: (sessionId) => { enriched.push(sessionId) }
+        })
+
+        const session = cache.getOrCreateSession(
+            'session-enrich-no-recurse',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        // This is the call enrichSessionExternalRefsStatus itself makes.
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }], { skipStatusEnrichment: true })
+
+        expect(enriched).toEqual([])
+    })
+
     it('keeps machine-spawn stub adoptable after attaching a PR', async () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

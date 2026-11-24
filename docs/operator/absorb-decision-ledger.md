@@ -88,6 +88,47 @@ BOTH parents, that is a signal, not noise. The three clusters above were all
 found that way (`replayUserMessages` 2 files vs 3; `compactCompletion` 0 refs
 vs 21 in both parents; `orphanReap` 369 lines vs 389).
 
+### The same accident in the opposite direction (B18, PR chip status)
+
+B14/B15 lost *upstream* features. This one lost a *fork* feature the same way,
+and it is the clearest proof yet that the green suite is not a gate:
+
+`hub/src/github/enrichExternalRefsStatus.ts` fills a PR chip's status via
+Meta's `hapi-pr-emoji-batch.sh` after an identity-only attach (Link PR dialog,
+or a CLI classify that failed). The fork fired it from
+`setSessionExternalRefs`, which carried an extra
+`options?: { skipStatusEnrichment?: boolean }` purely so the enrichment's own
+write-back could not recurse. The merge took **upstream's 2-arg signature**.
+Result: the file survived intact, with **zero callers** — chip status was never
+auto-filled, and every identity-only attach stayed blank forever. Neither
+parent had a test for the wiring, so nothing failed; the only visible symptom
+was the `skipStatusEnrichment` typecheck error in a fork-only 37-line file,
+which is how it was found. The typecheck, again, caught what 2873 passing
+tests could not.
+
+Three deliberate deviations from the fork's shape in the restoration:
+
+1. **Hooked on `mutateSessionExternalRefs`, not `setSessionExternalRefs`.**
+   The tree has since split the writes: the PUT replace path goes through
+   `set*`, but the POST upsert and remove-primary routes call `mutate*`
+   directly. The fork's placement would have left the enrichment dead for the
+   CLI `link_pr` attach — the main producer of identity-only refs, and the
+   path this absorb's `linkPr.ts` rewrite now uses. `mutate*` is the one
+   chokepoint all three traverse. Kept the tree's newer `mutate*` body
+   (on-disk blob read + schema validation) rather than restoring the fork's
+   older inline version.
+2. **Added a `githubPrAwareness` gate inside the enrichment.** The four routes
+   already gate on it, but the hook now hangs off the cache layer *underneath*
+   them. Without the gate, anything calling the cache directly `execFile`s
+   Meta's batch script with a 45s timeout — which it immediately did, in the
+   existing `sessionModel.test.ts` ref-write tests, on this machine where that
+   script is present. Fails closed on uninitialized config, same shape as
+   `stripExternalRefsWhenAwarenessDisabled`.
+3. **Added an `onExternalRefsWritten` seam** to the existing `hooks` bag, so
+   the two new regression tests can observe the call without shelling out.
+   Both were positive-controlled: disabling the hook fails the first and
+   correctly leaves the no-recurse test green.
+
 ## C6 — OPEN, and the reason it is open is worth reading
 
 **Voice dictation direct-send: the test passes, the production path does not run.**
