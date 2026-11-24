@@ -5,8 +5,8 @@ import {
     CodexCollaborationModeSchema,
     CopilotAgentModeSchema,
     DecryptedMessageSchema,
-    ExternalRefSchema,
     ExternalRefsSchema,
+    GithubPrExternalRefSchema,
     MachineSchema,
     PermissionModeSchema,
     SessionSchema,
@@ -650,9 +650,22 @@ export const SetExternalRefsRequestSchema = z.object({
 
 export type SetExternalRefsRequest = z.infer<typeof SetExternalRefsRequestSchema>
 
-/** Atomic primary/secondary attach — hub merges against the latest metadata version. */
+/**
+ * Atomic primary/secondary attach — hub merges against the latest metadata
+ * version.
+ *
+ * PR-only on purpose. Upstream writes `ref: ExternalRefSchema` here, but in
+ * upstream `ExternalRefSchema` IS `GithubPrExternalRefSchema` (a plain alias;
+ * github_issue does not exist there). The fork made ExternalRefSchema a real
+ * discriminated union, so taking upstream's line verbatim silently widened
+ * this route to accept github_issue refs and hand them to
+ * upsertGithubPrIntoExternalRefs, which requires `role` and builds PR URLs.
+ * Naming the PR schema explicitly keeps upstream's intent and the fork's union
+ * both correct. Issues have their own paths (engine.linkIssue, and the MCP
+ * link_issue tool via the kind-agnostic upsertExternalRef).
+ */
 export const UpsertExternalRefRequestSchema = z.object({
-    ref: ExternalRefSchema
+    ref: GithubPrExternalRefSchema
 })
 
 export type UpsertExternalRefRequest = z.infer<typeof UpsertExternalRefRequestSchema>
