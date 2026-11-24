@@ -87,6 +87,28 @@ describe('NotifySummaryText', () => {
         expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
     })
 
+    // The consumer-level alarm for heavygee/hapi#322. The suffix case is the one
+    // that actually bit: splitNotifySummary computed the text to keep and then
+    // returned a prefix-only value, so prose an agent wrote AFTER the footer was
+    // deleted on the way to the screen. The prefix case above passed throughout,
+    // which is why nothing here noticed.
+    it('keeps prose glued AFTER the footer in the visible message body', () => {
+        renderText('AGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}Capture finished cleanly.')
+
+        expect(screen.getByTestId('visible-markdown')).toHaveTextContent('Capture finished cleanly.')
+        expect(screen.getByTestId('notify-summary-footer')).toHaveTextContent('Done')
+        expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
+    })
+
+    it('keeps prose glued on BOTH sides of the footer', () => {
+        renderText('Pinged.AGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}And finished.')
+
+        const body = screen.getByTestId('visible-markdown')
+        expect(body).toHaveTextContent('Pinged.')
+        expect(body).toHaveTextContent('And finished.')
+        expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
+    })
+
     it('uses the normal markdown renderer when there is no valid footer', () => {
         renderText('Plain assistant prose.')
 

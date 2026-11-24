@@ -1007,10 +1007,24 @@ function lastNonEmptyLine(text: string): LastLine | null {
 }
 
 /** Everything the reader should still see once the footer at `start` is removed. */
-function visibleTextBefore(last: LastLine, start: number): string {
+/**
+ * The line with the footer span removed, keeping prose on BOTH sides.
+ *
+ * `endExclusive` is the index just past the footer's closing `}`. Omit it for a
+ * near miss, whose payload runs to end of line by definition so there is no
+ * suffix to keep.
+ *
+ * Dropping the suffix silently deletes text the agent wrote for the reader,
+ * which is worse than showing the raw footer (heavygee/hapi#322). Both callers
+ * go through here: `splitNotifySummary` previously computed the suffix and then
+ * returned a prefix-only value, so the two paths had already drifted apart once.
+ */
+function visibleTextBefore(last: LastLine, start: number, endExclusive?: number): string {
     const prefix = last.line.slice(0, start).trimEnd()
+    const suffix = endExclusive === undefined ? '' : last.line.slice(endExclusive).trim()
+    const remainder = [prefix, suffix].filter((part) => part.length > 0).join(' ')
     const visibleLines = last.lines.slice(0, last.lastIdx)
-    if (prefix.length > 0) visibleLines.push(prefix)
+    if (remainder.length > 0) visibleLines.push(remainder)
     return visibleLines.join('\n').trimEnd()
 }
 
@@ -1171,17 +1185,10 @@ export function splitNotifySummary(text: unknown): NotifySummaryDisplay | null {
     const found = findNotifySummary(text)
     if (found === null) return null
 
-    // Prose can be welded to either side. Strip only the footer and keep both
-    // sides — dropping the suffix would silently delete content the agent
-    // wrote for the user, which is worse than showing the raw footer.
-    const prefix = found.line.slice(0, found.match.start).trimEnd()
-    const suffix = found.line.slice(found.match.endExclusive).trim()
-    const remainder = [prefix, suffix].filter((part) => part.length > 0).join(' ')
-    const visibleLines = found.lines.slice(0, found.lastIdx)
-    if (remainder.length > 0) visibleLines.push(remainder)
-
+    // Prose can be welded to either side; keep both. This used to compute the
+    // remainder here and then return a prefix-only value, discarding it.
     return {
-        visibleText: visibleTextBefore(found, found.match.start),
+        visibleText: visibleTextBefore(found, found.match.start, found.match.endExclusive),
         summary: found.summary
     }
 }
@@ -1240,10 +1247,14 @@ export function stripNotifySummaryFooter(text: string): string {
     const last = lastNonEmptyLine(text)
     if (last === null) return text
 
-    const start = matchNotifySummaryLine(last.line)?.start ?? strippableNearMissStart(last.line)
+    // A real match knows where its object ends, so prose after it survives. A
+    // near miss has no object end to measure and runs to EOL by definition, so
+    // it is stripped to the end of the line (see strippableNearMissStart).
+    const matched = matchNotifySummaryLine(last.line)
+    const start = matched?.start ?? strippableNearMissStart(last.line)
     if (start === undefined) return text
 
-    return visibleTextBefore(last, start)
+    return visibleTextBefore(last, start, matched?.endExclusive)
 }
 
 export type { RoleWrappedRecord }
