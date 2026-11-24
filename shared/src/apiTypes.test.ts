@@ -122,6 +122,24 @@ describe('MessagesQuerySchema', () => {
     it('rejects epoch without a forward cursor', () => {
         expect(MessagesQuerySchema.safeParse({ epoch: 1 }).success).toBe(false)
     })
+
+    // aroundId is fork-only (absent from both the merge-base and upstream), and
+    // the absorb took upstream's schema wholesale. Zod strips unknown keys, so
+    // the hub route's `if (parsed.data.aroundId)` branch became unreachable and
+    // every jump-to-message fell through to normal paging — the tail instead of
+    // the target. Nothing failed: neither parent covered it.
+    it('keeps aroundId for jump-to-message seeks', () => {
+        expect(MessagesQuerySchema.parse({ aroundId: 'msg-123', limit: '50' }))
+            .toEqual({ aroundId: 'msg-123', limit: 50 })
+    })
+
+    it('rejects aroundId combined with a before cursor', () => {
+        expect(MessagesQuerySchema.safeParse({
+            aroundId: 'msg-123',
+            beforeAt: 1000,
+            beforeSeq: 10
+        }).success).toBe(false)
+    })
 })
 
 describe('SendMessageRequestSchema deliveryMode', () => {
