@@ -28,7 +28,7 @@ import {
     type PrepareCursorImportRpcResponse,
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
-    type PathExistsResponse
+    type PathExistsResponse,
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RUNNER_CAPABILITIES } from '@hapi/protocol'
@@ -590,55 +590,6 @@ export class ApiMachineClient {
             }
         )
 
-        this.rpcHandlerManager.registerHandler<unknown, PrepareCursorImportRpcResponse>(
-            RPC_METHODS.PrepareCursorImport,
-            async (params) => {
-                const parsed = PrepareCursorImportRpcRequestSchema.safeParse(params)
-                if (!parsed.success) {
-                    const rawUuid = typeof (params as Record<string, unknown> | null)?.uuid === 'string'
-                        ? String((params as Record<string, unknown>).uuid).trim() || 'invalid'
-                        : 'invalid'
-                    return {
-                        success: false,
-                        uuid: rawUuid,
-                        reason: 'internal_error',
-                        message: 'Invalid Cursor import prepare request',
-                        durationMs: 0
-                    }
-                }
-                const workspacePath = typeof parsed.data.workspacePath === 'string' ? parsed.data.workspacePath.trim() : ''
-                if (workspacePath) {
-                    const resolvedCwd = await this.pathPolicy.resolveForCheck(workspacePath)
-                    if (!this.pathPolicy.isWithinSpawnRoots(resolvedCwd)) {
-                        return {
-                            success: false,
-                            uuid: parsed.data.uuid,
-                            reason: 'internal_error',
-                            message: 'Path is outside workspace roots',
-                            durationMs: 0
-                        }
-                    }
-                }
-                const { prepareCursorImportOnDisk } = await import('../modules/common/cursorImportSessions')
-                return await prepareCursorImportOnDisk({
-                    uuid: parsed.data.uuid.trim(),
-                    workspacePath: parsed.data.workspacePath ?? null,
-                    home: homedir()
-                })
-            }
-        )
-
-        this.rpcHandlerManager.registerHandler<unknown, ArchiveCodexSessionRpcResponse>(
-            RPC_METHODS.ArchiveCodexSession,
-            async (params) => {
-                const parsed = ArchiveCodexSessionRpcRequestSchema.safeParse(params)
-                if (!parsed.success) return { success: false, error: 'Invalid Codex archive request' }
-                const sessionId = parsed.data.sessionId.trim()
-                return await archiveLocalCodexSession(sessionId, {
-                    canArchive: (session) => this.isLocalSessionWithinWorkspaceRoots(session)
-                })
-            }
-        )
         for (const source of [
             codexLocalSessionSource,
             piLocalSessionSource,

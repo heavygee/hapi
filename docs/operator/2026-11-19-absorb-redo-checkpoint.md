@@ -775,3 +775,89 @@ paired-vanish checks ran. That is tied to the rebuild tool's own refusal that
 fork main trails upstream: until the fork-main sync happens and `origin/main`
 is composed in, this gate's strongest two checks stay switched off, and its
 exit 0 should not be read as full completeness.
+
+## SWEEP 2 — missing locale keys (the heal-94 class): CLEAN
+
+Heal 94 (`94-pr-modelerror-linkpr-locale-keys`) exists because an absorb can
+land a `t('some.key')` call whose catalogue entry was dropped with the other
+side of the merge. Typecheck cannot see it — `t()` takes a string — and the
+user gets a raw key on screen. So the class was swept tree-wide rather than
+judged one heal at a time.
+
+Result on WIP 270f84bc7: **0 undefined keys** across 2057 static `t()` call
+sites against 1925 defined keys in `en`. Tool:
+`scripts/tooling/absorb/locale-key-sweep.mjs` (unwired — see below).
+
+THE CONTROL MATTERS MORE THAN THE ZERO. A sweep that reports "0 problems"
+is indistinguishable from a sweep that is silently broken, and the first
+control written here was the weak kind: it only asserted the catalogue did not
+contain a bogus key, which tests the `Set`, not the scanner. The real control
+injected `t('sweep2.injected.not.a.real.key')` into a live source file
+(SessionHeader.tsx) and confirmed the probe reported it at the correct
+`file:line`, then reverted via `git checkout --` (never `git stash` in this
+repo — the stash ref is shared across worktrees) and confirmed the count
+returned to 0. Only the second control licenses the zero.
+
+KNOWN LIMIT, stated so the zero is not over-read: 114 `t()` call sites take a
+non-literal key (variable or template) and are NOT checkable by this method.
+They are counted and reported separately rather than quietly skipped, because
+a sweep that folds unknowns into its clean bucket is worse than no sweep.
+
+NOT WIRED INTO THE BUILD, deliberately. Wiring it into
+`verify-sessionlist-bindings`-style build gating would change the build, and
+the web build is currently refused by its own memory floor (MemAvailable
+3551 MiB against the 4096 floor, swap 100%), so that change could not be
+verified end to end right now. Shipping an unverified gate is how a gate that
+cannot fail gets normalised. Wiring is a utensil follow-up after promote,
+alongside defaulting the sentinel adjudication flags.
+
+---
+
+# Archive-peer layer decision (copied from the tip-only ledger, 2026-11-24)
+
+Copied here because `docs/operator/absorb-decision-ledger.md` exists ONLY on
+`driver/integration-wip`, not on main, so every remat recompose can erase it.
+That is the same fragility that orphaned four commits earlier today. This file
+IS on main, so the decision survives.
+
+## feat/archive-peer-2020 tip-forward (2026-11-24) — one behavioural choice the operator may want to reverse
+
+The remat hit a 16-file conflict merging layer `feat/archive-peer-2020`. Fifteen
+files were reconcilable without choosing a behaviour. ONE was not, and it is
+recorded here because it changes what the hub does, not merely how it reads.
+
+**Soft stand-down: eligibility-gated (fork) vs opt-in-gated (layer).**
+
+| | Fork tip (KEPT) | Layer feat/archive-peer-2020 |
+|---|---|---|
+| Gate | Session ELIGIBILITY only — still connected, not thinking (`canSoftStandDownUnconfirmedStop`) | Eligibility **plus** an explicit `softStandDown: true` from the caller |
+| Ordinary archive (web UI / bare REST) of an eligible Peer Done reporting `still_alive` | **Archives**, flagging `softStandDownPending` | **Refuses** with `archive-cleanup-unconfirmed` |
+| Tests pinning it | FOUR (`archives a still-connected non-thinking Peer Done…`, `archives still-connected keepalive-idle Peer Done…`, `archives Peer Done when KillSession succeeded but StopSession stays unknown…`, `archives a Peer Done non-stub runner session on unknown without hostPid`) | ONE (`keeps verified cleanup for ordinary archive … (no softStandDown opt-in)`) |
+
+**The fork won, on two grounds.** Four tests against one, and it is the
+behaviour already running on the live tip — adopting the layer's gate broke all
+four. I tried the layer's gate first and it failed exactly those four, which is
+how the conflict was identified as behavioural rather than textual.
+
+**Why the operator might still want the layer's version.** The layer's gate is
+the SAFER one: it refuses to archive from the web UI whenever Runner cleanup is
+unproven, reserving the soft stand-down path for the CLI/MCP `archive_peer`
+caller that explicitly opts in. The fork's version will archive a session whose
+process may still be alive, on the strength of "connected and not thinking".
+That is a real difference in how much the hub trusts a ghost keepalive. Reversal
+recipe: restore the `if (!opts?.softStandDown) throw new ArchiveCleanupError('unconfirmed')`
+gate in `syncEngine.ts`, re-add the layer's test (its full text is quoted in a
+comment at the end of `hub/src/sync/syncEngineArchiveSession.test.ts`), and
+update the four fork tests to pass `{ softStandDown: true }`.
+
+**One genuine fork defect was fixed while here, not a choice.** The fork's side
+allowed the archive but never set `peerDoneSoftStandDown`, so
+`confirmSoftStandDownExit` — whose only caller lives in the layer's half of
+another conflicted hunk — never ran, and `softStandDownPending` was never
+lifted. With the DELETE route also gated on that flag, a soft-stand-down archive
+would have left the session undeletable indefinitely. Three files had to be read
+together to see it.
+
+Three of the layer's four unique tests WERE grafted in (drained pid+marker
+pinning, WORKING refusal, non-runner refusal) — they pin the machinery both
+designs share.

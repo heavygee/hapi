@@ -240,7 +240,21 @@ layers:
   # Brief: docs/plans/peer-briefings/2026-07-24-peer-942-945-import-picker-rebase.md
   # Worktree: agent-import-picker. Drop when upstream #945 merges.
   # Heals 52/53/54 parked while this cluster is souped.
-  - branch: feat/agent-session-import-picker
+    #
+    # DROPPED 2026-11-24: MERGED upstream as tiann/hapi#945 (squash 6b4fc8249).
+    # Base tip-forward absorbs it from upstream/main; keeping the layer would
+    # double-apply / conflict — which this entry's own "drop when #945 merges"
+    # note anticipated. Verified by CONTENT, not by the merge notice: 9 of 14
+    # distinctive identifiers the layer adds (NO_ONLINE_MACHINE_ERROR,
+    # CURSOR_IMPORT_NAMESPACE_ERROR, IMPORT_LIMIT, acpRoot, acpMetaPath,
+    # DEFAULT_{INIT,LIST,LOAD}_TIMEOUT_MS, NO_CURSOR_SESSION_SELECTED_ERROR) are
+    # ABSENT at merge-base a2a79b4a6 and PRESENT in upstream/main; the other 5
+    # pre-existed and merely gained usages. Absence-at-base is the half that
+    # proves it — presence upstream alone would prove nothing, which is the
+    # discriminator this absorb has been bitten by before.
+    # Heals 52/53/54 stay parked (already .parked): they were parked because
+    # this cluster was souped, and the content now arrives from upstream.
+    # - branch: feat/agent-session-import-picker
 
   # Session list/header context menu: Copy reference for cross-session citation.
   # tiann/hapi#950. Web-only; topmost for cheap rollback via atomic web swap.
@@ -1327,13 +1341,10 @@ layers:
   # Hub → remat + hapi-restart-hub (startHub poller). No --activate from agents.
   - branch: driver/hub-upstream-seal-url
 
-  # tiann/hapi#2011 — terminal To agent / Selection to agent: append xterm
-  # buffer or selection to composer draft, navigate back to chat.
-  # Upstream tip: feat/terminal-to-agent @ c853efbe9
-  # Soup thin tip on live driver HEAD: driver/2011-terminal-to-agent @ e89bcf2bd
-  # Worktree: ~/coding/hapi/worktrees/terminal-to-agent (+ soup thin 2011-terminal-to-agent-soup)
-  # Web-only → remat --build-web; hard-reload (no hub restart required).
-  - branch: driver/2011-terminal-to-agent
+  # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
+  # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
+  # upstream/main; keeping the layer would double-apply / conflict.
+  # - branch: driver/2011-terminal-to-agent
 
   # DROPPED 2026-10-15: driver/elevenlabs-max-duration — MERGED upstream as
   # tiann/hapi#2017 (squash 7b00df458). Base tip-forward absorbs it from
