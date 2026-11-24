@@ -97,6 +97,7 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
                             messagesWarning={null}
                             hasMoreMessages={false}
                             isSyncingTail={false}
+                            sendSettlement={null}
                             isCatchingUpFromCache={false}
                             isLoadingMoreMessages={false}
                             isSending={false}

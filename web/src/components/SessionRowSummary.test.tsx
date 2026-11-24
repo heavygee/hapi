@@ -1171,7 +1171,7 @@ describe('SessionRowSummary model-error + attention', () => {
             </I18nProvider>
         )
 
-        const badge = container.querySelector('[data-testid="session-presence"]')
+        const badge = container.querySelector('[data-testid="session-presence"]') as HTMLElement
         expect(badge).toHaveAttribute('data-presence', 'working')
         // Upstream moved this animation from a CSS class to the shared
         // low-rate ticker, which this component implements — the sibling
