@@ -164,7 +164,60 @@ Three deliberate deviations from the fork's shape in the restoration:
    Both were positive-controlled: disabling the hook fails the first and
    correctly leaves the no-recurse test green.
 
-## C6 — OPEN, and the reason it is open is worth reading
+## C6 — RESOLVED by reverting to live parity (2026-11-24)
+
+**Read this before the OPEN analysis below, which is superseded.** The two
+sections after it are kept because their measurements are correct and are the
+recipe if the feature is ever wanted; only their conclusion — that this needed
+an operator decision between two product behaviours — was wrong.
+
+What changed the answer: **the live driver tip has no voice direct-send at
+all.** Zero references to `stopAndSend`, `dictationDirectSendEligible`,
+`sendVoiceMessage` or `resolveSessionIdForVoice` in its HappyComposer, and no
+`web/src/lib/dictationSend.ts`. The feature has never worked on this fork. What
+the operator has today is: dictate, transcribe into the composer, press Send.
+
+So the choice was never "upstream's send path vs the fork's transcribe-only
+flow". It was between today's behaviour and a **regression**:
+
+`dictationCanDirectSend` is computed from active / resolver-available /
+attachments / schedule / scratchlist and does **not** depend on `stopAndSend`
+existing. So it goes true during a connected dictation, and ComposerButtons
+then renders an extra Send button whose own comment says it exists "to reach
+the session-bound stopAndSend path". Pressing it hit
+`if (targetSessionId && dictation.stopAndSend)`, found undefined, and fell
+through to `dictation.toggle()`. A Send control that stops and transcribes
+instead of sending — worse than the live behaviour it was meant to improve.
+The removed code had even predicted the hazard in a comment ("a visible 'Send'
+control would be misleading"); its condition simply could not detect a missing
+producer.
+
+Reverted to live-tip parity, which also cleared the last `typecheck:web`
+errors and therefore the promote gate (`--verify` runs the root typecheck).
+Removed: the `handleSend` dictation branch (the live tip has no dictation
+handling in `handleSend` at all — stop/toggle lives in the voice-mode effect,
+which this tree already has identically), the `dictationCanDirectSend`
+computation, both props passed to the button, the two voice-session prop
+declarations, and the now-unused import.
+
+Test consequence, recorded rather than hidden: dropped
+`'refreshes voice Send after empty attachment hydration completes'`, which
+asserted the composer calls `stopAndSend` with resolved voice options. It was
+green only because its file mocks the dictation hook and supplies a
+`stopAndSend` spy — the clearest case in this absorb of a mocked producer
+making a dead path look alive. Replaced with a test for the contract that
+actually holds (no direct-send prop reaches the button; `stopAndSend` is never
+called), so the web suite floor held at 5236 instead of being lowered to fit.
+
+**Still available as an opt-in.** If voice direct-send is wanted, the work is
+the hook reconciliation described below — both halves thread `sendOnFinishRef`
+through their stop/finish paths, and it must preserve the fork's press-down
+capture and `cancel` (c42172d57), which is live UX here. The composer plumbing
+is recoverable verbatim from commit 55635ee2c, and `dictationSend.ts`'s
+`sendVoiceMessage` / `isOnSessionPage` / `resolveVoiceSession` are the pieces
+it needs. That is a feature request, not absorb debt.
+
+## C6 — the superseded OPEN analysis (measurements still valid)
 
 **Voice dictation direct-send: the test passes, the production path does not run.**
 
@@ -259,6 +312,29 @@ A pattern worth naming, because it is now the shape of everything still open.
 In each case the fork **rewrote** a component, upstream **added** a feature to
 its own version, and the merge left this tree holding upstream's CONSUMERS
 against the fork's PRODUCER. None is a dropped line; each needs a decision.
+
+> **2026-11-24 correction — the framing above is wrong twice over, and the same
+> doubt applies to the two rows that remain.**
+>
+> Row 1 (voice dictation direct-send) is **RESOLVED** — see "C6 — RESOLVED by
+> reverting to live parity". Two claims in it did not survive measurement:
+>
+> - *"the fork rewrote a component"*: the merge-base **has** the full 431-line
+>   `useDictation`. Only one non-merge fork commit has touched that file since
+>   the base and it ADDED 26 lines. The 236-line loss came through repeated
+>   keep-tip merges — so it is base content that fell out, not a rewrite.
+> - *"each needs a decision"*: this one did not. Because the live tip has no
+>   voice direct-send at all, the restored consumer-without-producer was a
+>   **regression** (a Send button that only transcribed), so reverting to
+>   parity was a correctness fix, not a product choice.
+>
+> Before treating rows 2 and 3 as product decisions, run the same two checks:
+> (a) is the fork's version actually a rewrite, or did base content fall out of
+> a keep-tip merge — `git log --oneline -m -S'<symbol>' <base>..<fork-tip> --
+> <path>`, then compare the file at each candidate merge's `^1` and `^2`;
+> and (b) what does the **live tip** do today? If live lacks the feature
+> entirely, a half-restored version is usually worse than live rather than
+> neutral, and removing it is the seat's call, not the operator's.
 
 | Feature | Evidence | What is inert today |
 |---|---|---|
