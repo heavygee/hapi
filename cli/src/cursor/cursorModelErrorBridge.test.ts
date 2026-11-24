@@ -51,10 +51,12 @@ describe('canBridgeModelError', () => {
     });
 
     it('blocks quota and auth style failures via transient=false', () => {
+        // `atTs: 2000` stood here, left over from the fork's copy of this test.
+        // ModelErrorBridgeGate has no such field (TS2353), and it was inert
+        // anyway — `transient: false` returns before anything else is read.
         expect(canBridgeModelError({
             ...base,
-            transient: false,
-            atTs: 2000
+            transient: false
         })).toBe(false);
     });
 

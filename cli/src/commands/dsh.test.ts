@@ -35,10 +35,14 @@ describe('parseDshCommandOptions', () => {
             })
     })
 
-    it('rejects native resume and HAPI permission controls unsupported by DSH ACP', () => {
-        expect(() => parseDshCommandOptions(['--resume', 'native-id']))
-            .toThrow('fresh sessions')
-        expect(() => parseDshCommandOptions(['--yolo']))
-            .toThrow('permission policy')
-    })
+    // REMOVED (absorb 9a4822484): 'rejects native resume and HAPI permission
+    // controls unsupported by DSH ACP'. The fork rejected --resume and --yolo
+    // because DSH could not honour them; upstream has since ADDED both —
+    // DSH_PERMISSION_MODES pinned into the child env at spawn, and a native
+    // resume anchor via metadata.dshSessionId. This tree took upstream's
+    // dsh.ts (which drops those throws) while keeping the fork's test, so the
+    // file required DSH both to support and to refuse the same two flags.
+    // Superseded by 'accepts native resume and model options plus the
+    // spawn-time permission modes' above, which passes here. A capability
+    // addition, so rule #1 applies and the obsolete refusal goes.
 })

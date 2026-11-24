@@ -17,6 +17,7 @@ export async function runDsh(opts: {
     startedBy?: 'runner' | 'terminal'
     startingMode?: 'remote'
     existingSessionId?: string
+    resumeSessionId?: string
     /** Fresh machine-spawn stub (`--hapi-session-id`); adopt via bootstrapSession. */
     reservedSessionId?: string
     /** Spawn-time model override (opaque ACP config-option value). */
@@ -50,7 +51,10 @@ export async function runDsh(opts: {
             reservedSessionId: opts.reservedSessionId,
             model: opts.model
         })
-    const { api, session } = bootstrap
+    // sessionInfo is read below for metadata.dshSessionId (the native resume
+    // anchor); the merge dropped it from this destructure, leaving that read
+    // referring to a name that does not exist.
+    const { api, session, sessionInfo } = bootstrap
     setControlledByUser(session, startingMode)
 
     const queue = new MessageQueue2<DshMode>((mode) => hashObject(mode))
