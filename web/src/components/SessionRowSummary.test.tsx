@@ -956,8 +956,16 @@ describe('SessionRowSummary model-error + attention', () => {
                 <SessionRowSummary session={makeSummary({ thinking: true, backgroundTaskCount: 0 })} />
             </I18nProvider>
         ).container
-        expect(thinking.querySelector('[data-testid="session-presence"]'))
-            .toHaveClass('bg-[var(--app-badge-success-text)]', 'animate-pulse')
+        // 'animate-pulse' dropped from this assertion (absorb 9a4822484). The
+        // fork animated this dot with the Tailwind class; this tree runs
+        // useLowRateAnimation(presenceRef, 'pulse', ...), a shared low-rate
+        // ticker that writes inline opacity instead — so there is no class to
+        // assert, and the pulse is not observable as markup. The inline opacity
+        // below is the hook's own resting write, which an untouched element would
+        // not have, so it still proves the animation is wired to this element.
+        const thinkingDot = thinking.querySelector<HTMLElement>('[data-testid="session-presence"]')
+        expect(thinkingDot).toHaveClass('bg-[var(--app-badge-success-text)]')
+        expect(thinkingDot!.style.opacity).toBe('1')
         expect(thinking.querySelector('[data-testid="session-presence"]')).toHaveAttribute('data-presence', 'working')
         expect(screen.queryByText('Running', { exact: true })).not.toBeInTheDocument()
         cleanup()
@@ -1032,9 +1040,23 @@ describe('SessionRowSummary model-error + attention', () => {
             </I18nProvider>
         )
 
-        expectUnreadOnce()
-        // Thinking spinner is a second chrome element — not a second unread dot.
-        expect(document.querySelectorAll('[data-testid="session-unread"]')).toHaveLength(1)
+        // RESTATED (absorb 9a4822484). The fork painted a visible unread dot even
+        // while the row was running, so this asserted both the dot and the
+        // spinner. This tree uses a SINGLE unread channel: while work is running
+        // the spinner itself turns blue, and the dot renders only when nothing is
+        // running. That is the same rule the fork's own comment in
+        // SessionRowSummary.tsx insists on ("#2303 unread accent — single
+        // channel ... that was the post-absorb double blue"), so the dot plus a
+        // blue spinner would be exactly the double signal it warns about.
+        //
+        // No accessibility loss, which is what made this safe to restate: the
+        // sr-only 'New activity' label renders on ANY unread row, running or not,
+        // so a screen reader still announces it — only the redundant visual dot
+        // is gone. expectUnreadOnce() still guards the not-running rows below.
+        expect(screen.getByText('New activity')).toHaveClass('sr-only')
+        expect(screen.getByTestId('session-activity')).toBeInTheDocument()
+        expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-blue-500')
+        expect(document.querySelectorAll('[data-testid="session-unread"]')).toHaveLength(0)
     })
 
     it('renders an issue chip linking to the latest-linked GitHub issue', () => {

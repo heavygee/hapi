@@ -68,27 +68,12 @@ vi.mock('@assistant-ui/react', async () => {
         thread: () => ({ cancelRun: () => runtime.cancelRun() }),
     }
     return {
-        useAui: () => ({
-            composer: () => ({
-                setText: (text: string) => {
-                    runtime.setSnapshot!((current) => ({
-                        ...current,
-                        composer: { ...current.composer, text },
-                    }))
-                },
-                send: () => {
-                    const intent = runtime.pendingSendIntentRef?.current ?? 'default'
-                    runtime.sentIntents.push(intent)
-                    if (runtime.pendingSendIntentRef) runtime.pendingSendIntentRef.current = 'default'
-                    runtime.setSnapshot!((current) => ({
-                        ...current,
-                        composer: { text: '', attachments: [] },
-                    }))
-                },
-                addAttachment: async () => {},
-            }),
-            thread: () => ({ cancelRun: () => {} }),
-        }),
+        // `() => api`, not a second inline literal. The merge duplicated this
+        // object and the copy dropped `composer().getState()`, so the dictation
+        // direct-send path died with "getState is not a function" instead of
+        // sending. One object also keeps the two views of the composer from
+        // drifting again.
+        useAui: () => api,
         useAuiState: (selector: (state: typeof runtime.snapshot) => unknown) => selector(runtime.snapshot),
         ComposerPrimitive: {
             Root: ({ children, onSubmit }: { children: ReactNode; onSubmit?: () => void }) => (
@@ -127,8 +112,25 @@ vi.mock('@/lib/composerSegments', () => ({
     resolveComposerPlaceholderKey: ({ showContinueHint }: { showContinueHint: boolean }) =>
         showContinueHint ? 'misc.typeMessage' : 'misc.typeAMessage',
 }))
+// Stateful, not a constant `complete: true`. The merge flattened this mock,
+// which silently disabled every hydration-race test in this file: with
+// hydration already complete on first render there is no "pending" window to
+// assert against. Upstream drives it from runtime.pendingHydration.
 vi.mock('@/hooks/useComposerDraft', () => ({
-    useComposerDraft: (sessionId: string | undefined) => ({ sessionId, complete: true, restoredAny: false, hasStoredAttachments: false }),
+    useComposerDraft: (sessionId: string | undefined) => {
+        const [complete, setComplete] = useState(runtime.pendingHydration === null)
+        useEffect(() => { void runtime.pendingHydration?.then(() => setComplete(true)) }, [])
+        return { sessionId, complete, restoredAny: false, hasStoredAttachments: false }
+    },
+}))
+// Both absent here while the tests that need them survived. Without the
+// voice-preferences mock `voiceMode` never reads runtime.dictationEnabled, so
+// dictationActive was permanently false and the dictation assertions could only
+// ever see "not eligible" — passing the pre-hydration check for the wrong
+// reason and failing the post-hydration one.
+vi.mock('@/hooks/useDictation', () => ({ useDictation: () => runtime.dictation }))
+vi.mock('@/hooks/useVoiceInputPreferences', () => ({
+    useVoiceInputPreferences: () => ({ voiceMode: runtime.dictationEnabled ? 'dictation' : 'conversation', provider: 'openai', transcriptionModel: null }),
 }))
 vi.mock('@/hooks/useComposerEnterBehavior', () => ({
     useComposerEnterBehavior: () => ({ composerEnterBehavior: runtime.composerEnterBehavior }),
@@ -171,8 +173,17 @@ vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
         </div>
     ),
     // HappyComposer places UnifiedButton beside the card (omitPrimaryButton).
-    UnifiedButton: (props: { onSend: () => void }) => (
-        <button type="button" onClick={props.onSend}>send</button>
+    // data-direct-send surfaces dictationCanDirectSend, which the real
+    // UnifiedButton uses to decide whether the dictation Send button appears.
+    // The merge dropped it from this mock while keeping the tests that assert
+    // it, so the attribute was absent entirely.
+    //
+    // String(...) is deliberate: React omits a data-* attribute whose value is
+    // the boolean `false`, so passing the raw prop made "not eligible" and "prop
+    // missing" indistinguishable — both read as null. Upstream's mock passes it
+    // raw and its test still expects 'false', which cannot hold.
+    UnifiedButton: (props: { onSend: () => void; dictationCanDirectSend?: boolean }) => (
+        <button type="button" data-direct-send={String(props.dictationCanDirectSend)} onClick={() => props.onSend()}>send</button>
     ),
     DictationButton: () => null,
     isComposerPrimaryFillHeight: () => true,
