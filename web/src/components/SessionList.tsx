@@ -3534,14 +3534,25 @@ export function SessionList(props: {
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
+    const [filterCollapseOverrides, setFilterCollapseOverrides] = useState<Map<string, boolean>>(
+        () => new Map()
+    )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [activeSectionCollapsed, setActiveSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
-    // Ledger A12: one collapse map, not upstream's split. Kept as an alias so
-    // upstream's `groupOverrides` call sites read unchanged.
-    const groupOverrides = collapseOverrides
+    // Ledger A12 REVERSED (see C3, which flagged it as needing an adjudication
+    // or a revert). A12 collapsed upstream's two maps into one on the grounds
+    // that "fork test pins the single-state behaviour". It does not: the
+    // fork-only test 'keeps a directory group open while searching, and
+    // restores its collapse after' REQUIRES the split — it collapses a group,
+    // then searches, and expects the group open, which only holds if the
+    // filtered view starts from an empty override map. With one map a collapse
+    // made before searching survives into the filtered view and hides the very
+    // matches the search was for, and the reset effect below then wiped the
+    // operator's deliberate folds on filter exit instead of the temporary ones.
+    const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
     const isGroupCollapsed = (group: SessionGroup): boolean => {
         const override = groupOverrides.get(group.key)
         if (override !== undefined) return override
@@ -3572,7 +3583,7 @@ export function SessionList(props: {
                 setFoldRevision(n => n + 1)
             } catch { /* in-memory override still works */ }
         }
-        const setOverrides = setCollapseOverrides
+        const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
         setOverrides(prev => {
             const next = new Map(prev)
             next.set(groupKey, !isCollapsed)
@@ -3582,7 +3593,7 @@ export function SessionList(props: {
 
     useEffect(() => {
         if (ephemeralFilter) return
-        setCollapseOverrides(prev => prev.size === 0 ? prev : new Map())
+        setFilterCollapseOverrides(prev => prev.size === 0 ? prev : new Map())
     }, [ephemeralFilter])
 
     // Per-group reveal cap for paginated session previews. Absent = the configured
@@ -3922,7 +3933,7 @@ export function SessionList(props: {
         const movedWithoutNavigation = previousSelection.current === selectedSessionId
         previousSelection.current = selectedSessionId
         if (movedWithoutNavigation && (groupOverrides.get(group.key) === true || (!ephemeralFilter && savedFolds.has(group.key)))) return
-        const setOverrides = setCollapseOverrides
+        const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
         setOverrides(prev => expandSelectedSessionCollapseOverrides(prev, group))
     }, [selectedSessionId, groups, machineFilteredSessions, isFiltering, ephemeralFilter, savedFolds, groupOverrides])
 
@@ -3987,7 +3998,7 @@ export function SessionList(props: {
             let expanding = false
             if (collapsed) {
                 expanding = true
-                const setOverrides = setCollapseOverrides
+                const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
                 setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
             }
 
@@ -4031,7 +4042,7 @@ export function SessionList(props: {
         quickUnpinFocusRef.current = null
     }, [
         pinnedSessions, runningSessions, groups, runningSectionCollapsed,
-        collapseOverrides, sessionVisibleCounts,
+        collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
         isFiltering, ephemeralFilter, selectedSessionId, keepUnreadSessionsVisible,
         isSessionUnread, sessionPreviewLimit, previewIsUnread,
     ])

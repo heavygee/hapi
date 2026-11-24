@@ -1478,9 +1478,24 @@ describe('SessionList collapse behavior', () => {
         })
     })
 
+    // RESTATED (absorb redo). Upstream's fixture made the companion session
+    // `active: true`, relying on upstream's rule that a quiet connected socket
+    // never floats into In progress — so the project kept a row and therefore a
+    // collapse panel. This fork deliberately re-adds the `active` and `idle`
+    // In-progress buckets that upstream dropped in #1366: they are what stops a
+    // fleet of keepalive-only zombies reading as a fleet of ready sessions
+    // (tiann/hapi#1820), they are covered by the fork-only test 'separates
+    // keepalive-only sessions from quiet-but-ready ones', and under mode 'all'
+    // they float a quiet connected session — which left this project with no
+    // rows, no panel, and nothing to assert a fold on. The companion is made
+    // project-pinned so it stays in the project — both bucketRunningSessions and
+    // isPinnedInProgressSession exclude durable pins (#1115) — while still
+    // keeping the group expanded to start, as upstream's `active: true` did.
+    // What the test checks is unchanged: the explicit fold must survive the job
+    // moving back in.
     it('keeps an explicit fold when a selected job expires and moves back into its project', async () => {
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
-        const idle = makeSession({ id: 'idle', active: true, metadata: { path: '/work/hapi', name: 'Idle' } })
+        const idle = makeSession({ id: 'idle', active: true, pinned: true, metadata: { path: '/work/hapi', name: 'Idle' } })
         const job = makeSession({ id: 'job', active: false, metadata: { path: '/work/hapi', name: 'Batch' },
             attachedJob: { key: 'batch', label: 'Batch', status: 'running', startedAt: 1, updatedAt: 1, heartbeatAt: Date.now() } })
         const { rerender } = render(renderSessionList([idle, job], null))
@@ -1651,11 +1666,16 @@ describe('SessionList collapse behavior', () => {
 
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
-        // FORK BEHAVIOUR: header clicks do not collapse a filtered group, so a
-        // match can never hide behind a closed group. Upstream collapses
-        // mid-search via a filter-scoped override map; the fork short-circuits
-        // on isFiltering. See 'keeps a directory group open while searching,
-        // and restores its collapse after' for the decision record.
+        // Upstream's body restored with the filter-scoped override map (ledger
+        // A12 reversed, C3 closed). The note that used to sit here said the
+        // fork "short-circuits on isFiltering" so a header click could not
+        // collapse a filtered group — but no such short-circuit existed in the
+        // merged tree. With one override map the pre-filter collapse simply
+        // leaked into the filtered view, which is the opposite failure: a match
+        // hidden behind a group the operator closed before searching.
+        toggleGroupHeader(projectHeader)
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+
         toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
@@ -3030,11 +3050,14 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
 
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
-        // FORK BEHAVIOUR: a filtered group stays open and header clicks do not
-        // collapse it, so matches can never be hidden behind a closed group.
-        // Upstream allows collapsing mid-search via a second, filter-scoped
-        // override map (filterCollapseOverrides); the fork keeps one map and
-        // short-circuits on isFiltering. Asserting what :3006 actually does.
+        // A mid-search collapse is honoured, and it goes into the filter-scoped
+        // override map rather than the persistent one — which is what lets the
+        // pre-filter state come back below. (Ledger A12 reversed, C3 closed:
+        // the note that used to sit here claimed the fork short-circuits on
+        // isFiltering, which the merged tree never did.)
+        fireEvent.click(projectHeader)
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+
         fireEvent.click(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
