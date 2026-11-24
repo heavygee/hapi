@@ -586,8 +586,13 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.GitDiffFile, options) as RpcCommandResponse
     }
 
-    async readSessionFile(sessionId: string, path: string): Promise<RpcReadFileResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ReadFile, { path }) as RpcReadFileResponse
+    // `options` (maxBytes) is forwarded into the RPC payload. Both ends already
+    // implement this bound — web's client sends it, routes/git.ts parses it, and
+    // the CLI's files.ts handler reads data.maxBytes — but these two hub layers
+    // had dropped the parameter, so every read went out unbounded and the
+    // caller's limit was silently discarded.
+    async readSessionFile(sessionId: string, path: string, options?: { maxBytes?: number }): Promise<RpcReadFileResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ReadFile, { path, ...options }) as RpcReadFileResponse
     }
 
     async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {
