@@ -1366,6 +1366,13 @@ function SessionsPage() {
                 </div>
             </div>
             </div>
+            {/* Upstream addition (f288d8511 / origin/main render it at router.tsx:392);
+                the fork parent had no render site, so the merge took our side for
+                this region and kept only the import. Without it the component that
+                calls markPromoFirstSeen() never mounts — and shouldShowPromoModal
+                requires firstSeenAt — so the modal could never appear even once
+                mounted. The sheet self-gates on isPhone / Telegram / dismissal. */}
+            <NativeAppPromoSheet enabled={isSessionsIndex} />
             {/* Multi-agent session import: Codex + Cursor + Claude tabs. */}
             <AgentSessionImportDialog
                 isOpen={isSyncConfirmOpen}
