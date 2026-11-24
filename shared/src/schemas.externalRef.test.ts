@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergeExternalRefs, parseIssueUrl, reconcileExternalRefs, upsertExternalRef, type ExternalRef } from './schemas'
+import { mergeExternalRefs, parseIssueUrl, reconcileExternalRefs, upsertExternalRef, type ExternalRef, type GithubIssueExternalRef } from './schemas'
 
 describe('parseIssueUrl', () => {
     it('parses a full https URL', () => {
@@ -133,7 +133,11 @@ describe('parseIssueUrl', () => {
 })
 
 describe('upsertExternalRef', () => {
-    function makeRef(overrides: Partial<ExternalRef> = {}): ExternalRef {
+    // Typed to the issue member rather than the union: a Partial of a
+    // discriminated union cannot be proven to produce a valid member (kind
+    // widens and github_pr's required `role` goes optional). No caller
+    // overrides `kind`.
+    function makeRef(overrides: Partial<GithubIssueExternalRef> = {}): GithubIssueExternalRef {
         return { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1, ...overrides }
     }
 
@@ -179,7 +183,11 @@ describe('upsertExternalRef', () => {
 })
 
 describe('mergeExternalRefs', () => {
-    function makeRef(overrides: Partial<ExternalRef> = {}): ExternalRef {
+    // Typed to the issue member rather than the union: a Partial of a
+    // discriminated union cannot be proven to produce a valid member (kind
+    // widens and github_pr's required `role` goes optional). No caller
+    // overrides `kind`.
+    function makeRef(overrides: Partial<GithubIssueExternalRef> = {}): GithubIssueExternalRef {
         return { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1, ...overrides }
     }
 
@@ -205,14 +213,18 @@ describe('mergeExternalRefs', () => {
     })
 
     it('merges github_pr refs too, not just github_issue', () => {
-        const prRef: ExternalRef = { kind: 'github_pr', url: 'https://github.com/heavygee/hapi/pull/100', repo: 'heavygee/hapi', number: 100 }
+        const prRef: ExternalRef = { kind: 'github_pr', url: 'https://github.com/heavygee/hapi/pull/100', repo: 'heavygee/hapi', number: 100, role: 'primary' }
         const result = mergeExternalRefs([], [prRef])
         expect(result).toEqual([prRef])
     })
 })
 
 describe('reconcileExternalRefs', () => {
-    function makeRef(overrides: Partial<ExternalRef> = {}): ExternalRef {
+    // Typed to the issue member rather than the union: a Partial of a
+    // discriminated union cannot be proven to produce a valid member (kind
+    // widens and github_pr's required `role` goes optional). No caller
+    // overrides `kind`.
+    function makeRef(overrides: Partial<GithubIssueExternalRef> = {}): GithubIssueExternalRef {
         return { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1, ...overrides }
     }
 

@@ -15,6 +15,10 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     return {
         id: 'session-1',
         namespace: 'default',
+        // Session requires both; the factory omitted them, so Partial's spread
+        // left them undefined.
+        seq: 1,
+        createdAt: 1000,
         active: true,
         activeAt: 1000,
         updatedAt: 2000,

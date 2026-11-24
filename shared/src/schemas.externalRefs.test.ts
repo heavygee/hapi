@@ -57,7 +57,11 @@ describe('ExternalRefSchema', () => {
             estateCode: 'babysit.green'
         })
         expect(parsed.success).toBe(true)
-        if (parsed.success) {
+        // ExternalRefSchema is a union since github_issue joined it, so the
+        // PR-only forge fields need the discriminant first. They are
+        // deliberately untyped (ledger A7) and reached through the index
+        // signature, which only the github_pr member carries.
+        if (parsed.success && parsed.data.kind === 'github_pr') {
             expect(parsed.data.merge).toBe('clean')
             expect(parsed.data.estateCode).toBe('babysit.green')
         }
@@ -434,9 +438,14 @@ describe('upsertGithubPrIntoExternalRefs', () => {
         expect(next).toHaveLength(2)
         expect(next).toEqual(expect.arrayContaining([github, ghes]))
         // Cached health must not bleed across hosts.
-        const ghesStored = next.find((ref) => ref.url.includes('acme.ghe.com'))
-        expect(ghesStored?.checks).toBe('fail')
-        expect(ghesStored?.statusCheckedAt).toBe(200)
+        const ghesStored = next.find(
+            (ref) => ref.kind === 'github_pr' && ref.url.includes('acme.ghe.com')
+        )
+        expect(ghesStored?.kind).toBe('github_pr')
+        if (ghesStored?.kind === 'github_pr') {
+            expect(ghesStored.checks).toBe('fail')
+            expect(ghesStored.statusCheckedAt).toBe(200)
+        }
     })
 })
 
@@ -493,7 +502,7 @@ describe('pr chip display profile', () => {
             statusAction: 'full green — wait on tiann'
         })
         expect(parsed.success).toBe(true)
-        if (parsed.success) {
+        if (parsed.success && parsed.data.kind === 'github_pr') {
             expect(parsed.data.status).toBe('clean')
         }
     })
@@ -506,7 +515,7 @@ describe('pr chip display profile', () => {
             statusAction: 'HOLD @tiann: please trim'
         })
         expect(parsed.success).toBe(true)
-        if (parsed.success) {
+        if (parsed.success && parsed.data.kind === 'github_pr') {
             expect(parsed.data.status).toBe('needs_operator')
         }
     })

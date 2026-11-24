@@ -33,7 +33,13 @@ describe('ListCodexSessionsRpcResponseSchema', () => {
 
         expect(parsed.success).toBe(true)
         if (parsed.success) {
-            expect(parsed.sessions[0]?.messages).toHaveLength(1)
+            // `sessions` is a union of the with-messages and summary shapes,
+            // so `messages` needs the narrowing the summary member cannot pass.
+            const first = parsed.sessions[0]
+            expect(first && 'messages' in first).toBe(true)
+            if (first && 'messages' in first) {
+                expect(first.messages).toHaveLength(1)
+            }
         }
     })
 })
@@ -64,7 +70,13 @@ describe('ListPiSessionsRpcResponseSchema', () => {
         })
 
         expect(parsed.success).toBe(true)
-        if (parsed.success) expect(parsed.sessions[0]?.messages?.[0]?.entryId).toBe('entry-1')
+        if (parsed.success) {
+            const first = parsed.sessions[0]
+            expect(first && 'messages' in first).toBe(true)
+            if (first && 'messages' in first) {
+                expect(first.messages?.[0]?.entryId).toBe('entry-1')
+            }
+        }
     })
 })
 
