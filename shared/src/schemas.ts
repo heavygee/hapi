@@ -208,7 +208,20 @@ export const GithubPrExternalRefSchema = z.object({
     const matchesRepoAndNumber = match !== null
         && match[2]!.toLowerCase() === ref.repo.toLowerCase()
         && Number(match[3]) === ref.number
-    if (!matchesRepoAndNumber) {
+    // PR_URL_RE alone is too permissive, which the absorb audit caught: it is
+    // `^https?:` and its host group is `[A-Za-z0-9.-]+`, so a github_pr ref
+    // validated clean with `http://` (plaintext) and with ANY host —
+    // `https://gitlab.com/owner/repo/pull/42` was accepted as a GitHub PR.
+    // Upstream parses instead and requires https + isValidGitHubHost. Adding
+    // those two checks costs the fork nothing it wanted: the comment above
+    // PR_URL_RE keeps GHE hosts deliberately valid, and isValidGitHubHost
+    // already allows them (acme.ghe.com -> true) while rejecting gitlab.com and
+    // a bare ghe.com. Repo/number/path matching stays with the anchored regex,
+    // which already rejects traversal like /pull/42/../../evil.
+    const hostOk = match !== null
+        && ref.url.toLowerCase().startsWith('https://')
+        && isValidGitHubHost(match[1]!.replace(/:\d+$/, ''))
+    if (!matchesRepoAndNumber || !hostOk) {
         ctx.addIssue({
             code: 'custom',
             path: ['url'],

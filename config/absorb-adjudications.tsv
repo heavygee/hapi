@@ -19,13 +19,22 @@
 # Each reason must name the evidence: the upstream commit that moved it, or the
 # surviving symbol that replaced it.
 
-driver/operator-hold-chip	GithubPrChipDisplay	fork-only exported type in web/src/components/SessionPrChip.tsx; upstream #2421-era chip code returns the shape inferred from resolveGithubPrChipDisplay() instead of naming it. The feature is intact: isGithubPrHoldPulse and holdPulse are both present (2 files / 1 file, same counts as the fork parent 360c9d58d).
 
-driver/doctor-provenance	forkTranscript	path token of hub/src/sync/forkTranscript.ts, which UPSTREAM deleted in e57df1822 (#2421) — its own message: "Move selectForkTranscriptPrefix into forkBoundary.ts as the single home ... the same function with identical behavior". syncEngine.ts imports selectForkTranscriptPrefix from './forkBoundary' and uses it; forkBoundary.ts exports it.
-driver/overseer-brain-active	forkTranscript	same deletion as driver/doctor-provenance above (upstream e57df1822 / #2421); this layer only referenced the module path.
 
 driver/doctor-provenance	restart_unsupported	upstream's error code for the supervisedRestart guard in restartMachineRunner. The FORK wins this competing edit with a superset: it keeps that guard AND adds a second (cliBinaryUpdatedOnDisk), so it names the code restart_unavailable to cover both. All four declared codes are produced, and hub/src/sync/runnerEnsure.test.ts expects restart_unavailable — no dead arm.
 
-driver/238-github-pr-schema-reconcile	KNOWN_GITHUB_PR_STATUSES	superseded by upstream's typed forge enums (hapi#238). Upstream's enum uses 'pass'; the fork's hapi-meta-daily.sh writes 'passing'. Adjudicated in docs/operator/2026-11-19-absorb-redo-checkpoint.md — externalRefs openState/checks/merge stay deliberately untyped so both vocabularies validate.
-driver/238-github-pr-schema-reconcile	toKnownGithubPrStatus	coercer for KNOWN_GITHUB_PR_STATUSES above; same hapi#238 adjudication.
-driver/238-github-pr-schema-reconcile	knownStatus	local binding inside toKnownGithubPrStatus; removed with it.
+
+
+# 2026-11-24: six entries removed after the --auto sweep reported them STALE
+# (unconsumed — the sentinel never needed the excuse). Each absence was verified
+# by hand first rather than trusting the report:
+#   GithubPrChipDisplay       now PRESENT again (3 files incl. SessionHeader.tsx,
+#                             SessionList.tsx) — the loss it excused is undone.
+#   forkTranscript (x2)       hub/src/sync/forkTranscript.ts is gone and
+#                             forkBoundary.ts exports resolveForkBoundary —
+#                             upstream's #2421 move, ledger B13. Correct absence.
+#   KNOWN_GITHUB_PR_STATUSES  the hand-rolled list and its coercer are superseded
+#   toKnownGithubPrStatus     by GithubPrStatusSchema / GithubPrStatus and
+#   knownStatus               githubPrStatusFromEmoji in shared/src, which are
+#                             present. Correct absence, ledger A7.
+# restart_unsupported stays: it was CONSUMED this run, not stale.
