@@ -1,5 +1,5 @@
 import type { Session } from '../sync/syncEngine'
-import type { ModelErrorNotification, ModelErrorSendOutcome, NotificationChannel } from '../notifications/notificationTypes'
+import type { ModelErrorNotification, ModelErrorSendOutcome, NotificationChannel, TaskNotification } from '../notifications/notificationTypes'
 import type { NotificationSendContext } from '../notifications/notificationSendContext'
 import { NATIVE_CONTRACT_VERSION, NativeNotificationComposer, type ComposedNativeNotification } from '../notifications/nativeNotificationComposer'
 import { formatModelErrorBody, formatModelErrorTitle } from '../notifications/modelErrorCopy'
@@ -39,6 +39,22 @@ export class IosPushNotificationChannel implements NotificationChannel {
         }
 
         await this.deliver(session, this.composer.composeReady(session), ctx)
+    }
+
+    // Fork-only (absent from the merge-base and upstream). NotificationChannel
+    // requires it and NotificationHub.notifyTask calls it unguarded, so without
+    // this the per-channel try/catch swallowed a TypeError on every task
+    // notification and iOS devices silently never received one.
+    async sendTaskNotification(
+        session: Session,
+        notification: TaskNotification,
+        ctx?: NotificationSendContext
+    ): Promise<void> {
+        if (!session.active) {
+            return
+        }
+
+        await this.deliver(session, this.composer.composeTask(session, notification), ctx)
     }
 
     async sendModelError(

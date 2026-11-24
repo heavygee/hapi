@@ -67,8 +67,37 @@ describe('IosPushNotificationChannel', () => {
 
         await channel.sendReady(createSession({ active: false }))
         await channel.sendPermissionRequest(createSession({ active: false }))
+        await channel.sendTaskNotification(createSession({ active: false }), { summary: 'done' })
 
         expect(service.calls).toHaveLength(0)
+    })
+
+    // The absorb kept the fork's NotificationChannel (which requires
+    // sendTaskNotification) but upstream's channel file, which has no such
+    // method. NotificationHub.notifyTask calls it unguarded inside a
+    // per-channel try/catch, so every task notification threw a swallowed
+    // TypeError and iOS devices silently received none. This file covered
+    // sendReady and sendPermissionRequest but never the task path — its FCM
+    // sibling does, which is why only the iOS side went quiet.
+    it('delivers task notifications and sets the nativeGate', async () => {
+        const { channel, service } = makeChannel({ sent: 1, failed: 0, invalidTokens: [] })
+        const ctx: NotificationSendContext = { nativeGate: { sent: false } }
+
+        await channel.sendTaskNotification(createSession(), { summary: 'suite green' }, ctx)
+
+        expect(service.calls).toHaveLength(1)
+        expect(service.calls[0].payload.type).toBe('task-notification')
+        expect(service.calls[0].payload.title).toBe('Task completed')
+        expect(ctx.nativeGate?.sent).toBe(true)
+    })
+
+    it('marks a failed task notification with error severity', async () => {
+        const { channel, service } = makeChannel({ sent: 1, failed: 0, invalidTokens: [] })
+
+        await channel.sendTaskNotification(createSession(), { summary: 'build broke', status: 'failed' })
+
+        expect(service.calls[0].payload.title).toBe('Task failed')
+        expect(service.calls[0].payload.severity).toBe('error')
     })
 
     it('builds the FCM-contract plaintext for ready notifications', async () => {

@@ -7,7 +7,7 @@ import { NATIVE_CONTRACT_VERSION, NativeNotificationComposer, type ComposedNativ
 import type { Store } from '../store'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
-import type { FcmSendPayload, AndroidPushSender } from './fcmService'
+import type { FcmSendPayload, FcmSendResult, AndroidPushSender } from './fcmService'
 
 export class FcmNotificationChannel implements NotificationChannel {
     private readonly composer: NativeNotificationComposer
@@ -150,7 +150,11 @@ export class FcmNotificationChannel implements NotificationChannel {
         }
     }
 
-    private async deliver(session: Session, payload: FcmSendPayload, ctx?: NotificationSendContext): Promise<void> {
+    // Returns the send result: sendModelError reads `sent`/`failed` from it to
+    // pick its ModelErrorSendOutcome. The merge paired upstream's body (which
+    // returns the result) with the older `Promise<void>` annotation, so the
+    // caller's `result?.sent` narrowed to `never`.
+    private async deliver(session: Session, payload: FcmSendPayload, ctx?: NotificationSendContext): Promise<FcmSendResult> {
         // Native companion is the canonical surface: always fire FCM when the
         // hub asks us to. The previous SSE-toast shortcut here meant that
         // when the operator had the PWA open in foreground, the watch got

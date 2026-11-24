@@ -29,6 +29,11 @@ export type FcmDataPayload = {
      * when the agent did not emit a summary.
      */
     notifySummary?: string
+    /**
+     * Coalescing identity. Present on `model-error` as
+     * `model-error-<sessionId>-<eventId>` so distinct errors do not overwrite.
+     */
+    tag?: string
 }
 
 export type FcmSendPayload = {
