@@ -51,7 +51,6 @@ export interface ServerSettings {
     apnsTeamId: string | null
     apnsBundleId: string | null
     apnsEnv: string | null
-    githubPrAwareness: boolean
 }
 
 export interface ServerSettingsResult {

@@ -62,7 +62,7 @@ import { createPromptTitle } from './promptTitle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { buildForkSessionSummary } from './forkSessionSummary'
-import { RpcGateway, RpcTargetMissingError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse, RunnerStopRpcError } from './rpcGateway'
+import { RpcGateway, RpcTargetMissingError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcListOpencodeSessionsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse, RunnerStopRpcError } from './rpcGateway'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { SessionCache } from './sessionCache'
 import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
@@ -7821,6 +7821,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
     async archiveCodexSessionForMachine(machineId: string, sessionId: string): Promise<RpcArchiveCodexSessionResponse> {
         return await this.rpcGateway.archiveCodexSessionForMachine(machineId, sessionId)
+    }
+
+    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
+        return await this.rpcGateway.listOpencodeSessionsForMachine(machineId, cwd, sessionIds)
     }
 
     async listLocalSessionsForMachine(machineId: string, params: {

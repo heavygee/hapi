@@ -4,7 +4,10 @@ import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMachinesRoutes } from './machines'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
-import { MACHINE_CAPABILITIES, DEFAULT_USAGE_QUERY_TEMPLATE, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol'
+// RPC_TARGET_MISSING_ERROR_CODE comes from '@hapi/protocol/rpcMethods' below,
+// which is what the other four hub importers use. The merge left it imported
+// from both paths (TS2300).
+import { MACHINE_CAPABILITIES, DEFAULT_USAGE_QUERY_TEMPLATE } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 
 function createMachine(overrides?: Partial<Machine>): Machine {

@@ -10,6 +10,7 @@ import {
     type UsageQueryTemplate
 } from '@hapi/protocol/usageQuery'
 import {
+    ListOpencodeSessionsRpcResponseSchema,
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
     AgentQuotasResponseSchema,
@@ -56,6 +57,7 @@ import type {
     ListCursorImportableSessionsRpcResponse,
     ListPiSessionsRpcResponse,
     PrepareCursorImportRpcResponse,
+    ListOpencodeSessionsRpcResponse,
     ArchiveCodexSessionRpcResponse,
     OpencodeModelsResponse,
     OpencodeModelSummary,
@@ -150,6 +152,7 @@ export type RpcPathExistsResponse = PathExistsResponse
 export type RpcCodexModel = CodexModelSummary
 export type RpcListCodexModelsResponse = CodexModelsResponse
 export type RpcListCodexSessionsResponse = ListCodexSessionsRpcResponse
+export type RpcListOpencodeSessionsResponse = ListOpencodeSessionsRpcResponse
 export type RpcArchiveCodexSessionResponse = ArchiveCodexSessionRpcResponse
 export type RpcCursorModel = CursorModelSummary
 export type RpcListCursorModelsResponse = CursorModelsResponse
@@ -233,7 +236,6 @@ export class RpcGateway {
             collaborationMode?: CodexCollaborationMode
             autoBridgeTransientModelErrors?: boolean
             copilotAgentMode?: CopilotAgentMode
-            autoBridgeTransientModelErrors?: boolean
         }
     ): Promise<unknown> {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
@@ -707,6 +709,16 @@ export class RpcGateway {
             MODEL_LIST_RPC_TIMEOUT_MS
         )
         return PrepareCursorImportRpcResponseSchema.parse(result)
+    }
+
+    // Missing entirely while THREE route sites called it through syncEngine
+    // (opencodeSessions.ts x2, localSessions/sources.ts) — those routes would
+    // have thrown "not a function". Ten test mocks stood in for it, which is
+    // why the suite stayed green. RPC method and schemas were already in
+    // shared; only these two hub layers were gone.
+    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.ListOpencodeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
+        return ListOpencodeSessionsRpcResponseSchema.parse(result)
     }
 
     async archiveCodexSessionForMachine(machineId: string, sessionId: string): Promise<RpcArchiveCodexSessionResponse> {
