@@ -17,6 +17,7 @@ import { readGithubPrAwareness } from './features'
 import { getConfiguration } from '../../configuration'
 import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import { readAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
+import { readAgentTitlePolicy } from '../../config/agentTitlePolicy'
 import { readSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../sync/externalRefsPolicy'
 import { constantTimeEquals } from '../../utils/crypto'
@@ -209,6 +210,8 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
                 ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
                 : false
             return c.json({ session, sessionSummaryContract, autoBridgeTransientModelErrors })
+            const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
+            return c.json({ session, sessionSummaryContract, agentTitlePolicy })
         } catch (error) {
             if (error instanceof SessionIdentityConflictError) {
                 return c.json({ error: error.message }, 409)
@@ -412,10 +415,12 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         const autoBridgeTransientModelErrors = namespace === 'default'
             ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
             : false
+        const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
         return c.json({
             session: resolved.session,
             sessionSummaryContract,
-            autoBridgeTransientModelErrors
+            autoBridgeTransientModelErrors,
+            agentTitlePolicy
         })
     })
 

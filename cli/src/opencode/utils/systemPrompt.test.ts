@@ -27,7 +27,22 @@ describe('OpenCode local HAPI instructions', () => {
         expect(instructions).toContain('$name')
         expect(instructions).toContain('skill_lookup')
         expect(instructions).toContain('hapi job run')
-        expect(instructions).toContain(TITLE_INSTRUCTION.trim())
+        // RESTATED (absorb redo, layer driver/agent-title-name-once). This
+        // asserted byte-identity with TITLE_INSTRUCTION, which held only while
+        // getTitleInstruction embedded the HAPI_MCP_BRIDGE_PROMPT constant
+        // verbatim. The layer replaces that with getHapiMcpBridgePrompt(env) —
+        // env-aware on purpose, since the name_once policy swaps in a different
+        // title steer — and re-renders it through another trimIdent, so the
+        // common-margin dedent differs and the identity check was really a
+        // whitespace assertion. Asserting the substance that must reach the
+        // configured prompt instead, which survives re-rendering.
+        for (const fragment of [
+            'Use the title tool sparingly',
+            'hapi_change_title',
+            'HAPI display tools (display_image, display_video, display_media)'
+        ]) {
+            expect(instructions).toContain(fragment)
+        }
     })
 })
 

@@ -2,6 +2,11 @@ import { Hono } from 'hono'
 import { UpdateHubSettingsRequestSchema, clampSessionStartTimeoutMs, type HubSettingsResponse } from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import {
+    agentTitlePolicyFromSettings,
+    applyAgentTitlePolicyRuntime,
+    normalizeAgentTitlePolicy
+} from '../../config/agentTitlePolicy'
+import {
     getSettingsFile,
     readSettingsOrThrowCached,
     updateSettings,
@@ -15,11 +20,14 @@ import type { WebAppEnv } from '../middleware/auth'
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
 function toHubSettings(settings: Settings): HubSettingsResponse {
+    const agentTitlePolicy = agentTitlePolicyFromSettings(settings)
+    applyAgentTitlePolicyRuntime(agentTitlePolicy)
     return {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
+        agentTitlePolicy,
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
         sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs)
     }
@@ -96,6 +104,9 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.translateInputByDefault !== undefined) {
                 settings.translateInputByDefault = parsed.data.translateInputByDefault
+            }
+            if (parsed.data.agentTitlePolicy !== undefined) {
+                settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(
