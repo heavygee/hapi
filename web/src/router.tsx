@@ -1150,6 +1150,19 @@ function SessionsPage() {
                         renderHeader={false}
                         toolbarExtras={[
                             {
+                                // Garden/XR entry (fork). It used to sit inline beside
+                                // the session count in this file; upstream moved that
+                                // header into <SessionList renderHeader>, so the chip
+                                // belongs in the toolbar rather than in a header this
+                                // file no longer renders. Without this entry the
+                                // component is imported here and rendered NOWHERE —
+                                // the entry point is simply unreachable, which is the
+                                // state the composed tip was in.
+                                id: 'garden-xr',
+                                keep: 4,
+                                node: <GardenXrEntryChip />
+                            },
+                            {
                                 id: 'settings',
                                 keep: 6,
                                 node: (
