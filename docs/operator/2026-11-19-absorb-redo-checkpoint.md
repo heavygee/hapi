@@ -509,3 +509,64 @@ Worth proposing as a tooling change rather than doing mid-absorb: default
 `--auto` without it, since the flagless form is strictly misleading — it cannot
 distinguish a rename from a loss, which is the one job the adjudications file
 exists to do.
+
+## Completeness check: `__tests__/` layouts can never pair (2026-11-24)
+
+`hapi-soup-base-completeness-check.mjs` derives an implementation path by
+stripping `.test` from the **test's own path**:
+
+```js
+const impl = path.replace(/\.(test|spec)(\.tsx?)$/, '$2')
+```
+
+So `cli/src/codex/__tests__/emitReadyIfIdle.test.ts` maps to
+`cli/src/codex/__tests__/emitReadyIfIdle.ts`, which never existed. Every test
+under a `__tests__/` directory is therefore structurally unpairable, and its
+loss reports only as the soft note "N test file(s) gone or hollow … none paired
+with their implementation" — which reads like reassurance.
+
+That hid a real loss on this WIP. Hand-listing the 8 lost test files against
+`driver/integration` found `cli/src/codex/utils/emitReadyIfIdle.ts` alive with
+three call sites in the fork-only `codexRemoteLauncher.ts` while its test was
+gone — live code with nothing watching it, the B14 shape. Upstream had deleted
+implementation and test together in `175b768ff`, but both consumers are
+fork-only files absent from upstream, so the fork still needs the helper.
+
+Until the heuristic improves, **enumerate the lost test files by hand** rather
+than trusting the note:
+
+```sh
+git ls-tree -r --name-only driver/integration -- cli/src hub/src web/src shared/src relay/src \
+    | grep -E '\.(test|spec)\.tsx?$' | sort > /tmp/live_tests.txt
+git ls-tree -r --name-only HEAD -- cli/src hub/src web/src shared/src relay/src \
+    | grep -E '\.(test|spec)\.tsx?$' | sort > /tmp/wip_tests.txt
+comm -23 /tmp/live_tests.txt /tmp/wip_tests.txt
+```
+
+Then for each: does its implementation survive, and does anything still call
+it? Three of the 8 here were `__tests__/` cases; two were the same upstream
+deletion (`175b768ff`'s bullet: "cli: drop the PTY wrapper (runAgentPty,
+AgentPtyManager, bracketedPaste)") and one was already an orphan test with no
+implementation even on the live tip.
+
+Proposed fix, deliberately **not** made mid-absorb — changing a gate script
+while the gate is in use is how you get an unexplainable result: match
+candidate implementations by basename within the same top-level package rather
+than by exact path. A basename collision would at worst add a hit to
+adjudicate, which is the safe direction for this check.
+
+## Completeness check exit 0 is narrower than it reads
+
+The same run prints:
+
+```
+soup-base-completeness OK: 2664 source files, none empty
+  (origin/main not yet merged into this tip — absence/symbol checks not applicable)
+```
+
+The file-absence and per-symbol checks are **inactive** here, because
+`origin/main` has not been composed into this tip. Only the empty-file and
+paired-vanish checks ran. That is tied to the rebuild tool's own refusal that
+fork main trails upstream: until the fork-main sync happens and `origin/main`
+is composed in, this gate's strongest two checks stay switched off, and its
+exit 0 should not be read as full completeness.
