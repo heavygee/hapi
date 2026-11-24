@@ -473,3 +473,39 @@ restorations are real, they are just not yet matched in cli/web.
 
 Promotion gate, restated honestly: **31 regressions to zero**, then the 56,
 then the 28 remaining upstream-addition lines.
+
+## Gate note: a bare `hapi-sentinel-check --auto` reports false losses (2026-11-24)
+
+`--adjudications` and `--parents` have **no defaults** (`ADJUDICATIONS=""` at
+hapi-sentinel-check.sh:54, read only at :235). Invoked bare, `--auto` reported
+**8 layers with missing content** and exit 1 on a tree that is actually clean.
+The same run with both flags supplied reports `84 layer(s) checked in full
+against their own diffs, 0 with missing content`, exit 0.
+
+The gate invocation is therefore:
+
+```sh
+hapi-sentinel-check --auto \
+    --adjudications config/absorb-adjudications.tsv \
+    --parents 360c9d58d,f288d8511          # fork ^1, upstream ^2 of merge 9a4822484
+```
+
+The false report is convincing, which is the danger: every one of the 8 named a
+real layer with specific absent identifiers. Two were checked by hand before the
+flags were spotted, and both were already-settled renames —
+`fix/runner-agent-context`'s `sessionStartCommand` is this tree's
+`buildHookSettings(command, ...)` parameter, building an identical `SessionStart`
+hook, and `driver/doctor-provenance`'s `restart_unsupported` is ledger row A2
+(the fork's `restart_unavailable` superset) and already has a row in
+`config/absorb-adjudications.tsv`. Acting on the bare output would have meant
+"restoring" names the tree deliberately renamed.
+
+The tell is cheap and worth checking first: with `--adjudications` wired the run
+prints every entry as `adjudged`. **No `adjudged` lines at all means the file was
+never read**, not that nothing is adjudicated.
+
+Worth proposing as a tooling change rather than doing mid-absorb: default
+`--adjudications` to `config/absorb-adjudications.tsv` when it exists, or refuse
+`--auto` without it, since the flagless form is strictly misleading — it cannot
+distinguish a rename from a loss, which is the one job the adjudications file
+exists to do.

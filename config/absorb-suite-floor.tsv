@@ -2,8 +2,8 @@
 # when the real total rises, never lower it to make a run pass. See
 # scripts/tooling/absorb/suite-census.sh for why a pass rate cannot
 # replace this.
-cli	6399
-hub	2884
+cli	6402
+hub	2891
 relay	118
-shared	766
-web	5229
+shared	768
+web	5236
