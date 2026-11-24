@@ -1,30 +1,20 @@
-import axios from 'axios'
 import chalk from 'chalk'
 import { parseGithubPrInput } from '@hapi/protocol'
 import { buildAttachedGithubPrRefs } from '@hapi/protocol/attachGithubPrRef'
-import type { ExternalRef } from '@hapi/protocol'
-import { configuration } from '@/configuration'
-import { getAuthToken } from '@/api/auth'
-import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import type { GithubPrExternalRef } from '@hapi/protocol'
+import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
+import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
 
-async function putExternalRefs(sessionId: string, externalRefs: ExternalRef[]) {
-    const token = getAuthToken()
-    const response = await axios.put(
-        `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/external-refs`,
-        { externalRefs },
-        {
-            headers: buildHubRequestHeaders({
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json'
-            }),
-            timeout: 60_000,
-            validateStatus: () => true
-        }
-    )
-    return response
-}
+// This file used to PUT /external-refs with a single ref built from
+// `existingRefs: []`. That route is the explicit "really replace" API
+// (syncEngine.setSessionExternalRefs → mutateSessionExternalRefs(() => refs)),
+// so `hapi link-pr` replaced the session's ENTIRE ref list — discarding any
+// linked issue or secondary PR on the session. That is the failure mode ledger
+// row A6 exists for (the 2026-07-30 chip wipe), and A6 names PUT as the
+// deliberate replace path, so the bug was the caller, not the route.
+// POST /external-refs/upsert adds this one ref and leaves the others alone.
 
 export const linkPrCommand: CommandDefinition = {
     name: 'link-pr',
@@ -38,6 +28,11 @@ export const linkPrCommand: CommandDefinition = {
             console.log('Classifies PR health into the chip on attach (Meta batch / gh).')
             process.exit(input ? 0 : 2)
         }
+
+        // Before any hub call: getAuthToken() reads a token this command never
+        // initialized, so without this `hapi link-pr` failed on an unauthenticated
+        // shell instead of loading the CLI token like every other command.
+        await initializeToken()
 
         const sessionId = process.env[HAPI_SESSION_ID_ENV]?.trim()
         if (!sessionId) {
@@ -53,26 +48,28 @@ export const linkPrCommand: CommandDefinition = {
 
         try {
             // Hub preserveGithubPrStatusCache keeps prior status if classify fails
-            // on an idempotent same-PR re-link (identity-only PUT).
+            // on an idempotent same-PR re-link. `url` carries the forge host so an
+            // Enterprise PR is not rewritten to github.com.
             const externalRefs = await buildAttachedGithubPrRefs({
                 repo: parsed.repo,
                 number: parsed.number,
+                url: parsed.url,
                 role: 'primary',
                 source: 'agent',
                 linkedAt: Date.now(),
                 existingRefs: []
             })
 
-            const response = await putExternalRefs(sessionId, externalRefs)
+            const response = await upsertSessionExternalRef(
+                sessionId,
+                externalRefs[0] as GithubPrExternalRef
+            )
             if (response.status === 403) {
                 console.error(chalk.red('Error:'), 'GitHub PR awareness is disabled on the hub (enable in Settings → General).')
                 process.exit(1)
             }
-            if (response.status < 200 || response.status >= 300) {
-                const message = typeof response.data?.error === 'string'
-                    ? response.data.error
-                    : `HTTP ${response.status}`
-                console.error(chalk.red('Error:'), message)
+            if (!response.ok) {
+                console.error(chalk.red('Error:'), response.error ?? `HTTP ${response.status}`)
                 process.exit(1)
             }
             const status = (externalRefs[0] as { status?: string } | undefined)?.status

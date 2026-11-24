@@ -13,6 +13,12 @@ export type AttachGithubPrRefInput = {
     role?: 'primary' | 'secondary'
     source?: 'agent' | 'user' | 'inferred'
     linkedAt?: number
+    /**
+     * Full PR URL as parseGithubPrInput returned it. Without it the identity
+     * falls back to githubPrUrl(repo, number, 'github.com'), which silently
+     * rewrites a GitHub Enterprise PR to a github.com URL that does not exist.
+     */
+    url?: string
     existingRefs?: readonly ExternalRef[] | null
     classify?: (repo: string, number: number) => Promise<GithubPrChipStatusFields | null>
 }
@@ -27,6 +33,7 @@ export async function buildAttachedGithubPrRefs(
     const identity = buildGithubPrExternalRef({
         repo: input.repo,
         number: input.number,
+        ...(input.url ? { url: input.url } : {}),
         role: input.role ?? 'primary',
         source: input.source,
         linkedAt: input.linkedAt ?? Date.now()
