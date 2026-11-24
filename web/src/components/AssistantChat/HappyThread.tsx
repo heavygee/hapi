@@ -1540,6 +1540,14 @@ export function HappyThread(props: {
             ) {
                 return
             }
+            // Cancel pending re-centres on scroll INTENT, before any scroll
+            // happens. The scroll-handler cancel further down only fires once
+            // the viewport has actually moved past an epsilon AND the history
+            // lock is held; these input events catch the operator taking over
+            // immediately. Clearing the same timer array twice is a no-op, and
+            // no programmatic scroll emits key/pointer/wheel/touch events, so
+            // this cannot fight the programmatic-scroll guard.
+            clearSearchTargetScrollTimers()
             // Native keyboard scrolling can outlive a fixed intent timeout.
             // Keep this gesture armed until consumed, completed, or cancelled.
             keyboardResumeActive = true
@@ -1560,6 +1568,7 @@ export function HappyThread(props: {
             if (isNestedScrollEvent(event) || event.button !== 0) {
                 return
             }
+            clearSearchTargetScrollTimers()
             armPointerIntent()
         }
 
@@ -1577,6 +1586,7 @@ export function HappyThread(props: {
         const handleWindowPointerDown = (event: PointerEvent) => {
             if (isNestedScrollEvent(event)) return
             if (event.button === 0 && isInsideViewport(event.clientX, event.clientY)) {
+                clearSearchTargetScrollTimers()
                 armPointerIntent()
             }
         }
@@ -1584,6 +1594,7 @@ export function HappyThread(props: {
         const handleWindowMouseDown = (event: MouseEvent) => {
             if (isNestedScrollEvent(event)) return
             if (event.button === 0 && isInsideViewport(event.clientX, event.clientY)) {
+                clearSearchTargetScrollTimers()
                 armPointerIntent()
             }
         }
@@ -1611,6 +1622,7 @@ export function HappyThread(props: {
 
         const handleWheel = (event: WheelEvent) => {
             if (isNestedScrollEvent(event)) return
+            clearSearchTargetScrollTimers()
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
@@ -1635,6 +1647,7 @@ export function HappyThread(props: {
 
         const handleTouchStart = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
+            clearSearchTargetScrollTimers()
             keyboardResumeActive = false
             updatePullToLoadState('idle')
             pullStartY = (
@@ -1925,6 +1938,7 @@ export function HappyThread(props: {
             previous
             && previous.messageId === targetMessageId
             && previous.messageQuery === targetSearchQuery
+            && previous.requestId === props.searchRequestId
             && previous.phase === 'complete'
         ) {
             setIsLocatingSearchTarget(false)
@@ -1934,6 +1948,7 @@ export function HappyThread(props: {
             previous
             && previous.messageId === targetMessageId
             && previous.messageQuery === targetSearchQuery
+            && previous.requestId === props.searchRequestId
             && previous.phase === 'failed'
         ) {
             searchTargetHistoryLockRef.current = false
@@ -1950,9 +1965,13 @@ export function HappyThread(props: {
         }
 
         if (
+            // requestId too: a completed/failed jump belongs to the request that
+            // made it. Without this check, re-opening the same result under a new
+            // search request reused the old outcome and never loaded again.
             !previous
             || previous.messageId !== targetMessageId
             || previous.messageQuery !== targetSearchQuery
+            || previous.requestId !== props.searchRequestId
         ) {
             clearSearchTargetRetryTimer()
             clearSearchTargetMarker()
@@ -2126,7 +2145,15 @@ export function HappyThread(props: {
             searchTargetValidatedRequestKeyRef.current = searchRequestKey
             current.phase = 'waiting-render'
             searchTargetRenderRetryCountRef.current = 0
-            scheduleSearchTargetRetry(0)
+            // Bump the retry VERSION rather than scheduling a 0ms timer. The
+            // version is state, so the locating effect re-runs on the next
+            // render deterministically; a timer re-runs it only after the
+            // macrotask queue drains, and any intervening
+            // clearSearchTargetRetryTimer() silently cancels it — which is how
+            // a context load could complete and then never advance to render.
+            // This is the third of upstream's three uses; the other two
+            // survived the merge.
+            setSearchTargetRetryVersion((version) => version + 1)
         }).catch(() => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
