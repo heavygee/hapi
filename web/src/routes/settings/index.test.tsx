@@ -511,7 +511,14 @@ describe('responsive settings pages', () => {
         const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
         expect(toggle).toBeChecked()
         expect(toggle).toBeDisabled()
-        expect(screen.getByText('Collapse Codex read and search activity; click to view details.')).toBeInTheDocument()
+        // Description kept from the fork (absorb 9a4822484). Upstream's reads
+        // 'Collapse Codex read and search activity; click to view details.' —
+        // this tree ships upstream's short LABEL (see the sibling test) but the
+        // fork's description, because the shortened label no longer says this is
+        // only the initial state and the fork's wording does. The two sides'
+        // label+description were written as pairs; this is the one mix that keeps
+        // both facts on screen.
+        expect(screen.getByText('Keep Codex read and search activity collapsed until you open it.')).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
         expect(toggle).toBeEnabled()
@@ -677,9 +684,16 @@ describe('responsive settings pages', () => {
         expect(screen.queryByRole('radio', { name: /^Auto-upgrade/ })).not.toBeInTheDocument()
     })
 
+    // Label updated (absorb 9a4822484): this tree held BOTH sides' copy for the
+    // same control — this fork test wanted 'Collapse explored tool groups by
+    // default', while upstream's 'only enables the Codex exploration collapse
+    // switch outside grouped mode' wanted the shorter 'Collapse explored tool
+    // groups'. Only one label can ship. Upstream's won because this tree already
+    // uses upstream's 'Combined' terminology for the display mode beside it, and
+    // the 'by default' nuance is carried by the description.
     it('renders the default-collapse switch for Codex exploration groups', () => {
         renderPage(<SettingsChatPage />)
-        const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups by default' })
+        const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
         expect(toggle).toBeChecked()
         fireEvent.click(toggle)
         expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)

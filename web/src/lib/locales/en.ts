@@ -1542,11 +1542,17 @@ export default {
   'settings.chat.toolCardDisplay.preview.grouped': 'Combine consecutive tool calls into one card',
   'settings.chat.toolCardDisplay.preview.compact': 'Show each tool separately; terminal cards show commands only',
   'settings.chat.toolCardDisplay.preview.detailed': 'Show each tool separately; terminal cards include an output preview',
-  'settings.chat.codexExplorationCollapsed': 'Collapse explored tool groups by default',
+  // Upstream's shorter label; the 'by default' nuance it dropped is carried by
+  // the description below.
+  'settings.chat.codexExplorationCollapsed': 'Collapse explored tool groups',
   'settings.chat.codexExplorationCollapsed.desc': 'Keep Codex read and search activity collapsed until you open it.',
   'settings.chat.reasoningCollapsed': 'Collapse reasoning by default',
   'settings.chat.reasoningCollapsed.desc': 'Keep AI reasoning messages collapsed, including while streaming.',
-  'settings.chat.groupedToolBackground': 'Grouped Tool Use Background',
+  // 'Combined', not 'Grouped': upstream renamed this terminology and this tree
+  // already uses 'Combined' for the display mode itself
+  // (settings.chat.toolCardDisplay.grouped), so the fork's older 'Grouped'
+  // wording here was inconsistent with the control right above it.
+  'settings.chat.groupedToolBackground': 'Combined Tool Use Background',
   'settings.chat.userMessageBackground': 'User Message Background',
   'settings.chat.surfaceColor.default': 'Default color',
   'settings.chat.surfaceColor.softBlue': 'Soft blue',
