@@ -33,6 +33,8 @@ Each is a potential upstream PR.
 | A11 | SessionList naming | `renderDateButton`, `globalPinnedSessions` | `renderDateFilter`, `pinnedSessions` | Pure renames; both variants and all call sites intact. Kept to avoid churn. |
 | A12 | Filter collapse overrides | Separate `filterCollapseOverrides` state | Single `collapseOverrides` | Fork test pins the single-state behaviour. Reverted my own reinstatement of upstream's split. **Still shows in the gap audit — see C3.** |
 | A13 | Cursor `resource_exhausted` classification | Neither form retryable | `RetriableError: [resource_exhausted]` **is** retryable (Cursor capacity / "high load", citing the forum + classifier `transient:true`); only `Error: T: [resource_exhausted]` (hard quota) stays terminal | `cursorAutoRetry.ts` here is byte-identical to the fork tip and documents the reasoning inline. Upstream conflates capacity with quota, so a transient high-load blip gives up instead of retrying. Pinned by a passing fork test. Three upstream tests that drove the settled-text path with the retryable form were restated to the terminal form — their subject is the settled path, not the wire form. **Good upstream PR candidate.** |
+| A16 | `aroundId` jump-to-message paging | Nothing — zero refs in base and upstream | `aroundId` query field + "cannot be combined with beforeAt/beforeSeq" refine, `getMessagesAround`, `hasMoreNewer` | Fork-only feature (7 refs on the fork tip). The absorb took upstream's `MessagesQuerySchema` wholesale, which dropped the query field while every other half survived — response type, web client, hub route branch, engine and messageService. Zod strips unknown keys, so `parsed.data.aroundId` was always undefined: **every search-result jump returned the tail instead of the targeted window.** Neither parent had a test. **Good upstream PR candidate.** |
+| A17 | Peer-delivery provenance on the engine type | `sentFrom` without `'peer'`; no `peer` field | `'peer'` in the union and `peer?: { sourceSessionId?, sourceName? }` | `MessageService` kept both and reads them to persist the `meta.peer` block that renders peer attribution; the merge narrowed only the `SyncEngine` delegate in front of it. Type-only — the engine forwards `payload` wholesale, so the routes' values still reached the layer below — but TS had stopped guarding the peer path. |
 | A14 | Media-delivery guidance in prompts | `displayImagePrompt.ts` **DELETED**; the contract compressed into `displayToolDescriptions.ts` tool descriptions ("Media delivery contracts belong to the tools, rather than every agent's prompt") | The 69-line prompt injection kept (Claude + OpenCode; Codex gets it via the MCP bridge prompt instead) **and** upstream's tool descriptions also present | **The one row here the operator may well want to reverse — flagged rather than buried.** Neither side is a fork invention: the merge-base had the injection and the fork extended it by 4 lines, so this is a straight choice between two architectures. Kept because upstream's one-line `DELIVERY_SCOPE` cannot say what this prose says — that HAPI Web/PWA renders local Markdown images while native iOS/Android show placeholders, so Markdown is the wrong method when the client is unknown. A tool description is only read once an agent has decided to call that tool; this text is what tells it to. Cost: the prose rides every session's prompt. Revert recipe is in the restated test. |
 
 ## B. Decisions where UPSTREAM WON — our behaviour changed
@@ -57,6 +59,10 @@ Each of these changes how the soup behaves versus what is running today.
 | B14 | Claude steering ack | Nothing — zero references on the fork tip | `replayUserMessages: true`, the pending-steer result branch, `closeSteering()` in finally, `onResultAccepted` wired to the launcher | **Not a fork decision.** The merge-base has the whole feature; a prior "keep tip" soup remat dropped it AND deleted `claudeRemote.steer.test.ts`, so no test failed to report the loss. The ack machinery (`pendingSteers`) was still here — only the flag that makes Claude echo was missing, so **every steer in the live driver today reports UNDELIVERED after delivering**. |
 | B16 | Local-mode Stop and the message queue | `queue.reset()` in `doAbort` — a plain Stop discards anything queued | No reset: the queue is shared with the remote launcher that takes over, so pending messages survive the handover | **The fork made no competing edit.** The merge-base reset the queue and the fork simply never changed it; upstream removed it deliberately with a stated reason. Upstream also covers the new contract with three tests this tree already passes, against one fork test asserting the old one. **Operator-visible:** pressing Stop in local mode no longer drops messages you already sent — they drain in remote mode instead. Fork's test restated. |
 | B15 | `/compact` summary + token delta | `isCompactCommand` boolean + `compactFailure` string → one text line, "Compaction completed" | Transcript summary promoted into a `compact-summary` session event, `📦 Compacted (N → M tokens)` fallback, context bar refreshed from the boundary's post-tokens | Same provenance as B14: base had it, the fork line dropped it. The merge kept upstream's **scaffolding** and ran the fork's **logic**, so `beginCompactCommand`, `lookupCompactSummary`, `compactState`, `compactMetadata` and the 3-arg `onReady` contract were all present and dead. **Operator-visible:** /compact output changes from a bare line to a summary card. Recovered 29 upstream tests. |
+| B17 | Model-error push: delivery outcome and tray identity | Payload built from `notification.atTs`, then a bare `return 'delivered'` | Tag keyed on `eventId`; outcome derived from the send result (delivered / unavailable / failed); `data.tag` set as well as the envelope | **Both parents' bodies were glued together** in `FcmNotificationChannel.sendModelError`, the fork's first, so upstream's whole outcome block (lines 76-101) was unreachable. Present at the absorb merge commit `9a4822484` itself. NotificationHub uses that return value to keep or roll back the model-error watermark, so **a ping that reached nobody reported success and was never retried**. `eventId` wins the tag because the fork's own `notificationTypes.ts` calls it the notify/ack identity and calls `atTs` "display / telemetry only (not monotonic identity)". Measured by probe, not by reading: before, all three of sent=1 / no-devices / all-failed returned `delivered`. **Operator-visible:** distinct model errors no longer collapse into one tray entry. |
+| B19 | iOS task notifications | `IosPushNotificationChannel` with no `sendTaskNotification` | The method, delivering `composer.composeTask` | **Not a competing edit.** `sendTaskNotification` is fork-only (absent from base and upstream) — the fork added it to the required `NotificationChannel` interface *and* implemented it in the iOS channel; the absorb kept the fork's interface with upstream's channel file. `NotificationHub.notifyTask` calls it unguarded inside a per-channel try/catch, so every task notification threw a swallowed TypeError. **Operator-visible:** iOS/watch devices receive session-job and task-completion pings again; they have been receiving none. |
+| B20 | `fcmService` coalescing field | `FcmDataPayload` without `tag` | `tag?: string` on both payload types | Reverse direction from B17's glue: `tag` is an **upstream** addition (7 refs in upstream's `fcmService.ts` vs 2 in base and fork) and the absorb took upstream's channel body, which writes `tag` at both levels, against the older type that lacked it. `fcmService.ts:192-193` reads `payload.data.tag` for coalescing identity. Upstream's field taken verbatim, comment included. |
+| B21 | Compiled-binary `RLIMIT_NOFILE` bump | Bump present but unreachable — a bare `return spawn(...)` in front of it | Bump applied | **The only find in this absorb that is not a merge artifact: the fork tip has it too** (its `spawnHappyCLI.ts` lines 304 and 309-310). The fork added the Windows-shim branch and its new `return` orphaned the pre-existing bump, while upstream — which has no shim — kept applying it. So the live driver has been spawning Bun-compiled binaries at the inherited soft limit, which is the crash `applyNofileBump` exists to prevent and exactly what the soup's single-exe promote produces. Found by sweeping every package with `tsc --allowUnreachableCode false`. |
 
 ## C. SPLIT and OPEN
 
@@ -87,6 +93,35 @@ Practical consequence for this absorb: when a file is shorter here than in
 BOTH parents, that is a signal, not noise. The three clusters above were all
 found that way (`replayUserMessages` 2 files vs 3; `compactCompletion` 0 refs
 vs 21 in both parents; `orphanReap` 369 lines vs 389).
+
+### A hazard class worth naming: identical text, changed meaning
+
+Everything else in this ledger is a line present on one side and absent on the
+other. This one is neither, and no diff or presence audit can see it.
+
+`UpsertExternalRefRequestSchema` reads `ref: ExternalRefSchema` in upstream.
+In **upstream** that is PR-only, because upstream's `schemas.ts` line 154 is:
+
+    export const ExternalRefSchema = GithubPrExternalRefSchema
+
+a plain alias — `github_issue` does not exist anywhere in upstream's code. The
+fork made `ExternalRefSchema` a real discriminated union over
+`[GithubIssueExternalRefSchema, GithubPrExternalRefSchema]` and wrote
+`ref: GithubPrExternalRefSchema` explicitly.
+
+The absorb kept the fork's union and upstream's line. Both sources were
+individually correct; the combination silently widened the route to accept a
+`github_issue` body and hand it to `upsertGithubPrIntoExternalRefs`, which
+requires `role` (issues have none) and rebuilds the value with `githubPrUrl()`.
+Narrowed back to the PR schema, which satisfies upstream's intent and the
+fork's union at once. Issues were verified to have their own paths first
+(`engine.linkIssue`, and the MCP `link_issue` tool via the kind-agnostic
+`upsertExternalRef`), so nothing legitimately posts one there.
+
+**Generalisation for the next absorb:** when one side turns a type alias into a
+union (or widens an enum, or makes a required field optional), every *unchanged*
+reference to that name on the other side changes meaning. Grep the names whose
+definitions moved, not just the lines that conflicted.
 
 ### The same accident in the opposite direction (B18, PR chip status)
 
@@ -162,6 +197,61 @@ What a decision needs: whether the fork's rewritten dictation hooks should take
 upstream's `stopAndSend` path (236 lines of divergence in useDictation alone), or
 whether the fork's transcribe-into-composer flow is the intended product
 behaviour and the composer-side plumbing should be dropped instead.
+
+### Addendum — the divergence was not a product decision
+
+Re-measured, because the framing above ("the fork rewrote both hooks") changes
+what the decision is. The merge-base **has** the full 431-line hook with
+`stopAndSend`; the fork tip has 195 lines without it. So the fork did not
+decline an upstream addition — it **lost** base content after branching.
+
+Only one non-merge fork commit has touched `useDictation.ts` since the
+merge-base: `c42172d57 fix(web): start dictation capture on press-down, not
+threshold (#1594)`, which **added** 26 lines (the fork-only `cancel` callback).
+The 236-line loss therefore came through merges, and three from one remat
+episode each show the same shape — soup side already stripped, upstream side
+offering the full file, tip kept:
+
+| commit | subject | ^1 (soup) | ^2 (upstream) | result |
+|---|---|---|---|---|
+| `cbe8da828` | `chore(soup): defer feat/agent-session-import-picker moved tip (78c fat)` | 195 / 0 refs | 431 / 4 refs | 195 / 0 |
+| `960e1be58` | `chore(soup): defer feat/agent-session-import-picker moved tip (fat)` | 195 / 0 | 431 / 4 | 195 / 0 |
+| `3cf806acd` | `chore(soup): resolve agent-session-import-picker remat (keep tip)` | 195 / 0 | 431 / 4 | 195 / 0 |
+
+Note the soup side is *already* at 195 in the earliest of these, so none of
+them is the first loss — they are repeated **refusals** of upstream's version,
+and the original drop is further back on the soup line. The same pickaxe run
+against `AttachmentItem.tsx` (C7 row 2) surfaces that same episode, so this is
+one recurring resolution habit rather than three independent judgements.
+
+That is the same accident as B14, B15 and B18 — soup remats resolving a
+conflict by keeping the fork tip wholesale — not a deliberate rewrite. So the
+only genuinely fork-owned content in this hook is c42172d57's press-down capture
+plus `cancel`, which is live UX on this machine and must survive any
+restoration. Upstream's side is not a competitor to a fork design; it is the
+base content that fell out.
+
+**Why it still is not a splice.** `stopAndSend` itself is only 11 lines, and
+`dictationSend.ts` (already restored) exports the `sendVoiceMessage`,
+`isOnSessionPage` and `resolveVoiceSession` it needs. But all it does is set
+`sendOnFinishRef`, which is consumed inside upstream's `start`/`stop` — 206
+lines of `start` against the fork's 70. Adding the callback alone would set a
+ref nothing reads, manufacturing exactly the declared-but-never-consumed defect
+class this absorb has spent its time removing. The reconciliation is in
+`start`/`stop`, and it has to preserve press-down + `cancel`.
+
+**Deliberately not papered over.** The three `stopAndSend` typecheck errors are
+the only ones left in web, and they could be silenced by declaring an optional
+`stopAndSend?` on the hook's return type. That was rejected: an optional member
+with no producer is the same defect shape as B18 and the `maxBytes` drop, and it
+would convert a visible gap into an invisible one. The errors stay as the
+marker until the reconciliation is decided.
+
+Nothing is inert that was not already inert: neither branch of the fork's hook
+returns `stopAndSend` (`useRealtimeDictation` has no such member either), so the
+consumer's `targetSessionId && dictation.stopAndSend` guard has never fired.
+Restoring it is a UX change to mobile voice input, which is why it is the
+operator's call and not mine.
 
 ## C7 — OPEN: three features the fork rewrote, where upstream's addition needs reconciling
 
