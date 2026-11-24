@@ -274,7 +274,12 @@ export async function runCli(): Promise<void> {
         args.push(selection.agent)
     }
 
-    const resolved = resolveCommand(args)
+    // Upstream made resolveCommand async; the merge kept this synchronous call
+    // site. An unawaited Promise is always truthy, so the unknown-command branch
+    // below could never fire and `const { command, context } = resolved` yielded
+    // undefined — every `hapi <command>` would then throw on
+    // `command.requiresRuntimeAssets`.
+    const resolved = await resolveCommand(args)
     if (!resolved) {
         console.error(`Unknown ${args[0].startsWith('-') ? 'option' : 'command'}: ${args[0]}`)
         console.error('Run hapi to choose an agent, or use hapi <agent> [options]. See hapi --help.')

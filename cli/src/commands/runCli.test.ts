@@ -3,7 +3,16 @@ import type { AgentSelection } from '@/ui/selectAgent'
 import type { CommandContext } from './types'
 
 const { getCliArgsMock, resolveCommandMock, selectAgentMock, ensureLoopbackProxyBypassMock, isBunCompiledMock, ensureRuntimeAssetsMock, runMock } = vi.hoisted(() => ({
-    getCliArgsMock: vi.fn<() => string[]>(),
+    // The `() => []` default is load-bearing here, and is why the fork's copy of
+    // this test had it. Upstream's runCli.ts has four light static imports and
+    // never pulls configuration.ts at module load, so an undefined-returning
+    // getCliArgs mock is harmless there. This tree keeps the fork's runCli.ts
+    // (303 lines vs upstream's 61: runner handoff, respawn, version identity),
+    // which statically imports @/upgrade/upgradeTarget -> configuration.ts, and
+    // `new Configuration()` runs `getCliArgs().length` at import time. Without a
+    // default this whole suite died during collection — reported as "0 test",
+    // not as a failing assertion.
+    getCliArgsMock: vi.fn<() => string[]>(() => []),
     resolveCommandMock: vi.fn(),
     selectAgentMock: vi.fn<() => Promise<AgentSelection>>(),
     ensureLoopbackProxyBypassMock: vi.fn(),
@@ -114,7 +123,15 @@ describe('CLI entrypoint', () => {
 
         try {
             await runCli()
-            expect(order).toEqual(['command', 'proxy', 'compiled', 'assets', 'run'])
+            // 'proxy' first, where upstream has it after 'command'. Load-bearing
+            // here: this tree's runCli runs the durable-delegate handoff
+            // (settleDurableDelegate / waitForDelegatedRunner, both loopback
+            // control-socket calls) BEFORE resolving the command, so the proxy
+            // bypass has to be in place before that — upstream's runCli has no
+            // such path, which is why it can defer it. The assertion's actual
+            // subject, that the command finishes loading before its runtime is
+            // prepared and run, is unchanged.
+            expect(order).toEqual(['proxy', 'command', 'compiled', 'assets', 'run'])
         } finally {
             if (originalDev === undefined) delete process.env.DEV
             else process.env.DEV = originalDev

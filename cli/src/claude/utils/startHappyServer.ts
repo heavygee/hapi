@@ -1100,7 +1100,12 @@ registerTool('spawn_peer', {
                 // link" even when the hub had stored it correctly. (The kind
                 // check it replaces is already inside the helper.)
                 const persisted = response.externalRefs?.some((candidate) =>
-                    isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
+                    // The kind check is redundant for isSameGithubPrIdentity (it
+                    // checks kind itself) but is what narrows `candidate` so
+                    // `.role` type-checks on this tree's untyped forge fields
+                    // (ledger A7).
+                    candidate.kind === 'github_pr'
+                    && isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
                     && candidate.role === ref.role
                 )
                 if (!persisted) {
