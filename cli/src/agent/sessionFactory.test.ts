@@ -728,6 +728,7 @@ describe('bootstrapLazySession', () => {
 
         const materialized = createSession()
         materialized.id = provisional.id
+        getMachineMock.mockResolvedValue({ id: 'machine-1' })
         getOrCreateSessionMock.mockResolvedValue(materialized)
         const snapshot = {
             metadata: {
@@ -742,9 +743,19 @@ describe('bootstrapLazySession', () => {
             id: provisional.id,
             metadata: snapshot.metadata,
             state: snapshot.agentState,
-            timeoutMs: 10_000,
-            machine: expect.objectContaining({ id: 'machine-1' })
+            timeoutMs: 10_000
         }))
+        // RESTATED (absorb 9a4822484): upstream asserts
+        // `machine: objectContaining({ id: 'machine-1' })` here, because its
+        // materialize() passes machine inline to getOrCreateSession. This tree
+        // deliberately does not — resolveSessionMachine() performs the hub machine
+        // touch, deferred into materialize so a pending lazy session does not
+        // register (or 409) before the user has sent anything. The fork's copy of
+        // this very test asserts the absence explicitly, and `getOrCreateMachine`
+        // never being called (above) is the same contract seen from the other
+        // side. Grafting upstream's assertion on made the test require a field the
+        // design exists to omit.
+        expect(getOrCreateSessionMock.mock.calls[0][0].machine).toBeUndefined()
 
         options.onMaterialized(materialized, snapshot)
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(

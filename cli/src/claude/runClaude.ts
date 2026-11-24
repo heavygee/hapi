@@ -9,6 +9,7 @@ import { getEnvironmentInfo } from '@/ui/doctor';
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from '@/claude/utils/startHappyServer';
 import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/modules/common/hooks/generateHookSettings';
+import { forwardClaudeAutoCompactionStart } from './utils/autoCompactionHook';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
 import type { Session } from './session';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
@@ -175,6 +176,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             logger.debug(`[START] Session hook received: ${sessionId}`, data);
 
             const currentSession = currentSessionRef.current;
+            forwardClaudeAutoCompactionStart(currentSession, sessionId, data);
             currentSession?.localPermissionBridge.onHook(data);
             if (currentSession && (data.hook_event_name === 'SessionStart' || data.hook_event_name === undefined)) {
                 const previousSessionId = currentSession.sessionId;
@@ -199,6 +201,18 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
+                        // Disarm the resume-mismatch guard too. It is still armed
+                        // with the id we asked Claude to resume, and a /clear
+                        // legitimately rotates to a new transcript — so
+                        // decideClaudeSessionFound saw requested=A, reported=B,
+                        // no fork, and REJECTED, leaving onSessionFound to skip
+                        // the id commit entirely. The hub then kept
+                        // claudeSessionId pointing at the transcript the user had
+                        // just discarded, which is a worse version of the hazard
+                        // the comment above exists to prevent. The guard protects
+                        // against Claude silently resuming something else; it must
+                        // not fire when the rotation is the user's own /clear.
+                        currentSession.armResumeGuard(null);
                     }
                     currentSession.onSessionFound(sessionId);
                 } else {
