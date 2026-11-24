@@ -463,6 +463,31 @@ Two runner traps, both of which cost measurable time here:
   `vitest run`; bun's runner reports ~306 failures of the form
   `vi.mocked is not a function`. Use `bun run test` there too.
 
+### C7 row 2 (attachment upload retry) — provenance settled, port still queued
+
+Not adjudicated this round, but the ambiguity is removed so the next seat does
+not have to re-derive it. The three checks all point the same way as D2/D3:
+
+- `handleAttachmentRetry` in `HappyComposer.tsx`: **2 refs at the merge-base, 2
+  at upstream, 0 at the fork tip and 0 here.**
+- No non-merge fork commit authored the removal.
+- `AttachmentItem.tsx` is 315 lines at BOTH parents, 184 at the fork tip.
+
+So this is upstream's feature lost to keep-tip merges, not a fork decision, and
+upstream wins it on the same standard as the rest. What the port needs is
+small and mostly already present: `replaceAttachmentId` is in this tree at
+`web/src/lib/attachmentOrder.ts:44` (just not imported into HappyComposer),
+and `attachmentOrderRef` / `setAttachmentOrderRevision` both exist. The real
+work is ~60 lines in `AttachmentItem` — a `retryUpload` callback, the
+`retryable` field, `showRetry` / `isRetryPending`, and the error-branch button
+— fitted into the fork's layout rather than taking upstream's file wholesale,
+which is what broke those 6 layout tests before.
+
+**Deliberately NOT done before the promote.** No test fails on it (the type is
+inert, not lying — nothing renders a retry control that does nothing), and the
+standing instruction for this round was not to widen into a feature port ahead
+of getting a good tip up. It is the first thing to pick up afterwards.
+
 ## What this ledger does NOT yet cover
 
 Stated plainly so the gaps are not mistaken for completeness:
