@@ -1,4 +1,4 @@
-import type { BranchConversationRequest, BranchConversationResponse, AgyModelsResponse, AgentAvailabilityResponse, AgentQuotasResponse, CodexModelsResponse, CursorMigrateOutcome, CursorMigrateToAcpRequest, CursorChatStoreStatus, CursorModelsResponse, DeleteUploadResponse, DshModelsResponse, FileReadResponse, GitCommandResponse, GrokModelsResponse, KimiModelsResponse, CopilotModelsResponse, GrokReasoningEffortResponse, CopilotReasoningEffortResponse, KimiReasoningEffortResponse, ListDirectoryResponse, MachineListDirectoryResponse, MachinePathsExistsResponse, OpencodeModelsResponse, OpencodeModelVariantsResponse, OpencodeReasoningEffortResponse, PiModelsResponse, QueuedStateResponse, ReopenSessionResponse, SqliteStorageUsageResponse, HubSettingsResponse, KitchenStatusResponse, UpdateHubSettingsRequest, UsageQuotasResponse, UsageSummaryResponse, UploadFileResponse } from '@hapi/protocol/apiTypes'
+import type { BranchConversationRequest, BranchConversationResponse, AgyModelsResponse, ClaudeModelsResponse, AgentAvailabilityResponse, AgentQuotasResponse, CodexModelsResponse, CursorMigrateOutcome, CursorMigrateToAcpRequest, CursorChatStoreStatus, CursorModelsResponse, DeleteUploadResponse, DshModelsResponse, FileReadResponse, GitCommandResponse, GrokModelsResponse, KimiModelsResponse, CopilotModelsResponse, GrokReasoningEffortResponse, CopilotReasoningEffortResponse, KimiReasoningEffortResponse, ListDirectoryResponse, MachineListDirectoryResponse, MachinePathsExistsResponse, OpencodeModelsResponse, OpencodeModelVariantsResponse, OpencodeReasoningEffortResponse, PiModelsResponse, QueuedStateResponse, ReopenSessionResponse, SqliteStorageUsageResponse, HubSettingsResponse, KitchenStatusResponse, UpdateHubSettingsRequest, UsageQuotasResponse, UsageSummaryResponse, UploadFileResponse } from '@hapi/protocol/apiTypes'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -1444,6 +1444,15 @@ export class ApiClient {
         const query = options?.refresh ? '?refresh=true' : ''
         return await this.request<AgyModelsResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/agy-models${query}`
+        )
+    }
+
+    // Two consumers in this tree called this and there was no producer:
+    // BranchConversationDialog.tsx would have thrown "not a function" at
+    // runtime. Base and upstream both have it; the fork never did.
+    async getMachineClaudeModels(machineId: string): Promise<ClaudeModelsResponse> {
+        return await this.request<ClaudeModelsResponse>(
+            `/api/machines/${encodeURIComponent(machineId)}/claude-models`
         )
     }
 

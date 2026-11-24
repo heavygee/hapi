@@ -477,6 +477,39 @@ export function createMachinesRoutes(
         }
     })
 
+    // The engine method has been here all along (listClaudeModelsForMachine,
+    // and syncEngine itself calls it internally) — only this HTTP route was
+    // missing, so web's getMachineClaudeModels had nothing to reach. Base and
+    // upstream both have it. Shaped like its dsh/agy neighbours below.
+    app.get('/machines/:id/claude-models', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ success: false, error: 'Not connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        try {
+            return c.json(await engine.listClaudeModelsForMachine(machineId))
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                return c.json({
+                    success: false,
+                    error: error.message,
+                    code: RPC_TARGET_MISSING_ERROR_CODE
+                }, 503)
+            }
+            return c.json({
+                success: false,
+                error: error instanceof Error ? error.message : 'Failed to list Claude models'
+            }, 500)
+        }
+    })
+
     app.get('/machines/:id/dsh-models', async (c) => {
         const engine = getSyncEngine()
         if (!engine) {

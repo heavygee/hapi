@@ -54,6 +54,8 @@ export const queryKeys = {
     sessionKimiModels: (sessionId: string) => ['session-kimi-models', sessionId] as const,
     sessionKimiReasoningEffortOptions: (sessionId: string, model: string | null) => ['session-kimi-reasoning-effort-options', sessionId, model] as const,
     sessionGrokReasoningEffortOptions: (sessionId: string) => ['session-grok-reasoning-effort-options', sessionId] as const,
+    // Needed by useClaudeModels, which was absent here along with this key.
+    machineClaudeModels: (machineId: string) => ['machine-claude-models', machineId] as const,
     machineAgyModels: (machineId: string) => ['machine-agy-models', machineId] as const,
     machineDshModels: (machineId: string) => ['machine-dsh-models', machineId] as const,
     sessionDshModels: (sessionId: string) => ['session-dsh-models', sessionId] as const,

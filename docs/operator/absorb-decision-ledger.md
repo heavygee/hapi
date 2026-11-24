@@ -88,6 +88,40 @@ BOTH parents, that is a signal, not noise. The three clusters above were all
 found that way (`replayUserMessages` 2 files vs 3; `compactCompletion` 0 refs
 vs 21 in both parents; `orphanReap` 369 lines vs 389).
 
+## C6 — OPEN, and the reason it is open is worth reading
+
+**Voice dictation direct-send: the test passes, the production path does not run.**
+
+55635ee2c restored the composer half of this feature (`dictationSend.ts`, the
+eligibility check, the `handleSend` branch, the Send button). Those are correct
+and were genuinely missing. But the *hook* half is still absent, and the web
+typecheck is what exposed it, not the suite:
+
+    Property 'stopAndSend' does not exist on type '{ supported: boolean; ... }'
+
+`stopAndSend` has **33 references in web/src/hooks on BOTH the merge-base and
+upstream, and zero here and on the fork tip**. `useDictation.ts` is 195 lines
+here against 431 in base and upstream; `useRealtimeDictation.ts` is 271 against
+343. The fork rewrote both hooks substantially — mine is not a subset of
+upstream, it has fork-only content too — so this is a real reconciliation, not a
+dropped line I can splice back.
+
+The restored `handleSend` branch is guarded (`targetSessionId &&
+dictation.stopAndSend`), so with the hook lacking it the code falls through to
+`dictation.toggle()` — stop recording, transcribe into the composer, leave it
+there. That is the fork's existing behaviour, so nothing regressed; the feature
+simply is not live yet.
+
+**Why no test caught this:** HappyComposer.sendError.test.tsx mocks the hook
+(`runtime.dictation` carries a `stopAndSend` spy), so it verifies the composer
+calls the right thing with the right arguments and can say nothing about whether
+the hook provides it. A green suite was never evidence here.
+
+What a decision needs: whether the fork's rewritten dictation hooks should take
+upstream's `stopAndSend` path (236 lines of divergence in useDictation alone), or
+whether the fork's transcribe-into-composer flow is the intended product
+behaviour and the composer-side plumbing should be dropped instead.
+
 ## What this ledger does NOT yet cover
 
 Stated plainly so the gaps are not mistaken for completeness:
