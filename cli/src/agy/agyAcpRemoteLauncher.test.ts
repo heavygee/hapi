@@ -1225,6 +1225,125 @@ describe('AgyAcpRemoteLauncher', () => {
         // updates for the cancelled tool calls still render.
         expect(backend.abortSoftSteersCalls).toBe(0);
     });
+
+    it('publishes a hub turn-complete settlement for open commands cancelled by Stop (#2668)', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({
+                type: 'tool_call',
+                id: 'cmd-1',
+                name: 'Bash',
+                nativeName: 'run_command',
+                input: { command: 'sleep 60' },
+                status: 'in_progress',
+            });
+            await new Promise<void>((resolve) => { release = resolve; });
+            onUpdate({ type: 'turn_complete', stopReason: 'cancelled' });
+        });
+        queue.push('long command', REVIEW, 'a');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        const abort = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!;
+        const aborted = abort();
+        await vi.waitFor(() => expect(backend.cancelCalls).toEqual(['agy-conv-new']));
+        release();
+        await aborted;
+        queue.close();
+        await run;
+
+        const settlements = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type?: string; stopReason?: string; settledCallIds?: string[] })
+            .filter((message) => message?.type === 'turn-complete');
+        expect(settlements).toEqual([
+            expect.objectContaining({
+                type: 'turn-complete',
+                stopReason: 'cancelled',
+                settledCallIds: expect.arrayContaining(['cmd-1']),
+            }),
+        ]);
+    });
+
+    it('unions backend settledCallIds so ask_question Stop settles Archive (#2668)', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({
+                type: 'tool_call',
+                id: 'question:0#abc',
+                name: 'ask_question',
+                input: { questions: [{ prompt: 'Ship it?' }] },
+                status: 'in_progress',
+            });
+            await new Promise<void>((resolve) => { release = resolve; });
+            // Backend settles the question lifetime; launcher command sets miss it.
+            onUpdate({
+                type: 'turn_complete',
+                stopReason: 'cancelled',
+                settledCallIds: ['question:0#abc'],
+            });
+        });
+        queue.push('ask something', REVIEW, 'a');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        const abort = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!;
+        const aborted = abort();
+        await vi.waitFor(() => expect(backend.cancelCalls).toEqual(['agy-conv-new']));
+        release();
+        await aborted;
+        queue.close();
+        await run;
+
+        const settlements = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type?: string; settledCallIds?: string[] })
+            .filter((message) => message?.type === 'turn-complete');
+        expect(settlements).toEqual([
+            expect.objectContaining({
+                type: 'turn-complete',
+                settledCallIds: expect.arrayContaining(['question:0#abc']),
+            }),
+        ]);
+    });
+
+    it('publishes settlement when Stop tears down a live autonomous wakeup (#2668)', async () => {
+        const { session, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.getAgentVersion = () => '1.5.13';
+        (backend as { hasMessageHandler?: () => boolean }).hasMessageHandler = () => true;
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+        });
+        // Live wakeup owns the handler between prompts; Stop must settle its
+        // open commands even though the prompt finalizer already ran.
+        const ownerTurn = {
+            openCommands: new Set(['wakeup-cmd-1']),
+            commandCallIds: ['wakeup-cmd-1'],
+            deferredLiveCommandCalls: new Map(),
+            backendSettledCallIds: [] as string[],
+            bgTaskDescriptions: new Map(),
+        };
+        (launcher as unknown as { backend: unknown; handlerOwnerTurn: unknown; acpSessionId: string }).backend = backend;
+        (launcher as unknown as { handlerOwnerTurn: unknown }).handlerOwnerTurn = ownerTurn;
+        (launcher as unknown as { acpSessionId: string }).acpSessionId = 'agy-conv-new';
+
+        await (launcher as unknown as { discardStoppedWakeup: () => Promise<void> }).discardStoppedWakeup();
+
+        const settlements = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type?: string; stopReason?: string; settledCallIds?: string[] })
+            .filter((message) => message?.type === 'turn-complete');
+        expect(settlements).toEqual([
+            expect.objectContaining({
+                type: 'turn-complete',
+                stopReason: 'cancelled',
+                settledCallIds: expect.arrayContaining(['wakeup-cmd-1']),
+            }),
+        ]);
+        expect(ownerTurn.openCommands.size).toBe(0);
+    });
 });
 
 describe('AgyAcpRemoteLauncher Stop', () => {
