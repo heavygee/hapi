@@ -1773,8 +1773,12 @@ export function NewSession(props: {
         setCodexImportSessions([])
         setCodexImportMachineId(null)
         setSelectedPiImportSessionId(null)
-        setPiImportSessions([])
-        setPiImportMachineId(null)
+        // setPiImportSessions([]) / setPiImportMachineId(null) stood here. The
+        // fork held those as two useState pairs; this tree (like upstream) reads
+        // Pi sessions from the `piImport` hook instead — `piImport.sessions` at
+        // the dialog. The merge kept the setter CALLS and dropped the state, so
+        // both were undefined names (TS2552). Upstream's handleMachineChange is
+        // this list without those two lines.
         setSelectedOpencodeImportSessionId(null)
         setSelectedClaudeImportSessionId(null)
         const paths = getRecentPaths(newMachineId)

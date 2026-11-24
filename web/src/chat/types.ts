@@ -230,6 +230,8 @@ export type ChatToolCall = {
      * equality check — are NOT in this tree, so the field is never set and
      * behaviour is unchanged. Absorb those before relying on it.
      */
+    /** Native command duration, independent of message delivery timing. */
+    executionDurationMs?: number
     startUnavailable?: boolean
     /**
      * Execution-machine timestamps (from `NormalizedMessage.agentTimestamp`)

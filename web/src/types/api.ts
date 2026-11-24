@@ -209,6 +209,8 @@ export type FileSearchResponse = {
     success: boolean
     files?: FileSearchItem[]
     error?: string
+    /** Set when the match was on the path rather than file contents. */
+    pathSearch?: boolean
 }
 
 export type GitFileStatus = {

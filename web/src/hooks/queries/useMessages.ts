@@ -31,6 +31,9 @@ export const EMPTY_STATE: MessageWindowState = {
     preferLatestOnActivation: false,
     isLoadingMore: false,
     warning: null,
+    // MessageWindowState requires this (TS2741): the merge dropped it from
+    // EMPTY_STATE while the store kept the field and its default.
+    pendingGapRecovery: false,
     viewMode: 'tail',
     requiresLatestReset: false,
     hasMoreNewer: false,

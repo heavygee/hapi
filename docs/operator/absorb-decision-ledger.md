@@ -122,6 +122,23 @@ upstream's `stopAndSend` path (236 lines of divergence in useDictation alone), o
 whether the fork's transcribe-into-composer flow is the intended product
 behaviour and the composer-side plumbing should be dropped instead.
 
+## C7 — OPEN: three features the fork rewrote, where upstream's addition needs reconciling
+
+A pattern worth naming, because it is now the shape of everything still open.
+In each case the fork **rewrote** a component, upstream **added** a feature to
+its own version, and the merge left this tree holding upstream's CONSUMERS
+against the fork's PRODUCER. None is a dropped line; each needs a decision.
+
+| Feature | Evidence | What is inert today |
+|---|---|---|
+| Voice dictation direct-send | `stopAndSend`: 33 refs in web/src/hooks on base AND upstream, 0 here and on the fork. `useDictation.ts` 195 lines here vs 431 both parents; `useRealtimeDictation.ts` 271 vs 343 | The composer branch restored in 55635ee2c is guarded, so Send falls through to `toggle()` — transcribe into the composer, never send. 3 live typecheck errors mark it. |
+| Attachment upload retry | `AttachmentItem.tsx` 184 lines here vs 315 both parents. Upstream supplies `onRetry={handleAttachmentRetry}` from HappyComposer; absent here | `SortableComposerAttachments` threads `onRetry` through 9 sites and it is always undefined. Locale keys `attachment.retryUpload` / `uploadFailed` restored but unreachable. Taking upstream's file broke 6 fork tests pinning this tree's image-preview / zoomable-viewer / filename-chip layouts. |
+| Codex command execution duration | `commandExecution`: 7 refs on base AND upstream, 0 here. This tree's `normalizeAgent.ts` has no `exec_command_end` branch at all, yet is LONGER than upstream's (1485 vs 1480) | `toolDuration.ts` reads `executionDurationMs` and nothing writes it, so a Codex command's own duration is never shown — the card falls back to message-delivery timing. Field is now typed and compared in reconcile; only the producer is missing. |
+
+Each was found by the **typecheck**, not the suites — every one of these has a
+green test because the test mocks the missing producer. A passing suite was
+never evidence here.
+
 ## What this ledger does NOT yet cover
 
 Stated plainly so the gaps are not mistaken for completeness:

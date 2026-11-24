@@ -9,6 +9,27 @@ type ComposerAttachmentWithPreview = PendingAttachment & {
     previewUrl?: string
 }
 
+/**
+ * Upstream's attachment upload-retry handler. SortableComposerAttachments in
+ * this tree already imports and threads this type through nine sites, so the
+ * type has to exist for that file to compile — but the FEATURE is inert here:
+ * upstream supplies it from HappyComposer (`onRetry={handleAttachmentRetry}`)
+ * and renders a retry button in AttachmentItem's error branch, and this tree
+ * has neither. AttachmentItem.tsx is 184 lines here against 315 in BOTH the
+ * merge-base and upstream.
+ *
+ * Not half-wired on purpose: porting upstream's retry (a retryUpload callback
+ * with pending state and attachment-adapter interplay) into the fork's
+ * attachment layout is a reconciliation, not a splice — taking upstream's file
+ * wholesale broke 6 fork tests that pin this tree's image-preview, zoomable
+ * viewer and filename-chip layouts. See absorb-decision-ledger.md C7.
+ */
+export type AttachmentRetryHandler = (
+    originalId: string,
+    retryId: string,
+    originalIndex: number,
+) => void
+
 export type AttachmentDragHandleProps = {
     onPointerDown: PointerEventHandler<HTMLButtonElement>
     onKeyDown: KeyboardEventHandler<HTMLButtonElement>

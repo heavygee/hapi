@@ -772,6 +772,9 @@ export function HappyThread(props: {
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
     searchRequestId?: number
+    // Read at the fork-gating site below but never declared — same class as
+    // the two voice props: the merge kept the use and dropped the type.
+    allowInactiveFork?: boolean
     onLoadMessageContext?: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
