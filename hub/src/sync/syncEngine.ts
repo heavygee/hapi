@@ -2926,7 +2926,17 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 path: string
                 previewUrl?: string
             }>
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            // Keep in sync with MessageService.sendMessage: it reads both
+            // sentFrom === 'peer' and payload.peer to persist the meta.peer
+            // provenance block. The merge narrowed this delegate to upstream's
+            // union and dropped `peer` entirely while the layer below kept
+            // both. The routes' values still reached it (types erase), so the
+            // only cost was TS no longer guarding the peer-delivery path.
+            sentFrom?: 'telegram-bot' | 'webapp' | 'peer' | 'hapi-system'
+            peer?: {
+                sourceSessionId?: string
+                sourceName?: string
+            }
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
