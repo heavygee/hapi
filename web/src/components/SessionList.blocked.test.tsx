@@ -145,10 +145,16 @@ describe('SessionList blocked chrome (#1717)', () => {
 
         const row = document.querySelector('[data-session-id="stuck-one"]')
         expect(row?.getAttribute('data-session-blocked')).toBe('active')
-        // Rail classes live on the scroll-anchor shell (sibling wrapper of the
-        // role="button" + issue-chip), not on the interactive element itself —
-        // hapi#238 ARIA restructure split those concerns.
-        expect(row?.closest('[data-session-scroll-anchor]')?.className).toContain(
+        // Rail classes live on the outer row shell (wrapper around the row
+        // control and the issue chip), not on the interactive element itself —
+        // hapi#238 ARIA restructure split those concerns. That intent is
+        // unchanged; only the handle moved. This used to select the shell via
+        // `[data-session-scroll-anchor]`, but that attribute has to sit on the
+        // same element as `session-list-item` for SessionListScrollAnchor to tell
+        // a row from a group header, so it now lives on the control.
+        // `data-session-row-id` is the shell's own attribute and says what this
+        // assertion actually means.
+        expect(row?.closest('[data-session-row-id]')?.className).toContain(
             'border-[var(--app-badge-warning-text)]'
         )
     })

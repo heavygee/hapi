@@ -88,7 +88,15 @@ describe('SessionList issue-ref chip isolation', () => {
         )
 
         const chip = screen.getByTestId('issue-ref-chip')
-        const row = screen.getByText('Fix the thing').closest('[role="button"]')
+        // `[role="button"], button` — this fork test was written against the
+        // fork's `<div role="button">` row, which existed so an <a> chip would
+        // not nest inside a <button> (invalid ARIA). This tree uses upstream's
+        // native <button>: it has the implicit role but no role ATTRIBUTE, so the
+        // attribute selector matched nothing and this read as "no row found"
+        // rather than as a structural failure. The chip already renders in the
+        // outer shell, outside the control, so the invariant this test exists for
+        // holds; accepting either element keeps it true if the row changes again.
+        const row = screen.getByText('Fix the thing').closest('[role="button"], button')
         expect(row).not.toBeNull()
         expect(row?.contains(chip)).toBe(false)
     })

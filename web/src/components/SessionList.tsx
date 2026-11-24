@@ -730,7 +730,19 @@ export function isSidebarEmptySessionStub(session: SessionSummary): boolean {
 
 export function shouldShowSessionInSidebar(session: SessionSummary, selectedSessionId?: string | null): boolean {
     if (session.id === selectedSessionId) return true
-    if (session.active || session.pinned || session.globalPinned) return true
+    // Running attached jobs must survive before the empty-stub filter — a job can
+    // register before agentSessionId/name/summary land, and idle agents still
+    // need the outliving meter visible in the list. Without the job check an
+    // idle session whose only signal IS its running job was filtered out as an
+    // empty stub, which hides exactly the case session jobs exist for.
+    if (
+        session.active
+        || session.pinned
+        || session.globalPinned
+        || hasRunningAttachedJob(session)
+    ) {
+        return true
+    }
     return !isSidebarEmptySessionStub(session)
 }
 
@@ -913,13 +925,21 @@ export function getPreviousSessionVisibleCount(current: number, step: number): n
     return Math.max(normalizedStep, current - normalizedStep)
 }
 
+// Without a view this is the long-standing order: by the user's last message,
+// so agent output and liveness never reorder the list.
+const LEGACY_LIST_ORDER: Pick<SessionListView, 'sort' | 'activeFirst'> = { sort: 'last-message', activeFirst: false }
+
 // Exported for tests. `fixedOrder` ("固定会话顺序") freezes the list:
 // sessions sort by creation time only (manual pins still float) and groups
 // sort by their newest creation time — updates and activity never move
 // anything, a group only moves when a new session is created inside it.
 export function groupSessionsByDirectory(
     sessions: SessionSummary[],
-    fixedOrderOrView: boolean | Pick<SessionListView, 'sort' | 'activeFirst'> = false
+    // Defaults to LEGACY_LIST_ORDER, not `false`. With `false` the omitted-argument
+    // callers (resolveBoardItemDirectory, and the grouped-ids memo below) got
+    // viewCompare === null and fell back to whatever order the array arrived in.
+    // The fork's boolean `fixedOrder` form is still accepted.
+    fixedOrderOrView: boolean | Pick<SessionListView, 'sort' | 'activeFirst'> = LEGACY_LIST_ORDER
 ): SessionGroup[] {
     const fixedOrder = fixedOrderOrView === true
     const viewOrder = typeof fixedOrderOrView === 'object' ? fixedOrderOrView : null
@@ -2425,19 +2445,22 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 achievable without SessionRowSummary exposing its title row
                 as a separate slot, which is more surface area than this fix
                 warrants. */}
-            {/* `session-list-item` and `data-session-scroll-anchor` must stay
-                on this same outer element — SessionListScrollAnchor queries
-                by the attribute, then checks the class on that SAME element
-                to decide a row (vs. a group header) tolerates being
-                partially scrolled off the viewport top and still anchoring.
-                Splitting them across the outer/inner divs silently broke
-                that distinction for every session row. */}
+            {/* `session-list-item` and `data-session-scroll-anchor` must stay on
+                the SAME element — SessionListScrollAnchor queries by the
+                attribute, then reads `classList.contains('session-list-item')`
+                on that element to decide whether a row (vs. a group header)
+                tolerates being partially scrolled off the viewport top and still
+                anchors. This comment used to sit above the outer shell claiming
+                they were both here while the class was actually on the inner
+                button, so every row was treated as a group header. The attribute
+                now lives on the button beside the class; the shell keeps
+                data-session-row-id, the blocked rail and the issue chip, which
+                must stay OUTSIDE role="button". */}
             {/* Blocked rail stays on the outer shell so it escapes SessionRowSummary's
                 disconnected-row opacity treatment (soup #1717). */}
             <div
                 ref={rowRef}
                 data-session-row-id={s.id}
-                data-session-scroll-anchor
                 data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
@@ -2466,6 +2489,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
                     data-session-id={s.id}
+                    data-session-scroll-anchor
                     data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                     className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-0.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
                     style={{ WebkitTouchCallout: 'none' }}
@@ -4410,24 +4434,6 @@ export function SessionList(props: {
                                         />
                                     )
                                 })
-                                if (unreadSessionCount > 0) {
-                                    definedSlots.push({
-                                        id: 'mark-all',
-                                        keep: 7,
-                                        widthPx: slotWidth('mark-all', TOOLBAR_ICON_PX),
-                                        node: (
-                                            <button
-                                                type="button"
-                                                onClick={() => setMarkAllReadOpen(true)}
-                                                title={t('sessions.markAllRead.button', { count: unreadSessionCount })}
-                                                aria-label={t('sessions.markAllRead.button', { count: unreadSessionCount })}
-                                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                                            >
-                                                <MarkAllReadIcon className="h-5 w-5" />
-                                            </button>
-                                        )
-                                    })
-                                }
                                 if (renderHeader) {
                                     definedSlots.push({
                                         id: 'new',
@@ -4459,6 +4465,30 @@ export function SessionList(props: {
                                         keep: 6,
                                         widthPx: slotWidth('header-actions', TOOLBAR_ICON_PX),
                                         node: props.headerActions
+                                    })
+                                }
+                                // Mark-all-read is pushed LAST, after header-actions.
+                                // The merge had it second (the fork's position) while this
+                                // tree already carried upstream's rename of the first slot
+                                // from 'filter' to 'view' — half of one upstream change.
+                                // Upstream's test in SessionList.unread-visibility.test.tsx
+                                // pins the full order: view, new, header-actions, mark-all.
+                                if (unreadSessionCount > 0) {
+                                    definedSlots.push({
+                                        id: 'mark-all',
+                                        keep: 7,
+                                        widthPx: slotWidth('mark-all', TOOLBAR_ICON_PX),
+                                        node: (
+                                            <button
+                                                type="button"
+                                                onClick={() => setMarkAllReadOpen(true)}
+                                                title={t('sessions.markAllRead.button', { count: unreadSessionCount })}
+                                                aria-label={t('sessions.markAllRead.button', { count: unreadSessionCount })}
+                                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                                            >
+                                                <MarkAllReadIcon className="h-5 w-5" />
+                                            </button>
+                                        )
                                     })
                                 }
                                 const { visibleIds, overflowIds } = shedToolbarSlots(definedSlots, budget)

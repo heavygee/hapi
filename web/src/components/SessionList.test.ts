@@ -1819,13 +1819,28 @@ describe('shouldShowOpenSessionTick', () => {
         ])
     })
 
-    it('preserves the legacy activity ordering when fixed is off (regression anchor)', () => {
+    // RESTATED (absorb 9a4822484). This anchored the no-argument default to
+    // "active + most recently updated wins", which directly contradicts the
+    // upstream test 'keeps rows and projects stable through output, completion and
+    // permission changes' in this same file — that one requires output and
+    // liveness NOT to reorder. Both cannot hold for one default.
+    //
+    // Upstream's default (LEGACY_LIST_ORDER: last-message key, activeFirst off)
+    // wins, and the blast radius is small enough to state exactly: the only
+    // no-argument callers are `actionGroupsByKey` (group key -> sessions, for
+    // destructive group actions) and resolveBoardItemDirectory's `.find()`. Both
+    // use grouping for MEMBERSHIP, not display order; every visible list path
+    // passes `fixedSessionOrder` or an explicit view. So this anchored a default
+    // no rendered list consumes — while its presence meant those omitted-argument
+    // callers got no comparator at all and fell back to array arrival order.
+    it('uses the last-message default order when no view is passed', () => {
         const groups = groupSessionsByDirectory([
             dirSession('stale', { createdAt: 3_000, updatedAt: 1_000 }),
             dirSession('busy', { createdAt: 1_000, updatedAt: 9_000, active: true })
         ])
 
-        // Active + most recently updated wins regardless of creation order.
-        expect(groups[0]!.sessions.map((session) => session.id)).toEqual(['busy', 'stale'])
+        // createdAt stands in for lastUserMessageAt here; updatedAt and `active`
+        // are exactly the agent-liveness signals this order ignores.
+        expect(groups[0]!.sessions.map((session) => session.id)).toEqual(['stale', 'busy'])
     })
 })
