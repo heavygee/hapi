@@ -29,7 +29,10 @@ import {
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
     type PathExistsResponse,
+    ListOpencodeSessionsRpcRequestSchema,
+    type ListOpencodeSessionsRpcResponse,
 } from '@hapi/protocol/apiTypes'
+import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
@@ -657,6 +660,59 @@ export class ApiMachineClient {
                     }
                 }
                 return prepared
+            }
+        )
+
+        // Restored 2026-11-24: the tip-forward merge of origin/main dropped
+        // these three registrations AND their imports. ArchiveCodexSession was
+        // in BOTH parents, so its loss is a merge defect, not a choice;
+        // ForkArchivedCodex and ListOpencodeSessions are upstream additions.
+        // They belong in the CONSTRUCTOR, where origin/main has them — my first
+        // restore put them in setRPCHandlers(), which apiMachine.test.ts never
+        // calls, so the handler existed and stayed unreachable ('Method not
+        // found'). Present is not the same as wired.
+        this.rpcHandlerManager.registerHandler<unknown, ArchiveCodexSessionRpcResponse>(
+            RPC_METHODS.ArchiveCodexSession,
+            async (params) => {
+                const parsed = ArchiveCodexSessionRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Codex archive request' }
+                const sessionId = parsed.data.sessionId.trim()
+                return await archiveLocalCodexSession(sessionId, {
+                    canArchive: (session) => this.isLocalSessionWithinWorkspaceRoots(session)
+                })
+            }
+        )
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
+            const request = ForkArchivedCodexRequestSchema.parse(raw)
+            const { forkArchivedCodex } = await import('@/codex/shared/archivedFork')
+            return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
+        })
+        this.rpcHandlerManager.registerHandler<unknown, ListOpencodeSessionsRpcResponse>(
+            RPC_METHODS.ListOpencodeSessions,
+            async (params) => {
+                const parsed = ListOpencodeSessionsRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Opencode sessions request' }
+                const rawCwd = typeof parsed.data.cwd === 'string' ? parsed.data.cwd.trim() : ''
+                if (rawCwd) {
+                    const resolvedCwd = await this.pathPolicy.resolveForCheck(rawCwd)
+                    if (!this.pathPolicy.isWithinSpawnRoots(resolvedCwd)) {
+                        return { success: false, error: 'Path is outside workspace roots' }
+                    }
+                }
+                const requestedIds = parsed.data.sessionIds ? new Set(parsed.data.sessionIds) : null
+                let allSessions
+                try {
+                    allSessions = requestedIds
+                        ? await listLocalOpencodeSessionsWithMessagesByIds(requestedIds)
+                        : await listLocalOpencodeSessionSummaries()
+                } catch (error) {
+                    return { success: false, error: error instanceof Error ? error.message : 'Failed to read local OpenCode sessions' }
+                }
+                const sessions = []
+                for (const session of allSessions) {
+                    if (await this.isLocalSessionWithinWorkspaceRoots(session)) sessions.push(session)
+                }
+                return { success: true, sessions }
             }
         )
     }
