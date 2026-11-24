@@ -119,6 +119,9 @@ describe('SessionCache.markModelErrorNotified', () => {
             readonly modelErrors: ModelErrorNotification[] = []
             async sendReady() {}
             async sendPermissionRequest() {}
+            // Required by NotificationChannel. Absent here, this fake could
+            // not have caught the iOS channel losing the same method.
+            async sendTaskNotification() {}
             async sendSessionCompletion() {}
             async sendModelError(
                 _session: Session,

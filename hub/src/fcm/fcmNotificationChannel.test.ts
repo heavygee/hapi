@@ -618,6 +618,7 @@ describe('FcmNotificationChannel', () => {
             transient: false,
             rawSnippet: 'You have hit your usage limit',
             priorAssistantClaimsDone: true,
+            eventId: 'evt-1710000000000',
             atTs: 1710000000000
         })
 
@@ -625,13 +626,24 @@ describe('FcmNotificationChannel', () => {
         expect(toasts).toHaveLength(0)
         expect(sent[0].data.type).toBe('model-error')
         expect(sent[0].data.severity).toBe('error')
-        expect(sent[0].tag).toBe('model-error-session-ready-1710000000000')
+        // Tag keyed on eventId, not atTs — see the note on the tag in
+        // sendModelError. Both copies are set: fcmService prefers the
+        // envelope tag and falls back to data.tag.
+        expect(sent[0].tag).toBe('model-error-session-ready-evt-1710000000000')
+        expect(sent[0].data.tag).toBe('model-error-session-ready-evt-1710000000000')
         expect(sent[0].title).toBe('Quota exhausted')
         expect(sent[0].body).toContain('Codex')
         expect(sent[0].body).toContain('Demo')
     })
 
-    it('sendModelError uses distinct tags per atTs so errors do not collapse', async () => {
+    // Was 'distinct tags per atTs'. The absorb left this file asserting the
+    // fork's atTs-keyed tag while the tree ran upstream's eventId-keyed one,
+    // and it still passed only because the fork's payload build ran first and
+    // returned early (see the next test). atTs is documented in
+    // notificationTypes as display/telemetry only and is not monotonic, so
+    // two errors sharing a timestamp collapsed into one tray entry; eventId
+    // is the notify/ack identity. Restated on upstream's behaviour.
+    it('sendModelError uses distinct tags per eventId so errors do not collapse', async () => {
         const sent: FcmSendPayload[] = []
         const channel = new FcmNotificationChannel(
             { sendToNamespace: async (_n: string, p: FcmSendPayload) => { sent.push(p) } } as never,
@@ -646,12 +658,43 @@ describe('FcmNotificationChannel', () => {
             priorAssistantClaimsDone: false
         }
 
-        await channel.sendModelError(createSession(), { ...base, atTs: 1 })
-        await channel.sendModelError(createSession(), { ...base, atTs: 2 })
+        // Same atTs on purpose: only eventId distinguishes these two.
+        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-1', atTs: 5 })
+        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-2', atTs: 5 })
 
-        expect(sent[0].tag).toBe('model-error-session-ready-1')
-        expect(sent[1].tag).toBe('model-error-session-ready-2')
+        expect(sent[0].tag).toBe('model-error-session-ready-evt-1')
+        expect(sent[1].tag).toBe('model-error-session-ready-evt-2')
         expect(sent[0].data.type).toBe('model-error')
         expect(sent[1].data.severity).toBe('error')
+    })
+
+    // The alarm that was missing. sendModelError's return value is how
+    // NotificationHub decides whether to keep or roll back the per-session
+    // model-error watermark. The absorb glued the fork's payload build and an
+    // unconditional `return 'delivered'` in front of upstream's outcome
+    // logic, leaving lines 76-101 unreachable: a ping that reached nobody
+    // reported success, the watermark was kept, and it was never retried.
+    // Nothing failed, because no test in either parent read the return value.
+    it('reports the real delivery outcome rather than always claiming delivered', async () => {
+        const outcomeFor = async (result: { sent: number; failed: number }) => {
+            const channel = new FcmNotificationChannel(
+                { sendToNamespace: async () => ({ ...result, invalidTokens: [] }) } as never,
+                { sendToast: async () => 0 } as never,
+                { hasVisibleConnection: () => false } as never
+            )
+            return await channel.sendModelError(createSession(), {
+                kind: 'rate_limited',
+                transient: true,
+                rawSnippet: 'slow down',
+                priorAssistantClaimsDone: false,
+                eventId: 'evt-outcome',
+                atTs: 1
+            })
+        }
+
+        expect(await outcomeFor({ sent: 1, failed: 0 })).toBe('delivered')
+        // No devices registered for this namespace is not a hard failure.
+        expect(await outcomeFor({ sent: 0, failed: 0 })).toBe('unavailable')
+        expect(await outcomeFor({ sent: 0, failed: 3 })).toBe('failed')
     })
 })

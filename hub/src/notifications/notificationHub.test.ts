@@ -997,9 +997,14 @@ describe('NotificationHub', () => {
                     kind: 'transport_closed',
                     transient: true,
                     rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-2000',
                     atTs: 2000,
                     priorAssistantClaimsDone: false,
-                    bridgedForAtTs: 2000
+                    // Was `bridgedForAtTs`, the fork's wall-clock-keyed name.
+                    // The schema carries only bridgedForEventId, so the old
+                    // key was stripped on persist and this fixture described
+                    // a state that could not exist.
+                    bridgedForEventId: 'evt-2000'
                 }
             } as Session['metadata']
         })
@@ -1009,6 +1014,71 @@ describe('NotificationHub', () => {
         await sleep(5)
 
         expect(channel.modelErrors).toHaveLength(0)
+
+        hub.stop()
+    })
+
+    // The case above is satisfied by the transient gate alone
+    // (notificationHub.ts:205), so it never reached the bridge gate at :208 —
+    // and nothing else in the suite referenced bridgedForEventId at all. This
+    // covers the gate itself: non-transient, so only the bridge match can
+    // suppress it.
+    it('does not fire model-error for a non-transient error whose bridge succeeded', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: false,
+                    rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-3000',
+                    atTs: 3000,
+                    priorAssistantClaimsDone: false,
+                    bridgedForEventId: 'evt-3000'
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(0)
+
+        hub.stop()
+    })
+
+    // Counterpart: a bridge recorded against an OLDER event must not suppress
+    // a new one. `bridged` compares bridgedForEventId to the current eventId,
+    // so a stale value has to fall through and notify.
+    it('fires model-error when the bridge was for a different event', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: false,
+                    rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-4000',
+                    atTs: 4000,
+                    priorAssistantClaimsDone: false,
+                    bridgedForEventId: 'evt-3000'
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(1)
+        expect(channel.modelErrors[0].notification.eventId).toBe('evt-4000')
 
         hub.stop()
     })

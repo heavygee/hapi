@@ -63,7 +63,11 @@ export class FcmNotificationChannel implements NotificationChannel {
         const payload = this.buildModelErrorPayload({
             title,
             body,
-            tag: `model-error-${session.id}-${notification.atTs}`,
+            // eventId, not atTs. notificationTypes documents eventId as the
+            // notify/ack identity and atTs as "display / telemetry only (not
+            // monotonic identity)", so an atTs tag collapses two distinct
+            // errors that share a timestamp into one tray entry.
+            tag: `model-error-${session.id}-${notification.eventId}`,
             type: 'model-error',
             sessionId: session.id,
             sessionName,
@@ -71,26 +75,7 @@ export class FcmNotificationChannel implements NotificationChannel {
             severity: 'error',
         })
 
-        await this.deliver(session, payload, ctx)
-        return 'delivered'
-        const tag = `model-error-${session.id}-${notification.eventId}`
-
-        const result = await this.deliver(session, {
-            title,
-            body,
-            tag,
-            data: {
-                type: 'model-error',
-                sessionId: session.id,
-                sessionName,
-                url: `/sessions/${session.id}`,
-                title,
-                body,
-                contractVersion: NATIVE_CONTRACT_VERSION,
-                severity: 'error',
-                tag
-            }
-        }, ctx)
+        const result = await this.deliver(session, payload, ctx)
         if ((result?.sent ?? 0) > 0) {
             return 'delivered'
         }
@@ -146,6 +131,10 @@ export class FcmNotificationChannel implements NotificationChannel {
                 body: input.body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: input.severity,
+                // fcmService prefers payload.tag but falls back to
+                // payload.data.tag (fcmService.ts:192-193); upstream's
+                // model-error payload set both, so keep the data copy here.
+                tag: input.tag,
             },
         }
     }
