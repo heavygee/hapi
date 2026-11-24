@@ -1168,6 +1168,7 @@ export function reduceTimeline(
                         return permissionFromResult ?? permissionEntry?.permission
                     })()
 
+                    const existing = toolBlocksById.get(c.tool_use_id)
                     const block = ensureToolBlock(blocks, toolBlocksById, c.tool_use_id, {
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -1175,8 +1176,8 @@ export function reduceTimeline(
                         model: msg.model,
                         localId: msg.localId,
                         meta: msg.meta,
-                        name: permissionEntry?.toolName ?? 'Tool',
-                        input: permissionEntry?.input ?? null,
+                        name: permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
+                        input: existing?.tool.input ?? permissionEntry?.input ?? c.commandExecution?.input ?? null,
                         description: null,
                         permission
                         // NOTE: no agentTimestamp seed here. execStartedAt must
@@ -1190,6 +1191,10 @@ export function reduceTimeline(
 
                     block.tool = {
                         ...block.tool,
+                        ...(c.commandExecution ? {
+                            executionDurationMs: c.commandExecution.durationMs ?? block.tool.executionDurationMs,
+                            ...(!existing ? { startedAt: null, startUnavailable: true } : {})
+                        } : {}),
                         result: c.content,
                         completedAt: msg.createdAt,
                         // Only a real Claude timestamp — never the hub receive

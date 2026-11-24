@@ -1502,8 +1502,6 @@ export default {
   'settings.display.pinInProgressMode.off': 'Off',
   'settings.display.pinInProgressMode.jobs': 'Long-running jobs',
   'settings.display.pinInProgressMode.all': 'All activity',
-  'settings.display.fixedSessionOrder': 'Fixed session order',
-  'settings.display.fixedSessionOrder.desc': 'Keep the session list from jumping: sessions and workspaces no longer reorder on updates or status changes; newest-created first. Pins still float to the top, and "Pin in-progress sessions" is paused while this is on.',
   'settings.display.keepUnreadSessionsVisible': 'Keep unread sessions visible',
   'settings.display.keepUnreadSessionsVisible.desc': 'Show unread sessions beyond the preview limit in expanded projects. Closed projects hide every session.',
   'settings.display.appBadge': 'Taskbar unread badge',

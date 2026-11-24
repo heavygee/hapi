@@ -1453,8 +1453,6 @@ export default {
   'settings.display.pinInProgressMode.off': '关闭',
   'settings.display.pinInProgressMode.jobs': '长时间任务',
   'settings.display.pinInProgressMode.all': '全部活动',
-  'settings.display.fixedSessionOrder': '固定会话顺序',
-  'settings.display.fixedSessionOrder.desc': '会话与工作区不随更新和状态变化重排，按创建时间固定顺序（新建在前）。置顶仍浮于最上方；开启期间「置顶进行中会话」暂不生效。',
   'settings.display.keepUnreadSessionsVisible': '保持未读会话可见',
   'settings.display.keepUnreadSessionsVisible.desc': '展开项目时，未读会话不受预览数量限制。收起项目会隐藏所有会话。',
   'settings.display.appBadge': '任务栏未读角标',

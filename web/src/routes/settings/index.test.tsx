@@ -432,12 +432,18 @@ describe('responsive settings pages', () => {
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-        // FORK FEATURE: upstream removed its own fixed-order control in #2263
-        // because SessionListView owns list order there. This fork never had
-        // upstream's version — useFixedSessionOrder is fork-only (absent from
-        // the merge-base AND upstream) and is consumed by App.tsx and
-        // SessionList.tsx. So the control stays and the assertion is inverted.
-        expect(screen.getByRole('checkbox', { name: 'Fixed session order' })).toBeInTheDocument()
+        // Fixed session order removed — SessionListView owns list order (#2263).
+        //
+        // CORRECTION (absorb redo): the inverted assertion that used to sit here
+        // reasoned that "this fork never had upstream's version —
+        // useFixedSessionOrder is fork-only (absent from the merge-base AND
+        // upstream)". Absent from both parents is right; fork-only is not. The
+        // control is upstream's (#2033, commit 8121d0df6, an ancestor of the
+        // merge-base) and upstream deleted it in 01dabad20 across web, iOS and
+        // Android. Our copy survived on keep-tip remats alone, so it was
+        // superseded rather than un-upstreamed, and upstream's assertion is the
+        // correct one.
+        expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
         expect(screen.getByRole('radio', { name: 'Long-running jobs' })).toBeInTheDocument()
     })
 

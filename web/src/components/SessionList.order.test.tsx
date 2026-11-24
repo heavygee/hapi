@@ -12,31 +12,32 @@ afterEach(() => {
 })
 
 /**
- * KNOWN FORK DEFECT, deliberately left red-as-expected rather than weakened.
+ * RESOLVED (absorb redo). This was left as `it.fails` — a known fork defect
+ * held red-as-expected because fixing it "changes how the session list orders
+ * day to day, which is an operator call, not one to make quietly inside a
+ * merge". The deferral rested on one premise: that the fork ships fixed session
+ * order as its own Settings -> Display toggle, so honouring that key was
+ * correct and taking upstream's assertion would silently disable a shipped
+ * setting.
  *
- * `it.fails` asserts this does NOT pass: it goes green while the defect is
- * present and turns RED the moment someone fixes it, so the coverage is not
- * lost and nobody has to remember to re-enable it.
+ * That premise does not hold. `fixedSessionOrder` is UPSTREAM's feature
+ * (tiann/hapi #2033), and upstream itself removed it in 01dabad20
+ * "fix(sessions): stabilize ordering by latest user input" — deleting the
+ * toggle, the hook and web/src/lib/sessionOrder.ts across web, iOS and
+ * Android, and replacing them with lastUserMessageAt-based ordering plus the
+ * per-list view sort. It is absent from BOTH merge parents: the merge-base and
+ * current upstream/main. No non-merge fork commit ever authored the version
+ * this tree held; it survived purely because keep-tip remats kept reverting
+ * useSSE.ts and SessionList.tsx. So the toggle was superseded, not
+ * un-upstreamed, and keeping it was preserving a revert artifact.
  *
- * The defect: SessionList.tsx orders project and machine groups by
- * latestUpdatedAt, so agent output reshuffles the operator's session list even
- * though individual rows are ordered by the user's last message. It imports
- * createSessionComparator and getSessionSortKey and never calls either, which
- * also leaves the list's Sort preference inert in the grouped view. Upstream
- * fixed this in #2263 by grouping on latestOrderAt.
- *
- * NOT an absorb regression -- the live soup tip e3b1e11a8 has the same dead
- * imports. Fixing it changes how the session list orders day to day, which is
- * an operator call, not one to make quietly inside a merge.
+ * The grouping now uses latestOrderAt via getSessionSortKey (upstream #2263)
+ * and createSessionComparator is live, so the Sort preference works in the
+ * grouped view. The creation-order behaviour the toggle offered is still
+ * reachable as the view's `created` sort.
  */
-it.fails('keeps rendered rows and machine filters stable by default, but promotes new user input', () => {
+it('keeps rendered rows and machine filters stable by default, but promotes new user input', () => {
     window.localStorage.clear()
-    // Upstream retired fixed session order and asserts the stored preference is
-    // inert. The fork still ships it as a Settings -> Display toggle
-    // ("固定会话顺序"), so honouring the key is correct here and adopting
-    // upstream's assertion would silently disable a shipped setting. The
-    // behaviour this test actually cares about -- new user input promoting a
-    // row -- is the default path, so exercise that instead of forcing the flag.
     const sessions = ['A', 'B', 'C'].map((id, index): Session => ({
         id, namespace: 'default', seq: 1, createdAt: index + 1,
         lastUserMessageAt: (index + 1) * 1_000, updatedAt: 10_000,
@@ -129,8 +130,9 @@ it('keeps the default project order for equally relevant search results', () => 
     ])
     fireEvent.click(screen.getByRole('button', { name: 'Search sessions (title, path, Agent, machine name, ID, and more)' }))
     fireEvent.change(screen.getByPlaceholderText('Search title/path/Agent/machine/ID…'), { target: { value: 'Row' } })
-    // Same known gap: with sort='created' upstream keeps project order by the
-    // sort key, the fork falls back to latestUpdatedAt (equal here) and then to
-    // active-first, which puts the live row ahead. See the note above.
+    // Both rows share createdAt, so with sort='created' the two project groups
+    // tie on latestOrderAt and search relevance is equal too; the view's
+    // active-first default is what puts the live row ahead. (The older note
+    // here blamed a latestUpdatedAt fallback — that fallback is gone.)
     expect(rowOrder()).toEqual(['liveOlder', 'archivedNewer'])
 })

@@ -1738,6 +1738,18 @@ describe('shouldShowOpenSessionTick', () => {
         expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['bs', 'fs'])
     })
 
+    // Absorb adjudication (upstream 01dabad20 "fix(sessions): stabilize ordering
+    // by latest user input"). These cases were written against the fork's
+    // `fixedSessionOrder` switch and passed `true` as the second argument. That
+    // switch is upstream's own feature (#2033) which upstream later REMOVED
+    // across web/iOS/Android, replacing it with user-input ordering plus the
+    // per-list view sort. Our copy survived only because keep-tip remats kept
+    // reverting useSSE/SessionList, so it is superseded, not un-upstreamed.
+    // The behaviour these tests defend — creation order, activity never
+    // reorders — is still reachable as the view sort below, so they are
+    // re-pointed at it rather than deleted.
+    const CREATED_ORDER = { sort: 'created', activeFirst: false } as const
+
     function dirSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
         return makeSession({ id, metadata: { path: '/proj' }, ...overrides })
     }
@@ -1747,7 +1759,7 @@ describe('shouldShowOpenSessionTick', () => {
             dirSession('old-created-busy', { createdAt: 1_000, updatedAt: 9_000, active: true, pendingRequestsCount: 3 }),
             dirSession('mid-created', { createdAt: 2_000, updatedAt: 5_000 }),
             dirSession('new-created-stale', { createdAt: 3_000, updatedAt: 1_000 })
-        ], true)
+        ], CREATED_ORDER)
 
         expect(groups).toHaveLength(1)
         expect(groups[0]!.sessions.map((session) => session.id)).toEqual([
@@ -1761,7 +1773,7 @@ describe('shouldShowOpenSessionTick', () => {
         const groups = groupSessionsByDirectory([
             dirSession('new-created', { createdAt: 3_000 }),
             dirSession('old-created-pinned', { createdAt: 1_000, pinned: true })
-        ], true)
+        ], CREATED_ORDER)
 
         expect(groups[0]!.sessions.map((session) => session.id)).toEqual([
             'old-created-pinned',
@@ -1773,7 +1785,7 @@ describe('shouldShowOpenSessionTick', () => {
         const groups = groupSessionsByDirectory([
             makeSession({ id: 'a-old-dir', createdAt: 1_000, updatedAt: 9_999, active: true, metadata: { path: '/dir-a' } }),
             makeSession({ id: 'b-new-dir', createdAt: 2_000, updatedAt: 1, metadata: { path: '/dir-b' } })
-        ], true)
+        ], CREATED_ORDER)
 
         // dir-a is far more recently active, but dir-b holds the newest
         // created session: dir-b must come first.
@@ -1784,11 +1796,11 @@ describe('shouldShowOpenSessionTick', () => {
         const before = groupSessionsByDirectory([
             makeSession({ id: 'a', createdAt: 1_000, updatedAt: 1_000, metadata: { path: '/dir-a' } }),
             makeSession({ id: 'b', createdAt: 2_000, updatedAt: 2_000, metadata: { path: '/dir-b' } })
-        ], true)
+        ], CREATED_ORDER)
         const after = groupSessionsByDirectory([
             makeSession({ id: 'a', createdAt: 1_000, updatedAt: 50_000, active: true, metadata: { path: '/dir-a' } }),
             makeSession({ id: 'b', createdAt: 2_000, updatedAt: 2_000, metadata: { path: '/dir-b' } })
-        ], true)
+        ], CREATED_ORDER)
 
         expect(before.map((group) => group.directory)).toEqual(['/dir-b', '/dir-a'])
         expect(after.map((group) => group.directory)).toEqual(['/dir-b', '/dir-a'])
@@ -1799,7 +1811,7 @@ describe('shouldShowOpenSessionTick', () => {
             makeSession({ id: 'a', createdAt: 1_000, metadata: { path: '/dir-a' } }),
             makeSession({ id: 'b', createdAt: 2_000, metadata: { path: '/dir-b' } }),
             makeSession({ id: 'a-new', createdAt: 3_000, metadata: { path: '/dir-a' } })
-        ], true)
+        ], CREATED_ORDER)
 
         expect(groups.map((group) => group.directory)).toEqual(['/dir-a', '/dir-b'])
     })
@@ -1812,8 +1824,8 @@ describe('shouldShowOpenSessionTick', () => {
         const dirA = makeSession({ id: 'a', createdAt: 2_000, updatedAt: 50_000, active: true, metadata: { path: '/dir-a' } })
         const dirB = makeSession({ id: 'b', createdAt: 2_000, updatedAt: 1, metadata: { path: '/dir-b' } })
 
-        const oneWay = groupSessionsByDirectory([dirA, dirB], true)
-        const otherWay = groupSessionsByDirectory([dirB, dirA], true)
+        const oneWay = groupSessionsByDirectory([dirA, dirB], CREATED_ORDER)
+        const otherWay = groupSessionsByDirectory([dirB, dirA], CREATED_ORDER)
 
         expect(oneWay.map((group) => group.directory)).toEqual(['/dir-a', '/dir-b'])
         expect(otherWay.map((group) => group.directory)).toEqual(['/dir-a', '/dir-b'])
@@ -1823,21 +1835,33 @@ describe('shouldShowOpenSessionTick', () => {
         const groups = groupSessionsByDirectory([
             makeSession({ id: 'plain', createdAt: 9_000, metadata: { path: '/dir-plain' } }),
             makeSession({ id: 'pinned', createdAt: 1_000, pinned: true, metadata: { path: '/dir-pinned' } })
-        ], true)
+        ], CREATED_ORDER)
 
         expect(groups.map((group) => group.directory)).toEqual(['/dir-pinned', '/dir-plain'])
     })
 
-    it('falls back to updatedAt when createdAt is missing (older hub)', () => {
-        const groups = groupSessionsByDirectory([
+    // RESTATED (absorb redo, upstream 01dabad20). This asserted the web-local
+    // getSessionOrderKey's `createdAt ?? updatedAt` fallback. Upstream deleted
+    // web/src/lib/sessionOrder.ts in that commit and the surviving key is
+    // getSessionSortKey(s, 'created') === `createdAt ?? 0`, so two createdAt-less
+    // rows now tie on the sort key and settle on the id tiebreak instead of
+    // activity. The ordering under a missing createdAt is therefore asserted as
+    // deterministic rather than activity-ranked — which is the point the old
+    // test was really defending (no silent reordering on agent output).
+    it('orders createdAt-less rows deterministically rather than by activity', () => {
+        const sessions = [
             dirSession('no-created-stale', { createdAt: undefined, updatedAt: 1_000 }),
             dirSession('no-created-busy', { createdAt: undefined, updatedAt: 8_000 })
-        ], true)
+        ]
+        const oneWay = groupSessionsByDirectory(sessions, CREATED_ORDER)
+        const otherWay = groupSessionsByDirectory([...sessions].reverse(), CREATED_ORDER)
 
-        expect(groups[0]!.sessions.map((session) => session.id)).toEqual([
+        expect(oneWay[0]!.sessions.map((session) => session.id)).toEqual([
             'no-created-busy',
             'no-created-stale'
         ])
+        expect(otherWay[0]!.sessions.map((session) => session.id))
+            .toEqual(oneWay[0]!.sessions.map((session) => session.id))
     })
 
     // RESTATED (absorb 9a4822484). This anchored the no-argument default to

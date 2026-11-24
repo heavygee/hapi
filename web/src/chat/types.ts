@@ -86,6 +86,7 @@ export type ToolResult = {
     tool_use_id: string
     content: unknown
     is_error: boolean
+    commandExecution?: { input: Record<string, unknown>; durationMs?: number }
     uuid: string
     parentUUID: string | null
     permissions?: ToolResultPermission

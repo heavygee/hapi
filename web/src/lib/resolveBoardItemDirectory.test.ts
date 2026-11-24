@@ -73,10 +73,19 @@ describe('resolveBoardItemDirectory', () => {
         expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toBeNull()
     })
 
-    it('picks the most recently active directory when multiple match', () => {
+    // RESTATED (absorb redo, upstream 01dabad20). This set only `updatedAt` and
+    // expected the newer one to win. It never actually tested that: the picker
+    // takes the first group from groupSessionsByDirectory's default order, which
+    // has never keyed on updatedAt — it passed because 'new' sorts before 'old'
+    // on the id tiebreak. Now that groups order on the view's sort key
+    // (lastUserMessageAt ?? createdAt), the tie resolves on the group key and
+    // m1 would win. Restated to drive the key the ordering really uses, with
+    // the old updatedAt values kept as a decoy: agent output must not decide
+    // which directory the board item opens.
+    it('picks the directory with the most recent user input when multiple match', () => {
         const sessions = [
-            makeSession({ id: 'old', metadata: { path: '/home/user/hapi-demo-board', machineId: 'm1' }, updatedAt: 100 }),
-            makeSession({ id: 'new', metadata: { path: '/srv/worktrees/hapi-demo-board', machineId: 'm2' }, updatedAt: 999 }),
+            makeSession({ id: 'old', metadata: { path: '/home/user/hapi-demo-board', machineId: 'm1' }, updatedAt: 999, lastUserMessageAt: 100 }),
+            makeSession({ id: 'new', metadata: { path: '/srv/worktrees/hapi-demo-board', machineId: 'm2' }, updatedAt: 100, lastUserMessageAt: 999 }),
         ]
         expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toEqual({
             directory: '/srv/worktrees/hapi-demo-board',

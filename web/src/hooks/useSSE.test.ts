@@ -46,7 +46,6 @@ class FakeEventSource {
 
 function renderUseSSE(options?: {
     onDisconnect?: (reason: string) => void
-    fixedSessionOrder?: boolean
 }) {
     const queryClient = new QueryClient()
     const wrapper = ({ children }: { children: ReactNode }) =>
@@ -57,8 +56,7 @@ function renderUseSSE(options?: {
         baseUrl: 'http://hub.test',
         subscription: { all: true },
         onEvent: () => {},
-        onDisconnect: options?.onDisconnect,
-        fixedSessionOrder: options?.fixedSessionOrder
+        onDisconnect: options?.onDisconnect
     }), { wrapper })
     return { ...hook, queryClient }
 }
@@ -476,35 +474,62 @@ describe('useSSE fixed session order (固定会话顺序)', () => {
         ]
     }
 
-    it('re-sorts by activity in the default mode (regression anchor)', () => {
+    // RESTATED (absorb redo, upstream 01dabad20). This anchored the OPPOSITE
+    // contract: that an `updatedAt` bump re-sorts the cache, which is what the
+    // fork's activity sort did when `fixedSessionOrder` was off. Upstream
+    // deleted both the switch and the activity sort, making user-intent order
+    // unconditional, so the anchor now asserts the inverse: agent activity must
+    // NOT reorder the list, and only a user message does. Deleting it outright
+    // would have dropped the only cache-layer guard on this at all.
+    it('does not re-sort on activity, only on new user input (regression anchor)', () => {
         const { queryClient, unmount } = renderUseSSE()
+        // The fixtures are seeded in ACTIVITY order; none sets
+        // lastUserMessageAt, so the ordering key falls back to createdAt and
+        // the first patch settles the cache into creation order.
         seedSessions(queryClient, makeFixedOrderFixtures())
-        // Seed order already reflects the cache-layer activity sort.
+        const stable = [
+            'new-created-oldest-activity',
+            'mid-created-mid-activity',
+            'old-created-newest-activity'
+        ]
 
         act(() => { FakeEventSource.instances[0]?.simulateOpen() })
-        // The least-recently-updated session gets fresh activity: it must
-        // jump to the top of the activity sort.
+        // Fresh activity on the least-recently-updated session: under the old
+        // activity sort this jumped to the top. It must not move now.
         act(() => {
             FakeEventSource.instances[0]?.simulateMessage({
                 type: 'session-updated',
                 sessionId: 'new-created-oldest-activity',
-                data: { updatedAt: 10_000 }
+                data: { updatedAt: 10_000, active: true, thinking: true }
             })
         })
+        expect(readSessionOrder(queryClient)).toEqual(stable)
 
-        expect(readSessionOrder(queryClient)).toEqual([
-            'new-created-oldest-activity',
-            'old-created-newest-activity',
-            'mid-created-mid-activity'
-        ])
+        // A user message on the same session does promote it.
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'new-created-oldest-activity',
+                data: { lastUserMessageAt: 500_000 }
+            })
+        })
+        expect(readSessionOrder(queryClient)[0]).toBe('new-created-oldest-activity')
 
         unmount()
     })
 
-    it('keeps creation order when fixedSessionOrder is on', () => {
-        const { queryClient, unmount } = renderUseSSE({ fixedSessionOrder: true })
-        // Seed in activity order (old first); the fixed-order sort applied on
-        // the first patch below must flip it to creation order.
+    // Absorb adjudication (upstream 01dabad20): these three cases were written
+    // against the fork's `fixedSessionOrder` switch and rendered the hook with
+    // the flag on. Upstream — which authored that switch as #2033 — removed it
+    // across web/iOS/Android and made user-intent ordering unconditional
+    // (`compareSessionSummaries`: pins, then lastUserMessageAt ?? createdAt).
+    // Our copy was a keep-tip revert artifact, so the flag is gone. None of
+    // these assertions change: no fixture here sets lastUserMessageAt, so the
+    // surviving key reduces to createdAt and the expectations hold as written.
+    it('keeps creation order with no user-message timestamps', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        // Seed in activity order (old first); the ordering applied on the first
+        // patch below must flip it to creation order.
         seedSessions(queryClient, [
             makeSummary({ id: 'old-created-newest-activity', createdAt: 1_000, updatedAt: 9_000 }),
             makeSummary({ id: 'mid-created-mid-activity', createdAt: 2_000, updatedAt: 5_000 }),
@@ -532,8 +557,8 @@ describe('useSSE fixed session order (固定会话顺序)', () => {
         unmount()
     })
 
-    it('places a newly added session first when fixedSessionOrder is on', () => {
-        const { queryClient, unmount } = renderUseSSE({ fixedSessionOrder: true })
+    it('places a newly added session first', () => {
+        const { queryClient, unmount } = renderUseSSE()
         seedSessions(queryClient, makeFixedOrderFixtures())
 
         act(() => { FakeEventSource.instances[0]?.simulateOpen() })
@@ -565,8 +590,13 @@ describe('useSSE fixed session order (固定会话顺序)', () => {
         unmount()
     })
 
-    it('falls back to updatedAt for summaries without createdAt (older hub)', () => {
-        const { queryClient, unmount } = renderUseSSE({ fixedSessionOrder: true })
+    // Retitled with the flag: without createdAt the sort key is 0 for both
+    // rows, so they tie and settle on the comparator's id tiebreak. The old
+    // title claimed an updatedAt fallback, which was the deleted web-local
+    // key's behaviour, not this one — the assertion below is unchanged because
+    // the id order and the activity order coincide for these two fixtures.
+    it('orders summaries without createdAt deterministically (older hub)', () => {
+        const { queryClient, unmount } = renderUseSSE()
         seedSessions(queryClient, [
             makeSummary({ id: 'b-no-created', createdAt: undefined, updatedAt: 8_000 }),
             makeSummary({ id: 'a-no-created', createdAt: undefined, updatedAt: 1_000 })
@@ -594,6 +624,9 @@ describe('useSSE fixed session order (固定会话顺序)', () => {
         )).toBe(true)
     })
 
+    // Upstream's case, kept as upstream wrote it. It is the regression guard on
+    // the monotonic lastUserMessageAt merge: without it the 4_000 replay below
+    // rewinds the list clock and the order flips back.
     it('ignores agent/status updates, promotes new input, and rejects stale replay', () => {
         const { queryClient, unmount } = renderUseSSE()
         const sessions = [

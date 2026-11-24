@@ -1099,8 +1099,6 @@ export default {
   'settings.display.activeSessionsOnly.desc': 'Скрыть неактивные сессии, кроме открытой и сессий с выполняющейся долгой задачей.',
   'settings.display.pinInProgressSessions': 'Закреплять сессии в работе',
   'settings.display.pinInProgressSessions.desc': 'Перемещать незакреплённые подключённые сессии в разделы над папками проекта: сначала выполняющиеся и ожидающие, затем спокойные активные сессии (выполнение завершено, подключение есть). Глобальные закрепления остаются выше них. Выключено — всё остаётся в группах по каталогам.',
-  'settings.display.fixedSessionOrder': 'Фиксированный порядок сессий',
-  'settings.display.fixedSessionOrder.desc': 'Список сессий больше не «прыгает»: сессии и рабочие каталоги не меняют порядок при обновлениях и смене статуса; первыми идут недавно созданные. Закрепления остаются наверху; «Закреплять сессии в работе» при этом не действует.',
   'settings.display.pinInProgressMode.off': 'Выкл.',
   'settings.display.pinInProgressMode.jobs': 'Долгие задачи',
   'settings.display.pinInProgressMode.all': 'Работа и ожидание',

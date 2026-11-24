@@ -1369,7 +1369,17 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
-    it('normalizes Codex context_compacted as a compact event', () => {
+    // Absorb adjudication: the soup tip asserted `{ type: 'compact', trigger,
+    // preTokens }` here under the name "normalizes Codex context_compacted as a
+    // compact event". Both merge parents — the merge-base AND upstream — map the
+    // codex envelope to `compact-summary`; no non-merge fork commit ever authored
+    // the `compact` mapping; and 11 golden fixtures under shared/fixtures/chat
+    // expect compact-summary. So the tip's shape is base content reverted by a
+    // keep-tip remat, and the rename is what kept it quiet. Upstream's body and
+    // name are restored. The `compact` event type itself is untouched: its other
+    // producer (the non-codex path) and its presentation consumer are identical
+    // in both parents.
+    it('normalizes reported Codex boundary facts for the common presentation', () => {
         const message = makeMessage({
             role: 'agent',
             content: {
@@ -1385,9 +1395,9 @@ describe('normalizeDecryptedMessage', () => {
         expect(normalizeDecryptedMessage(message)).toMatchObject({
             role: 'event',
             content: {
-                type: 'compact',
-                trigger: 'auto',
-                preTokens: 1234
+                type: 'compact-summary',
+                summary: '',
+                tokensBefore: 1234
             }
         })
     })

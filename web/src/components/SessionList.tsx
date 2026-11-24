@@ -79,8 +79,6 @@ import { playBlockedAlertSound } from '@/lib/blockedAlertSound'
 import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
 import { usePinInProgressSessions, type PinInProgressMode } from '@/hooks/usePinInProgressSessions'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
-import { useFixedSessionOrder } from '@/hooks/useFixedSessionOrder'
-import { getSessionOrderKey } from '@/lib/sessionOrder'
 import { createSessionComparator, getSessionSortKey } from '@/lib/sessionListOrder'
 import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread } from '@/lib/sessionAttention'
 import { hasAgentForegroundWork, hasRunningAttachedJob } from '@/lib/sessionInProgress'
@@ -243,7 +241,7 @@ export type SessionGroup = {
     latestUpdatedAt: number
     /** Newest creation-time key in the group. Drives the fixed-order group
      *  sort: a group only moves when a NEW session is created inside it. */
-    latestCreatedAt: number
+    latestOrderAt: number
     hasActiveSession: boolean
     hasPinnedSession: boolean
 }
@@ -562,7 +560,7 @@ type MachineGroup = {
     totalSessions: number
     hasActiveSession: boolean
     latestUpdatedAt: number
-    latestCreatedAt: number
+    latestOrderAt: number
 }
 
 function usesWindowsSeparators(path: string): boolean {
@@ -944,21 +942,14 @@ export function getPreviousSessionVisibleCount(current: number, step: number): n
 // so agent output and liveness never reorder the list.
 const LEGACY_LIST_ORDER: Pick<SessionListView, 'sort' | 'activeFirst'> = { sort: 'last-message', activeFirst: false }
 
-// Exported for tests. `fixedOrder` ("固定会话顺序") freezes the list:
-// sessions sort by creation time only (manual pins still float) and groups
-// sort by their newest creation time — updates and activity never move
-// anything, a group only moves when a new session is created inside it.
+// Exported for tests. Ordering follows the list view's sort key, so agent
+// output and liveness never reorder the list; a group moves only when the
+// ordering key of a session inside it moves.
 export function groupSessionsByDirectory(
     sessions: SessionSummary[],
-    // Defaults to LEGACY_LIST_ORDER, not `false`. With `false` the omitted-argument
-    // callers (resolveBoardItemDirectory, and the grouped-ids memo below) got
-    // viewCompare === null and fell back to whatever order the array arrived in.
-    // The fork's boolean `fixedOrder` form is still accepted.
-    fixedOrderOrView: boolean | Pick<SessionListView, 'sort' | 'activeFirst'> = LEGACY_LIST_ORDER
+    order: Pick<SessionListView, 'sort' | 'activeFirst'> = LEGACY_LIST_ORDER
 ): SessionGroup[] {
-    const fixedOrder = fixedOrderOrView === true
-    const viewOrder = typeof fixedOrderOrView === 'object' ? fixedOrderOrView : null
-    const viewCompare = viewOrder ? createSessionComparator(viewOrder) : null
+    const compare = createSessionComparator(order)
     const groups = new Map<string, { directory: string; machineId: string | null; sessions: SessionSummary[] }>()
 
     sessions.forEach(session => {
@@ -983,23 +974,14 @@ export function groupSessionsByDirectory(
             const sortedSessions = [...group.sessions].sort((a, b) => {
                 // Project pins stay first inside the folder (#1457 / intra-group only).
                 if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
-                if (viewCompare) {
-                    return viewCompare(a, b)
-                }
-                if (fixedOrder) {
-                    return compareSessionsByOrderKeyDesc(a, b)
-                }
-                const rankA = a.active ? (a.pendingRequestsCount > 0 ? 0 : 1) : 2
-                const rankB = b.active ? (b.pendingRequestsCount > 0 ? 0 : 1) : 2
-                if (rankA !== rankB) return rankA - rankB
-                return b.updatedAt - a.updatedAt
+                return compare(a, b)
             })
             const latestUpdatedAt = group.sessions.reduce(
                 (max, s) => (s.updatedAt > max ? s.updatedAt : max),
                 -Infinity
             )
-            const latestCreatedAt = group.sessions.reduce(
-                (max, s) => Math.max(max, getSessionOrderKey(s)),
+            const latestOrderAt = group.sessions.reduce(
+                (max, s) => Math.max(max, getSessionSortKey(s, order.sort)),
                 -Infinity
             )
             const hasActiveSession = group.sessions.some(s => s.active)
@@ -1013,7 +995,7 @@ export function groupSessionsByDirectory(
                 machineId: group.machineId,
                 sessions: sortedSessions,
                 latestUpdatedAt,
-                latestCreatedAt,
+                latestOrderAt,
                 hasActiveSession,
                 hasPinnedSession
             }
@@ -1022,19 +1004,13 @@ export function groupSessionsByDirectory(
             if (a.hasPinnedSession !== b.hasPinnedSession) {
                 return a.hasPinnedSession ? -1 : 1
             }
-            if (viewCompare) {
-                return viewCompare(a.sessions[0]!, b.sessions[0]!)
-            }
-            if (fixedOrder) {
-                return compareDescWithKeyTiebreak(
-                    { key: a.key, order: a.latestCreatedAt },
-                    { key: b.key, order: b.latestCreatedAt }
-                )
-            }
-            if (a.hasActiveSession !== b.hasActiveSession) {
+            if (order.activeFirst && a.hasActiveSession !== b.hasActiveSession) {
                 return a.hasActiveSession ? -1 : 1
             }
-            return b.latestUpdatedAt - a.latestUpdatedAt
+            return compareDescWithKeyTiebreak(
+                { key: a.key, order: a.latestOrderAt },
+                { key: b.key, order: b.latestOrderAt }
+            )
         })
 }
 
@@ -1064,8 +1040,7 @@ export function expandSelectedSessionCollapseOverrides(
 
 function groupByMachine(
     groups: SessionGroup[],
-    resolveMachineLabel: (id: string | null) => string,
-    fixedOrder = false
+    resolveMachineLabel: (id: string | null) => string
 ): MachineGroup[] {
     const map = new Map<string, MachineGroup>()
     for (const g of groups) {
@@ -1079,7 +1054,7 @@ function groupByMachine(
                 totalSessions: 0,
                 hasActiveSession: false,
                 latestUpdatedAt: 0,
-                latestCreatedAt: -Infinity,
+                latestOrderAt: -Infinity,
             }
             map.set(key, mg)
         }
@@ -1087,17 +1062,13 @@ function groupByMachine(
         mg.totalSessions += g.sessions.length
         if (g.hasActiveSession) mg.hasActiveSession = true
         if (g.latestUpdatedAt > mg.latestUpdatedAt) mg.latestUpdatedAt = g.latestUpdatedAt
-        if (g.latestCreatedAt > mg.latestCreatedAt) mg.latestCreatedAt = g.latestCreatedAt
+        if (g.latestOrderAt > mg.latestOrderAt) mg.latestOrderAt = g.latestOrderAt
     }
     return [...map.values()].sort((a, b) => {
-        if (fixedOrder) {
-            return compareDescWithKeyTiebreak(
-                { key: a.machineId ?? UNKNOWN_MACHINE_ID, order: a.latestCreatedAt },
-                { key: b.machineId ?? UNKNOWN_MACHINE_ID, order: b.latestCreatedAt }
-            )
-        }
-        if (a.hasActiveSession !== b.hasActiveSession) return a.hasActiveSession ? -1 : 1
-        return b.latestUpdatedAt - a.latestUpdatedAt
+        return compareDescWithKeyTiebreak(
+            { key: a.machineId ?? UNKNOWN_MACHINE_ID, order: a.latestOrderAt },
+            { key: b.machineId ?? UNKNOWN_MACHINE_ID, order: b.latestOrderAt }
+        )
     })
 }
 
@@ -2904,10 +2875,9 @@ export function SessionList(props: {
     const [blockedOffscreen, setBlockedOffscreen] = useState<{ above: number; below: number }>({ above: 0, below: 0 })
     const blockedJumpCursorRef = useRef(0)
     const { pinInProgressMode: configuredPinInProgressMode } = usePinInProgressSessions()
-    const { fixedSessionOrder } = useFixedSessionOrder()
     // "固定会话顺序": the in-progress buckets are status-driven ordering, which
     // contradicts a frozen list - fixed order pauses the feature entirely.
-    const pinInProgressMode: PinInProgressMode = fixedSessionOrder ? 'off' : configuredPinInProgressMode
+    const pinInProgressMode: PinInProgressMode = configuredPinInProgressMode
     const { blockedAlertMode } = useBlockedAlertMode()
 
     // Unread rows stay visible without a filter: collapsed project groups still
@@ -3217,12 +3187,12 @@ export function SessionList(props: {
         return truncated
     }, [contentSearchResponse])
     const allGroups = useMemo(
-        () => groupSessionsByDirectory(allSessions, fixedSessionOrder),
-        [allSessions, fixedSessionOrder]
+        () => groupSessionsByDirectory(allSessions),
+        [allSessions]
     )
     const machineFilters = useMemo(
-        () => groupByMachine(allGroups, resolveMachineLabel, fixedSessionOrder),
-        [allGroups, fixedSessionOrder, machineLabelsById] // eslint-disable-line react-hooks/exhaustive-deps
+        () => groupByMachine(allGroups, resolveMachineLabel),
+        [allGroups, machineLabelsById] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const machineFilterItems = useMemo(
         () => machineFilters.map((mg) => {
@@ -3427,11 +3397,8 @@ export function SessionList(props: {
         if (searchScoreIndex && hasTextQuery) {
             return { pinned: sortSessionsBySearchRelevance(pinned, searchScoreIndex), unpinned }
         }
-        if (fixedSessionOrder) {
             return { pinned: [...pinned].sort(compareSessionsByOrderKeyDesc), unpinned }
-        }
-        return { pinned, unpinned }
-    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, fixedSessionOrder])
+    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery])
     // Fleet-wide count, deliberately computed BEFORE search / time / unread /
     // machine narrowing: the pill exists to tell the operator how much blocked
     // work exists, and a count that silently shrank behind a filter would be
@@ -3457,8 +3424,8 @@ export function SessionList(props: {
         const now = Date.now()
         return unpinnedMachineSessions
             .filter(session => sessionIsBlocked(session, { now }))
-            .sort(fixedSessionOrder ? compareSessionsByOrderKeyDesc : (a, b) => b.updatedAt - a.updatedAt)
-    }, [unpinnedMachineSessions, fixedSessionOrder])
+            .sort(compareSessionsByOrderKeyDesc)
+    }, [unpinnedMachineSessions])
     const blockedSectionIds = useMemo(
         () => new Set(blockedSectionSessions.map(session => session.id)),
         [blockedSectionSessions]
@@ -3508,16 +3475,16 @@ export function SessionList(props: {
                     return true
                 }),
                 // Search keeps its own contract: relevance first, then the stable
-                // last-message order for ties, whatever the list view says. Outside
-                // search, the fork's fixed-order setting still wins over the view.
-                hasTextQuery ? undefined : (fixedSessionOrder ? true : listView)
+                    // Search keeps its own contract: relevance first, then the stable
+                    // last-message order for ties, whatever the list view says.
+                    hasTextQuery ? undefined : listView
             )
             if (searchScoreIndex && hasTextQuery) {
                 return rankSessionGroupsBySearchRelevance(grouped, searchScoreIndex)
             }
             return grouped
         },
-        [runningSessions, unpinnedMachineSessions, blockedSectionIds, fixedSessionOrder, searchScoreIndex, hasTextQuery, listView]
+        [runningSessions, unpinnedMachineSessions, blockedSectionIds, searchScoreIndex, hasTextQuery, listView]
     )
     // Destructive group actions must scope to the FULL project group, not the
     // rendered subset: `groups` above drops global-pinned/in-progress rows and
@@ -3539,9 +3506,9 @@ export function SessionList(props: {
     const allDirectoryGroups = useMemo(
         () => groupSessionsByDirectory(
             machineFilteredSessions.filter((session) => !session.globalPinned),
-            fixedSessionOrder
+            listView
         ),
-        [machineFilteredSessions, fixedSessionOrder]
+        [machineFilteredSessions, listView]
     )
     const actionOnlyGroups = useMemo(() => {
         // Under the blocked lens the operator asked for blocked rows and
