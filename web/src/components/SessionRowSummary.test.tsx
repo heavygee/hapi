@@ -1188,14 +1188,24 @@ describe('SessionRowSummary model-error + attention', () => {
             </I18nProvider>
         )
 
+        // RESTATED (absorb redo). This asserted data-presence='working' for a
+        // stopped agent with a running job, which the fork's `|| attachedJob`
+        // term in the presence derivation used to produce. Upstream replaced
+        // that model deliberately: the badge is the AGENT's presence and the
+        // job carries its own meter, so the two signals can say different
+        // things at once. Two upstream tests new in this absorb assert exactly
+        // that ('shows a stopped agent and a separate fresh job meter after
+        // disconnect', 'does not spin for a disconnected agent with an
+        // outliving job'), and restoring the fork term broke both. The concern
+        // behind this test — a running job must stay visible after its agent
+        // stops — is kept, expressed in upstream's model: the agent reads
+        // stopped while the job's own affordances remain.
         const badge = container.querySelector('[data-testid="session-presence"]') as HTMLElement
-        expect(badge).toHaveAttribute('data-presence', 'working')
-        // Upstream moved this animation from a CSS class to the shared
-        // low-rate ticker, which this component implements — the sibling
-        // test 'animates the running spinner and presence badge from the
-        // low-rate ticker' asserts the class is ABSENT. The two
-        // expectations cannot both hold; this is the fork's older body
-        // for a test upstream also has, so it takes upstream's assertion.
-        expect(badge.style.opacity).toBe('1')
+        expect(badge).toHaveAttribute('data-presence', 'stopped')
+        const faded = container.querySelector('.opacity-50')
+        expect(faded).not.toBeNull()
+        const jobLabel = screen.getByText('beets import')
+        expect(faded!.contains(jobLabel)).toBe(false)
+        expect(faded!.contains(badge)).toBe(false)
     })
 })

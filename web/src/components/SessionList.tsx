@@ -1914,17 +1914,31 @@ export function SessionListSearch(props: {
         // Idle: shrink-0 so the icon does not crush under neighbors (#2039).
         // Active query: min-w-0 + maxWidth reserves More (+ machine menu) so a
         // 9rem chip cannot shove the overflow control off a phone row (#2040).
+        // `chromeMinPx` was declared and passed but never consumed here, so the
+        // icon/clear floor was missing: a flex-1 actions box could crush those
+        // hit targets to nothing. The cap is raised to the floor so the two
+        // cannot contradict each other.
+        const chromeFloor = hasTextQuery && props.chromeMinPx && props.chromeMinPx > 0
+            ? props.chromeMinPx
+            : 0
         const reservedCap = hasTextQuery && props.maxWidthPx && props.maxWidthPx > 0
-            ? props.maxWidthPx
+            ? Math.max(props.maxWidthPx, chromeFloor)
             : 0
         return (
             <div
                 ref={searchRootRefCallback}
                 data-testid="session-list-search"
                 data-expanded="false"
-                style={reservedCap > 0 ? { maxWidth: reservedCap } : undefined}
+                style={chromeFloor > 0 || reservedCap > 0
+                    ? {
+                        ...(chromeFloor > 0 ? { minWidth: chromeFloor } : {}),
+                        ...(reservedCap > 0 ? { maxWidth: reservedCap } : {}),
+                    }
+                    : undefined}
                 className={cn(
                     'relative flex max-w-full flex-nowrap items-center gap-1.5',
+                    // min-w-0 lets the query text shrink; minWidth above is the
+                    // icon/clear floor that keeps the hit targets reachable.
                     hasTextQuery ? 'min-w-0 max-w-full shrink' : 'shrink-0'
                 )}
             >
@@ -1980,6 +1994,7 @@ export function SessionListSearch(props: {
                                 // the collapsed search trigger instead of dropping to body.
                                 collapsedButtonRef.current?.focus()
                             }}
+                            data-toolbar-chrome=""
                             className="flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-r-full bg-[var(--app-chat-user-chip-action-bg)] text-[var(--app-chat-user-chip-action-fg)] transition-colors hover:text-[var(--app-chat-user-chip-action-hover-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
                             title={t('sessions.search.clear')}
                             aria-label={t('sessions.search.clear')}

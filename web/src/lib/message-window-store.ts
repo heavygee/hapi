@@ -500,7 +500,7 @@ function hydrateState(sessionId: string): InternalState | null {
         // mistaken for the current tail after a reload.
         const requiresLatestReset = typeof parsed.requiresLatestReset === 'boolean'
             ? parsed.requiresLatestReset
-            : parsed.messages.length > 0
+            : parsed.messages.length > 0 && (newest === null || epoch === null)
         return buildState(createState(sessionId), {
             messages: mergeMessages([], parsed.messages.map(restoreMessage)),
             hasMore: parsed.hasMore === true,
