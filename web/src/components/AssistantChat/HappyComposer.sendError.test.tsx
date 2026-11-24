@@ -744,30 +744,42 @@ describe('HappyComposer Abort request settlement', () => {
     })
 })
 
-it('refreshes voice Send after empty attachment hydration completes', async () => {
-    let hydrate: (() => void) | undefined
-    runtime.pendingHydration = new Promise<void>(resolve => { hydrate = resolve })
+// Replaces the removed voice-Send test below with the contract that actually
+// holds: live-tip parity. This fails if the composer-side direct-send plumbing
+// is reinstated without a hook that can perform the send — which is the state
+// that shipped a Send control during dictation that only stopped and
+// transcribed.
+it('offers no dictation direct-send while the hook cannot send (live parity)', async () => {
     runtime.dictationEnabled = true
     runtime.dictation.stopAndSend.mockClear()
-    runtime.dictation.toggle.mockClear()
-    const resolveSessionIdForVoice = vi.fn(async () => ({ sessionId: 'voice-resumed', resumed: true }))
     try {
         runtime.snapshot = { composer: { text: '', attachments: [] }, thread: { isRunning: false, isDisabled: false } }
-        runtime.setSnapshot = vi.fn()
-        render(<I18nProvider><HappyComposer sessionId="voice-inactive" active={false} resolveSessionIdForVoice={resolveSessionIdForVoice} /></I18nProvider>)
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'false')
-        await act(async () => { hydrate?.() })
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'true')
+        render(<I18nProvider><HappyComposer sessionId="voice-parity" active={true} /></I18nProvider>)
+
+        // The mock stringifies the prop deliberately (see its comment), so
+        // 'undefined' here means "not passed at all" — distinct from 'false',
+        // which would mean the plumbing is present but currently ineligible.
+        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'undefined')
+
         send()
-        await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', 'queue', {
-            resolveSessionId: resolveSessionIdForVoice,
-            onSessionResolved: undefined,
-        }))
-        expect(runtime.dictation.toggle).not.toHaveBeenCalled()
+        await waitFor(() => expect(runtime.dictation.stopAndSend).not.toHaveBeenCalled())
     } finally {
         cleanup()
-        runtime.pendingHydration = null
         runtime.dictationEnabled = false
-        runtime.setSnapshot = null
     }
 })
+
+// Removed: 'refreshes voice Send after empty attachment hydration completes'.
+//
+// It asserted that the composer calls `dictation.stopAndSend(...)` with
+// resolved voice-session options — which it could only do because this file
+// mocks the dictation hook and supplies a `stopAndSend` spy. No branch of this
+// tree's real useDictation provides that method, so the test was green while
+// the production path could never run. It is the clearest example in this
+// absorb of a mocked producer making a dead path look alive.
+//
+// The composer-side plumbing it covered has been reverted to live-tip parity:
+// with no producer, the Send control it enabled during dictation stopped and
+// transcribed instead of sending, which is worse than the behaviour it was
+// meant to add. Restore this test together with the hook reconciliation —
+// docs/operator/absorb-decision-ledger.md § C6, plumbing in commit 55635ee2c.
