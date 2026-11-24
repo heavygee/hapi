@@ -45,3 +45,23 @@ cli/src/codex/utils/codexVersion.test.ts
 # shared/src/forkBoundary.ts. Ledger row B13 — upstream's own commit message
 # calls it "the same function with identical behavior". 0 consumers left.
 hub/src/sync/forkTranscript.test.ts
+
+# Upstream 01dabad20 "fix(sessions): stabilize ordering by latest user input"
+# deleted BOTH of these across web, iOS and Android, replacing the fixed-order
+# setting with lastUserMessageAt ordering plus the per-list view sort. The
+# feature was upstream's own (#2033, 8121d0df6 — an ancestor of the merge-base),
+# so our copy was a keep-tip revert artifact, not un-upstreamed fork work: no
+# non-merge fork commit ever authored it. Removed deliberately, with the two
+# earlier adjudications that protected it reversed in SessionList.order.test.tsx
+# and routes/settings/index.test.tsx. 0 consumers left; web typecheck at 0.
+web/src/hooks/useFixedSessionOrder.ts
+web/src/hooks/useFixedSessionOrder.test.ts
+
+# Same commit. This web-local module shadowed shared/src/sessionOrder.ts with a
+# DIFFERENT key — `createdAt ?? updatedAt` here versus
+# `lastUserMessageAt ?? createdAt` in shared — under the same exported names, so
+# the two orderings could never agree. SessionList now uses the shared
+# comparator and getSessionSortKey (upstream #2263), which also un-inerts the
+# list's Sort preference in the grouped view.
+web/src/lib/sessionOrder.ts
+web/src/lib/sessionOrder.test.ts

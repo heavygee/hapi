@@ -346,16 +346,134 @@ Each was found by the **typecheck**, not the suites — every one of these has a
 green test because the test mocks the missing producer. A passing suite was
 never evidence here.
 
+## Round 5 (2026-11-24) — the tip-forward divergences, and two reversals
+
+The merge now composes `origin/main` at `4e36c995d`, so item 1 under "does not
+yet cover" is closed: the soup is up-to-date upstream, not up-to-date as of
+19 Nov. shared, hub, relay and web are all green (830 / 2976 / 118 / 5553).
+
+### The pattern that decided most of these
+
+Nine of the eleven rows below came down to one question, and the same three
+checks answered it every time:
+
+1. Does the merge-BASE have the behaviour? (The base sits on upstream's line,
+   so base and upstream agreeing means the fork is the side that moved.)
+2. Did any **non-merge** fork commit author our version?
+   `git log --oneline --no-merges -S'<symbol>' <base>..<fork-tip> -- <path>`
+3. If both parents lack it, is it fork-only — or did upstream DELETE its own
+   feature? Find the authoring commit, then ask whether it is an ancestor of
+   the base (`git merge-base --is-ancestor <commit> <base>`).
+
+Check 3 is the one that matters, and it is the one earlier rounds got wrong
+twice. "Absent from the merge-base AND upstream" does **not** mean fork-only.
+It is equally the signature of a feature that was upstream's, landed before the
+base, and was removed by upstream afterwards. Both reversals below are that
+case, and in both the fork's copy survived only because keep-tip remats kept
+restoring it.
+
+### Reversal 1 — `fixedSessionOrder`
+
+Two earlier adjudications protected the fixed-session-order toggle:
+`SessionList.order.test.tsx` carried an `it.fails` saying a fix "changes how the
+session list orders day to day, which is an operator call, not one to make
+quietly inside a merge", and `routes/settings/index.test.tsx` inverted
+upstream's assertion because "useFixedSessionOrder is fork-only (absent from
+the merge-base AND upstream)".
+
+It is not fork-only. It is upstream's **#2033** (`8121d0df6`, an ancestor of the
+merge-base), and upstream removed it in **`01dabad20`** "fix(sessions):
+stabilize ordering by latest user input" — deleting the toggle, the hook and
+`web/src/lib/sessionOrder.ts` across web, iOS and Android, and replacing them
+with `lastUserMessageAt` ordering plus the per-list view sort. No non-merge fork
+commit ever authored our copy of any of it.
+
+Also decisive: the fork's web-local `sessionOrder.ts` keyed on
+`createdAt ?? updatedAt` while `shared/src/sessionOrder.ts` keys on
+`lastUserMessageAt ?? createdAt` — **the same exported names with different
+semantics**. Fork-fixed ("never move") and upstream ("move only on user input")
+were never the same contract. Our own REST path already used the shared
+comparator while the SSE path re-sorted by activity, so the tree contradicted
+itself: a cold fetch gave user-intent order and the next patch reshuffled it.
+
+**Decision: upstream wins.** The toggle, hook, module, settings control and
+three locale entries are gone; `SessionList` groups on `latestOrderAt` via
+`getSessionSortKey` (upstream #2263), which also un-inerts the list's Sort
+preference in the grouped view. The creation-order behaviour the toggle offered
+is still reachable as the view's `created` sort, and the fork tests are
+re-pointed at it.
+
+**Operator: this is the one row here that changes what you see day to day.**
+The session list now orders by your last message everywhere instead of by
+activity, and the Settings → Display switch is gone. If you want the switch
+back, that is a product call and I will restore it as fork-local work — but it
+would then be a deliberate divergence from upstream, not a preserved feature.
+
+### Reversal 2 — ledger A12 / C3, the filter collapse map
+
+A12 merged upstream's two collapse-override maps into one because "fork test
+pins the single-state behaviour". No test pinned it: the fork-only test 'keeps a
+directory group open while searching, and restores its collapse after'
+REQUIRES the split, and it was failing. C3 had already flagged A12 as needing
+"an adjudication entry or a revert" — it is a revert.
+
+Two defects came out of the single map. A collapse made BEFORE searching leaked
+into the filtered view, so a search could hide the rows it had just matched
+behind a group closed earlier. And the filter-exit effect cleared the wrong
+map — it wiped `collapseOverrides`, the operator's deliberate folds, instead of
+the temporary filtered ones. Both test notes claimed the fork "short-circuits
+on isFiltering"; the merged tree had no such short-circuit, only the leak.
+
+### Where the FORK won
+
+| # | Area | Evidence |
+|---|------|----------|
+| D1 | In-progress `active` + `idle` buckets | Upstream removed them in #1366 ("drop Idle session-list badge"), and I nearly removed ours as another revert artifact. Unlike reversal 1 the fork has its OWN test — 'separates keepalive-only sessions from quiet-but-ready ones', absent from both parents — and the cited rationale (tiann/hapi#1820: a fleet of keepalive-only zombies must not read as a fleet of ready sessions) is live for a 30-agent estate. Upstream's 'keeps an explicit fold when a selected job expires' assumed its own rule that a quiet connected socket never floats; its companion session is now a project pin, so the test's actual subject is unchanged. |
+
+### Where UPSTREAM won
+
+| # | Area | Fork had | Upstream has | Why |
+|---|------|----------|--------------|-----|
+| D2 | Codex command duration (C7 row 3) | No `exec_command_end` branch | `commandExecution` plus its consumers | The ledger's own check settles it: the merge-base HAS the branch, and every fork commit touching the symbol since the base is a merge commit. Fallout, not a rewrite — so no operator decision was needed, exactly as with C6. |
+| D3 | Codex `context_compacted` event | `{ type: 'compact', trigger, preTokens }` | `compact-summary` with `compactionId` | Base and upstream agree; no non-merge fork commit authored the other shape; 11 golden fixtures expect compact-summary. The fork's test had been RENAMED to match the reverted behaviour — the third time in this absorb that a rename is what kept a reversion quiet. |
+| D4 | `@` mention suggestions | Archived excluded on an empty query | Archived included, grouped behind the Inactive toggle | Base matches upstream exactly; upstream changed the implementation AND its test; our copy kept the old behaviour under a renamed test. |
+| D5 | Presence badge for an outliving job | `attachedJob` folded into the presence derivation | Badge is the AGENT's presence; the job owns its own meter | Restoring the fork term broke two tests new in this absorb. Upstream deliberately lets the two signals disagree. The fork test now asserts its real concern: the job's affordances stay visible while the agent reads stopped. |
+| D6 | Archive dialog | Inline `ConfirmDialog` in SessionHeader | `ArchiveSessionDialog` | Base and upstream both use the extracted dialog, which owns the "Confirming cleanup…" state for an archive still settling; no non-merge fork commit made the swap. |
+| D7 | Cached tail re-entry | Every restored window provisional | The `(newest === null \|\| epoch === null)` qualifier | A dropped condition. The comment above it described upstream's rule, not ours; without the qualifier every reload set `requiresLatestReset`, so the cached-re-entry fast path was dead. |
+| D8 | Steer `dispatching` state | No schema field, no hub emit | `dispatching?: true` on messages-indeterminate plus the emit | `sessionHandlers` fired only for `state === 'queued'`, so the web consumer could never observe a dispatching dispatch, and `markMessagesDispatching` sat in the store with zero callers. |
+| D9 | Prealloc stub tag and forged title locks | Guard missing `!options?.allowTitleUpdate`; raw metadata on insert | Both guards | A rename replaced the machine-spawn tag with a random UUID, after which adoption refused the row as "not a preallocated stub"; and a forged `titleLocked: true` in bootstrap metadata survived into the new row. |
+| D10 | Automatic first-turn titles | 4 of upstream's 8 hook call sites | All 8 | Dropped call sites. `extractMessageEventType` existed in the tree but was never imported. |
+
+### Method note for the next seat: this machine contaminates its own suites
+
+Two `steerDeliveryLifecycle` failures I spent real time on were not absorb
+defects at all. This machine exports the operator's live `HAPI_TITLE_PROVIDER_*`
+variables; `createTitleSuggestionService` reads `process.env`; so inside tests
+the title service was configured, `onTurnStarted` fired,
+`updateAutomaticTitleTurn` called `refreshSession`, and **`refreshSession`
+REPLACES the cached Session object** — which left the test holding a stale
+reference and made an expiry threshold miss by 6 ms. Measure hub with those
+three variables unset.
+
+Two runner traps, both of which cost measurable time here:
+
+- `npx vitest` in web resolves 4.0.16 against the repo's 4.1.12 and
+  FABRICATES failures — 64 in one file that really had 4. Use `bun run test`.
+- `bun test` in **cli** is the wrong runner entirely. cli's script is
+  `vitest run`; bun's runner reports ~306 failures of the form
+  `vi.mocked is not a function`. Use `bun run test` there too.
+
 ## What this ledger does NOT yet cover
 
 Stated plainly so the gaps are not mistaken for completeness:
 
-1. **Upstream currency.** This absorb's upstream parent is `f288d8511`
-   (2026-11-19). Current `upstream/main` is **36 commits ahead**. The soup
-   being built is NOT up-to-date upstream — it is up-to-date as of 19 Nov.
-   Any decision above may be re-litigated by those 36 commits.
+1. ~~**Upstream currency.**~~ CLOSED in round 5: `origin/main` at `4e36c995d`
+   is composed into this tree, so the soup is up-to-date upstream rather than
+   up-to-date as of 19 Nov. Several round-1..4 decisions WERE re-litigated by
+   those commits — see the two reversals above.
 2. **28 upstream-added lines across 9 files** still unexplained by the
    addition audit — not yet adjudicated either way.
-3. **31 true regressions** against the live driver (12 cli + 19 web): tests
-   that pass on what is running today and fail here. The live driver is 100%
-   green on hub/cli/web; this tree is green on hub only.
+3. ~~**31 true regressions** against the live driver~~ — CLOSED. All five
+   packages are green here: shared 830, hub 2976, relay 118, web 5553, cli
+   6626. Each package must be run with its OWN script (see the method note);
+   measuring cli or web with the wrong runner invents failures.
