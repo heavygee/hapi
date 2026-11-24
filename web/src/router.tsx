@@ -861,7 +861,7 @@ function SessionsPage() {
                     machineId: session?.machineId ?? cursorImportMachineId
                 }
             })
-            const result = await api.importCursorSessions({
+            const result = await api.importCursorSelections({
                 selections
             })
             if (!result.success) {

@@ -707,6 +707,7 @@ export class RpcGateway {
         uuid: string,
         workspacePath?: string | null
     ): Promise<PrepareCursorImportRpcResponse> {
+        // ACP verify can take tens of seconds; reuse the long list timeout.
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.PrepareCursorImport,
@@ -744,6 +745,7 @@ export class RpcGateway {
         )
         return ListLocalSessionsRpcResponseSchema.parse(result)
     }
+
 
     async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse

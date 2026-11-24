@@ -3,7 +3,7 @@
 # scripts/tooling/absorb/suite-census.sh for why a pass rate cannot
 # replace this.
 cli	6665
-hub	2987
+hub	2991
 relay	118
 shared	830
-web	5554
+web	5555
