@@ -475,7 +475,10 @@ export function getOrCreateSession(
         }
     }
 
-    const metadataJson = JSON.stringify(metadata)
+    // A brand-new row has no prior title owner, so a `titleLocked: true` in the
+    // bootstrap metadata is forged: nothing granted it. Pass prior=null and the
+    // lock is dropped unless a real rename sets it later.
+    const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
     const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
 
     prepareCached(db, `
@@ -742,11 +745,12 @@ export function updateSessionMetadata(
             // that is refuse-in-place, not live adopt (#1911 M1).
             if (
                 result.result === 'success'
+                // Hub-authored writes (a rename/title lock, a PR attach) must not
+                // release the stub tag — adoptPreallocatedSession still needs it.
+                && !options?.allowTitleUpdate
+                && !options?.preservePreallocation
                 && isMachineSpawnPreallocatedStub(existing)
                 && !isHubArchivedSessionMetadata(merged)
-                // Hub-authored writes (e.g. PR attach) must not release the stub
-                // tag — adoptPreallocatedSession still needs it afterwards.
-                && !options?.preservePreallocation
             ) {
                 const liveTag = randomUUID()
                 prepareCached(db, `
