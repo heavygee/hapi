@@ -276,6 +276,46 @@ describe('SessionHeader', () => {
         expect(onToggleTerminal).toHaveBeenCalledOnce()
     })
 
+    // SessionChat has always passed onToggleConciseView/conciseViewActive and
+    // the filter behind them is live (filterConciseChatBlocks, applied in
+    // SessionChat), but the absorb paired base/upstream's SessionChat with the
+    // fork's SessionHeader, which declared neither prop. React silently drops
+    // unknown props, so the toggle simply was not rendered and the operator
+    // had no way to reach a working feature. Nothing failed: this file covered
+    // the terminal toggle but no other header control.
+    it('renders and toggles the concise-view control', () => {
+        const onToggleConciseView = vi.fn()
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession()}
+                            onBack={vi.fn()}
+                            onToggleConciseView={onToggleConciseView}
+                            conciseViewActive
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        const concise = screen.getByRole('button', { name: 'Show full conversation' })
+        expect(concise).toHaveAttribute('aria-pressed', 'true')
+        concise.click()
+        expect(onToggleConciseView).toHaveBeenCalledOnce()
+    })
+
+    it('omits the concise-view control when no handler is supplied', () => {
+        renderHeader(baseSession())
+
+        expect(screen.queryByRole('button', { name: 'Show full conversation' })).toBeNull()
+        expect(screen.queryByRole('button', {
+            name: 'Concise view: show only your messages and final replies'
+        })).toBeNull()
+    })
+
     it('shows an inherited catalog-default Fast tier', () => {
         renderHeader(baseSession(), { serviceTier: 'priority' })
         expect(screen.getByText('fast')).toBeInTheDocument()

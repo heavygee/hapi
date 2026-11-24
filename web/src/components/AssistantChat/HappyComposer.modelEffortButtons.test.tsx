@@ -167,6 +167,25 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
     })
 
+    // attachmentsEnabled had both ends but no middle: SessionChat passed it
+    // (SessionChat.tsx:2600) and ComposerButtons declared, defaulted and used
+    // it, with its own test — but HappyComposer in between neither declared
+    // nor forwarded it, so React dropped it and the attachment picker stayed
+    // enabled for sessions with no attachment adapter. Only the narrow-viewport
+    // picker consults the flag; that asymmetry matches both the merge-base and
+    // upstream, so it is left as upstream designed it.
+    it('forwards attachmentsEnabled to the narrow-viewport attachment picker', () => {
+        runtime.narrowViewport = true
+        renderComposer('claude', { attachmentsEnabled: false })
+        expect(screen.getByTestId('composer-attachment-picker-trigger')).toBeDisabled()
+    })
+
+    it('leaves the attachment picker enabled when an adapter is present', () => {
+        runtime.narrowViewport = true
+        renderComposer('claude', { attachmentsEnabled: true })
+        expect(screen.getByTestId('composer-attachment-picker-trigger')).not.toBeDisabled()
+    })
+
     it('opens only the Model section from the model button (anchored open)', () => {
         renderComposer('claude')
         fireEvent.click(screen.getByRole('button', { name: 'Sonnet 4' }))

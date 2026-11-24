@@ -303,6 +303,8 @@ export function HappyComposer(props: {
     focusInputRef?: MutableRefObject<(() => void) | null>
     onUploadDraftSnapshot?: (text: string, attachments: AttachmentDraftInput[]) => void
     canRestoreAttachments?: boolean
+    /** False when SessionChat has no attachment adapter for this session. */
+    attachmentsEnabled?: boolean
     disabled?: boolean
     isAborting?: boolean
     permissionMode?: PermissionMode
@@ -2539,6 +2541,7 @@ export function HappyComposer(props: {
                                 onSchedule={handleUserSchedule}
                                 onClearSchedule={onUserClearSchedule}
                                 hasAttachments={blocksScheduling}
+                                attachmentsEnabled={props.attachmentsEnabled}
                                 modelValueLabel={modelValueLabel}
                                 modelValueDisabled={modelEffortControlsDisabled}
                                 modelValueOpen={showSettings && settingsSection !== 'effort'}

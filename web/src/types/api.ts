@@ -368,7 +368,12 @@ export type ClaudeLocalSessionsResponse = {
 } | {
     success: false
     error: string
-    sessions: ClaudeLocalSessionSummary[]
+    // Empty on failure, which is what the producer actually returns
+    // (hub routes/claudeDesktop.ts:485) and what the generic
+    // LocalSessionListResponse requires — NewSession adapts this response to
+    // that contract. The fork typed it as ClaudeLocalSessionSummary[], both
+    // inaccurate and incompatible with the shared import adapter.
+    sessions: []
     machineId?: string
 }
 
