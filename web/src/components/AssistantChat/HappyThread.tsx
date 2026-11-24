@@ -840,6 +840,11 @@ export function HappyThread(props: {
     const initialSearchTargetId = props.initialTargetMessageId?.trim() ?? ''
     const hasSearchTarget = Boolean(initialSearchTargetId && targetSearchQuery)
     const [activeSearchMatchId, setActiveSearchMatchId] = useState<string | null>(null)
+    // Which search REQUEST the active match belongs to. Without it a match
+    // selected for an earlier request stays active for the next one, so
+    // re-opening the same result found nothing to do. Base and upstream both
+    // have this; the fork dropped it.
+    const activeSearchMatchRequestIdRef = useRef<number | undefined>(undefined)
     const sessionContentMatchesQuery = useQuery({
         queryKey: queryKeys.sessionContentSearch(props.sessionId, targetSearchQuery),
         queryFn: ({ signal }) => props.api.searchSessionContentMatches(
@@ -853,7 +858,9 @@ export function HappyThread(props: {
         retry: false
     })
     const searchMatches: SessionContentMatch[] = sessionContentMatchesQuery.data?.matches ?? []
-    const activeSearchTargetId = activeSearchMatchId ?? initialSearchTargetId
+    const activeSearchTargetId = activeSearchMatchRequestIdRef.current === props.searchRequestId
+        ? activeSearchMatchId ?? initialSearchTargetId
+        : initialSearchTargetId
     const activeSearchMatchIndex = searchMatches.findIndex((match) => match.messageId === activeSearchTargetId)
     const searchMatchTotal = sessionContentMatchesQuery.data?.total ?? searchMatches.length
     const searchMatchTotalLabel = sessionContentMatchesQuery.isLoading
@@ -947,6 +954,11 @@ export function HappyThread(props: {
     const searchTargetJumpRef = useRef<{
         messageId: string
         messageQuery?: string
+        // Which search request this jump belongs to. Without it a jump recorded
+        // for an earlier request satisfies the next one, so re-opening the same
+        // result (or opening a new one with the same message id) was treated as
+        // already done. Present in base and upstream; dropped on the fork line.
+        requestId?: number
         phase: SearchTargetPhase
     } | null>(null)
     // Keep automatic initial/tail reconciliation from reclaiming the viewport
@@ -1024,22 +1036,34 @@ export function HappyThread(props: {
 
     useEffect(() => {
         const inputKey = hasSearchTarget
-            ? `${props.sessionId}\u0000${initialSearchTargetId}\u0000${targetSearchQuery}`
+            ? `${props.sessionId}\u0000${initialSearchTargetId}\u0000${targetSearchQuery}\u0000${props.searchRequestId ?? 0}`
             : null
         if (searchTargetInputKeyRef.current === inputKey) return
         searchTargetInputKeyRef.current = inputKey
+        activeSearchMatchRequestIdRef.current = props.searchRequestId
         setActiveSearchMatchId(initialSearchTargetId || null)
-    }, [hasSearchTarget, initialSearchTargetId, props.sessionId, targetSearchQuery])
+    }, [hasSearchTarget, initialSearchTargetId, props.searchRequestId, props.sessionId, targetSearchQuery])
 
     const navigateSearchMatch = useCallback((direction: -1 | 1) => {
-        if (searchMatches.length < 2) return
+        // `=== 0`, not `< 2`: a single result still represents a useful
+        // navigation action. The fork's `< 2` guard disabled both arrows for one
+        // match, so after scrolling away there was no way back to it.
+        if (searchMatches.length === 0) return
         const currentIndex = activeSearchMatchIndex >= 0 ? activeSearchMatchIndex : 0
         const nextIndex = (currentIndex + direction + searchMatches.length) % searchMatches.length
         const nextMatch = searchMatches[nextIndex]
         if (nextMatch) {
+            activeSearchMatchRequestIdRef.current = props.searchRequestId
+            // Clicking either arrow should re-center the current match after the
+            // user has scrolled away. Reset the completed jump so the normal
+            // locating path runs again even though the message id is unchanged.
+            if (searchMatches.length === 1 && nextMatch.messageId === activeSearchTargetId) {
+                searchTargetJumpRef.current = null
+                setSearchTargetRetryVersion((version) => version + 1)
+            }
             setActiveSearchMatchId(nextMatch.messageId)
         }
-    }, [activeSearchMatchIndex, searchMatches])
+    }, [activeSearchMatchIndex, activeSearchTargetId, props.searchRequestId, searchMatches])
 
     const isInitialScrollSettling = useCallback(() => {
         return initialScrollSessionRef.current === sessionIdRef.current && Date.now() < initialScrollDeadlineRef.current
@@ -1938,6 +1962,7 @@ export function HappyThread(props: {
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
             searchTargetJumpRef.current = {
+                requestId: props.searchRequestId,
                 messageId: targetMessageId,
                 messageQuery: targetSearchQuery,
                 phase: 'idle'
@@ -2077,9 +2102,13 @@ export function HappyThread(props: {
 
         jump.phase = 'loading'
         setIsLocatingSearchTarget(true)
+        // Captured before the await so the guards below compare against the
+        // request this load was started for, not whatever is current when it
+        // resolves.
+        const searchRequestId = props.searchRequestId
         void props.onLoadMessageContext(targetMessageId).then((loaded) => {
             const current = searchTargetJumpRef.current
-            if (!current || current.messageId !== targetMessageId) return
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
             if (!loaded) {
                 // A false result can be a transient busy/invalidated window.
                 // Retry a few times while preserving the route target instead
@@ -2100,7 +2129,7 @@ export function HappyThread(props: {
             scheduleSearchTargetRetry(0)
         }).catch(() => {
             const current = searchTargetJumpRef.current
-            if (!current || current.messageId !== targetMessageId) return
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
             if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
                 searchTargetContextRetryCountRef.current += 1
                 current.phase = 'idle'
@@ -2825,7 +2854,9 @@ export function HappyThread(props: {
                             <button
                                 type="button"
                                 aria-label={t('misc.previousSearchMatch')}
-                                disabled={searchMatches.length < 2}
+                                // `=== 0`, matching navigateSearchMatch: one match is
+                                // still navigable (re-centre it after scrolling away).
+                                disabled={searchMatches.length === 0}
                                 onClick={() => navigateSearchMatch(-1)}
                                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm leading-none text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:cursor-default disabled:opacity-35"
                             >
@@ -2834,7 +2865,9 @@ export function HappyThread(props: {
                             <button
                                 type="button"
                                 aria-label={t('misc.nextSearchMatch')}
-                                disabled={searchMatches.length < 2}
+                                // `=== 0`, matching navigateSearchMatch: one match is
+                                // still navigable (re-centre it after scrolling away).
+                                disabled={searchMatches.length === 0}
                                 onClick={() => navigateSearchMatch(1)}
                                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm leading-none text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:cursor-default disabled:opacity-35"
                             >
