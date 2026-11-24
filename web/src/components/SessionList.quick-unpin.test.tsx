@@ -412,13 +412,7 @@ describe('session row hover unpin', () => {
         // panel; there is no separate peek list to look in.
         const unreadRow = document.querySelector<HTMLElement>('[data-session-row-id="unread-project-pin"]')
         expect(unreadRow).not.toBeNull()
-        // The scroll-anchor marker sits on the row SHELL, not on the button:
-        // the fork's #1717 blocked rail needs it there so
-        // row.closest('[data-session-scroll-anchor]') resolves to the element
-        // carrying the rail classes. The two placements are mutually
-        // exclusive, so this query drops the marker — what it is really
-        // asserting is that the row's preview button exists and keeps focus.
-        const unreadPreviewButton = unreadRow!.querySelector<HTMLButtonElement>('button')
+        const unreadPreviewButton = unreadRow!.querySelector<HTMLButtonElement>('button[data-session-scroll-anchor]')
         expect(unreadPreviewButton).not.toBeNull()
         // No ancestor panel of the row is folding closed, so it stays visible.
         expect(unreadRow!.closest('.collapsible-panel:not([data-open])')).toBeNull()

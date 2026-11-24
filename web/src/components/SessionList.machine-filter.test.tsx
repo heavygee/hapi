@@ -9,6 +9,10 @@ import type { ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
+// Used by the unread-lens tests below. The merge dropped this import while
+// keeping the three call sites, so they failed as a ReferenceError at runtime
+// rather than as anything to do with filtering.
+import { markSessionSeen } from '@/lib/sessionLastSeen'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
 
@@ -40,6 +44,13 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         attachedJobUpdatedAt: 0,
         model: null,
         effort: null,
+        // The fork's helper derived this from updatedAt; the merge took upstream's
+        // helper, which omits it entirely. The unread-lens tests here seed
+        // markSessionSeen(id, revision) and rely on the session carrying a
+        // contentRevision to compare against — with none, every session read as
+        // already-seen and the unread lens matched nothing at all. Placed before
+        // the spread so explicit contentRevision overrides still win.
+        contentRevision: overrides.updatedAt ?? 0,
         ...overrides
     }
 }

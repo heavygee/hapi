@@ -1161,9 +1161,27 @@ function ProjectGroupHeader(props: {
             <div
                 {...longPressHandlers}
                 data-session-group-header
+                // role="button" — this element IS the group toggle
+                // (longPressHandlers.onClick calls onToggle) and is focusable, but
+                // carried no role, so it was a clickable div that assistive tech
+                // announced as nothing. It also made upstream's quick-unpin tests
+                // unable to reach the toggle: their
+                // getAllByRole('button', { name: /alpha/i }) matched the nested
+                // CopyPathButton (named from its `Copy: <path>` title) instead, so
+                // "expand the group" actually copied the path and the group stayed
+                // collapsed.
+                role="button"
                 tabIndex={0}
                 aria-haspopup="menu"
-                aria-expanded={menuOpen}
+                // aria-expanded describes the COLLAPSIBLE GROUP, not the context
+                // menu. This element's click calls onToggle(), so the group is the
+                // region it expands; the menu relationship is already carried by
+                // aria-haspopup, and the menu is opened by long-press/ContextMenu
+                // rather than by activating the button. It was bound to menuOpen,
+                // which reported every expanded group as collapsed. The running
+                // and pinned section headers already bind it this way, and no test
+                // depended on the menu meaning.
+                aria-expanded={collapsible ? !isCollapsed : undefined}
                 onKeyDown={(event) => {
                     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                         event.preventDefault()
@@ -2938,10 +2956,15 @@ export function SessionList(props: {
         && !contentSearchLoading
         && !contentSearchError
         && contentSearchResponse?.hasPotentiallyIncompleteResults === true
-        || listView.unreadOnly
-        || showWorkingOnly
-        || showScratchlistOnly
-        || showBlockedOnly
+    // The four `|| listView.unreadOnly / showWorkingOnly / showScratchlistOnly /
+    // showBlockedOnly` terms that used to trail this declaration belong to
+    // `isFiltering` (declared just above, and still carrying them). The merge
+    // dropped the `const isFiltering = isSearchFiltering` line and glued its
+    // operands onto this one. Because && binds tighter than ||, that read as
+    // "(content search is incomplete) OR (any lens is active)", so turning on the
+    // unread/working/scratchlist/blocked lens marked a content search — which no
+    // longer existed — as having incomplete results, and the
+    // "No sessions match your filters" empty state is gated on NOT that.
 
     const resolveMachineLabel = (machineId: string | null): string => {
         if (machineId && machineLabelsById[machineId]) {
@@ -4630,7 +4653,16 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly) && groups.length === 0 && runningSessionTotal === 0 && activeSessionTotal === 0 && pinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {/* `activeSessionTotal` is deliberately NOT in this gate. It counts
+                    runningSessions.active + .idle, which are machine-filtered but
+                    NOT lens-filtered, and which no section renders — they only
+                    feed a count label. Including it meant that with a machine
+                    selected and the unread lens on, a session the lens had hidden
+                    still suppressed "No sessions match your filters", leaving the
+                    list blank with no explanation. The other terms here
+                    (runningSessionTotal, pinnedSessions, blockedSectionSessions)
+                    all correspond to sections that really do render. */}
+                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly) && groups.length === 0 && runningSessionTotal === 0 && pinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady
