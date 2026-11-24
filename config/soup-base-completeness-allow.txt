@@ -1,0 +1,47 @@
+# Allowlist for scripts/tooling/hapi-soup-base-completeness-check.mjs.
+#
+# One path (or path#SYMBOL) per line. Comments and blank lines are ignored, and
+# a trailing comment on an entry line would become part of the key — so every
+# reason lives on its own `#` line immediately above its entry.
+#
+# WHAT BELONGS HERE: a file whose absence from the composed tip is a deliberate
+# deletion with named evidence — an upstream commit that removed it, or a fork
+# decision recorded in docs/operator/absorb-decision-ledger.md.
+#
+# WHAT DOES NOT: anything you have not traced. The paired-vanish check exists
+# because the 2026-11-19 absorb reported EXIT=0 while missing 209 upstream
+# files — every lost implementation had its test leave with it, so the suite
+# stayed green. An entry added to quiet a finding you have not traced
+# reproduces that outcome on purpose. An empty source file is never
+# allowlistable; the check refuses those separately.
+#
+# The key for a paired impl+test vanish is the TEST path (check line 171).
+
+# ---------------------------------------------------------------------------
+# Upstream 175b768ff "chore: remove dead tests and the unreachable code they
+# covered" deleted these three implementations together with their tests. They
+# are absent from upstream at the absorb parent (f288d8511), from upstream/main
+# today, and from fork origin/main — the live driver tip 360c9d58d still
+# carries them only because it predates absorbing that deletion. Taking an
+# upstream deletion is the absorb's first rule, and all three have zero
+# consumers left in this tree (verified by grep across cli/hub/web/shared/relay
+# src, with cli typecheck at 0 errors confirming no dangling imports).
+# ---------------------------------------------------------------------------
+
+# Upstream 175b768ff; 0 consumers in this tree.
+cli/src/agent/AgentPtyManager.test.ts
+
+# Upstream 175b768ff; 0 consumers in this tree.
+cli/src/codex/utils/appServerWrappedEvents.test.ts
+
+# Upstream 175b768ff; 0 consumers in this tree. The only surviving mention is a
+# comment in cli/src/commands/resume.test.ts:116 left by an earlier pass of
+# this absorb, already recording that upstream deleted this module and
+# assertCodexLocalSupported with it.
+cli/src/codex/utils/codexVersion.test.ts
+
+# Upstream e57df1822 "feat: preview forks and rewinds with the boundary the
+# fork will use (#2421)" deleted this module and moved the function into
+# shared/src/forkBoundary.ts. Ledger row B13 — upstream's own commit message
+# calls it "the same function with identical behavior". 0 consumers left.
+hub/src/sync/forkTranscript.test.ts
