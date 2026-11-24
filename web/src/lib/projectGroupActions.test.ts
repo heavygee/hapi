@@ -26,6 +26,8 @@ function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
         nextScheduledAt: null,
         model: null,
         effort: null,
+        attachedJob: null,
+        attachedJobUpdatedAt: 0,
         ...overrides,
     }
 }
