@@ -165,6 +165,32 @@ eq "incomplete drop #2007 dirty" "$reason" "layer"
 got="$(mw_wave_member_clean "$MANIFEST_INCOMPLETE_DROP" "" 241)" && ok || bad "complete drop #241 exit"
 eq "complete drop #241 clean" "$got" "clean"
 
+# Parent "stacked on driver/…" prose must NOT keep a DROPPED child dirty while the
+# parent layer is still live (#2376 hourly 🔧 false positive, 2026-11-20).
+MANIFEST_STACKED_PARENT=$(cat <<'EOF'
+base: upstream/main
+layers:
+  # Layer 2/3 — tiann/hapi#1996 blocked filter.
+  - branch: driver/1996-consolidate-blocked-filter-wip
+
+  # Layer 3/3 — tiann/hapi#2002 (Active + Working), stacked on
+  # driver/1996-consolidate-blocked-filter-wip above.
+  #
+  # DROPPED 2026-11-19: MERGED upstream as tiann/hapi#2376 (squash fa9fd8cc0).
+  # - branch: driver/2002-session-filter-active-working-wip
+EOF
+)
+got="$(mw_wave_member_clean "$MANIFEST_STACKED_PARENT" "" 2376)" && ok || bad "DROPPED #2376 with live parent exit"
+eq "DROPPED #2376 clean despite live parent stack note" "$got" "clean"
+if mw_manifest_incomplete_drop_active "$MANIFEST_STACKED_PARENT" 2376; then
+    bad "incomplete_drop must ignore stacked-on parent branch prose"
+else
+    ok
+fi
+# Parent itself still dirty (its own live layer).
+reason="$(mw_wave_member_clean "$MANIFEST_STACKED_PARENT" "" 1996 || true)"
+eq "live parent #1996 still dirty" "$reason" "layer"
+
 # --- issue≠PR / ancestor-ref footgun (w-241-2007 premature WAVE CLEAR) ---
 MANIFEST_ISSUE_NOT_PR=$(cat <<'EOF'
 base: upstream/main
@@ -313,6 +339,57 @@ if mw_broom_latch "🔧" "not_archived+worktree"; then bad "worktree must not re
 if mw_broom_latch "🔧" "not_archived+branch"; then bad "branch must not recover"; else ok; fi
 if mw_broom_latch "🔧" "layer+worktree"; then bad "soup dirt must not recover"; else ok; fi
 if mw_broom_latch "" "complete"; then bad "complete reason must not latch here"; else ok; fi
+
+# --- pipefail + grep -q SIGPIPE false negative (cite looks missing) ---
+# Match mid-file so grep -q would close the pipe early under the old printf|grep.
+big="$(printf '%s\n' "# padding" {1..5000} "# DROPPED as tiann/hapi#2376" "# - branch: driver/x")"
+if mw_manifest_pr_cited "$big" 2376; then ok; else bad "mw_manifest_pr_cited under pipefail (no SIGPIPE 141)"; fi
+
+# --- watch-only / third-party merged (#2526 sticky-🔧, 2026-11-20) ---
+MANIFEST_NO_2526=$(cat <<'EOF'
+base: upstream/main
+layers:
+  # DROPPED 2026-11-19: MERGED upstream as tiann/hapi#2376
+  # - branch: driver/2002-session-filter-active-working-wip
+  - branch: driver/1996-consolidate-blocked-filter-wip
+EOF
+)
+if mw_manifest_pr_cited "$MANIFEST_NO_2526" 2526; then bad "#2526 must be uncited"; else ok; fi
+if mw_manifest_pr_cited "$MANIFEST_NO_2526" 2376; then ok; else bad "#2376 DROPPED cite must count"; fi
+if mw_manifest_pr_cited "$MANIFEST_NO_2526" 1996; then bad "bare branch name must not cite #1996"; else ok; fi
+if mw_merged_nothing_owed "$MANIFEST_NO_2526" "/home/heavygee/coding/hapi" 2526; then ok; else bad "uncited merged must be nothing-owed"; fi
+if mw_merged_nothing_owed "$MANIFEST_NO_2526" "/home/heavygee/coding/hapi" 2376; then
+    bad "DROPPED-cited #2376 must still owe archive (not watch-only)"
+else
+    ok
+fi
+ov="$(mw_overlay_merged_watch_only "$MANIFEST_NO_2526" "" 2526 "🔧" "MERGED — notify peer: drop soup")"
+eq "overlay watch-only emoji" "${ov%%$'\t'*}" "🧹"
+eq "overlay watch-only action" "${ov#*$'\t'}" "MERGED — nothing owed (watch-only / third-party; no soup layer ever)"
+ov="$(mw_overlay_merged_watch_only "$MANIFEST_NO_2526" "" 2376 "🔧" "MERGED — notify peer: drop soup")"
+eq "overlay owned keeps wrench" "${ov%%$'\t'*}" "🔧"
+eq "overlay owned keeps action" "${ov#*$'\t'}" "MERGED — notify peer: drop soup"
+
+# Stale composition mirror lacks DROPPED cite; provenance recipe still has it —
+# must NOT reclassify owned #2376 as watch-only (dance inverse bug, 2026-11-20).
+MANIFEST_STALE_COMPOSITION=$(cat <<'EOF'
+base: upstream/main
+layers:
+  - branch: driver/1996-consolidate-blocked-filter-wip
+EOF
+)
+if mw_merged_nothing_owed "$MANIFEST_NO_2526" "" 2376 "" "" "$MANIFEST_STALE_COMPOSITION"; then
+    bad "provenance DROPPED cite must beat stale composition (no #2376)"
+else
+    ok
+fi
+if mw_merged_nothing_owed "$MANIFEST_STALE_COMPOSITION" "" 2376 "" "" "$MANIFEST_STALE_COMPOSITION"; then
+    ok  # both stale → looks watch-only (the bug mode); provenance arg prevents it above
+else
+    bad "stale-only pair should look watch-only when cite text is also stale"
+fi
+ov="$(mw_overlay_merged_watch_only "$MANIFEST_NO_2526" "" 2376 "🔧" "drop soup" "" "" "$MANIFEST_STALE_COMPOSITION")"
+eq "overlay provenance wins over stale composition" "${ov%%$'\t'*}" "🔧"
 
 rm -rf "$GIT_TMP"
 

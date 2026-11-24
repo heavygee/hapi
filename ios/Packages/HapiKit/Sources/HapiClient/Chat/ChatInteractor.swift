@@ -827,6 +827,176 @@ public final class ChatInteractor {
         }
     }
 
+    // MARK: - Slash commands
+
+    /// Once per screen (near-static list); RPC failure is silent — the
+    /// metadata names still populate the menu.
+    private func loadSlashCommands() {
+        guard slashCommandsFetched == nil, !slashCommandsLoading else { return }
+        slashCommandsLoading = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.slashCommandsLoading = false }
+            guard let response = try? await self.api.slashCommands(sessionId: self.sessionId),
+                  response.success, let commands = response.commands else { return }
+            self.slashCommandsFetched = commands
+        }
+    }
+
+    // MARK: - Conversation history
+
+    private var historyCapabilities: ConversationHistoryCapabilities? {
+        sessionStore.detail(for: sessionId)?.metadata?.capabilities?.conversationHistory
+    }
+
+    /// Fork from the current conversation: the agent advertises
+    /// `forkCurrent`, the session is live, and no Codex turn is running
+    /// (web fork-current gate).
+    public var canForkCurrentConversation: Bool {
+        let live = currentSessionState()
+        return historyCapabilities?.forkCurrent == true && live.active
+            && !(live.thinking && currentFlavor() == "codex")
+    }
+
+    /// Message-level history actions for a user message with a native
+    /// history point (`metadata.conversationHistoryPoints`).
+    public func historyActions(forMessageLocalId localId: String?) -> (fork: Bool, rewind: Bool) {
+        guard let localId, !localId.isEmpty,
+              let detail = sessionStore.detail(for: sessionId), detail.active,
+              detail.metadata?.conversationHistoryPoints?[localId] == true else { return (false, false) }
+        let running = detail.thinking
+        let fork = historyCapabilities?.forkAtMessage == true && (!running || currentFlavor() == "codex")
+        let rewind = historyCapabilities?.rewindToMessage == true && !running
+        return (fork, rewind)
+    }
+
+    /// `POST /fork` (from `messageLocalId`, else the current conversation);
+    /// the new session opens in place of this one.
+    public func forkConversation(fromMessageLocalId localId: String? = nil) {
+        guard !historyActionPending else { return }
+        historyActionPending = true
+        rewindForkFallbackLocalId = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.historyActionPending = false }
+            do {
+                let forked = try await self.api.forkConversation(sessionId: self.sessionId, messageLocalId: localId)
+                self.sessionStore.scheduleRefresh()
+                self.emit(.sessionSuperseded(sessionId: forked))
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to fork conversation"))
+            }
+        }
+    }
+
+    /// `POST /rewind`. The hub's history event resets the message window;
+    /// an ambiguous Codex boundary arms ``rewindForkFallbackLocalId``.
+    public func rewindConversation(toMessageLocalId localId: String) {
+        guard !historyActionPending else { return }
+        historyActionPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.historyActionPending = false }
+            do {
+                try await self.api.rewindConversation(sessionId: self.sessionId, messageLocalId: localId)
+                if let controller = self.controller {
+                    await controller.syncTail(ensureAfterCurrent: true, allowingHistoryReset: true)
+                }
+            } catch let error as APIError where error.code == "ambiguous_native_boundary_fork_safe" {
+                self.rewindForkFallbackLocalId = localId
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to rewind conversation"))
+            }
+        }
+    }
+
+    public func dismissRewindForkFallback() {
+        rewindForkFallbackLocalId = nil
+    }
+
+    // MARK: - Session lifecycle
+
+    /// `PATCH /sessions/:id` rename — the store applies the name
+    /// optimistically and rolls forward to server truth on failure.
+    public func renameSession(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sessionStore.renameSession(sessionId: self.sessionId, name: trimmed)
+            } catch {
+                self.emit(.notice("Failed to rename session"))
+            }
+        }
+    }
+
+    /// Hub-wide `translateInputByDefault` (`GET /api/hub-settings`), set by
+    /// the chat shell once the hub reports a translation provider.
+    public var translateInputByDefault = false
+
+    /// Effective input translation: the session's explicit hub-owned
+    /// `metadata.translateInput` wins; absent ⇒ the hub default (web
+    /// `resolveInputTranslationEnabled`).
+    public var translateInputEnabled: Bool {
+        sessionStore.detail(for: sessionId)?.metadata?.translateInput ?? translateInputByDefault
+    }
+
+    /// `PATCH /sessions/:id {translateInput}` (web `SessionHeader`
+    /// toggle). Optimistic on the detail; a failure (e.g. 400 when the hub
+    /// has no translation provider) surfaces the hub's error as a notice.
+    public func setTranslateInput(_ enabled: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sessionStore.setTranslateInput(sessionId: self.sessionId, enabled: enabled)
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to update session"))
+            }
+        }
+    }
+
+    /// `DELETE /sessions/:id` for an inactive session. Success removes the
+    /// row and fires the store's removal callback, which closes this chat;
+    /// a 409 means the session became active again.
+    public func deleteSession() {
+        guard !sessionOpPending else { return }
+        sessionOpPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sessionOpPending = false }
+            do {
+                try await self.sessionStore.deleteSession(sessionId: self.sessionId)
+            } catch {
+                self.emit(.notice(isActiveSessionConflict(error)
+                    ? "Active sessions can't be deleted — archive first"
+                    : "Failed to delete session"))
+            }
+        }
+    }
+
+    /// `POST /sessions/:id/reopen` for an inactive session. A superseding id
+    /// gets the send-resume treatment: window seed + draft move +
+    /// ``ChatInteractionEvent/sessionSuperseded(sessionId:)``.
+    public func reopenSession() {
+        guard !sessionOpPending else { return }
+        sessionOpPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sessionOpPending = false }
+            do {
+                let response = try await self.sessionStore.reopenSession(sessionId: self.sessionId)
+                guard response.sessionId != self.sessionId else { return }
+                await self.windows.seed(fromSessionId: self.sessionId, toSessionId: response.sessionId)
+                self.flushPendingDraft()
+                self.drafts?.move(fromSessionId: self.sessionId, toSessionId: response.sessionId)
+                self.emit(.sessionSuperseded(sessionId: response.sessionId))
+            } catch {
+                self.emit(.notice(formatReopenError(error) ?? "Failed to reopen session"))
+            }
+        }
+    }
+
     // MARK: - Codex plan client actions
 
     public func codexPlanActions(planId: String) -> CodexPlanActionState {

@@ -7,9 +7,13 @@ import { useVoiceOptional } from '@/lib/voice-context'
 export function PwaUpdateBanner({
     topClassName,
     stacked = false,
+    inStatusStack = false,
 }: {
     topClassName?: string
+    /** Fork: rendered inside TopFleetBanners, which lays out full-width rows. */
     stacked?: boolean
+    /** Upstream: rendered inside the status stack, which spaces its own children. */
+    inStatusStack?: boolean
 } = {}) {
     const { t } = useTranslation()
     const { needRefresh, reload } = usePwaUpdateContext()
@@ -20,20 +24,26 @@ export function PwaUpdateBanner({
         return null
     }
 
-    const topClass = stacked
+    // Both stacked modes exist because their containers differ: the fork's
+    // TopFleetBanners expects a full-width relative row, upstream's status stack
+    // spaces its own children. Keeping one prop would have silently re-laid-out
+    // the other caller.
+    const topClass = (stacked || inStatusStack)
         ? ''
         : topClassName ?? (isOnline
             ? 'top-[calc(env(safe-area-inset-top)+0.5rem)]'
             : 'top-[calc(env(safe-area-inset-top)+2.5rem)]')
 
-    const positionClass = stacked
+    const placement = stacked
         ? 'relative w-full'
-        : `fixed left-4 right-4 z-50 ${topClass}`
+        : inStatusStack
+            ? 'mx-4 mt-2 shrink-0'
+            : `fixed left-4 right-4 z-50 ${topClass}`
 
     return (
         <div
             data-testid="pwa-update-banner"
-            className={`${positionClass} bg-[var(--app-secondary-bg)] border border-[var(--app-border)] rounded-lg p-4 shadow-lg`}
+            className={`${placement} bg-[var(--app-secondary-bg)] border border-[var(--app-border)] rounded-lg p-4 shadow-lg`}
         >
             <div className="flex items-center justify-between gap-3">
                 <div className="flex-1 min-w-0">
@@ -71,9 +81,11 @@ export function PwaUpdateBanner({
 export function PwaUpdateBannerWithStatusOffset({
     isSyncing,
     isReconnecting,
+    inStatusStack,
 }: {
     isSyncing: boolean
     isReconnecting: boolean
+    inStatusStack?: boolean
 }) {
     const voice = useVoiceOptional()
     const hasTopStatusBanner =
@@ -83,6 +95,7 @@ export function PwaUpdateBannerWithStatusOffset({
 
     return (
         <PwaUpdateBanner
+            inStatusStack={inStatusStack}
             topClassName={hasTopStatusBanner
                 ? 'top-[calc(env(safe-area-inset-top)+3rem)]'
                 : undefined}

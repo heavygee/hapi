@@ -30,6 +30,7 @@
         "./sessionExport": "./src/sessionExport.ts",
         "./sessionLifecycle": "./src/sessionLifecycle.ts",
         "./sessionStartTimeout": "./src/sessionStartTimeout.ts",
+        "./sessionTitle": "./src/sessionTitle.ts",
         "./types": "./src/types.ts",
         "./runPrEmojiBatch": "./src/runPrEmojiBatch.ts",
         "./attachGithubPrRef": "./src/attachGithubPrRef.ts",

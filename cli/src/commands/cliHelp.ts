@@ -27,6 +27,7 @@ ${chalk.bold('Sessions / peers:')}
   hapi codex --yolo      Start Codex with automatic approvals
   hapi attach …          Experimental bridge to an external Codex thread
   hapi detach <id>       Detach HAPI without stopping the external engine
+  hapi codex-desktop setup   Automatically sync ChatGPT Codex sessions on macOS
   hapi ping-peer         Message another session (prefer MCP ping_peer in-session)
   hapi inspect-peer      Read another session (no resume)
   hapi set-mode          Change a session's permission mode

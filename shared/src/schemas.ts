@@ -526,6 +526,17 @@ export const MetadataSchema = z.object({
     /** #2072: a user-set title the agent may not overwrite. */
     titleLocked: z.boolean().optional(),
     summary: MetadataSummarySchema.optional(),
+    // Hub-owned marker: the automatic first-turn title fallback has been
+    // attempted for this session. It prevents silent retries after failures.
+    titleSuggestionAutoAttemptedAt: z.number().int().positive().optional(),
+    // Hub-owned lifecycle snapshot used to recognize a first turn after restart.
+    titleSuggestionTurn: z.object({ first: z.boolean(), completed: z.boolean() }).optional(),
+    // Hub-owned provisional title from the first user prompt. Shown only until
+    // `name` or `summary` exists; it never blocks generated/native titles.
+    promptTitle: z.string().optional(),
+    // Hub-owned per-session toggle: translate user prompts to English before
+    // they reach the agent (falls back to the original text on failure).
+    translateInput: z.boolean().optional(),
     machineId: z.string().optional(),
     claudeSessionId: z.string().optional(),
     // Earlier Claude session ids of this HAPI session (Claude rotates the id on
@@ -776,12 +787,6 @@ export const MetadataSchema = z.object({
         /** Hub-owned: successful push/FCM/Telegram delivery watermark. */
         notifiedAt: z.number().optional()
     }).optional(),
-    promptTitle: z.string().optional(),
-    titleSuggestionAutoAttemptedAt: z.number().int().positive().optional(),
-    // Hub-owned lifecycle snapshot used to recognize a first turn after restart.
-    titleSuggestionTurn: z.object({ first: z.boolean(), completed: z.boolean() }).optional(),
-    // Hub-owned provisional title from the first user prompt. Shown only until
-    // `name` or `summary` exists; it never blocks generated/native titles.
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>
@@ -1068,6 +1073,8 @@ export const AttachedJobSchema = z.object({
      */
     /** Optional prescription text appended to the hub wake message. */
     wakePrompt: z.string().max(2000).optional(),
+    /** In list / primary projections, the newest heartbeat across running jobs. */
+    latestRunningHeartbeatAt: z.number().optional(),
     heartbeatAt: z.number(),
     startedAt: z.number(),
     updatedAt: z.number()

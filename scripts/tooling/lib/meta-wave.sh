@@ -26,16 +26,41 @@
 # NO network. Callers inject manifest text + worktree existence checks.
 # Optional: HAPI_META_WORKTREES_ROOT — override …/worktrees dir for declared names.
 
-# Branch refs named inside a DROPPED/Was comment block (newline-separated).
-_mw_block_named_branches() {
+# Quiet grep against a string. NEVER `printf '%s' "$text" | grep -q` under
+# `set -o pipefail` (meta-daily): on match, grep -q closes the pipe early →
+# printf SIGPIPE → pipeline status 141 → false negative. That made owned
+# DROPPED cites look uncited and sticky-🔧'd #2376 as watch-only (2026-11-20).
+_mw_str_grep_iq() {
+    local pattern="$1" text="$2"
+    grep -Eiq -- "$pattern" <<<"$text"
+}
+_mw_str_grep_eq() {
+    local pattern="$1" text="$2"
+    grep -Eq -- "$pattern" <<<"$text"
+}
+_mw_str_grep_fxq() {
+    local fixed="$1" text="$2"
+    grep -Fxq -- "$fixed" <<<"$text"
+}
+
+# Subject branch refs inside a DROPPED/Was comment block (newline-separated).
+# Only `Was:` and `- branch:` lines — NOT every feat|driver|soup/ token in prose.
+# Parent stack notes ("stacked on driver/1996-… above") must not keep a DROPPED
+# child's Gate A dirty while the parent layer is still live (#2376 hourly 🔧
+# loop, 2026-11-20).
+_mw_block_drop_subject_branches() {
     local block="$1"
     {
-        printf '%s' "$block" | grep -Eio '(feat|fix|chore|driver|soup)/[A-Za-z0-9._-]+' || true
         printf '%s' "$block" | grep -Eio 'Was:[[:space:]]*[^[:space:]@]+' \
             | sed -E 's/^[Ww]as:[[:space:]]*//' || true
         printf '%s' "$block" | grep -Eio '\-[[:space:]]*branch:[[:space:]]*[^[:space:]]+' \
             | sed -E 's/.*branch:[[:space:]]*//' || true
     } | sed '/^$/d' | sort -u
+}
+
+# Compat alias — callers historically scraped every driver/… token; that over-matched.
+_mw_block_named_branches() {
+    _mw_block_drop_subject_branches "$@"
 }
 
 # Exit 0 if a DROPPED comment for this PR still has a matching live `- branch:` line
@@ -53,7 +78,7 @@ mw_manifest_incomplete_drop_active() {
                     if mw_manifest_branch_layer_active "$text" "$branch"; then
                         return 0
                     fi
-                done < <(_mw_block_named_branches "$block")
+                done < <(_mw_block_drop_subject_branches "$block")
             fi
             block=""
             continue
@@ -71,7 +96,7 @@ mw_manifest_incomplete_drop_active() {
                     if mw_manifest_branch_layer_active "$text" "$branch"; then
                         return 0
                     fi
-                done < <(_mw_block_named_branches "$block")
+                done < <(_mw_block_drop_subject_branches "$block")
             fi
             block=""
             continue
@@ -83,7 +108,7 @@ mw_manifest_incomplete_drop_active() {
                     if mw_manifest_branch_layer_active "$text" "$branch"; then
                         return 0
                     fi
-                done < <(_mw_block_named_branches "$block")
+                done < <(_mw_block_drop_subject_branches "$block")
             fi
             block=""
         fi
@@ -94,7 +119,7 @@ mw_manifest_incomplete_drop_active() {
             if mw_manifest_branch_layer_active "$text" "$branch"; then
                 return 0
             fi
-        done < <(_mw_block_named_branches "$block")
+        done < <(_mw_block_drop_subject_branches "$block")
     fi
     return 1
 }
@@ -106,7 +131,7 @@ mw_manifest_pr_layer_active() {
     [[ -n "$pr" && "$pr" =~ ^[0-9]+$ ]] || return 1
 
     # Active `- pr: N` layer
-    if printf '%s\n' "$text" | grep -Eiq "^[[:space:]]*-[[:space:]]*pr:[[:space:]]*${pr}[[:space:]]*$"; then
+    if _mw_str_grep_iq "^[[:space:]]*-[[:space:]]*pr:[[:space:]]*${pr}[[:space:]]*$" "$text"; then
         return 0
     fi
 
@@ -147,7 +172,7 @@ mw_manifest_pr_layer_active() {
 _mw_block_mentions_pr() {
     local block="$1" pr="$2"
     # PR #N / hapi#N / bare #N not immediately after digit, /, or hyphen
-    printf '%s' "$block" | grep -Eiq "(PR[[:space:]]*#|hapi#|(^|[^0-9/#-])#)${pr}\\b"
+    _mw_str_grep_iq "(PR[[:space:]]*#|hapi#|(^|[^0-9/#-])#)${pr}\\b" "$block"
 }
 
 # Comment block already marks this PR as DROPPED (layer should be commented out).
@@ -155,8 +180,9 @@ _mw_block_dropped_pr() {
     local block="$1" pr="$2"
     # Accept: DROPPED … #N | #N … DROPPED | MERGED as #N | MERGED as PR #N
     # | MERGED as tiann/hapi#N (owner/repo#N)
-    printf '%s' "$block" | grep -Eiq \
-        "DROPPED.*#${pr}\\b|#${pr}\\b.*DROPPED|MERGED[[:space:]]+(UPSTREAM[[:space:]]+)?as[[:space:]]+(PR[[:space:]]*)?#${pr}\\b|MERGED[[:space:]]+(UPSTREAM[[:space:]]+)?as[[:space:]]+[[:alnum:]._-]+/[[:alnum:]._-]+#${pr}\\b"
+    _mw_str_grep_iq \
+        "DROPPED.*#${pr}\\b|#${pr}\\b.*DROPPED|MERGED[[:space:]]+(UPSTREAM[[:space:]]+)?as[[:space:]]+(PR[[:space:]]*)?#${pr}\\b|MERGED[[:space:]]+(UPSTREAM[[:space:]]+)?as[[:space:]]+[[:alnum:]._-]+/[[:alnum:]._-]+#${pr}\\b" \
+        "$block"
 }
 
 # mw_worktree_present <path> — exit 0 if a real checkout exists under …/worktrees/
@@ -248,7 +274,7 @@ mw_path_attributable_to_pr() {
     [[ -n "$base" && "$base" != "/" && "$base" != "." ]] || return 1
     names="$(mw_pr_worktree_basenames "$manifest" "$pr")"
     [[ -n "$names" ]] || return 1
-    printf '%s\n' "$names" | grep -Fxq "$base"
+    _mw_str_grep_fxq "$base" "$names"
 }
 
 # Exit 0 if any PR-declared worktree basename still has a live checkout.
@@ -272,7 +298,7 @@ mw_manifest_branch_layer_active() {
     [[ -n "$branch" && "$branch" != HEAD ]] || return 1
     # Escape nothing exotic — soup refs are [A-Za-z0-9._/-]+; fail closed on oddballs.
     [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
-    printf '%s\n' "$text" | grep -Eq "^[[:space:]]*-[[:space:]]*branch:[[:space:]]*${branch}[[:space:]]*$"
+    _mw_str_grep_eq "^[[:space:]]*-[[:space:]]*branch:[[:space:]]*${branch}[[:space:]]*$" "$text"
 }
 
 # mw_extract_title_paren_issues <title> — newline-separated issue numbers from "(#N)".
@@ -367,7 +393,7 @@ mw_worktree_dirty_for_pr() {
     local base hint_bases
     base="$(basename "$path")"
     hint_bases="$(_mw_hint_basenames "$hints")"
-    if [[ -n "$base" && -n "$hint_bases" ]] && printf '%s\n' "$hint_bases" | grep -Fxq "$base"; then
+    if [[ -n "$base" && -n "$hint_bases" ]] && _mw_str_grep_fxq "$base" "$hint_bases"; then
         return 0
     fi
     # Fail-closed while soup layer still active: any live session worktree counts.
@@ -462,6 +488,56 @@ mw_member_complete() {
     local IFS=+
     echo "${reasons[*]}"
     return 1
+}
+
+# mw_manifest_pr_cited <manifest_text> <pr_number>
+# Exit 0 if the PR number appears as an estate subject anywhere in the manifest
+# (active `- pr: N`, or `#N` / `hapi#N` / `PR #N` in comments — including DROPPED).
+# Exit 1 if never cited: third-party / evidence-only watch, no soup ownership ever
+# (tiann/hapi#2526 sticky-🔧 after merge, 2026-11-20).
+mw_manifest_pr_cited() {
+    local text="$1" pr="$2"
+    [[ -n "$pr" && "$pr" =~ ^[0-9]+$ ]] || return 1
+    if _mw_str_grep_iq "^[[:space:]]*-[[:space:]]*pr:[[:space:]]*${pr}[[:space:]]*$" "$text"; then
+        return 0
+    fi
+    # Same subject matcher as _mw_block_mentions_pr (avoid incidental 25260 etc.).
+    if _mw_str_grep_iq "(PR[[:space:]]*#|hapi#|(^|[^0-9/#-])#)${pr}\\b" "$text"; then
+        return 0
+    fi
+    return 1
+}
+
+# mw_merged_nothing_owed <cite_manifest> <session_path> <pr_number> [related] [hints] [composition_manifest]
+# Exit 0 when a merged PR owes no estate cleanup: never cited in the *provenance*
+# recipe AND Gate A clean on the *composition* manifest (active layers).
+# cite_manifest = repo config/driver-manifest.yaml (DROPPED notes live here).
+# composition_manifest = optional; defaults to cite_manifest. When Meta points
+# HAPI_META_MANIFEST at a stale ~/.config mirror, pass that as composition only —
+# cite must stay on the repo recipe or owned DROPPED PRs look watch-only
+# (#2376 inverse under the dance, 2026-11-20).
+mw_merged_nothing_owed() {
+    local cite_m="$1" path="$2" pr="$3" related="${4:-}" hints="${5:-}"
+    local comp_m="${6:-$1}"
+    mw_manifest_pr_cited "$cite_m" "$pr" && return 1
+    local clean_reason
+    clean_reason="$(mw_wave_member_clean "$comp_m" "$path" "$pr" "$related" "$hints")" || true
+    [[ "$clean_reason" == "clean" ]] || return 1
+    return 0
+}
+
+# mw_overlay_merged_watch_only <cite_manifest> <path> <pr> <emoji> <action> [related] [hints] [composition_manifest]
+# Align batch/table consumers with meta-daily: pec_decide_emoji's MERGED brief is
+# the owned-cleanup default; when nothing is owed, rewrite to 🧹 (sticky false via
+# emoji). Prints "<emoji>\t<action>".
+mw_overlay_merged_watch_only() {
+    local cite_m="$1" path="$2" pr="$3" emoji="$4" action="$5"
+    local related="${6:-}" hints="${7:-}" comp_m="${8:-$1}"
+    if [[ "$emoji" == "🔧" ]] && mw_merged_nothing_owed "$cite_m" "$path" "$pr" "$related" "$hints" "$comp_m"; then
+        printf '%s\t%s' "🧹" "MERGED — nothing owed (watch-only / third-party; no soup layer ever)"
+        return 0
+    fi
+    printf '%s\t%s' "$emoji" "$action"
 }
 
 # mw_broom_latch <prev_emoji> <complete_reason>

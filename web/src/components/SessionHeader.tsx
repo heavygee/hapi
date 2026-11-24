@@ -1,3 +1,4 @@
+import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
@@ -10,6 +11,7 @@ import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
 import { formatReopenError } from '@/lib/reopenError'
 import {
@@ -29,7 +31,12 @@ import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
-import { DEFAULT_PR_CHIP_DISPLAY, getPrimaryGithubPrRef, resolveGithubPrChipDisplay } from '@hapi/protocol'
+import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
+import {
+    DEFAULT_PR_CHIP_DISPLAY,
+    getPrimaryGithubPrRef,
+    resolveGithubPrChipDisplay
+} from '@hapi/protocol'
 import { formatGithubPrChipDetailParts } from '@/components/SessionPrChip'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -369,6 +376,19 @@ export function SessionHeader(props: {
             })
         }
     }
+    const inputTranslation = useSessionInputTranslation(api, session)
+    const handleToggleTranslateInput = async () => {
+        try {
+            await inputTranslation.toggle()
+        } catch (error) {
+            addToast({
+                title: t('dialog.error.default'),
+                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                sessionId: session.id,
+                url: `/sessions/${session.id}`
+            })
+        }
+    }
     // tiann/hapi#893: surface the scratchlist entry count in the
     // delete-confirm copy so the operator knows what cascades when they
     // confirm. Read-only hook reuses the cache filled by SessionChat -
@@ -496,7 +516,7 @@ export function SessionHeader(props: {
 
     return (
         <>
-            <div className="bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
+            <div className="bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
                 <div className="mx-auto w-full max-w-content flex items-center gap-2 p-3">
                     {/* Back button */}
                     <button
@@ -720,12 +740,15 @@ export function SessionHeader(props: {
                 sessionId={session.id}
                 sessionTitle={title}
                 sessionActive={session.active}
+                canArchive={session.active || isLiveLifecycleState(session.metadata?.lifecycleState)}
                 sessionPinned={Boolean(session.pinned) && !Boolean(session.globalPinned)}
                 sessionGlobalPinned={Boolean(session.globalPinned)}
                 onRename={() => setRenameOpen(true)}
                 onLinkPr={githubPrAwarenessEnabled ? () => setLinkPrOpen(true) : undefined}
                 linkedPr={linkedPr}
-                onMarkUnread={() => markSessionUnread(session.id, session.readState)}
+                readTarget={session}
+                onToggleTranslateInput={inputTranslation.visible ? () => void handleToggleTranslateInput() : undefined}
+                translateInputEnabled={inputTranslation.enabled}
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
                 onExport={() => setExportOpen(true)}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
@@ -794,10 +817,11 @@ export function SessionHeader(props: {
                 centerTitle
             />
 
-            <ConfirmDialog
+            <DeleteSessionDialog
+                api={api}
                 isOpen={deleteOpen}
+                sessionId={session.id}
                 onClose={() => setDeleteOpen(false)}
-                title={t('dialog.delete.title')}
                 description={
                     scratchlistCount > 0
                         ? `${t('dialog.delete.description', { name: title })} ${t(
@@ -808,12 +832,8 @@ export function SessionHeader(props: {
                         )}`
                         : t('dialog.delete.description', { name: title })
                 }
-                confirmLabel={t('dialog.delete.confirm')}
-                confirmingLabel={t('dialog.delete.confirming')}
                 onConfirm={handleDelete}
                 isPending={isPending}
-                destructive
-                centerTitle
             />
         </>
     )

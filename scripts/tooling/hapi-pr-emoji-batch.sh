@@ -35,10 +35,26 @@ source "$CORE_LIB"
 source "$SCRIPT_DIR/lib/pr-merge-policy.sh"
 # shellcheck source=lib/dogfood-countdown.sh
 source "$SCRIPT_DIR/lib/dogfood-countdown.sh"
+# shellcheck source=lib/hapi-manifest-path.sh
+source "$SCRIPT_DIR/lib/hapi-manifest-path.sh"
+# shellcheck source=lib/meta-wave.sh
+source "$SCRIPT_DIR/lib/meta-wave.sh"
 MERGE_POLICY_JSON="$(pmp_load_policy)"
 # shellcheck source=lib/require-gh-version.sh
 source "$SCRIPT_DIR/lib/require-gh-version.sh"
 require_gh_version
+
+# Wave overlay for MERGED rows (watch-only → 🧹). Cite provenance = repo recipe
+# (never HAPI_META_MANIFEST / stale ~/.config mirror). Composition override is
+# optional for Gate A layer checks only (#2376 inverse under the dance, 2026-11-20).
+HAPI_PRIMARY="${HAPI_PRIMARY:-$HOME/coding/hapi}"
+PROVENANCE_PATH="$(hapi_manifest_provenance_path "$HAPI_PRIMARY")"
+COMPOSITION_PATH="${HAPI_META_MANIFEST:-$(hapi_manifest_path "$HAPI_PRIMARY")}"
+PROVENANCE_TEXT=""
+COMPOSITION_TEXT=""
+[[ -f "$PROVENANCE_PATH" ]] && PROVENANCE_TEXT="$(cat "$PROVENANCE_PATH")"
+[[ -f "$COMPOSITION_PATH" ]] && COMPOSITION_TEXT="$(cat "$COMPOSITION_PATH")"
+[[ -n "$COMPOSITION_TEXT" ]] || COMPOSITION_TEXT="$PROVENANCE_TEXT"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -74,17 +90,43 @@ gh_t() {
     timeout -k 3 "${TIMEOUT}s" gh "$@"
 }
 
-fetch_latest_bot_body() {
+# Prints the bot verdict as: "<commit_id-or-'-'>\n<body…>"
+# The commit_id is the review's OWN field — no body scraping. A verdict for a
+# different commit is not a verdict for this tip (see the staleness gate in
+# classify_one): tiann/hapi#945 chipped ✅ "self-merge eligible" off a review of
+# a commit 984 behind the tip, and carries bot-skip so no fresh one will come.
+# Fork issue-comment reviews carry no commit_id, so they emit "-" (unassessable)
+# and the staleness gate stays off for them.
+fetch_latest_bot_review() {
     local n="$1" label
     label="$(gh_t pr view "$n" --repo "$REPO" --json labels \
         --jq '[.labels[].name]|contains(["cold-review-clean"])' 2>/dev/null || echo false)"
-    [[ "$label" == "true" ]] && { echo "__CLEAN_LABEL__"; return 0; }
+    if [[ "$label" == "true" ]]; then
+        # An attestation names the head it was given to — see
+        # pec_attestation_is_stale. If the branch was pushed after the label
+        # landed, the label attests a tip that no longer exists, so fall through
+        # to the real bot verdict (and its own staleness gate) instead of
+        # short-circuiting to clean.
+        local crc_at head_at
+        crc_at="$(gh_t api "repos/${REPO}/issues/${n}/timeline" --paginate --slurp 2>/dev/null \
+            | jq -r 'add | [.[] | select(.event == "labeled" and .label.name == "cold-review-clean")]
+                     | last | .created_at // empty' 2>/dev/null || echo "")"
+        head_at="$(gh_t api "repos/${REPO}/pulls/${n}/commits" --paginate --slurp 2>/dev/null \
+            | jq -r 'add | last | .commit.committer.date // empty' 2>/dev/null || echo "")"
+        if pec_attestation_is_stale "$crc_at" "$head_at"; then
+            echo "hapi-pr-emoji-batch: #${n} cold-review-clean is STALE (labelled ${crc_at}, head ${head_at}) — not scoring it clean" >&2
+        else
+            printf '%s\n%s\n' "__LABEL__" "__CLEAN_LABEL__"
+            return 0
+        fi
+    fi
     # IMPORTANT: never use `gh api --paginate --jq '…|last|…'`.
     # With --jq, gh filters EACH page and concatenates string outputs. On long
     # PRs (#1108 had 2+ review pages) that glues an older page's tip body onto
     # the real tip — body-grep then false-[Major] (⚠️) while tip is Findings:None.
     # --slurp cannot combine with --jq (gh 2.96); pipe pages through jq `add`.
     if [[ "$OWNER" == "heavygee" ]]; then
+        printf '%s\n' "-"
         gh_t api "repos/${REPO}/issues/${n}/comments" --paginate --slurp 2>/dev/null \
             | jq -r 'add
                 | map(select(.user.login|test("^chatgpt-codex-connector")))
@@ -98,8 +140,8 @@ fetch_latest_bot_body() {
                 | map(select(.user.login=="github-actions[bot]"))
                 | sort_by(.submitted_at)
                 | last
-                | .body // empty' \
-            2>/dev/null || echo ""
+                | ((.commit_id // "-") + "\n" + (.body // ""))' \
+            2>/dev/null || printf '%s\n' "-"
     fi
 }
 
@@ -240,11 +282,44 @@ _gh_check_signals() {
 # threads on long-lived PRs like #1108 with 66+ threads). Also return reviewDecision.
 # Chip count EXCLUDES outdated threads (#847: Findings:None + green CI + leftover
 # outdated unresolved bot Major must not force ⚠️).
-# Prints: "<unresolved_count>\t<review_decision_or_empty>"
+# Prints: "<unresolved_count>\t<review_decision_or_dash>\t<head_oid_or_dash>"
 # unresolved_count is -1 on transport/parse failure.
+# head_oid rides along so the caller can tell a tip-matched bot verdict from a
+# stale one without a second round trip (see the staleness gate in classify_one).
+# EMPTY FIELDS ARE EMITTED AS "-", never as nothing. Tab is an IFS *whitespace*
+# character, so bash `read` collapses runs of tabs and strips leading ones: with
+# a null reviewDecision, "0\t\t<oid>" splits into TWO fields and the oid lands
+# in review_decision. Caller normalizes "-" back to empty.
+# Is the `test` gate already red on the PR's OWN base tip? Then a red head is
+# inherited and the branch cannot fix it — see pec_decide_emoji's note on #945.
+# Prints 1/0, and 0 on any uncertainty: claiming "inherited" without evidence
+# would excuse a genuinely broken PR, which is the costlier direction to be
+# wrong in. Only called when the head is actually failing, so the extra API
+# call is paid on red PRs rather than on every sweep.
+_base_checks_failing() {
+    local n="$1" base_oid json
+    base_oid="$(gh_t pr view "$n" --repo "$REPO" --json baseRefOid -q .baseRefOid 2>/dev/null || true)"
+    [[ "$base_oid" =~ ^[0-9a-f]{40}$ ]] || { echo 0; return; }
+    json="$(gh_t api "repos/${REPO}/commits/${base_oid}/check-runs" --paginate 2>/dev/null || true)"
+    # External jq -s: `--paginate -q` filters per page, and this gh rejects
+    # --slurp alongside --jq (both traps cost a retracted verdict this week).
+    if printf '%s' "$json" | jq -s -e '
+            [.[].check_runs[]?] | map(select(.name == "test"))
+            | length > 0
+              and all(.[]; .status == "completed"
+                        and .conclusion != "success"
+                        and .conclusion != "skipped"
+                        and .conclusion != "neutral")
+        ' >/dev/null 2>&1; then
+        echo 1
+    else
+        echo 0
+    fi
+}
+
 _fetch_review_signals() {
     local n="$1"
-    local cursor="" page unresolved=0 decision="" has_next=true resp page_n
+    local cursor="" page unresolved=0 decision="" head_oid="" has_next=true resp page_n
     while [[ "$has_next" == "true" ]]; do
         if [[ -n "$cursor" ]]; then
             resp="$(gh_t api graphql -f query="
@@ -252,6 +327,7 @@ query(\$cursor: String) {
   repository(owner:\"${OWNER}\", name:\"${NAME}\") {
     pullRequest(number: ${n}) {
       reviewDecision
+      headRefOid
       reviewThreads(first: 100, after: \$cursor) {
         pageInfo { hasNextPage endCursor }
         nodes { isResolved isOutdated }
@@ -265,6 +341,7 @@ query {
   repository(owner:\"${OWNER}\", name:\"${NAME}\") {
     pullRequest(number: ${n}) {
       reviewDecision
+      headRefOid
       reviewThreads(first: 100) {
         pageInfo { hasNextPage endCursor }
         nodes { isResolved isOutdated }
@@ -274,14 +351,15 @@ query {
 }" 2>/dev/null || true)"
         fi
         if ! printf '%s' "$resp" | jq -e '.data.repository.pullRequest' >/dev/null 2>&1; then
-            printf '%s\t%s\n' "-1" ""
+            printf '%s\t%s\t%s\n' "-1" "-" "-"
             return
         fi
         decision="$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.reviewDecision // empty')"
+        head_oid="$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.headRefOid // empty')"
         page_n="$(printf '%s' "$resp" | jq -c '.data.repository.pullRequest.reviewThreads.nodes // []' \
             | pec_count_chip_unresolved_threads)"
         if [[ ! "$page_n" =~ ^[0-9]+$ ]]; then
-            printf '%s\t%s\n' "-1" ""
+            printf '%s\t%s\t%s\n' "-1" "-" "-"
             return
         fi
         unresolved=$(( unresolved + page_n ))
@@ -289,7 +367,7 @@ query {
         cursor="$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // empty')"
         [[ "$has_next" == "true" && -n "$cursor" ]] || has_next=false
     done
-    printf '%s\t%s\n' "$unresolved" "$decision"
+    printf '%s\t%s\t%s\n' "$unresolved" "${decision:--}" "${head_oid:--}"
 }
 
 # Wrapper kept for export -f / classify_one; logic lives in pr-emoji-core.
@@ -302,6 +380,7 @@ classify_one() {
     local out="$TMPDIR/$n.json"
     local merge_state pr_state pr_json bot_body
     local checks_ok=1 checks_pending=0 checks_seen=0 pr_review_ok=0 threads_n bot_clean=0 bot_major=0 bot_has_body=0 merge_bad=0
+    local head_oid="" bot_review="" bot_commit="" bot_stale=0
     local review_changes=0 review_decision=""
     local exists=0 merged=0 closed=0 data_unavail=0
     local decided emoji action
@@ -365,8 +444,32 @@ classify_one() {
        || "$merge_state" == "unknown" || -z "$merge_state" ]]; then
         merge_bad=1
         local _verdict="$SCRIPT_DIR/hapi-pr-merge-verdict.sh"
-        if [[ -x "$_verdict" ]] \
-           && "$_verdict" --repo "$REPO" --quiet "$n" >/dev/null 2>&1; then
+        # The rescue MUST trial-merge against the PR's own base repo. The verdict
+        # tool defaults to BASE="origin/main" — the FORK's main, which diverges
+        # from upstream/main by ~1,674 commits. So for an upstream PR the rescue
+        # was conflicting against the wrong base every time, never clearing
+        # merge_bad, and the chip then asserted "merge state dirty" on a PR that
+        # merges clean (tiann/hapi#2147, 2026-11-21: GitHub cold → UNKNOWN,
+        # rescue failed on the wrong base, chip said dirty, three independent
+        # sources said clean). Same footgun as passing bare `main` by hand.
+        local _vbase="origin/main"
+        if [[ "$OWNER" != "heavygee" ]]; then
+            # Only use upstream/main if the ref actually exists here; otherwise
+            # skip the rescue rather than silently scoring against the wrong base.
+            # Fully-qualified: a local branch named `upstream/main` shadows the
+            # remote-tracking ref (git prefers refs/heads), and one existed in
+            # the shared repo on 2026-11-23 two commits stale. Bare would also
+            # now be REFUSED by the verdict tool's ambiguity guard, silently
+            # skipping the rescue — so name the ref we actually mean.
+            if git -C "$HAPI_PRIMARY" rev-parse --verify --quiet \
+                    refs/remotes/upstream/main >/dev/null 2>&1; then
+                _vbase="refs/remotes/upstream/main"
+            else
+                _vbase=""
+            fi
+        fi
+        if [[ -n "$_vbase" && -x "$_verdict" ]] \
+           && "$_verdict" --repo "$REPO" --base "$_vbase" --quiet "$n" >/dev/null 2>&1; then
             merge_bad=0
             merge_state="stale-${merge_state}"
         fi
@@ -377,6 +480,8 @@ classify_one() {
         local related_refs branch_hints
         related_refs="$(_gate_a_related_refs "$n" "$pr_title")"
         branch_hints="$(_gate_a_branch_hints "$head_ref" "$pr_body")"
+        # Watch-only overlay applied post-parallel (see _apply_merged_watch_overlays)
+        # so classify_one does not need to export the whole meta-wave graph.
         _emit_pr_json "$out" "${decided%%$'\t'*}" "${decided#*$'\t'}" 1 1 0 0 0 0 1 0 1 1 0 "MERGED" "" "$head_ref" 0 \
             "$related_refs" "$branch_hints"
         return
@@ -415,13 +520,21 @@ classify_one() {
         checks_ok=1
     fi
 
-    IFS=$'\t' read -r threads_n review_decision < <(_fetch_review_signals "$n")
+    IFS=$'\t' read -r threads_n review_decision head_oid < <(_fetch_review_signals "$n")
+    [[ "$review_decision" == "-" ]] && review_decision=""
+    [[ "$head_oid" == "-" ]] && head_oid=""
     if [[ -z "$threads_n" || ! "$threads_n" =~ ^-?[0-9]+$ ]]; then
         threads_n=-1
     fi
     [[ "$review_decision" == "CHANGES_REQUESTED" ]] && review_changes=1
 
-    bot_body="$(fetch_latest_bot_body "$n")"
+    bot_review="$(fetch_latest_bot_review "$n")"
+    bot_commit="${bot_review%%$'\n'*}"
+    if [[ "$bot_review" == *$'\n'* ]]; then
+        bot_body="${bot_review#*$'\n'}"
+    else
+        bot_body=""
+    fi
     if [[ "$bot_body" == "__CLEAN_LABEL__" ]]; then
         bot_clean=1
         has_crc=1
@@ -437,8 +550,38 @@ classify_one() {
     elif [[ -n "$bot_body" ]] && _bot_body_findings_clean "$bot_body"; then
         bot_clean=1
     elif [[ "$pr_review_ok" -eq 1 && "$bot_has_body" -eq 0 ]]; then
-        # Check passed and no review body yet — treat as clean-enough for CI path.
-        bot_clean=1
+        # A green pr-review CHECK with no retrievable body is INDETERMINATE, not
+        # clean (heavygee/hapi#338, the originally filed shape). The check only
+        # says the review job completed; it carries no verdict. And this branch
+        # fires for two different reasons that are indistinguishable here — the
+        # bot genuinely hasn't reviewed yet, OR fetch_latest_bot_review returned
+        # empty on a timeout/503. Scoring the second as clean is absence-of-data
+        # read as a passing answer, which is the defect this whole file keeps
+        # getting caught by.
+        #
+        # hapi-pr-merge-gate.sh already fails closed here ("no bot review found
+        # — absence is not a clean verdict"), so scoring it clean also left the
+        # chip and the gate disagreeing about the same PR. They now agree.
+        #
+        # Blast radius checked before changing: every PR in the watched set has
+        # at least one bot review (2147:86, 2520:30, 2530:12, 945:17, 2544:5,
+        # 2526:1, 2529:2), so no live chip moves on this. The explicit operator
+        # attestation path (cold-review-clean, tip-fresh) is unaffected.
+        :
+    fi
+
+    # Staleness gate: a clean verdict for a DIFFERENT commit says nothing about
+    # this tip. The review's own commit_id is authoritative — a green pr-review
+    # CHECK only means the job completed, not that its verdict was clean, and a
+    # verdict on an older head is not evidence about the current one. Operators
+    # can still attest a tip explicitly with the cold-review-clean label, which
+    # short-circuits above as __CLEAN_LABEL__.
+    if [[ "$bot_clean" -eq 1 && "$bot_has_body" -eq 1 \
+          && -n "$head_oid" && -n "$bot_commit" \
+          && "$bot_commit" != "-" && "$bot_commit" != "__LABEL__" \
+          && "$bot_commit" != "$head_oid" ]]; then
+        bot_clean=0
+        bot_stale=1
     fi
 
     # Resolved threads + in-flight CI/pr-review: body-grep Majors from the
@@ -449,8 +592,15 @@ classify_one() {
         bot_major=0
     fi
 
+    # Only ask about the base when the head is genuinely red and settled —
+    # a pending head is "CI running", not anyone's failure to fix.
+    local checks_inherited=0
+    if [[ "$checks_ok" -eq 0 && "$checks_pending" -eq 0 && "$checks_seen" -eq 1 ]]; then
+        checks_inherited="$(_base_checks_failing "$n")"
+    fi
+
     decided="$(pec_decide_emoji 1 0 0 "$checks_ok" "$checks_pending" "$checks_seen" \
-        "$threads_n" "$bot_clean" "$bot_major" "$bot_has_body" "$merge_bad" 0 "$review_changes" 0 "$has_crc")"
+        "$threads_n" "$bot_clean" "$bot_major" "$bot_has_body" "$merge_bad" 0 "$review_changes" 0 "$has_crc" "$bot_stale" "$merge_state" "$checks_inherited")"
     emoji="${decided%%$'\t'*}"
     action="${decided#*$'\t'}"
     local merge_lane=""
@@ -461,24 +611,63 @@ classify_one() {
         action="${lane_out#*$'\t'}"
     fi
 
+    # Inherited red as the ONLY complaint: keep ⚠️ visible for the operator but
+    # stop the peer nag, reusing the blockedUpstream contract (#128) rather than
+    # inventing a second suppression path. Exact match against the core lib's
+    # own string means a single part and nothing else actionable — if other
+    # parts were appended the action carries "; " and this will not fire.
+    # #945 (2026-11-23): its peer was nagged to fix upstream's regression and
+    # had to refuse; a nag nobody can action is noise that trains peers to
+    # discount the chip.
+    local blocked_up=0
+    if [[ "$emoji" == "⚠️" && "$action" == "$(pec_checks_inherited_action)" ]]; then
+        blocked_up=1
+    fi
+
     _emit_pr_json "$out" "$emoji" "$action" 1 0 0 0 0 "$threads_n" \
         "$checks_ok" "$checks_pending" "$checks_seen" "$bot_clean" "$bot_major" "$merge_state" \
-        "$merge_lane"
+        "$merge_lane" "" "$blocked_up"
 }
 
 export REPO OWNER NAME TIMEOUT TMPDIR WALL_LIMIT MERGE_POLICY_JSON
 # Path-kind helpers (pmp_path_is_*) removed with product_paths lane reject (5d23292bb);
 # do not export -f names that are no longer functions — that aborts the whole batch.
-export -f classify_one gh_t fetch_latest_bot_body _emit_pr_json _apply_merge_lane \
+export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _emit_pr_json _apply_merge_lane \
     _gate_a_related_refs _gate_a_branch_hints \
     pec_decide_emoji pec_gate_draft_blocked pec_labels_csv_has \
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
-    pec_default_sticky_ping \
+    pec_default_sticky_ping pec_checks_inherited_action \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \
-    _gh_check_signals _fetch_review_signals _bot_body_findings_clean \
+    _gh_check_signals _base_checks_failing _fetch_review_signals _bot_body_findings_clean \
     pec_count_chip_unresolved_threads
+
+# After parallel classify: rewrite watch-only MERGED rows to 🧹 so --table matches
+# hapi-meta-daily (pec_decide_emoji alone always emits the owned-cleanup brief).
+_apply_merged_watch_overlays() {
+    [[ -n "$PROVENANCE_TEXT" ]] || return 0
+    local n f decided emoji action related hints sticky
+    for n in "${PRS[@]}"; do
+        f="$TMPDIR/$n.json"
+        [[ -f "$f" ]] || continue
+        jq -e '.merged == true and .emoji == "🔧"' "$f" >/dev/null 2>&1 || continue
+        emoji="$(jq -r '.emoji' "$f")"
+        action="$(jq -r '.action' "$f")"
+        related="$(jq -r '.relatedRefs // empty' "$f")"
+        hints="$(jq -r '.branchHints // empty' "$f")"
+        decided="$(mw_overlay_merged_watch_only \
+            "$PROVENANCE_TEXT" "" "$n" "$emoji" "$action" "$related" "$hints" \
+            "$COMPOSITION_TEXT")"
+        emoji="${decided%%$'\t'*}"
+        action="${decided#*$'\t'}"
+        [[ "$emoji" == "🧹" ]] || continue
+        sticky="$(pec_default_sticky_ping "$emoji" "false")"
+        jq -c --arg e "$emoji" --arg a "$action" --argjson s "$sticky" \
+            '.emoji=$e | .action=$a | .stickyPing=$s' "$f" >"$f.tmp" \
+            && mv "$f.tmp" "$f"
+    done
+}
 
 echo "hapi-pr-emoji-batch: ${#PRS[@]} PR(s), parallel=${PARALLEL}, timeout=${TIMEOUT}s, wall=$(( WALL_LIMIT - $(date +%s) ))s" >&2
 t0=$(date +%s)
@@ -508,6 +697,8 @@ while (( running > 0 )); do
 done
 
 echo "hapi-pr-emoji-batch: fetched in $(( $(date +%s) - t0 ))s" >&2
+
+_apply_merged_watch_overlays
 
 json="{"
 first=1

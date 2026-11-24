@@ -1,3 +1,4 @@
+import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import {
     Children,
     cloneElement,
@@ -12,6 +13,7 @@ import {
     useMemo,
     useRef,
     useState,
+    type MutableRefObject,
     type KeyboardEvent,
     type MouseEvent,
     type ReactElement,
@@ -27,7 +29,7 @@ import {
     compareSessionsBySearchRelevance,
     rankSessionGroupsBySearchRelevance,
     sessionMatchesQuery,
-    sortSessionsBySearchRelevance,
+    sortSessionsBySearchRelevance
 } from '@/lib/sessionListSearch'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useHoldToTalk } from '@/hooks/useHoldToTalk'
@@ -52,7 +54,6 @@ import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
-
 function PinnedSectionIcon(props: { className?: string }) {
     return (
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className={props.className} aria-hidden="true">
@@ -110,7 +111,6 @@ import { useToast, useAddToast } from '@/lib/toast-context'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getPathDisplayName } from '@/utils/path'
 import { shedToolbarSlots, toolbarActionBudget, TOOLBAR_GAP_PX, TOOLBAR_ICON_PX, TOOLBAR_MORE_PX, type ToolbarShedSlot } from '@/components/sessionToolbarShed'
-
 function MoreHorizontalIcon(props: { className?: string }) {
     return (
         <svg
@@ -169,12 +169,18 @@ function SessionListHeaderOverflow(props: { children: ReactNode }) {
         </Popover.Root>
     )
 }
+import {
+    hasInProgressJobSession,
+    hasUnarchivedJob
+} from '@/lib/sessionInProgress'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-
 /** Hit targets that must stay visible: icon, clear, calendar. Not the query text. */
-function measureSearchChrome(search: HTMLElement): number {
+function measureSearchChrome(
+    search: HTMLElement,
+    onMeasurePart?: (el: HTMLElement, width: number) => void
+): number {
     const parts = [...search.querySelectorAll<HTMLElement>('[data-toolbar-chrome]')]
     if (parts.length === 0) return search.offsetWidth
     const gap = Number.parseFloat(getComputedStyle(search).columnGap) || 0
@@ -183,7 +189,13 @@ function measureSearchChrome(search: HTMLElement): number {
     const triggerPad = triggerStyle
         ? (Number.parseFloat(triggerStyle.paddingLeft) || 0) + (Number.parseFloat(triggerStyle.paddingRight) || 0)
         : 0
-    return parts.reduce((sum, el) => sum + el.offsetWidth, 0) + triggerPad + gap * Math.max(0, parts.length - 1)
+    let total = 0
+    for (const el of parts) {
+        const width = el.offsetWidth
+        total += width
+        onMeasurePart?.(el, width)
+    }
+    return total + triggerPad + gap * Math.max(0, parts.length - 1)
 }
 
 export type SessionToolbarExtra = {
@@ -275,7 +287,8 @@ export function emptyRunningBuckets(): Record<RunningBucketKey, SessionSummary[]
 export function bucketRunningSessions(
     sessions: SessionSummary[],
     pinInProgressMode: PinInProgressMode,
-    compare: (a: SessionSummary, b: SessionSummary) => number = compareSessionsByOrderKeyDesc
+    compare: (a: SessionSummary, b: SessionSummary) => number = compareSessionsByOrderKeyDesc,
+    now = Date.now()
 ): Record<RunningBucketKey, SessionSummary[]> {
     const buckets = emptyRunningBuckets()
     if (pinInProgressMode === 'off') {
@@ -285,7 +298,7 @@ export function bucketRunningSessions(
         if (session.globalPinned || session.pinned) {
             continue
         }
-        if (!isPinnedInProgressSession(session, pinInProgressMode)) {
+        if (!isPinnedInProgressSession(session, pinInProgressMode, now)) {
             continue
         }
         const agentWorking = hasAgentForegroundWork(session)
@@ -320,7 +333,8 @@ export function bucketRunningSessions(
  */
 export function isPinnedInProgressSession(
     session: SessionSummary,
-    mode: PinInProgressMode
+    mode: PinInProgressMode,
+    now = Date.now()
 ): boolean {
     if (mode === 'off') {
         return false
@@ -330,10 +344,11 @@ export function isPinnedInProgressSession(
         return false
     }
     if (mode === 'jobs') {
-        return hasRunningAttachedJob(session)
+        return hasInProgressJobSession(session, now)
     }
-    return hasRunningAttachedJob(session)
-        || hasAgentInProgressActivity(session)
+    return hasInProgressJobSession(session, now) || hasAgentInProgressActivity(session)
+        // Fork: a session doing only background work, with nothing in the
+        // foreground and no pending requests, still counts as in progress.
         || (session.active === true
             && !hasAgentForegroundWork(session)
             && (session.pendingRequestsCount ?? 0) === 0)
@@ -794,7 +809,7 @@ export function filterActiveSessionsOnly(sessions: SessionSummary[], selectedSes
     return sessions.filter(session =>
         session.active
         || session.id === selectedSessionId
-        || hasRunningAttachedJob(session)
+        || hasUnarchivedJob(session)
     )
 }
 
@@ -815,7 +830,7 @@ export function filterSessionsForListStatus(
     // An inactive session whose attached job is still running is not archived.
     return sessions.filter(session =>
         session.id === selectedSessionId
-        || (!session.active && !hasRunningAttachedJob(session))
+        || (!session.active && !hasUnarchivedJob(session))
     )
 }
 
@@ -1024,6 +1039,14 @@ export function groupSessionsByDirectory(
 }
 
 
+function readClosedProjects(storageKey: string | null): Set<string> {
+    if (!storageKey) return new Set()
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
+        return new Set(Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : [])
+    } catch { return new Set() }
+}
+
 export function expandSelectedSessionCollapseOverrides(
     overrides: Map<string, boolean>,
     group: { key: string }
@@ -1084,10 +1107,16 @@ function CopyPathButton({ path, className }: { path: string; className?: string 
 
     const handleClick = (e: React.MouseEvent) => {
         e.stopPropagation()
-        navigator.clipboard.writeText(path)
-        setCopied(true)
-        clearTimeout(timerRef.current)
-        timerRef.current = setTimeout(() => setCopied(false), 1500)
+        void safeCopyToClipboard(path).then(
+            () => {
+                setCopied(true)
+                clearTimeout(timerRef.current)
+                timerRef.current = setTimeout(() => setCopied(false), 1500)
+            },
+            () => {
+                // Copy is a convenience action; stay quiet when the browser blocks it.
+            }
+        )
     }
 
     useEffect(() => () => clearTimeout(timerRef.current), [])
@@ -1548,6 +1577,7 @@ const TICK_RECOMPUTE_THROTTLE_MS = 100
  * overflows (no scrollbar), or the row has no laid-out height yet.
  */
 export function SessionListSearch(props: {
+    searchRef?: (node: HTMLDivElement | null) => void
     value: string
     onChange: (value: string) => void
     customStart?: string
@@ -1580,6 +1610,14 @@ export function SessionListSearch(props: {
     const collapsedButtonRef = useRef<HTMLButtonElement>(null)
     const dateButtonRef = useRef<HTMLButtonElement>(null)
     const searchRootRef = useRef<HTMLDivElement>(null)
+    // Both refs are load-bearing: searchRootRef is this component's own anchor
+    // (anchorRef below), while upstream's `searchRef` prop lets the parent measure
+    // the node. React takes one ref per element, so set both here rather than
+    // dropping either side's.
+    const searchRootRefCallback = useCallback((node: HTMLDivElement | null) => {
+        (searchRootRef as MutableRefObject<HTMLDivElement | null>).current = node
+        props.searchRef?.(node)
+    }, [props.searchRef])
     const scopeButtonRef = useRef<HTMLButtonElement>(null)
     const scopeFue = useFue('session-list-search-scope')
     const hasDateFilter = props.customStart !== undefined
@@ -1910,7 +1948,7 @@ export function SessionListSearch(props: {
             : 0
         return (
             <div
-                ref={searchRootRef}
+                ref={searchRootRefCallback}
                 data-testid="session-list-search"
                 data-expanded="false"
                 style={reservedCap > 0 ? { maxWidth: reservedCap } : undefined}
@@ -1987,7 +2025,7 @@ export function SessionListSearch(props: {
 
     return (
         <div
-            ref={searchRootRef}
+            ref={searchRootRefCallback}
             data-testid="session-list-search"
             data-expanded="true"
             className="relative min-w-0 flex-1"
@@ -2121,6 +2159,7 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
 }
 
 type SessionItemProps = {
+    onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
     showPath?: boolean
@@ -2141,6 +2180,8 @@ type SessionItemProps = {
     /** Brief ring after jump-to-next-blocked, so the row the list travelled to
      *  is obvious once the scroll settles. */
     flashHighlight?: boolean
+    /** Stopped rows show the stop time they are ordered by (Active first). */
+    showStoppedTime?: boolean
 }
 
 function shallowEqualExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
@@ -2173,6 +2214,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         contentSearchTruncated,
         targetMessageId,
         targetMessageQuery,
+        showStoppedTime = false
     } = props
     const { haptic } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -2181,7 +2223,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
-    const [deleteOpen, setDeleteOpen] = useState(false)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
     const forkFlow = useForkFlow({
@@ -2228,7 +2269,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     )
     const [reopenError, setReopenError] = useState<string | null>(null)
     const holdPanel = useContext(CollapsiblePanelHoldContext)
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || deleteOpen || forkFlowOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || forkFlowOpen || reopenError !== null
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2346,6 +2387,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
+    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
@@ -2534,6 +2576,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         contentSnippet={contentSnippet}
                         contentSearchTruncated={contentSearchTruncated}
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
+                        showStoppedTime={showStoppedTime}
                     />
                 </button>
                 {linkedIssue ? <IssueRefChip ref={linkedIssue} className="mt-0.5 shrink-0" /> : null}
@@ -2593,6 +2636,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 sessionId={s.id}
                 sessionTitle={sessionName}
                 sessionActive={s.active}
+                canArchive={canArchive}
                 sessionPinned={Boolean(s.pinned) && !Boolean(s.globalPinned)}
                 sessionGlobalPinned={Boolean(s.globalPinned)}
                 onSetPinMode={(mode) => void handleSetPinMode(mode)}
@@ -2602,6 +2646,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onExport={() => setExportOpen(true)}
                 onMarkUnread={() => markSessionUnread(s.id, s.readState)}
                 onMarkUnblocked={blocked ? () => setUnblockOpen(true) : undefined}
+                readTarget={s}
                 onForkSession={api && ((supportsCurrentFork && (!s.thinking || supportsCompletedFork)) || supportsArchivedFork)
                     ? () => forkFlow.openFork()
                     : undefined}
@@ -2610,7 +2655,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onReopen={cursorReopenDisabledReason ? undefined : handleReopen}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
-                onDelete={() => setDeleteOpen(true)}
+                onDelete={() => props.onRequestDelete(s)}
                 anchorPoint={menuAnchorPoint}
             />
 
@@ -2735,20 +2780,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
-            {deleteOpen ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setDeleteOpen(false)}
-                    title={t('dialog.delete.title')}
-                    description={t('dialog.delete.description', { name: sessionName })}
-                    confirmLabel={t('dialog.delete.confirm')}
-                    confirmingLabel={t('dialog.delete.confirming')}
-                    onConfirm={deleteSession}
-                    isPending={isPending}
-                    destructive
-                    centerTitle
-                />
-            ) : null}
+            {/* Per-row delete state is gone: the list owns `deleteTarget` and the
+                row raises props.onRequestDelete, with one DeleteSessionDialog
+                rendered at list level (which also guards a running attached job). */}
         </>
     )
 }, (previous, next) =>
@@ -2756,6 +2790,17 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // The watermark orders REST and SSE updates in the cache. The row renders the job value.
     && shallowEqualExcept(previous.session, next.session, 'attachedJobUpdatedAt')
 )
+
+// Keep confirmation alive if clearing a meter moves or removes its sidebar row.
+function SidebarDeleteDialog({ session, api, onClose }: {
+    session: SessionSummary; api: ApiClient | null; onClose: () => void
+}) {
+    const { t } = useTranslation()
+    const { deleteSession, isPending } = useSessionActions(api, session.id)
+    return <DeleteSessionDialog isOpen api={api} sessionId={session.id} onClose={onClose}
+        description={t('dialog.delete.description', { name: getSessionTitle(session) })}
+        onConfirm={deleteSession} isPending={isPending} />
+}
 
 type PullToRefreshState = 'idle' | 'pulling' | 'ready'
 
@@ -2818,14 +2863,16 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
-    const prClockTick = useMinuteTick(githubPrAwarenessEnabled)
+    const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
+    const listClockTick = useMinuteTick(githubPrAwarenessEnabled || hasJobs)
     // Stable between minute ticks so memoized SessionItem rows do not
     // remount on unrelated SSE updates when awareness is off (or mid-minute).
     const prNowMs = useMemo(
         () => (githubPrAwarenessEnabled ? Date.now() : 0),
-        [prClockTick, githubPrAwarenessEnabled]
+        [listClockTick, githubPrAwarenessEnabled]
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
     const { view: listView, setView: setListView } = useSessionListView()
@@ -2873,10 +2920,11 @@ export function SessionList(props: {
         [lastSeenVersion] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const { keepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
-    // When off, unread rows are treated like any other: collapsed projects fold
-    // completely and the preview limit may hide them.
+    // Unread rows may bypass the preview cap, never their parent folder.
     const previewIsUnread = keepUnreadSessionsVisible ? isSessionUnread : undefined
     const { pinInProgressSessions } = usePinInProgressSessions()
+    const listComparator = useMemo(() => createSessionComparator(listView), [listView])
+    const effectivePinInProgressMode: PinInProgressMode = pinInProgressMode
     const { machineFilter, setMachineFilter } = useSessionListMachineFilter()
     const showDetailedStatus = sessionListStatusMode === 'detailed'
     const [searchQuery, setSearchQuery] = useState('')
@@ -2905,11 +2953,85 @@ export function SessionList(props: {
     // jsdom reports clientWidth 0; the row observer publishes the stubbed width.
     const [toolbarRowBoxPx, setToolbarRowBoxPx] = useState(0)
     const [searchMaxPx, setSearchMaxPx] = useState(0)
-    // Search expand unmounts the actions box; callback ref re-observes on collapse.
+
+    const searchChromeDirtyRef = useRef(true)
+    const prevSearchExpandedRef = useRef(searchExpanded)
+    const prevHasQueryRef = useRef(searchQuery.length > 0)
+    const [, bumpSearchChromeTick] = useState(0)
+    const searchNodeRef = useRef<HTMLElement | null>(null)
+    const searchMutationObserverRef = useRef<MutationObserver | null>(null)
+    const observedChromePartsRef = useRef<Set<HTMLElement>>(new Set())
+    const searchElementSizesRef = useRef<WeakMap<Element, { width: number; height: number }>>(new WeakMap())
+
+    const syncSearchChromeObservers = useCallback((search: HTMLElement | null) => {
+        if (typeof ResizeObserver === 'undefined') {
+            searchMutationObserverRef.current?.disconnect()
+            searchMutationObserverRef.current = null
+            return
+        }
+        const ro = actionsObserverRef.current
+        const prevSearch = searchNodeRef.current
+        if (prevSearch && prevSearch !== search) {
+            if (ro) {
+                ro.unobserve(prevSearch)
+                for (const el of observedChromePartsRef.current) ro.unobserve(el)
+            }
+            observedChromePartsRef.current.clear()
+            searchMutationObserverRef.current?.disconnect()
+            searchMutationObserverRef.current = null
+        }
+        searchNodeRef.current = search
+        if (!search) {
+            return
+        }
+        if (ro) {
+            ro.observe(search)
+            const currentParts = new Set(search.querySelectorAll<HTMLElement>('[data-toolbar-chrome]'))
+            for (const el of observedChromePartsRef.current) {
+                if (!currentParts.has(el)) {
+                    ro.unobserve(el)
+                    observedChromePartsRef.current.delete(el)
+                }
+            }
+            for (const el of currentParts) {
+                if (!observedChromePartsRef.current.has(el)) {
+                    ro.observe(el)
+                    observedChromePartsRef.current.add(el)
+                }
+            }
+        }
+        if (typeof MutationObserver !== 'undefined' && !searchMutationObserverRef.current) {
+            const mo = new MutationObserver(() => {
+                if (search.dataset.expanded === 'true') {
+                    return
+                }
+                const currentParts = new Set(search.querySelectorAll<HTMLElement>('[data-toolbar-chrome]'))
+                const partsChanged = currentParts.size !== observedChromePartsRef.current.size
+                    || [...currentParts].some((el) => !observedChromePartsRef.current.has(el))
+                if (!partsChanged) return
+                syncSearchChromeObservers(search)
+                searchChromeDirtyRef.current = true
+                bumpSearchChromeTick((v) => v + 1)
+            })
+            mo.observe(search, { childList: true, subtree: true })
+            searchMutationObserverRef.current = mo
+        }
+    }, [])
+
+    const setSearchNode = useCallback((node: HTMLDivElement | null) => {
+        syncSearchChromeObservers(node)
+        searchChromeDirtyRef.current = true
+    }, [syncSearchChromeObservers])
+
+    // Search expand unmounts the actions box. A callback ref re-observes the
+    // new node when search collapses; an effect keyed only on showHeaderRow does not.
     const setHeaderActionsNode = useCallback((node: HTMLDivElement | null) => {
         headerActionsRef.current = node
         actionsObserverRef.current?.disconnect()
         actionsObserverRef.current = null
+        observedChromePartsRef.current.clear()
+        // Search expand unmounts this node — keep the last positive width so
+        // we do not fall back to a permissive unmeasured budget mid-cycle.
         if (!node || typeof ResizeObserver === 'undefined') return
         const publishActions = (reported = 0) => {
             // flex-1 allocation, not the icon cluster and not a crushed-search
@@ -2921,6 +3043,7 @@ export function SessionList(props: {
         const ro = new ResizeObserver((entries) => {
             let actionsWidth = 0
             let sawActions = false
+            let sawSearch = false
             for (const entry of entries) {
                 const target = entry.target
                 const reported = entry.contentRect.width ?? 0
@@ -2933,20 +3056,39 @@ export function SessionList(props: {
                     sawActions = true
                     actionsWidth = width
                 }
+                if (target instanceof HTMLElement && (target.dataset.testid === 'session-list-search' || target.hasAttribute('data-toolbar-chrome'))) {
+                    const isExpanded = target.dataset.expanded === 'true'
+                        || target.closest('[data-testid="session-list-search"]')?.getAttribute('data-expanded') === 'true'
+                    if (isExpanded) continue
+                    const prev = searchElementSizesRef.current.get(target)
+                    const reportedW = entry.contentRect.width ?? 0
+                    const targetW = target.offsetWidth || target.clientWidth || (Number.parseFloat(target.style.minWidth) || reportedW)
+                    if (!prev || Math.abs(prev.width - targetW) >= 0.5) {
+                        sawSearch = true
+                        searchElementSizesRef.current.set(target, { width: targetW, height: 0 })
+                    }
+                }
             }
             if (sawActions) publishActions(actionsWidth)
+            if (sawSearch) {
+                searchChromeDirtyRef.current = true
+                bumpSearchChromeTick((v) => v + 1)
+            }
         })
         ro.observe(node)
         const row = headerRowRef.current
         if (row && row !== node) ro.observe(row)
         actionsObserverRef.current = ro
+        const search = searchNodeRef.current ?? headerRowRef.current?.querySelector<HTMLElement>('[data-testid="session-list-search"]') ?? null
+        syncSearchChromeObservers(search)
         publishActions(node.clientWidth || node.getBoundingClientRect().width)
-    }, [])
+    }, [syncSearchChromeObservers])
     const [, setCodexImportedSessionsVersion] = useState(0)
     const normalizedQuery = normalizeSearch(searchQuery)
     const timeRange = getSessionTimeRange(customStart, customEnd)
     const isSearchFiltering = normalizedQuery.length > 0 || timeRange !== null
-    const isFiltering = isSearchFiltering || listView.unreadOnly || showScratchlistOnly || showActiveOnly || showWorkingOnly || showBlockedOnly
+    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly
+    const isFiltering = ephemeralFilter || listView.unreadOnly
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
     const contentSearchReady = contentSearchActive
@@ -3323,76 +3465,59 @@ export function SessionList(props: {
     )
 
     const runningSessions = useMemo(() => {
-        const buckets: Record<RunningBucketKey, SessionSummary[]> = {
-            jobs: [],
-            working: [],
-            pending: [],
-            active: [],
-            idle: [],
-        }
-        if (pinInProgressMode === 'off') {
-            return buckets
-        }
-        for (const session of unpinnedMachineSessions) {
-            // Floated into the Blocked section instead. Without this a blocked
-            // but still-connected agent renders twice — and worse, the quiet
-            // grey "Active" bucket is exactly where it used to hide.
-            if (blockedSectionIds.has(session.id)) {
-                continue
-            }
-            if (!isPinnedInProgressSession(session, pinInProgressMode)) {
-                continue
-            }
-            const agentWorking = hasAgentForegroundWork(session)
-            const agentPending = session.active
-                && (session.pendingRequestsCount ?? 0) > 0
-                && !agentWorking
-            if (agentWorking) {
-                buckets.working.push(session)
-            } else if (agentPending) {
-                // Operator action outranks the Jobs meter when both apply.
-                buckets.pending.push(session)
-            } else if (hasRunningAttachedJob(session)) {
-                buckets.jobs.push(session)
-            } else if (session.metadata?.lifecycleState === SESSION_LIFECYCLE_IDLE) {
-                buckets.idle.push(session)
-            } else {
-                // Quiet but connected: finished executing, operator will continue.
-                buckets.active.push(session)
-            }
-        }
+        // Upstream extracted this bucketing into bucketRunningSessions() with the
+        // same branches and comments, plus a stale-job clock and a pin skip. The
+        // one thing the old inline loop added was excluding rows that float into
+        // the Blocked section — a blocked but connected agent would otherwise
+        // render twice, and the quiet grey "Active" bucket is exactly where it
+        // used to hide. Preserved by filtering the input instead.
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
             if (searchScoreIndex && hasTextQuery) {
                 return compareSessionsBySearchRelevance(a, b, searchScoreIndex)
             }
             return b.updatedAt - a.updatedAt
         }
-        for (const key of Object.keys(buckets) as RunningBucketKey[]) {
-            buckets[key].sort(byRelevanceOrRecent)
-        }
-        return buckets
-    }, [unpinnedMachineSessions, pinInProgressMode, blockedSectionIds, searchScoreIndex, hasTextQuery])
+        return bucketRunningSessions(
+            machineFilteredSessions.filter(session => !blockedSectionIds.has(session.id)),
+            effectivePinInProgressMode,
+            byRelevanceOrRecent,
+            api?.hubClock?.now()
+        )
+    }, [api, listClockTick, machineFilteredSessions, blockedSectionIds, effectivePinInProgressMode, searchScoreIndex, hasTextQuery, listComparator])
+    // Stopped rows show their stop time only where the list orders them by it:
+    // Active first, and no text query (which orders rows by relevance or, for
+    // project rows in either search mode, by the legacy comparator).
+    const stoppedTimeShown = listView.activeFirst && !hasTextQuery
     const runningSessionTotal = runningSessions.jobs.length
         + runningSessions.working.length
         + runningSessions.pending.length
     const activeSessionTotal = runningSessions.active.length + runningSessions.idle.length
     const groups = useMemo(
         () => {
+            const inProgressIds = new Set(Object.values(runningSessions).flat().map(session => session.id))
             const grouped = groupSessionsByDirectory(
+                // unpinnedMachineSessions is machineFilteredSessions minus global pins
+                // (partitionGlobalPinnedSessions), so it already does upstream's
+                // `!session.globalPinned`. Excluding inProgressIds rather than
+                // re-testing isPinnedInProgressSession keeps one source of truth:
+                // those ids come from the buckets, which apply the same predicate
+                // with the stale-job clock.
                 unpinnedMachineSessions.filter((session) => {
                     if (blockedSectionIds.has(session.id)) return false
-                    if (pinInProgressMode !== 'off'
-                        && isPinnedInProgressSession(session, pinInProgressMode)) return false
+                    if (inProgressIds.has(session.id)) return false
                     return true
                 }),
-                fixedSessionOrder
+                // Search keeps its own contract: relevance first, then the stable
+                // last-message order for ties, whatever the list view says. Outside
+                // search, the fork's fixed-order setting still wins over the view.
+                hasTextQuery ? undefined : (fixedSessionOrder ? true : listView)
             )
             if (searchScoreIndex && hasTextQuery) {
                 return rankSessionGroupsBySearchRelevance(grouped, searchScoreIndex)
             }
             return grouped
         },
-        [unpinnedMachineSessions, pinInProgressMode, blockedSectionIds, fixedSessionOrder, searchScoreIndex, hasTextQuery]
+        [runningSessions, unpinnedMachineSessions, blockedSectionIds, fixedSessionOrder, searchScoreIndex, hasTextQuery, listView]
     )
     // Destructive group actions must scope to the FULL project group, not the
     // rendered subset: `groups` above drops global-pinned/in-progress rows and
@@ -3433,7 +3558,12 @@ export function SessionList(props: {
         }
         const visibleKeys = new Set(groups.map((group) => group.key))
         return allDirectoryGroups.filter((group) => !visibleKeys.has(group.key))
-    }, [groups, allDirectoryGroups, pinInProgressMode, blockedSectionIds, showBlockedOnly])
+    }, [groups, allDirectoryGroups, pinInProgressMode, effectivePinInProgressMode, blockedSectionIds, showBlockedOnly])
+    // Save explicit folds only, never temporary search expansion or inferred liveness.
+    const identity = api?.getReadStateScope?.()
+    const foldKey = identity ? `hapi.closed-projects.v1:${identity}` : null
+    const [foldRevision, setFoldRevision] = useState(0)
+    const savedFolds = useMemo(() => readClosedProjects(foldKey), [foldKey, foldRevision])
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
@@ -3441,10 +3571,18 @@ export function SessionList(props: {
     const [activeSectionCollapsed, setActiveSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
+    const previousSelection = useRef(selectedSessionId)
+    // Ledger A12: one collapse map, not upstream's split. Kept as an alias so
+    // upstream's `groupOverrides` call sites read unchanged.
+    const groupOverrides = collapseOverrides
     const isGroupCollapsed = (group: SessionGroup): boolean => {
-        if (isFiltering) return false
-        const override = collapseOverrides.get(group.key)
+        const override = groupOverrides.get(group.key)
         if (override !== undefined) return override
+        // Keep matching groups open by default while filtering. Explicit
+        // header clicks use a temporary override for the active filter, which is
+        // why this sits AFTER the override check rather than before it.
+        if (ephemeralFilter) return false
+        if (savedFolds.has(group.key)) return true
         // Archived-only would otherwise collapse every group (none has an
         // active session), hiding exactly what was asked for.
         if (listView.status === 'archived') return false
@@ -3458,12 +3596,27 @@ export function SessionList(props: {
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
-        setCollapseOverrides(prev => {
+        if (foldKey && !ephemeralFilter) {
+            const closed = readClosedProjects(foldKey)
+            if (isCollapsed) closed.delete(groupKey)
+            else closed.add(groupKey)
+            try {
+                localStorage.setItem(foldKey, JSON.stringify([...closed]))
+                setFoldRevision(n => n + 1)
+            } catch { /* in-memory override still works */ }
+        }
+        const setOverrides = setCollapseOverrides
+        setOverrides(prev => {
             const next = new Map(prev)
             next.set(groupKey, !isCollapsed)
             return next
         })
     }
+
+    useEffect(() => {
+        if (ephemeralFilter) return
+        setCollapseOverrides(prev => prev.size === 0 ? prev : new Map())
+    }, [ephemeralFilter])
 
     // Per-group reveal cap for paginated session previews. Absent = the configured
     // preview limit; expand/collapse controls move the cap by one preview-sized batch.
@@ -3593,6 +3746,7 @@ export function SessionList(props: {
                                     </div>
                                     {sessions.map((s) => (
                                         <SessionItem
+                                            onRequestDelete={setDeleteTarget}
                                             key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
@@ -3612,6 +3766,7 @@ export function SessionList(props: {
                                             targetMessageId={contentTargetMessageIdBySessionId.get(s.id)}
                                             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
                                             lastSeenVersion={lastSeenVersion}
+                                            showStoppedTime={stoppedTimeShown}
                                         />
                                     ))}
                                 </div>
@@ -3647,6 +3802,7 @@ export function SessionList(props: {
 
     const renderGroupSessionItem = (s: SessionSummary) => (
         <SessionItem
+            onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
             showPath={false}
@@ -3661,18 +3817,13 @@ export function SessionList(props: {
             targetMessageId={contentTargetMessageIdBySessionId.get(s.id)}
             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
             lastSeenVersion={lastSeenVersion}
+            showStoppedTime={stoppedTimeShown}
         />
     )
 
     const renderDirectoryGroup = (group: SessionGroup) => {
         const isCollapsed = isGroupCollapsed(group)
         const visibleGroupSessions = getVisibleGroupSessions(group)
-        // A collapsed group still shows its unread rows, so new output in a
-        // quiet project is never folded out of sight. Each row folds on its
-        // own instead of moving to a separate list, so toggling the group
-        // never remounts (and re-animates) the rows that stay visible.
-        const isRowOpen = (s: SessionSummary) => !isCollapsed || (keepUnreadSessionsVisible && isSessionUnread(s))
-        const anyRowOpen = visibleGroupSessions.some(isRowOpen)
         const hiddenSessionCount = group.sessions.length - visibleGroupSessions.length
         const currentLimit = Math.min(
             getGroupVisibleCount(group),
@@ -3707,11 +3858,11 @@ export function SessionList(props: {
 
                 {/* Sessions. Spacing lives inside the panels so folded rows take no room. */}
                 <div className="flex flex-col ml-3 pl-1" data-open={!isCollapsed || undefined}>
-                    <CollapsiblePanel open={anyRowOpen}>
+                    <CollapsiblePanel open={!isCollapsed}>
                         <div className="h-1" />
                     </CollapsiblePanel>
                     {visibleGroupSessions.map((s, index) => (
-                        <CollapsiblePanel key={s.id} open={isRowOpen(s)}>
+                        <CollapsiblePanel key={s.id} open={!isCollapsed}>
                             {shouldShowPinnedDivider(visibleGroupSessions, index) ? (
                                 <CollapsiblePanel open={!isCollapsed}>
                                     <div
@@ -3752,7 +3903,7 @@ export function SessionList(props: {
                             </div>
                         </CollapsiblePanel>
                     ) : null}
-                    <CollapsiblePanel open={anyRowOpen}>
+                    <CollapsiblePanel open={!isCollapsed}>
                         <div className="h-0.5" />
                     </CollapsiblePanel>
                 </div>
@@ -3767,6 +3918,7 @@ export function SessionList(props: {
     useEffect(() => {
         if (!selectedSessionId) {
             autoExpandedSelectedSessionKeyRef.current = null
+            previousSelection.current = selectedSessionId
             return
         }
 
@@ -3778,6 +3930,9 @@ export function SessionList(props: {
             g.sessions.some(s => s.id === selectedSessionId)
         )
         if (!group) {
+            // Selecting a row in a floating bucket is real navigation now,
+            // not a second navigation when the job expires and the row moves.
+            if (machineFilteredSessions.some(s => s.id === selectedSessionId)) previousSelection.current = selectedSessionId
             // The selected session is not rendered inside any directory group
             // (e.g. it moved to the pinned "in progress" section). Drop the
             // guard so it auto-expands again when it transitions back into a
@@ -3797,8 +3952,12 @@ export function SessionList(props: {
         if (autoExpandedSelectedSessionKeyRef.current === autoExpandKey) return
         autoExpandedSelectedSessionKeyRef.current = autoExpandKey
 
-        setCollapseOverrides(prev => expandSelectedSessionCollapseOverrides(prev, group))
-    }, [selectedSessionId, groups, isFiltering])
+        const movedWithoutNavigation = previousSelection.current === selectedSessionId
+        previousSelection.current = selectedSessionId
+        if (movedWithoutNavigation && (groupOverrides.get(group.key) === true || (!ephemeralFilter && savedFolds.has(group.key)))) return
+        const setOverrides = setCollapseOverrides
+        setOverrides(prev => expandSelectedSessionCollapseOverrides(prev, group))
+    }, [selectedSessionId, groups, machineFilteredSessions, isFiltering, ephemeralFilter, savedFolds, groupOverrides])
 
     // Same idea for the pinned sections, which collapse by hand and so can hide
     // the selected row with nothing left to reveal. Guarded on the
@@ -3858,13 +4017,11 @@ export function SessionList(props: {
         )
         if (targetGroup) {
             const collapsed = isGroupCollapsed(targetGroup)
-            const peekingUnread = collapsed
-                && keepUnreadSessionsVisible
-                && targetGroup.sessions.some((session) => session.id === target.sessionId && isSessionUnread(session))
             let expanding = false
-            if (collapsed && !peekingUnread) {
+            if (collapsed) {
                 expanding = true
-                setCollapseOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
+                const setOverrides = setCollapseOverrides
+                setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
             }
 
             const targetIndex = targetGroup.sessions.findIndex((session) => session.id === target.sessionId)
@@ -3908,7 +4065,7 @@ export function SessionList(props: {
     }, [
         pinnedSessions, runningSessions, groups, runningSectionCollapsed,
         collapseOverrides, sessionVisibleCounts,
-        isFiltering, selectedSessionId, keepUnreadSessionsVisible,
+        isFiltering, ephemeralFilter, selectedSessionId, keepUnreadSessionsVisible,
         isSessionUnread, sessionPreviewLimit, previewIsUnread,
     ])
 
@@ -3963,8 +4120,33 @@ export function SessionList(props: {
 
     useEffect(() => () => {
         actionsObserverRef.current?.disconnect()
+        searchMutationObserverRef.current?.disconnect()
     }, [])
+
     useLayoutEffect(() => {
+        const hasQuery = searchQuery.length > 0
+        if (prevSearchExpandedRef.current !== searchExpanded || prevHasQueryRef.current !== hasQuery) {
+            prevSearchExpandedRef.current = searchExpanded
+            prevHasQueryRef.current = hasQuery
+            searchChromeDirtyRef.current = true
+            const searchNode = headerRowRef.current?.querySelector<HTMLElement>('[data-testid="session-list-search"]') ?? null
+            syncSearchChromeObservers(searchNode)
+        }
+        const search = headerRowRef.current?.querySelector<HTMLElement>('[data-testid="session-list-search"]')
+        if (searchChromeDirtyRef.current || typeof ResizeObserver === 'undefined') {
+            searchChromeDirtyRef.current = false
+            const hasRO = typeof ResizeObserver !== 'undefined'
+            const nextChrome = search && search.dataset.expanded !== 'true'
+                ? measureSearchChrome(search, hasRO ? (el, width) => {
+                    searchElementSizesRef.current.set(el, { width, height: 0 })
+                } : undefined)
+                : 0
+            if (hasRO && search && search.dataset.expanded !== 'true') {
+                const searchWidth = search.offsetWidth || search.clientWidth || (Number.parseFloat(search.style.minWidth) || nextChrome)
+                searchElementSizesRef.current.set(search, { width: searchWidth, height: 0 })
+            }
+            setSearchChromePx((previous) => previous === nextChrome ? previous : nextChrome)
+        }
         const root = toolbarMeasureRef.current
         if (!root) return
         // Measure clones mirror live controls; strip test ids so Testing Library
@@ -4340,6 +4522,7 @@ export function SessionList(props: {
 
     return (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
+            {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
             {showHeaderRow ? (
                 // One toolbar row always. Never wrap — secondary chrome sheds via
@@ -4351,6 +4534,7 @@ export function SessionList(props: {
                 >
                     {showSearch ? (
                         <SessionListSearch
+                            searchRef={setSearchNode}
                             value={searchQuery}
                             onChange={setSearchQuery}
                             customStart={customStart}
@@ -4703,6 +4887,7 @@ export function SessionList(props: {
                                             key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            onRequestDelete={setDeleteTarget}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -4756,6 +4941,7 @@ export function SessionList(props: {
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => (
                                         <SessionItem
+                                            onRequestDelete={setDeleteTarget}
                                             key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
@@ -4776,6 +4962,7 @@ export function SessionList(props: {
                                             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
                                             lastSeenVersion={lastSeenVersion}
                                             flashHighlight={s.id === flashBlockedSessionId}
+                                            showStoppedTime={stoppedTimeShown}
                                         />
                                     ))}
                                 </div>

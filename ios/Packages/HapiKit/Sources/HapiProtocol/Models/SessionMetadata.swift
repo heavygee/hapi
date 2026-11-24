@@ -125,6 +125,14 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var kimiSessionId: String?
     public var copilotSessionId: String?
     public var piSessionId: String?
+    public var dshSessionId: String?
+    /// Pi model with its provider (`session.model` holds only the id).
+    public var piSelectedModel: PiModelReference?
+    /// User-message `localId`s with a native fork/rewind point.
+    public var conversationHistoryPoints: [String: Bool]?
+    /// Hub-owned toggle: translate the user's prompts to English before
+    /// delivery (`PATCH /api/sessions/:id {translateInput}`). Absent = off.
+    public var translateInput: Bool?
 
     public init(
         path: String,
@@ -151,7 +159,11 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         cursorSessionId: String? = nil,
         kimiSessionId: String? = nil,
         copilotSessionId: String? = nil,
-        piSessionId: String? = nil
+        piSessionId: String? = nil,
+        dshSessionId: String? = nil,
+        piSelectedModel: PiModelReference? = nil,
+        conversationHistoryPoints: [String: Bool]? = nil,
+        translateInput: Bool? = nil
     ) {
         self.path = path
         self.host = host
@@ -178,5 +190,9 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.kimiSessionId = kimiSessionId
         self.copilotSessionId = copilotSessionId
         self.piSessionId = piSessionId
+        self.dshSessionId = dshSessionId
+        self.piSelectedModel = piSelectedModel
+        self.conversationHistoryPoints = conversationHistoryPoints
+        self.translateInput = translateInput
     }
 }

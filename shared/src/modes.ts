@@ -1,4 +1,19 @@
 import { z } from 'zod'
+import { AGENT_FLAVORS, getPermissionModesForFlavor } from './flavors'
+
+// Re-exported for importers of '@hapi/protocol/modes'.
+export {
+    AGENT_FLAVORS,
+    CREATABLE_AGENT_FLAVORS,
+    Flavors,
+    STEERING_SUPPORTED_FLAVORS,
+    getPermissionModesForFlavor,
+    hasActiveSteeringTurn,
+    isPermissionModeAllowedForFlavor,
+    isSteeringSupportedForFlavor,
+    isSteeringSupportedForSession
+} from './flavors'
+export type { AgentFlavor, PermissionModeOf } from './flavors'
 
 /**
  * @description The legacy payload type identifier used for all generic agent messages.
@@ -7,47 +22,10 @@ import { z } from 'zod'
  */
 export const AGENT_MESSAGE_PAYLOAD_TYPE = 'codex' as const
 
-export const AGENT_FLAVORS = ['agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'] as const
-export type AgentFlavor = typeof AGENT_FLAVORS[number]
 export const AgentFlavorSchema = z.enum(AGENT_FLAVORS)
-
-// Flavors offered when CREATING a new session. Gemini CLI is intentionally
-// excluded: Google sunset the consumer Gemini CLI (2026-06-18) so it can no
-// longer be launched. It is kept in AGENT_FLAVORS / AgentFlavorSchema above so
-// existing stored Gemini sessions still validate and remain viewable.
-export const CREATABLE_AGENT_FLAVORS: readonly AgentFlavor[] = AGENT_FLAVORS.filter(
-    (flavor) => flavor !== 'gemini'
-)
-
-export const AGY_PERMISSION_MODES = ['request-review', 'acceptEdits', 'plan', 'always-proceed'] as const
-export type AgyPermissionMode = typeof AGY_PERMISSION_MODES[number]
-
-export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'] as const
-export type ClaudePermissionMode = typeof CLAUDE_PERMISSION_MODES[number]
-
-export const CODEX_PERMISSION_MODES = ['default', 'read-only', 'safe-yolo', 'autoReview', 'yolo'] as const
-export type CodexPermissionMode = typeof CODEX_PERMISSION_MODES[number]
 
 export const CODEX_COLLABORATION_MODES = ['default', 'plan'] as const
 export type CodexCollaborationMode = typeof CODEX_COLLABORATION_MODES[number]
-
-export const GEMINI_PERMISSION_MODES = ['default', 'read-only', 'safe-yolo', 'yolo'] as const
-export type GeminiPermissionMode = typeof GEMINI_PERMISSION_MODES[number]
-
-export const KIMI_PERMISSION_MODES = ['default', 'read-only', 'safe-yolo', 'yolo'] as const
-export type KimiPermissionMode = typeof KIMI_PERMISSION_MODES[number]
-
-export const COPILOT_PERMISSION_MODES = ['default', 'read-only', 'safe-yolo', 'yolo'] as const
-export type CopilotPermissionMode = typeof COPILOT_PERMISSION_MODES[number]
-
-export const GROK_PERMISSION_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
-export type GrokPermissionMode = typeof GROK_PERMISSION_MODES[number]
-
-export const OPENCODE_PERMISSION_MODES = ['default', 'plan', 'yolo'] as const
-export type OpencodePermissionMode = typeof OPENCODE_PERMISSION_MODES[number]
-
-export const CURSOR_PERMISSION_MODES = ['default', 'plan', 'ask', 'debug', 'autoReview', 'yolo'] as const
-export type CursorPermissionMode = typeof CURSOR_PERMISSION_MODES[number]
 
 export const PERMISSION_MODES = [
     'default',
@@ -129,57 +107,12 @@ export function getCodexCollaborationModeLabel(mode: CodexCollaborationMode): st
     return CODEX_COLLABORATION_MODE_LABELS[mode]
 }
 
-export function getPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
-    if (flavor === 'codex') {
-        return CODEX_PERMISSION_MODES
-    }
-    if (flavor === 'gemini') {
-        return GEMINI_PERMISSION_MODES
-    }
-    if (flavor === 'kimi') {
-        return KIMI_PERMISSION_MODES
-    }
-    if (flavor === 'dsh') {
-        return []
-    }
-    if (flavor === 'copilot') {
-        return COPILOT_PERMISSION_MODES
-    }
-    if (flavor === 'grok') {
-        return GROK_PERMISSION_MODES
-    }
-    if (flavor === 'opencode') {
-        return OPENCODE_PERMISSION_MODES
-    }
-    if (flavor === 'agy') {
-        return AGY_PERMISSION_MODES
-    }
-    if (flavor === 'cursor') {
-        return CURSOR_PERMISSION_MODES
-    }
-    if (flavor === 'pi') {
-        // Pi RPC mode has no runtime permission switching (always auto-approve);
-        // no permission modes are offered.
-        return []
-    }
-    return CLAUDE_PERMISSION_MODES
-}
-
 export function getPermissionModeOptionsForFlavor(flavor?: string | null): PermissionModeOption[] {
     return getPermissionModesForFlavor(flavor).map((mode) => ({
         mode,
         label: getPermissionModeLabel(mode),
         tone: getPermissionModeTone(mode)
     }))
-}
-
-export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {
-    return getPermissionModesForFlavor(flavor).includes(mode)
-}
-
-/** New Codex sessions use the native shared runtime, without HAPI Safe Yolo. */
-export function getLaunchPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
-    return getPermissionModesForFlavor(flavor).filter(mode => flavor !== 'codex' || mode !== 'safe-yolo')
 }
 
 export function getCodexCollaborationModeOptions(): CodexCollaborationModeOption[] {
@@ -189,92 +122,33 @@ export function getCodexCollaborationModeOptions(): CodexCollaborationModeOption
     }))
 }
 
-type SteeringSessionMetadata = {
+export type SteeringSessionMetadata = {
     flavor?: string | null
     cursorSessionId?: string | null
     cursorSessionProtocol?: 'acp' | 'stream-json' | null
     agyProtocol?: 'acp' | null
 }
 
-type SteeringSessionState = {
+export type SteeringSessionState = {
     metadata?: SteeringSessionMetadata | null
     thinking?: boolean
     agentState?: { steeringActive?: boolean | null } | null
 }
 
-type SteeringCapability = {
+export type SteeringCapability = {
     activeTurnState: 'thinking' | 'steeringActive'
     supportsSession?: (metadata: SteeringSessionMetadata) => boolean
 }
 
 /**
- * Flavors that can deliver a queued message into an active turn on demand
- * (per-message "Steer" from the waiting queue), without waiting for full-turn end.
+ * Fork-only (ledger A10), carried onto upstream's flavor-traits architecture
+ * rather than kept as a parallel source of truth: upstream moved per-flavor
+ * permission data into `Flavors`/`getPermissionModesForFlavor`, and that API is
+ * load-bearing for ~50 files of the commits being absorbed, so the fork's own
+ * per-flavor constants could not stay as a second definition of the same data.
  *
- * Steer = soft mid-turn delivery (same idea as Cursor GUI default "Send"):
- * - Pi: native steer over the Pi runtime (first-class since #1466)
- * - Codex: app-server `turn/steer` (true mid-turn inject)
- * - Cursor ACP: concurrent `session/prompt` soft-send (no cancel). Legacy
- *   stream-json Cursor sessions are NOT steerable — gate with
- *   {@link isSteeringSupportedForSession}.
- * - Claude: stream-json stdin write during the turn (TUI Ctrl+X Ctrl+S);
- *   Claude folds it in at the next tool boundary. Remote mode only.
- * - Antigravity: concurrent ACP `session/prompt` (`agy acp`); agy answers the
- *   interrupted request at once and folds the steer in after any running
- *   tool call finishes. Only sessions marked `agyProtocol: 'acp'` steer.
- *
- * Claude (#2259) and OpenCode (#1981) join Codex / Cursor ACP / Pi.
- * Non-listed flavors: UI hides Steer.
+ * New Codex sessions use the native shared runtime, without HAPI Safe Yolo.
  */
-export const STEERING_SUPPORTED_FLAVORS = ['agy', 'claude', 'codex', 'cursor', 'opencode', 'pi'] as const
-
-type SteeringFlavor = typeof STEERING_SUPPORTED_FLAVORS[number]
-
-// Keep protocol restrictions and the runtime's active-turn signal together so
-// peer senders and the waiting queue do not need their own flavor branches.
-const STEERING_CAPABILITIES = {
-    agy: {
-        activeTurnState: 'steeringActive',
-        supportsSession: (metadata: SteeringSessionMetadata) => metadata.agyProtocol === 'acp'
-    },
-    claude: { activeTurnState: 'steeringActive' },
-    codex: { activeTurnState: 'steeringActive' },
-    cursor: {
-        activeTurnState: 'steeringActive',
-        supportsSession: (metadata: SteeringSessionMetadata) =>
-            metadata.cursorSessionProtocol !== 'stream-json'
-            && (Boolean(metadata.cursorSessionProtocol) || !metadata.cursorSessionId)
-    },
-    opencode: { activeTurnState: 'steeringActive' },
-    pi: { activeTurnState: 'thinking' }
-} satisfies Record<SteeringFlavor, SteeringCapability>
-
-function getSteeringCapability(flavor?: string | null): SteeringCapability | undefined {
-    if (!flavor || !Object.hasOwn(STEERING_CAPABILITIES, flavor)) return undefined
-    return STEERING_CAPABILITIES[flavor as SteeringFlavor]
-}
-
-export function isSteeringSupportedForFlavor(flavor?: string | null): boolean {
-    return getSteeringCapability(flavor) !== undefined
-}
-
-/**
- * Session-aware steer gate. Legacy Cursor stream-json sessions advertise
- * flavor `cursor` but cannot steer, including pre-ACP sessions with only an id.
- * Native admission and remote-control checks remain the caller's responsibility.
- */
-export function isSteeringSupportedForSession(metadata?: SteeringSessionMetadata | null): boolean {
-    const capability = getSteeringCapability(metadata?.flavor)
-    return capability !== undefined && (capability.supportsSession?.(metadata ?? {}) ?? true)
-}
-
-/**
- * Whether the provider reports an active steerable turn. This does not imply
- * that the session is active, remotely controlled, or will accept a native steer.
- */
-export function hasActiveSteeringTurn(session: SteeringSessionState): boolean {
-    if (!isSteeringSupportedForSession(session.metadata)) return false
-    return getSteeringCapability(session.metadata?.flavor)?.activeTurnState === 'thinking'
-        ? session.thinking === true
-        : session.agentState?.steeringActive === true
+export function getLaunchPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    return getPermissionModesForFlavor(flavor).filter(mode => flavor !== 'codex' || mode !== 'safe-yolo')
 }

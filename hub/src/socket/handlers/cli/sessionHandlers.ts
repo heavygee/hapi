@@ -135,7 +135,8 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobsAcceptedFromSessionIds',
     'jobsTransferredToSessionId',
     'jobKeyRedirects',
-    'promptTitle'
+    'promptTitle',
+    'translateInput'
 ] as const
 
 // omitEmptyExternalRefsOnCliMetadataWrite: defined once above (soup heal ∪

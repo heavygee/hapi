@@ -99,6 +99,7 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
                             isSyncingTail={false}
                             sendSettlement={null}
                             isCatchingUpFromCache={false}
+                            cachedTailFirstFrame={false}
                             isLoadingMoreMessages={false}
                             isSending={false}
                             viewMode="tail"

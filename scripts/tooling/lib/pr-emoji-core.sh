@@ -281,8 +281,42 @@ pec_status_from_emoji() {
 # "No Blocker, Major, Minor, or Nit findings…" (#1400 false ⚠️), and
 # "No reportable issues found…" (align with hapi-pr-status CLEAN_REGEX; #1821 false ⚠️).
 # "No reportable code issues found" / "No additional actionable…" (#1163 Codex v2).
+# An attestation names the head it was given to. `cold-review-clean` means "a
+# human read THIS diff", so a push after the label lands invalidates it exactly
+# as a new commit invalidates a bot verdict. Nothing on GitHub strips the label
+# on push, so the chip has to notice.
+#
+# Observed on tiann/hapi#945: labelled 2026-11-20T04:12:22Z, then force-pushed
+# at 05:07:38Z and pushed again at 05:18:42Z. The chip read ✅ "full green -
+# self-merge eligible (dogfooded; window elapsed)" on a tip that neither the
+# bot nor a human had ever looked at — the same stale-attestation defect the
+# bot-verdict gate fixes, one level up, and let through by that gate's own
+# __LABEL__ exemption.
+#
+# Returns 0 (stale) when the head is newer than the attestation. Both args are
+# ISO-8601 UTC. Unknown/empty either side → NOT stale: absence of evidence that
+# it moved is not evidence that it did, and this must not invent a downgrade.
+pec_attestation_is_stale() {
+    local label_iso="${1:-}" head_iso="${2:-}"
+    [[ -n "$label_iso" && -n "$head_iso" ]] || return 1
+    # ISO-8601 UTC with a fixed shape sorts lexically, so no date(1) needed.
+    [[ "$head_iso" > "$label_iso" ]]
+}
+
 pec_bot_body_findings_clean() {
     local body="$1" findings stripped
+    # An EXPLICIT verdict outranks findings-section shape. The 2026-11 review
+    # format states its verdict in the header ("**⚠️ Needs changes**") and per
+    # section ("**Approach — Needs changes**"), carries NO `[Major]` tags, and
+    # may omit **Findings** entirely. The findings logic below reads a missing
+    # section as an empty one and returns clean — so a Needs-changes review
+    # scored ✅ "full green" on tiann/hapi#2147 round 9 while the PR also wore
+    # GitHub's own `codex-review:changes` label. Absence of a findings list is
+    # not absence of objections.
+    if printf '%s' "$body" | grep -qE \
+        '^\*\*[^*]*Needs changes|[—-][[:space:]]*Needs changes'; then
+        return 1
+    fi
     if printf '%s' "$body" | grep -qiE \
         'No findings|No high-confidence|No issues found|No reportable (code )?issues|No additional actionable|No actionable|Didn.t find any|No new issues found|No Blocker, Major, Minor, or Nit findings|No Blocker[[:space:]].*findings|None at the current head'; then
         return 0
@@ -363,11 +397,20 @@ pec_leading_emoji() {
 # SUPERSEDED_HINT: 1 when caller detected empty-vs-main / absorber merge (close as superseded).
 # ---------------------------------------------------------------------------
 
+# The single inherited-CI action string, exposed so a caller can RECOGNISE it
+# without keeping a second copy of the text — two copies drift the moment
+# either is reworded, and the recogniser failing silently would restore the
+# peer nag this exists to stop.
+pec_checks_inherited_action() {
+    printf '%s' "CI red on the base too — not this PR's to fix; recheck when base is green"
+}
+
 pec_decide_emoji() {
     local exists="$1" merged="$2" closed="$3" checks_ok="$4" checks_pending="$5" \
         checks_seen="$6" threads_n="$7" bot_clean="$8" bot_major="$9" \
         bot_has_body="${10}" merge_bad="${11}" data_unavailable="${12}" \
-        review_changes="${13:-0}" superseded_hint="${14:-0}" crc_attested="${15:-0}"
+        review_changes="${13:-0}" superseded_hint="${14:-0}" crc_attested="${15:-0}" \
+        bot_stale="${16:-0}" merge_state_raw="${17:-}" checks_inherited="${18:-0}"
 
     if [[ "$data_unavailable" == "1" ]]; then
         printf '%s\t%s' "?" "GitHub data unavailable this run — retry sweep (title unchanged)"
@@ -378,6 +421,10 @@ pec_decide_emoji() {
         return
     fi
     if [[ "$merged" == "1" ]]; then
+        # Owned-cleanup default. Consumers with driver-manifest context MUST run
+        # mw_overlay_merged_watch_only (hapi-pr-emoji-batch + hapi-meta-daily) so
+        # uncited third-party watches become 🧹 nothing-owed — otherwise batch
+        # --table and the hourly dance disagree (#2526, 2026-11-20).
         # Keep in sync with docs/tooling/feature-work-lifecycle.md § After upstream merge.
         printf '%s\t%s' "🔧" "MERGED — notify peer: (1) drop soup layer(s) (2) remove worktree+branch (3) exit reflection docs/plans/retros/TEMPLATE-exit-reflection.md or skip: (4) ack; do NOT self-archive mid-turn (orphans tool UI); meta rematerializes soup once wave cleanup done, then archives when idle"
         return
@@ -402,10 +449,32 @@ pec_decide_emoji() {
     if [[ "$checks_pending" == "1" && "$threads_n" == "0" && "$review_changes" != "1" ]]; then
         bot_major_actionable=0
     fi
-    [[ "$merge_bad" == "1" ]] && parts+=("rebase (merge state dirty)")
+    # Name the state actually observed. merge_bad fires for FOUR states —
+    # dirty, behind, unknown and empty — and this used to render all four as
+    # "merge state dirty", which is a false statement for three of them. An
+    # indeterminate state reported as a definite one sent a peer chasing a
+    # clean PR (tiann/hapi#2147, 2026-11-21). Caller passes the raw state.
+    if [[ "$merge_bad" == "1" ]]; then
+        case "$merge_state_raw" in
+            dirty)   parts+=("rebase (merge state dirty)") ;;
+            behind)  parts+=("rebase (behind base)") ;;
+            unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
+            *)       parts+=("rebase (merge state ${merge_state_raw})") ;;
+        esac
+    fi
     [[ "$review_changes" == "1" ]] && parts+=("address CHANGES_REQUESTED review")
     if [[ "$checks_ok" == "0" && "$checks_pending" == "1" ]]; then
         parts+=("CI running")
+    elif [[ "$checks_ok" == "0" && "$checks_inherited" == "1" ]]; then
+        # The same check is red on the base tip, so the branch cannot be the
+        # cause and there is nothing here to fix. Saying "fix failing CI" at a
+        # session in this state sends it to debug someone else's regression —
+        # and on tiann/hapi#945 (2026-11-23) it did exactly that: upstream main
+        # had been red since the #2519 merge, the PR touched no e2e or auth
+        # code, and acting on the chip would have voided a cold-review-clean
+        # attestation to change nothing. The peer refused the chip and was
+        # right to; a signal that has to be overridden to be correct is broken.
+        parts+=("$(pec_checks_inherited_action)")
     elif [[ "$checks_ok" == "0" && ! ( "$crc_attested" == "1" && "$checks_seen" == "0" ) ]]; then
         parts+=("fix failing CI")
     fi
@@ -416,6 +485,12 @@ pec_decide_emoji() {
             parts+=("address bot [Major] findings")
         elif [[ "$checks_pending" == "1" && "$threads_n" == "0" && "$review_changes" != "1" ]]; then
             : # receiving — skip sticky body-grep bot nag until pr-review finishes
+        elif [[ "$bot_stale" == "1" ]]; then
+            # The verdict is clean but belongs to an older head. Nothing to
+            # "address" — it needs a review OF THIS TIP. Sending an operator to
+            # read a verdict for a different commit is how #945 came to wear
+            # "self-merge eligible" off a review 984 commits behind.
+            parts+=("bot verdict is for an older head — re-review this tip (or attest with cold-review-clean)")
         elif [[ "$bot_has_body" == "1" ]]; then
             parts+=("address latest bot review")
         elif [[ "$review_changes" != "1" && "$crc_attested" != "1" ]]; then
@@ -483,10 +558,16 @@ pec_labels_csv_has() {
 pec_blocked_upstream_dep_from_body() {
     local body="${1:-}" dep=""
     [[ -n "$body" ]] || { printf ''; return 0; }
-    if [[ "$body" =~ [Bb]locked[[:space:]]+(on|by)[[:space:]]+[^[:digit:]#]{0,80}#([0-9]+) ]]; then
-        dep="#${BASH_REMATCH[2]}"
-    elif [[ "$body" =~ [Bb]locked[[:space:]]+(on|by)[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+) ]]; then
-        dep="${BASH_REMATCH[2]}"
+    # "Stacked on #N" / "Depends on #N" are the same claim as "blocked on #N" —
+    # a stacked PR cannot go green on its own merge-base diff until its parent
+    # lands. tiann/hapi#2530 says "**Stacked on #2520**" under a "## Depends on"
+    # heading and was matched by none of these, so it drew an hourly sticky ping
+    # for a thing its peer could not act on: the bot's whole objection was
+    # "land #2520 first, then rebase".
+    if [[ "$body" =~ ([Bb]locked|[Ss]tacked|[Dd]epends)[[:space:]]+(on|by)[[:space:]]+[^[:digit:]#]{0,80}#([0-9]+) ]]; then
+        dep="#${BASH_REMATCH[3]}"
+    elif [[ "$body" =~ ([Bb]locked|[Ss]tacked|[Dd]epends)[[:space:]]+(on|by)[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+) ]]; then
+        dep="${BASH_REMATCH[3]}"
     fi
     printf '%s' "$dep"
 }

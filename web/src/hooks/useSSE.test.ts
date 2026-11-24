@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,8 +12,7 @@ import {
     isRenderIrrelevantPatch,
     isRenderIrrelevantSessionPatch,
     shouldInvalidateSessionListForEvent,
-    useSSE
-} from './useSSE'
+    useSSE, sameSessionSummaryMetadata } from './useSSE'
 
 class FakeEventSource {
     static instances: FakeEventSource[] = []
@@ -585,4 +585,65 @@ describe('useSSE fixed session order (固定会话顺序)', () => {
 
         unmount()
     })
+    it('detects capability changes that control list actions', () => {
+        const base = { path: '/p', host: 'h' }
+        expect(sameSessionSummaryMetadata(base, { ...base, conversationHistory: { forkCurrent: true } })).toBe(false)
+        expect(sameSessionSummaryMetadata(
+            { ...base, conversationHistory: { forkCurrent: true } },
+            { ...base, conversationHistory: { forkCurrent: true } },
+        )).toBe(true)
+    })
+
+    it('ignores agent/status updates, promotes new input, and rejects stale replay', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        const sessions = [
+            makeSummary({ id: 'new', createdAt: 3_000, lastUserMessageAt: 8_000 }),
+            makeSummary({ id: 'old', createdAt: 1_000, lastUserMessageAt: 5_000 })
+        ]
+        queryClient.setQueryData(queryKeys.sessions, { sessions })
+        const patch = (sessionId: string, data: Record<string, unknown>) => act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({ type: 'session-updated', sessionId, data })
+        })
+        const read = () => queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)!.sessions
+        for (let i = 0; i < 10; i++) {
+            patch('old', { updatedAt: 90_000 + i, thinking: true, active: true })
+            patch('new', { updatedAt: 100_000 + i, thinking: false, active: false })
+            expect(read().map(s => s.id)).toEqual(['new', 'old'])
+        }
+        patch('old', { lastUserMessageAt: 200_000 })
+        expect(read().map(s => s.id)).toEqual(['old', 'new'])
+        patch('old', { lastUserMessageAt: 4_000 })
+        expect(read()[0]!.lastUserMessageAt).toBe(200_000)
+        expect(read().map(s => s.id)).toEqual(['old', 'new'])
+        unmount()
+    })
+
+    it('observes an expiry even without a detail row to patch during a cold fetch', async () => {
+        const { queryClient, unmount } = renderUseSSE()
+        let resolve!: (value: { session: Session }) => void
+        const stopped = { active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null } as Session
+        const fetch = vi.fn().mockImplementationOnce(() => new Promise(done => { resolve = done })).mockResolvedValue({ session: stopped })
+        const read = readSessionWithLiveUpdates(queryClient, 'cold', fetch)
+        act(() => FakeEventSource.instances[0]?.simulateMessage({ type: 'session-updated', sessionId: 'cold',
+            data: { active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null } }))
+        resolve({ session: { active: true, activeAt: 10, thinking: true, activeTurnStartedAt: 5 } as Session })
+        expect((await read).session).toMatchObject({ active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null })
+        unmount()
+    })
+
+    it('preserves the user timestamp through a stale full-session event', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({ id: 'session-1', lastUserMessageAt: 9_000 })] })
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated', sessionId: 'session-1',
+            data: {
+                ...makeSummary(), id: 'session-1', namespace: 'default', seq: 1,
+                createdAt: 1, agentState: null, thinkingAt: 0, lastUserMessageAt: 1_000
+            }
+        }))
+        const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
+        expect(data?.sessions[0]?.lastUserMessageAt).toBe(9_000)
+        unmount()
+    })
+
 })

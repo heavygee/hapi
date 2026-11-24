@@ -70,7 +70,11 @@ A first-sidecar-wins lookup plus `retained.version !== offer.targetVersion` → 
 
 ## Daily driver (soup)
 
-**Manifest:** **Repo** `config/driver-manifest.yaml` is the recipe (tracked, commit on fork `main`). Rebuild reads it via `hapi-manifest-path.sh`. `~/.config/hapi/driver-manifest.yaml` is a **generated mirror** (`scripts/tooling/hapi-manifest-mirror-to-config.sh`). Legacy override: `HAPI_DRIVER_MANIFEST` env only.
+**Manifest:** **Repo** `config/driver-manifest.yaml` is the recipe (tracked, commit on fork `main`). Rebuild reads it via `hapi-manifest-path.sh`. `~/.config/hapi/driver-manifest.yaml` is a **generated mirror** (`scripts/tooling/hapi-manifest-mirror-to-config.sh`) — one-way, no independent content. Legacy override: `HAPI_DRIVER_MANIFEST` env only.
+
+**After every DROPPED (or layer) edit on the repo recipe:** re-run `hapi-manifest-mirror-to-config.sh` so composition stays current. Defer the mirror only when a remat hold / mid-absorb makes yanking `~/.config` unsafe; then catch up when the hold clears.
+
+**Cite-detection, peer Gate A, and wave-clear drop-state deliberately bypass the mirror:** Meta may set `HAPI_META_MANIFEST` to `~/.config` for *composition* (what the driver last cooked). "Has this layer been retired?" is a **recipe** question — DROPPED/cite provenance, watch-only overlay, peer cleanup Gate A, and wave-clear `dirty_members` all read the **repo** recipe via `hapi_manifest_provenance_path`. Otherwise a stale mirror that still lists a DROPPED layer as active (e.g. related `#2002` → `#2376`) sticky-🔧's the peer and defers the wave forever (2026-11-20). Rebuild already cooks from the recipe; remirror is hygiene, not the drop-state source of truth. If the dance disagrees with a DROPPED block you just edited, check the mirror mtime — then remirror when the remat hold is clear. Also: quiet greps over manifest text must not use `printf | grep -q` under `set -o pipefail` (SIGPIPE 141 on match → false-negative cite; trigger is manifest size vs ~64KB pipe buffer).
 
 **Composed soup tree:** `~/coding/hapi/driver` on branch `driver/integration` — output of rebuild, not a substitute for the manifest when adding layers.
 

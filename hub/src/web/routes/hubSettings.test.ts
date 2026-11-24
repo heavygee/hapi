@@ -45,6 +45,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -62,6 +63,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -71,6 +73,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -90,6 +93,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -107,6 +111,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -130,6 +135,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: {
                 agent: 'cursor',
                 permissionMode: 'yolo',
@@ -172,6 +178,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
@@ -246,6 +253,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -268,6 +276,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -281,6 +290,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -298,6 +308,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -307,6 +318,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -325,6 +337,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: 60_000
         })
@@ -334,6 +347,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: 60_000
         })
@@ -347,6 +361,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
             sessionStartTimeoutMs: null
         })
@@ -374,4 +389,41 @@ describe('GET/PUT /api/hub-settings', () => {
         expect((await response.json() as { sessionStartTimeoutMs: number }).sessionStartTimeoutMs)
             .toBe(SESSION_START_TIMEOUT_MS_MAX)
     })
+    it('persists the translation default for the owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ translateInputByDefault: true })
+        })
+        expect(put.status).toBe(200)
+        expect(((await put.json()) as { translateInputByDefault: boolean }).translateInputByDefault).toBe(true)
+        const get = await app.request('/api/hub-settings')
+        expect(((await get.json()) as { translateInputByDefault: boolean }).translateInputByDefault).toBe(true)
+    })
+
+    it('refuses to turn the translation default on without a provider', async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), 'hapi-hub-settings-'))
+        directories.push(dataDir)
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        const engine = { isInputTranslationAvailable: () => false }
+        app.route('/api', createHubSettingsRoutes(dataDir, () => engine as never))
+        const on = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ translateInputByDefault: true })
+        })
+        expect(on.status).toBe(400)
+        const off = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ translateInputByDefault: false })
+        })
+        expect(off.status).toBe(200)
+    })
+
 })

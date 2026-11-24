@@ -71,7 +71,10 @@
 #   HAPI_META_SESSION_NAME — optional chip name (default "meta - PR watcher")
 #   HAPI_META_TOOLING_SESSION_ID — Meta tooling bot session (unlock ping target)
 #   HAPI_META_WAVE_COLLECT_SECS (default 1800) — inbox collect fuse
-#   HAPI_META_MANIFEST — manifest path override (tests)
+#   HAPI_META_MANIFEST — composition manifest override (active layers; may be
+#                        ~/.config mirror). Provenance/DROPPED cites always read
+#                        $HAPI_PRIMARY/config/driver-manifest.yaml via
+#                        hapi_manifest_provenance_path — never this override.
 #   HAPI_META_DRIVER_STATUS_BIN — hapi-driver-status override (tests)
 # Install/upgrade gh: scripts/tooling/install-gh-official.sh
 set -euo pipefail
@@ -931,11 +934,21 @@ main() {
 
     # Manifest once for 🧹 complete promotion (same path as wave-clear).
     local manifest_path_early manifest_text_early
+    local provenance_path_early provenance_text_early
     manifest_path_early="${HAPI_META_MANIFEST:-$(hapi_manifest_path "$HAPI_PRIMARY")}"
+    provenance_path_early="$(hapi_manifest_provenance_path "$HAPI_PRIMARY")"
     if [[ -f "$manifest_path_early" ]]; then
         manifest_text_early="$(cat "$manifest_path_early")"
     else
         manifest_text_early=""
+    fi
+    if [[ -f "$provenance_path_early" ]]; then
+        provenance_text_early="$(cat "$provenance_path_early")"
+    else
+        provenance_text_early="$manifest_text_early"
+    fi
+    if [[ -n "${HAPI_META_MANIFEST:-}" && "$manifest_path_early" != "$provenance_path_early" ]]; then
+        vlog "composition manifest $manifest_path_early (override); provenance cites from $provenance_path_early"
     fi
 
     # --- per-session: rename + policy ping; build next state ---
@@ -995,8 +1008,12 @@ main() {
             fi
             if [[ "$emoji_sess" == "🔧" ]]; then
                 local complete_reason="" gate_a_reason=""
+                # Peer cleanup Gate A reads the *repo recipe* (provenance), not the
+                # HAPI_META_MANIFEST ~/.config cook mirror. Stale composition can
+                # still list a DROPPED layer as active (related #2002 → #2376 hourly
+                # drop-soup loop, 2026-11-20); wave-clear below still uses composition.
                 if complete_reason="$(mw_member_complete \
-                    "$manifest_text_early" \
+                    "$provenance_text_early" \
                     "${SESS_PATH[$sid8]:-}" \
                     "$p" \
                     "${SESS_LIFECYCLE[$sid8]:-}" \
@@ -1011,20 +1028,41 @@ main() {
                     # Gate A already clean (layer+worktree gone) but archive/branch
                     # still owed — stop nagging "drop soup layer" (#958→#1405 retro).
                     if gate_a_reason="$(mw_wave_member_clean \
-                        "$manifest_text_early" \
+                        "$provenance_text_early" \
                         "${SESS_PATH[$sid8]:-}" \
                         "$p" \
                         "${PR_BY_REPO_RELATED[$pair_sess]:-${PR_RELATED[$p]:-}}" \
                         "${PR_BY_REPO_HINTS[$pair_sess]:-${PR_HINTS[$p]:-}}")"; then
-                        action_sess="Gate A clean — exit reflection (or skip:) then ack + idle; archive pending (Meta archives from outside; do not rematerialize / self-archive mid-turn)"
+                        # Watch-only / third-party: never cited in soup manifest →
+                        # nothing to drop, no peer to archive. Do not sticky-🔧
+                        # forever (tiann/hapi#2526, 2026-11-20).
+                        # Gate A for watch-only also uses provenance (recipe); cook
+                        # mirror staleness must not keep a third-party 🔧.
+                        if mw_merged_nothing_owed \
+                            "$provenance_text_early" \
+                            "${SESS_PATH[$sid8]:-}" \
+                            "$p" \
+                            "${PR_BY_REPO_RELATED[$pair_sess]:-${PR_RELATED[$p]:-}}" \
+                            "${PR_BY_REPO_HINTS[$pair_sess]:-${PR_HINTS[$p]:-}}" \
+                            "$provenance_text_early"; then
+                            emoji_sess="🧹"
+                            action_sess="MERGED — nothing owed (watch-only / third-party; no soup layer ever)"
                         # Latch 🧹: resume must not demote complete → merged solely
                         # because lifecycle left archived (2026-08-11 e4d152f3).
                         # Recoverable: if prev_emoji was already overwritten to 🔧
                         # (hitchhike demotion), still broom when complete_reason is
                         # only not_archived/no_branch (mw_broom_latch; #1598 2026-11-04).
-                        if mw_broom_latch "$prev_emoji_early" "$complete_reason"; then
+                        elif mw_broom_latch "$prev_emoji_early" "$complete_reason"; then
                             emoji_sess="🧹"
                             action_sess="fully cleaned — babysit ended"
+                        elif [[ "${SESS_LIFECYCLE[$sid8]:-}" == "archived" ]]; then
+                            # Recipe clean + already archived: do not keep re-PUTting 🔧
+                            # forever because origin still has provenance branch tips
+                            # (Meta keeps those on purpose; #2376 2026-11-20).
+                            emoji_sess="🧹"
+                            action_sess="fully cleaned — babysit ended"
+                        else
+                            action_sess="Gate A clean — exit reflection (or skip:) then ack + idle; archive pending (Meta archives from outside; do not rematerialize / self-archive mid-turn)"
                         fi
                     else
                         vlog "gate A dirty #$p [$sid8] → $gate_a_reason"
@@ -1322,7 +1360,21 @@ main() {
         [[ -n "${PAIR_OWNED[$pair_o]:-}" ]] && continue
         local e="${PR_BY_REPO_EMOJI[$pair_o]:-${PR_EMOJI[$p]:-?}}"
         case "$e" in
-            🔧) Q_ORPHAN+=("$r_o#$p 🔧 merged, no owning session — confirm wave cleanup done / archive") ;;
+            🔧)
+                # Third-party / watch-only merge: no soup cite + Gate A clean →
+                # nothing owed (same predicate as session overlay for #2526).
+                if mw_merged_nothing_owed \
+                    "$provenance_text_early" \
+                    "" \
+                    "$p" \
+                    "${PR_BY_REPO_RELATED[$pair_o]:-${PR_RELATED[$p]:-}}" \
+                    "${PR_BY_REPO_HINTS[$pair_o]:-${PR_HINTS[$p]:-}}" \
+                    "$provenance_text_early"; then
+                    Q_ORPHAN+=("$r_o#$p 🧹 merged, nothing owed (watch-only / third-party; no soup / no owner)")
+                else
+                    Q_ORPHAN+=("$r_o#$p 🔧 merged, no owning session — confirm wave cleanup done / archive")
+                fi
+                ;;
             📝|"?") : ;;
             *) Q_ORPHAN+=("$r_o#$p $e open, NO HAPI session — assign an owner or spawn a peer") ;;
         esac
@@ -1364,15 +1416,21 @@ main() {
     done
 
     # --- wave-clear (gate A): owned 🔧 only; orphans never block ---
+    # Drop-state (layer still active?) is a *recipe* question — use provenance,
+    # not HAPI_META_MANIFEST ~/.config. A stale mirror that still lists a DROPPED
+    # layer as active must not defer the wave or keep sticky 🔧 (#2376, 2026-11-20).
+    # Rebuild already cooks from the repo recipe; composition drift is remirror hygiene.
     local -a Q_WAVE
     local WAVE_UNLOCK=0 WAVE_DEFER="" WAVE_ID=""
     local manifest_path manifest_text members_json wave_adv prev_wave
-    manifest_path="${HAPI_META_MANIFEST:-$(hapi_manifest_path "$HAPI_PRIMARY")}"
-    if [[ -f "$manifest_path" ]]; then
+    manifest_path="$(hapi_manifest_provenance_path "$HAPI_PRIMARY")"
+    if [[ -n "${provenance_text_early:-}" ]]; then
+        manifest_text="$provenance_text_early"
+    elif [[ -f "$manifest_path" ]]; then
         manifest_text="$(cat "$manifest_path")"
     else
         manifest_text=""
-        vlog "wave: manifest missing at $manifest_path — treating layers as clean"
+        vlog "wave: provenance manifest missing at $manifest_path — treating layers as clean"
     fi
     members_json='[]'
     for sid8 in "${!SESS_ID[@]}"; do
@@ -1592,7 +1650,9 @@ _do_wave_unlock_ping() {
 Owned merged PR(s) cleaned (gate A: soup layer gone + worktree gone): #${prs_csv//,/, #}
 
 You MAY rematerialize without waiting for further operator approval:
-1. \`hapi-driver-status --quiet\` (exit 0 idle; 75 = rebuild/switch already in progress — wait)
+1. \`hapi-driver-status --quiet\` (exit 0 idle; 75 = rebuild/switch in progress — wait;
+   76 = remat escalation hold ACTIVE — someone owns a broken compose, only that
+   Meta owner may proceed, so ping them rather than rebuilding; 2 = stale status)
 2. \`hapi-sync-fork-main && git push origin main\` (if fork main behind upstream)
 3. \`hapi-driver-rebuild --build-web --verify\`
 4. \`hapi-verify-web-dist\` + \`hapi-restart-hub\` if hub/cli changed

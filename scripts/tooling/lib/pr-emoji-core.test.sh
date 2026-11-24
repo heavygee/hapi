@@ -448,6 +448,129 @@ else
     eq "findings dirty: Major" "no" "no"
 fi
 
+# Explicit "Needs changes" verdict with NO findings list and NO [Major] tags.
+# Real shape: tiann/hapi#2147 round 9 (review 5986856502, tip 832dbd852625).
+# The bot stopped at the approach, so it emitted no finding bullets and no
+# **Findings** section — the old findings-section reader saw a missing section
+# as an empty one and returned clean, chipping ✅ "full green" on a PR that
+# simultaneously wore GitHub's `codex-review:changes` label. The most severe
+# outcome (review aborted) produced the cleanest chip.
+_dirty_body_needs_changes_no_findings='**⚠️ Needs changes**
+
+Review mode: follow-up after new commits
+
+**Requirement — Pass**
+
+Boards gives operators a durable work queue.
+
+**Approach — Needs changes**
+
+Issue creation needs a stronger write contract.
+
+**Code — Not reviewed**
+
+Code review stopped at the issue-creation approach.
+
+**Testing**
+
+Not run (automation; PR code execution is prohibited).
+'
+if pec_bot_body_findings_clean "$_dirty_body_needs_changes_no_findings"; then
+    eq "findings dirty: Needs changes verdict, no findings list" "yes" "no"
+else
+    eq "findings dirty: Needs changes verdict, no findings list" "no" "no"
+fi
+
+# Section-level verdict only (no header), em dash as the bot emits it.
+_dirty_body_section_needs_changes='Review mode: initial
+
+**Approach — Needs changes**
+
+Policy resolution is unsound.
+'
+if pec_bot_body_findings_clean "$_dirty_body_section_needs_changes"; then
+    eq "findings dirty: section-level Needs changes" "yes" "no"
+else
+    eq "findings dirty: section-level Needs changes" "no" "no"
+fi
+
+# Regression guard: the verdict check must not catch a passing header. 27 real
+# "All stages passed" bodies on #2147 stayed clean after the fix.
+_clean_body_all_stages_passed='**✅ All stages passed** (1 Minor)
+
+Review mode: follow-up after new commits
+
+**Requirement — Pass**
+
+Fine.
+
+**Code — Reviewed**
+
+No reportable code issues found.
+'
+if pec_bot_body_findings_clean "$_clean_body_all_stages_passed"; then
+    eq "findings clean: All stages passed header" "yes" "yes"
+else
+    eq "findings clean: All stages passed header" "no" "yes"
+fi
+
+# pec_attestation_is_stale: cold-review-clean attests the head it was given to.
+# tiann/hapi#945 was labelled 04:12:22Z then pushed at 05:07:38Z and 05:18:42Z,
+# and chipped ✅ "self-merge eligible" on a tip nobody had reviewed.
+st() { pec_attestation_is_stale "$1" "$2" && echo stale || echo fresh; }
+eq "attestation stale: head newer than label" \
+    "$(st 2026-11-20T04:12:22Z 2026-11-20T05:18:42Z)" "stale"
+eq "attestation fresh: head older than label" \
+    "$(st 2026-11-20T05:18:42Z 2026-11-20T04:12:22Z)" "fresh"
+eq "attestation fresh: identical timestamps" \
+    "$(st 2026-11-20T04:12:22Z 2026-11-20T04:12:22Z)" "fresh"
+# Unknown either side must NOT invent a downgrade — absence of evidence that the
+# head moved is not evidence that it did.
+eq "attestation fresh: empty head" "$(st 2026-11-20T04:12:22Z '')" "fresh"
+eq "attestation fresh: empty label" "$(st '' 2026-11-20T05:18:42Z)" "fresh"
+eq "attestation fresh: both empty" "$(st '' '')" "fresh"
+# Crossing a day/month boundary must still compare correctly (lexical ISO).
+eq "attestation stale: across month boundary" \
+    "$(st 2026-11-30T23:59:59Z 2026-12-01T00:00:01Z)" "stale"
+
+# bot_stale (arg 16): a clean verdict belonging to an older head must not read
+# as "address latest bot review" — there is nothing to address, it needs a
+# review of THIS tip. tiann/hapi#945 wore ✅ "self-merge eligible" off a verdict
+# 984 commits behind the tip, with bot-skip so no fresh one would ever arrive.
+_stale_decided="$(pec_decide_emoji 1 0 0 1 0 1 0 0 0 1 0 0 0 0 0 1)"
+eq "bot_stale: emoji is not green" "$(emoji_of "$_stale_decided")" "⚠️"
+eq "bot_stale: action names the stale head" \
+    "$(action_of "$_stale_decided")" \
+    "bot verdict is for an older head — re-review this tip (or attest with cold-review-clean)"
+
+# Same inputs WITHOUT the stale bit must keep the old wording (regression guard).
+_fresh_decided="$(pec_decide_emoji 1 0 0 1 0 1 0 0 0 1 0 0 0 0 0 0)"
+eq "bot_stale unset: keeps address-latest wording" \
+    "$(action_of "$_fresh_decided")" "address latest bot review"
+
+# Omitting arg 16 entirely must behave exactly as passing 0 (back-compat: every
+# existing call site passes 15 args).
+eq "bot_stale omitted: same as 0" \
+    "$(action_of "$(pec_decide_emoji 1 0 0 1 0 1 0 0 0 1 0 0 0 0 0)")" \
+    "address latest bot review"
+
+# "Stacked on #N" / "Depends on #N" are the same claim as "blocked on #N".
+# tiann/hapi#2530 declares "**Stacked on #2520**" under a "## Depends on"
+# heading; none of the old patterns matched, so it drew an hourly sticky ping
+# for a dependency its peer could not act on — the bot's objection was exactly
+# "land #2520 first, then rebase".
+eq "blocked dep: Stacked on #N" \
+    "$(pec_blocked_upstream_dep_from_body '**Stacked on #2520** (flagship chrome)')" "#2520"
+eq "blocked dep: Depends on #N" \
+    "$(pec_blocked_upstream_dep_from_body 'Depends on #77 landing first.')" "#77"
+eq "blocked dep: blocked on #N still works" \
+    "$(pec_blocked_upstream_dep_from_body 'blocked on #123')" "#123"
+eq "blocked dep: no dependency stays empty" \
+    "$(pec_blocked_upstream_dep_from_body 'Normal body mentioning #999.')" ""
+eq "blocked dep: action names the dependency" \
+    "$(pec_blocked_upstream_action '**Stacked on #2520**')" \
+    "blocked upstream — wait on #2520 (status:blocked-upstream)"
+
 eq "status_from_emoji clean" "$(pec_status_from_emoji '✅')" "clean"
 eq "status_from_emoji needs_work" "$(pec_status_from_emoji '⚠️')" "needs_work"
 eq "status_from_emoji unknown" "$(pec_status_from_emoji '?')" "unknown"
@@ -514,5 +637,40 @@ eq "ping sticky 🔧 on window" "$(pec_should_ping "🔧" "🔧" "a" "a" 0 100 1
 eq "emit none on complete" "$(pec_emit_reason "🧹" "🔧" "a" "b" 0 100 10 1 || true)" "none"
 
 echo ""
+
+# merge_state_raw (arg 17): merge_bad fires for dirty/behind/unknown/empty, and
+# all four used to render as "merge state dirty" — false for three of them.
+# tiann/hapi#2147 (2026-11-21): GitHub returned UNKNOWN on a cold cache, the
+# chip said "rebase (merge state dirty)", and three sources said clean.
+ms() { action_of "$(pec_decide_emoji 1 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 "$1")"; }
+eq "merge_state dirty names dirty"    "$(ms dirty)"   "rebase (merge state dirty)"
+eq "merge_state behind names behind"  "$(ms behind)"  "rebase (behind base)"
+eq "merge_state unknown is not dirty" "$(ms unknown)" "merge state unknown — recheck before trusting"
+eq "merge_state empty is not dirty"   "$(ms '')"      "merge state unknown — recheck before trusting"
+
+# checks_inherited (arg 18): a head whose failing gate is ALSO red on the base
+# tip cannot be fixed from the branch. tiann/hapi#945 (2026-11-23): upstream
+# main had been red since the #2519 merge, the PR touched no e2e/auth code, and
+# the chip still said "fix failing CI" — so the peer was told to debug someone
+# else's regression, and acting on it would have voided a cold-review-clean
+# attestation to change nothing. It refused the chip and was right to.
+ci() { action_of "$(pec_decide_emoji 1 0 0 0 "$2" 1 0 1 0 0 0 0 0 0 0 0 "" "$1")"; }
+eq "inherited red does not blame the PR" "$(ci 1 0)" \
+    "CI red on the base too — not this PR's to fix; recheck when base is green"
+eq "own red still says fix failing CI"   "$(ci 0 0)" "fix failing CI"
+# Anti-drift: hapi-pr-emoji-batch recognises this exact string to suppress the
+# peer nag (blockedUpstream contract, #128). If the emitter and the recogniser
+# ever diverge the nag comes back silently, so pin them equal here.
+eq "recogniser matches what decide emits" "$(ci 1 0)" "$(pec_checks_inherited_action)"
+# Pending outranks both: an unfinished run is nobody's failure yet, so neither
+# "fix" nor "inherited" may appear — and an inherited flag must not suppress it.
+eq "pending beats inherited"             "$(ci 1 1)" "CI running"
+eq "pending beats own red"               "$(ci 0 1)" "CI running"
+# Default must stay blame-the-PR: callers that never pass arg 18 (and the
+# uncertainty path in _base_checks_failing, which returns 0 on any doubt) must
+# not silently excuse a genuinely broken PR.
+eq "arg 18 omitted keeps old behaviour" \
+    "$(action_of "$(pec_decide_emoji 1 0 0 0 0 1 0 1 0 0 0 0)")" "fix failing CI"
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

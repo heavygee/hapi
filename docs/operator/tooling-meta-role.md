@@ -115,7 +115,112 @@ Then **abort the WIP and clear your own hold** (`hapi-remat-hold clear` with
 remat and build-web; leaving one set while a peer reshapes freezes the fleet for no
 reason. The previous tip stays live and serving throughout.
 
-## 3. Done is not yours to declare — ask the predecessor
+## 3. DONE HAS A COMMAND. Run it before you stop.
+
+```
+hapi-kitchen-status --quiet   # 0 = green, 75 = busy (fine), 1 / 76 = DIRTY
+```
+
+**You may not end a turn quietly while that returns 1 or 76.** Not "should
+not" — the seat's definition of done is this exit code, not your recollection
+of what you did.
+
+**Read that rule correctly (predecessor, 2026-11-22).** 76 means *remat hold
+active*. While you legitimately hold the lock for an unfinished absorb, the
+kitchen **cannot** return 0, and that is honest. The rule means **"76 ⇒ you are
+not done, so say so"** — NOT "76 ⇒ clear the hold to get a green number."
+Clearing the hold between slices so the check goes 0 is how a peer remats on
+top of your WIP. Anti-pattern. Do not do it.
+
+So: run it at the **start** of every turn before trusting any memory of where
+the work is, and let it set the **tone of the ending** — while 76, the summary
+is `blocked`, names the hold age, and names what remains (files/hunks, or
+"merge committed, verify remaining"). A confident "done" on 76 is exactly how
+41 hours happened.
+
+### Race to the merge commit — split for durability, not for exit 0
+
+A tip-forward `origin/main` merge cannot be committed until **every** conflict
+is resolved, so "commit every 20 files" is impossible mid-`MERGE_HEAD`. What is
+possible, and what this seat got wrong by holding one giant uncommitted merge
+for 41 hours:
+
+1. Resolve the remaining conflicts and **commit the merge on
+   `driver/integration-wip` as soon as they are resolved — even with typecheck
+   still red.** That ends `MERGE_HEAD` and makes `HAPI_REMAT_RESUME=1` safe.
+2. Typecheck fixes and heals are **follow-up commits** on the WIP.
+3. The hold stays until promote. Status stays 76 throughout. That is correct.
+
+An uncommitted `MERGE_HEAD` is the resume-unsafe state, not the hold.
+
+### Routed work while holding a hold
+
+Hold = the absorb IS the job. Everything else is interrupt triage:
+
+| Incoming | Action |
+|---|---|
+| Second remat / compose / "clear the hold for my layer" | **Decline.** Queue after promote. |
+| P0 outage, serving tip broken, or the operator names you | Handle or escalate now |
+| Hygiene that unblocks *this* absorb (a guard, a resolver bug, PRIMARY sync dirt) | Do it — that IS the absorb |
+| Meta dance, Gate A sweeps, chip classifier, interesting triage, `gh`-host bugs | **Defer:** one line in the checkpoint, ping the asker with ETA = after the hold clears, do not context-switch |
+
+The failure is not *receiving* five items — it is **accepting** them into the
+same turn budget while a hold defines you as unfinished. The rule needs no more
+subtlety than: *if it is not required to finish or protect this hold, it waits.*
+
+Reusable decline (so saying no does not cost a paragraph each time):
+
+> Deferring this until the remat hold clears — the absorb is this seat's only
+> job while it is open, and context-switching is what stretched the last one.
+> Logged in `docs/operator/2026-11-19-absorb-redo-checkpoint.md`; I will pick it
+> up after promote. Shout if it is P0 or the serving tip is affected.
+
+This is written in blood. On 2026-11-19→22 this seat held a remat escalation
+for **41+ hours** across several sessions, each one ending with a confident
+summary, while `hapi-kitchen-status` sat at 76 the entire time. The affordance
+already existed — its own header says it is there so "agents (especially
+tooling meta-bot) can answer *how clean is the kitchen?* without shelling five
+commands" — and the seat never ran it once. The failure was not the absorb
+taking long. It was answering "am I done?" from memory when a command would
+have said no.
+
+Three specific traps that produced those confident summaries:
+
+- **"I'm continuing" at the end of a turn is false.** Ending the turn IS
+  stopping; nothing runs between turns. Say what is *done*, never what you are
+  "now doing".
+- **A long-held hold is not automatically wrong, but it is never invisible.**
+  Check whether releasing would actually unblock anyone (if every remat
+  re-hits the same conflict, releasing just hands someone a broken compose) and
+  say which it is.
+- **Routed side-work is the main way this seat loses days.** Each item is real.
+  Decline or defer while a hold is yours, and route it back with a reason.
+
+Backstop, INSTALLED AND ARMED 2026-11-22 — this does not rely on the seat's
+diligence, which is the point:
+
+- `hapi-kitchen-watchdog.timer` → `.service`, every 20min at :07/:27/:47
+  (+45s scatter), `Persistent=true` so a hold that went stale while the box was
+  down still gets caught. Install/disable:
+  `sudo bash scripts/tooling/install-hapi-kitchen-watchdog-timer.sh [--disable]`.
+- It defers entirely to `hapi-kitchen-status` for the verdict and pings the
+  **remat-hold owner** (falling back to `meta-sessions.yaml` → `tooling_meta`).
+- Busy (75) deliberately does not ping. A watchdog that cries wolf during a
+  long rebuild trains the seat to ignore it, and then it protects nothing.
+- `SuccessExitStatus=0 1`: exit 1 is "dirty, owner pinged" — the watchdog
+  working. Exit 2 (dirty, no owner resolvable) is left as a **unit failure**,
+  because that is the case that needs a human.
+
+Verified end to end, not just installed: a real fire logged
+`DIRTY (remat escalation hold ACTIVE) — pinged cbd1073e [remat hold owner]`
+with `Result=success ExecMainStatus=1`.
+
+**An agent cannot do this for itself.** You do not run between turns — ending a
+turn IS stopping — so the poll must live outside the agent. A session-scoped
+cron is not a substitute: it dies with the session and only fires while that
+session's REPL is idle.
+
+## 3z. Done is not yours to declare — ask the predecessor
 
 **POLICY (operator, 2026-11-18).** *"From now on, when you THINK you are done,
 you will ask your predecessor if you actually ARE done. HE is senior, you are
@@ -232,6 +337,103 @@ What makes the job survivable rather than shorter:
    promote by hand onto live `driver/`.**
 6. **One absorb owner, one remat WT.** Do not start a second remat hoping the flock
    saves you.
+
+### Choosing the mode — and why "full-recipe is worse" is about work assignment
+
+The line above is right, but it was never qualified, so it reads as a blanket ban and
+one seat talked itself out of it in an hour. The actual reason:
+
+`driver_remat_layer_gate` refuses any layer diverging by more than **20 commits or 40
+files**, and **in tip-forward mode only** such a layer is SKIPPED — *"re-thin onto
+current soup tip"*, i.e. the **layer owner's** job. full-recipe has no such gate, so
+every one of the 84 layers must merge for the compose to finish, which converts 84
+owners' re-thin work into this seat's hand-merging and makes point 4 above
+structurally impossible. Measured 2026-11-19: `feat/overseer-readonly-entity` alone
+came out at **66 MANUAL hunks across 26 files** under full-recipe.
+
+So the hunk count is NOT the deciding axis. Tip-forward + `union-resolve` left 405
+MANUAL hunks; full-recipe's per-layer total is the same order. **Who owns the work is
+the deciding axis.**
+
+The obvious counter-argument — "tip-forward merges into a tip that already lied, so it
+inherits hollow files and orphan drift" — is answered by the **guard**, not by the
+mode, and this was checked rather than assumed:
+
+- `web/src/components/ProjectGroupRow.tsx` was **0 bytes on the serving tip** (since
+  `b97537bd1`, 2026-11-11, with no importers — the sidebar project-group menu was
+  dead). In the tip-forward WIP it came back at **8107 bytes**, restored mechanically
+  as SUPERSET_THEIRS, and the WIP finished with **zero** zero-byte tracked sources.
+- Orphan drift the tip-forward merge cannot see (e.g. `ensureMessageDeliveryStateColumn`
+  still executing although `driver/job-complete-wake` left the manifest on 2026-11-10)
+  is caught by checking the base actually supplies the behaviour — fork main carries
+  `delivery_state`, its v24→v25 migration, and the same idempotent tolerate-ahead
+  `ADD COLUMN` guard.
+
+**Rule:** tip-forward is the default, including when the tip is known-hollow, *provided*
+the completeness gate runs before promote. Reach for full-recipe only for a deliberate
+recipe audit — not as a repair tool for a bad tip, because repairing a tip costs one
+seat what re-thinning costs 84 owners.
+
+### Habits the predecessor ran that were never written down
+
+Policy essays did not prevent this; these are the actual motions.
+
+1. **Start of turn:** `hapi-kitchen-status --quiet` *before* trusting any memory
+   of where the work is. Every turn.
+2. **End of turn while a hold is yours:** the summary says `blocked`, with hold
+   age and remaining files/hunks. Never "done".
+3. **Instruments over narrative.** When the story and the exit code disagree,
+   the exit code wins. You do not get to *feel* finished.
+4. **After the merge commit, the mechanical phase is not a chat turn.** Promote
+   and verify belong in `hapi job run --wake-on-terminal` so the meter outlives
+   the turn. Conflict union is interactive; promote/verify is not.
+5. **One absorb owner includes refusing to be helpful elsewhere for free.**
+   Helpfulness mid-hold is how the lock becomes a hotel.
+6. **Consult when a rule surprises you — not when the instrument already
+   answered.** `kitchen-status` returning 76 is not a question.
+
+The predecessor's own summary of the difference: they did not run a 20-minute
+self-ping cron, and they also did not hold a known-broken absorb for 41 hours
+while announcing done. The watchdog is a prosthetic for the second failure; the
+first is fixed by habits 1 and 2, not by more timers.
+
+### Read the exit code, and read it from the right place
+
+Three times on 2026-11-20 this seat drew a false conclusion from its own
+verification, which is worth more attention than any single bug:
+
+1. **A command sequence committed past its own failing check.** The check
+   printed its failure and the next line committed anyway. Put the check in a
+   separate call, or gate on it — do not print it and hope.
+2. **`$?` after a pipeline is the LAST command's status, not the interesting
+   one.** `cmd 2>&1 | tail -3; echo $?` reports `tail`'s success. That is how
+   `parse-driver-manifest.mjs` got written off as "exits 0 either way" when it
+   has always failed closed (no argument → 2, bad path → 2, valid → 0). Use
+   `${PIPESTATUS[0]}`, or do not pipe when the status is what you are after.
+3. **Empty grep output is not a pass.** `suite | grep -E 'FAIL|OK'` matching
+   nothing was read as nothing-to-report, when the suite had died at line 189
+   and never reached those cases.
+
+The common shape: the tool answered correctly and the reading was wrong. That
+is the same failure as the green gate on a hollow tree, aimed at ourselves —
+and it is more dangerous, because a misread check retires the suspicion that
+would have found the real problem. Corollary: when a tool's output looks like a
+verdict about your data but might be a complaint about your invocation, check
+which it is before believing either. A raw stack trace from a parser reads like
+"bad manifest" and often means "bad path".
+
+### Kill criteria for "the absorb is done"
+
+1. Completeness gate red → **do not promote.** Not negotiable, and it runs always.
+2. A resolution that "fixes" `tsc` by **emptying or deleting a file present in main** →
+   abort that resolution and fix the dependencies instead. **Never empty a file to clear
+   a compile error.** `b97537bd1` ("make the merged tree compile — 180 errors to zero")
+   emptied 15 files and created `ProjectGroupRow.tsx` empty; that is how a shipped
+   feature dies silently with its own error message.
+3. A fat layer with an unreasonable conflict surface → re-thin or heal **that layer**.
+   Do not `--theirs` a hot file to reach EXIT=0.
+4. After all layers: completeness vs `origin/main` must be green **before** package
+   tests are treated as meaning anything.
 
 ### Additions are not overlaps (2026-11-19 — read this before resolving anything)
 

@@ -1,156 +1,205 @@
 import { describe, expect, test } from 'bun:test'
+// Runner note: this file runs under bun:test, whose `test.each` typing takes a
+// table of ROWS, while upstream's copy passes flat arrays. Each flat table is
+// wrapped into one-element rows — runtime behaviour is identical (a row's single
+// element is passed as the single callback argument), it is only the typing that
+// differs between runners.
 import {
     Capabilities,
+    Flavors,
     getFlavorLabel,
+    getPermissionModesForFlavor,
+    getPermissionReplyStyle,
+    getYoloToggleMigrationMode,
     hasCapability,
     isKnownFlavor,
+    isPermissionModeAllowedForFlavor,
+    isSteeringSupportedForFlavor,
+    isSteeringSupportedForSession,
+    resolveHapiYoloPermissionMode,
     supportsEffort,
     supportsModelChange,
-    isCodexFamilyFlavor,
+    usesNativePermissionSelect,
+    usesSharedPermissionModeState,
 } from './flavors'
+import {
+    AGENT_FLAVORS,
+    getPermissionModeLabel,
+    getPermissionModeOptionsForFlavor,
+    getPermissionModeTone,
+    PERMISSION_MODES
+} from './modes'
 
-describe('hasCapability', () => {
-    test('agy supports model-change and effort', () => {
+// Values that are not a registered flavor, including names an object lookup would inherit.
+const UNREGISTERED = [null, undefined, '', 'unknown-flavor', 'Claude', 'Pi', '__proto__', 'constructor'] as const
+
+describe('flavor registry', () => {
+    // The agent selectors list flavors in this order.
+    test('AGENT_FLAVORS keeps its order', () => {
+        expect([...AGENT_FLAVORS]).toEqual([
+            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+        ])
+    })
+
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s is a known flavor', (flavor) => {
+        expect(isKnownFlavor(flavor)).toBe(true)
+    })
+
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p is not a known flavor', (value) => {
+        expect(isKnownFlavor(value)).toBe(false)
+    })
+})
+
+describe('capability queries', () => {
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s: the convenience queries agree with hasCapability', (flavor) => {
+        expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, Capabilities.ModelChange))
+        expect(supportsEffort(flavor)).toBe(hasCapability(flavor, Capabilities.Effort))
+    })
+
+    // Ledger B1's alarm, carried over from the fork's version of this file.
+    // The consistency check above cannot replace it: it asserts only that
+    // supportsEffort agrees with hasCapability, so flipping agy's Effort off
+    // keeps both sides agreeing and the suite green. That is exactly how the
+    // capability was lost before — a previous absorb reverted upstream #2244
+    // and the same pass renamed the test to 'agy supports model-change but not
+    // effort', so nothing reported it.
+    test('agy supports model-change AND effort (upstream #2244)', () => {
         expect(hasCapability('agy', Capabilities.ModelChange)).toBe(true)
-        // Back to upstream #2244. The 'but not effort' wording this replaces was
-        // written to match a line a previous absorb had reverted, not a decision.
         expect(hasCapability('agy', Capabilities.Effort)).toBe(true)
     })
+})
 
-    test('claude supports model-change', () => {
-        expect(hasCapability('claude', Capabilities.ModelChange)).toBe(true)
+describe('auto-approve mode', () => {
+    test.each([
+        ['agy', 'always-proceed'],
+        ['claude', 'bypassPermissions'],
+        ['codex', 'yolo'],
+    ] as const)('%s uses %s, the only auto-approve mode in its list', (flavor, mode) => {
+        expect(resolveHapiYoloPermissionMode(flavor)).toBe(mode)
     })
 
-    test('claude supports effort', () => {
-        expect(hasCapability('claude', Capabilities.Effort)).toBe(true)
+    test('a flavor with modes but no auto-approve mode has none, and a flavor without modes has none', () => {
+        expect(getPermissionModesForFlavor('claude')).not.toContain('yolo')
+        expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
+        expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
     })
 
-    test('gemini supports model-change but not effort', () => {
-        expect(hasCapability('gemini', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('gemini', Capabilities.Effort)).toBe(false)
-    })
-
-    test('dsh supports model-change but not effort (ACP config options)', () => {
-        expect(hasCapability('dsh', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('dsh', Capabilities.Effort)).toBe(false)
-    })
-
-    test('codex supports model-change but not effort', () => {
-        expect(hasCapability('codex', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('codex', Capabilities.Effort)).toBe(false)
-    })
-
-    test('cursor supports model-change but not effort', () => {
-        expect(hasCapability('cursor', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('cursor', Capabilities.Effort)).toBe(false)
-    })
-
-    test('opencode supports model-change but not effort', () => {
-        expect(hasCapability('opencode', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('opencode', Capabilities.Effort)).toBe(false)
-    })
-
-    test('pi supports model-change and effort', () => {
-        expect(hasCapability('pi', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('pi', Capabilities.Effort)).toBe(true)
-    })
-
-    test('kimi supports model-change and effort', () => {
-        expect(hasCapability('kimi', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('kimi', Capabilities.Effort)).toBe(true)
-    })
-
-    test('copilot supports model-change and effort', () => {
-        expect(hasCapability('copilot', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('copilot', Capabilities.Effort)).toBe(true)
-    })
-
-    test('grok supports runtime model and effort switching through ACP', () => {
-        expect(hasCapability('grok', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('grok', Capabilities.Effort)).toBe(true)
-    })
-
-    test('unknown flavor returns false', () => {
-        expect(hasCapability('unknown-flavor', Capabilities.ModelChange)).toBe(false)
-    })
-
-    test('null/undefined flavor returns false', () => {
-        expect(hasCapability(null, Capabilities.ModelChange)).toBe(false)
-        expect(hasCapability(undefined, Capabilities.ModelChange)).toBe(false)
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s: the auto-approve mode is one of its own modes', (flavor) => {
+        const mode = resolveHapiYoloPermissionMode(flavor)
+        if (mode !== null) expect(getPermissionModesForFlavor(flavor)).toContain(mode)
     })
 })
 
-describe('getFlavorLabel', () => {
-    test('known flavors return display names', () => {
-        expect(getFlavorLabel('agy')).toBe('Antigravity')
-        expect(getFlavorLabel('claude')).toBe('Claude')
-        expect(getFlavorLabel('gemini')).toBe('Gemini')
-        expect(getFlavorLabel('codex')).toBe('Codex')
-        expect(getFlavorLabel('dsh')).toBe('DeepSeek Harness')
-        expect(getFlavorLabel('cursor')).toBe('Cursor')
-        expect(getFlavorLabel('opencode')).toBe('OpenCode')
-        expect(getFlavorLabel('pi')).toBe('Pi')
-        expect(getFlavorLabel('kimi')).toBe('Kimi')
-        expect(getFlavorLabel('copilot')).toBe('Copilot')
-        expect(getFlavorLabel('grok')).toBe('Grok Build')
+describe('new-session form mode source', () => {
+    test('a flavor without modes is managed: no native select and no shared state', () => {
+        for (const flavor of ['dsh', 'pi'] as const) {
+            expect(usesNativePermissionSelect(flavor)).toBe(false)
+            expect(usesSharedPermissionModeState(flavor)).toBe(false)
+        }
     })
 
-    test('unknown flavor returns Unknown', () => {
-        expect(getFlavorLabel('some-new-cli')).toBe('Unknown')
+    test('a flavor with its own form state has a native select outside the shared state', () => {
+        expect(usesNativePermissionSelect('grok')).toBe(true)
+        expect(usesSharedPermissionModeState('grok')).toBe(false)
     })
 
-    test('null/undefined returns Unknown', () => {
-        expect(getFlavorLabel(null)).toBe('Unknown')
-        expect(getFlavorLabel(undefined)).toBe('Unknown')
+    test('other flavors with modes use the native select and the shared state', () => {
+        expect(usesNativePermissionSelect('codex')).toBe(true)
+        expect(usesSharedPermissionModeState('codex')).toBe(true)
     })
 })
 
-describe('isKnownFlavor', () => {
-    test('returns true for registered flavors', () => {
-        expect(isKnownFlavor('agy')).toBe(true)
-        expect(isKnownFlavor('claude')).toBe(true)
-        expect(isKnownFlavor('gemini')).toBe(true)
-        expect(isKnownFlavor('codex')).toBe(true)
-        expect(isKnownFlavor('dsh')).toBe(true)
-        expect(isKnownFlavor('cursor')).toBe(true)
-        expect(isKnownFlavor('opencode')).toBe(true)
-        expect(isKnownFlavor('pi')).toBe(true)
-        expect(isKnownFlavor('kimi')).toBe(true)
-        expect(isKnownFlavor('copilot')).toBe(true)
-        expect(isKnownFlavor('grok')).toBe(true)
+describe('YOLO toggle migration', () => {
+    test('a flavor that migrates the saved toggle maps it to its auto-approve mode', () => {
+        for (const flavor of ['agy', 'claude', 'codex', 'cursor'] as const) {
+            expect(getYoloToggleMigrationMode(flavor)).toBe(resolveHapiYoloPermissionMode(flavor))
+        }
     })
 
-    test('returns false for unknown/null/undefined', () => {
-        expect(isKnownFlavor('foo')).toBe(false)
-        expect(isKnownFlavor(null)).toBe(false)
-        expect(isKnownFlavor(undefined)).toBe(false)
+    test('a flavor that does not migrate has no migration mode even with an auto-approve mode', () => {
+        expect(resolveHapiYoloPermissionMode('copilot')).not.toBeNull()
+        expect(getYoloToggleMigrationMode('copilot')).toBeNull()
     })
 })
 
-describe('convenience functions', () => {
-    test('treats Grok as a generic ACP/Codex-family permission flow', () => {
-        expect(isCodexFamilyFlavor('grok')).toBe(true)
+describe('unregistered flavors', () => {
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p falls back to the neutral record', (flavor) => {
+        expect(hasCapability(flavor, Capabilities.ModelChange)).toBe(false)
+        expect(supportsModelChange(flavor)).toBe(false)
+        expect(supportsEffort(flavor)).toBe(false)
+        expect(getFlavorLabel(flavor)).toBe('Unknown')
+        expect(getPermissionReplyStyle(flavor)).toBe('generic')
+        expect(usesNativePermissionSelect(flavor)).toBe(false)
+        expect(usesSharedPermissionModeState(flavor)).toBe(false)
+        expect(getYoloToggleMigrationMode(flavor)).toBeNull()
+        expect(resolveHapiYoloPermissionMode(flavor)).toBeNull()
+        expect(isSteeringSupportedForFlavor(flavor)).toBe(false)
+        expect(isSteeringSupportedForSession({ flavor })).toBe(false)
     })
 
-    test('supportsModelChange matches hasCapability', () => {
-        expect(supportsModelChange('agy')).toBe(true)
-        expect(supportsModelChange('claude')).toBe(true)
-        expect(supportsModelChange('gemini')).toBe(true)
-        expect(supportsModelChange('codex')).toBe(true)
-        expect(supportsModelChange('opencode')).toBe(true)
-        expect(supportsModelChange('cursor')).toBe(true)
-        expect(supportsModelChange('pi')).toBe(true)
-        expect(supportsModelChange('kimi')).toBe(true)
-        expect(supportsModelChange(null)).toBe(false)
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p keeps the Claude permission mode list', (flavor) => {
+        expect(getPermissionModesForFlavor(flavor)).toEqual(getPermissionModesForFlavor('claude'))
+        expect(getPermissionModeOptionsForFlavor(flavor)).toEqual(getPermissionModeOptionsForFlavor('claude'))
+        for (const mode of PERMISSION_MODES) {
+            expect(isPermissionModeAllowedForFlavor(mode, flavor)).toBe(isPermissionModeAllowedForFlavor(mode, 'claude'))
+        }
+    })
+})
+
+describe('getPermissionReplyStyle with a tool name', () => {
+    test.each((['CodexSearch', 'GeminiAsk', 'OpenCodeRead', 'CopilotChat', 'CursorList'] as const).map((v) => [v] as const))(
+        'a %s tool is answered with decisions in any flavor',
+        (toolName) => {
+            for (const flavor of [...AGENT_FLAVORS, null, 'unknown-flavor']) {
+                expect(getPermissionReplyStyle(flavor, toolName)).toBe('decision')
+            }
+        }
+    )
+
+    test('other tool names keep the flavor style', () => {
+        expect(getPermissionReplyStyle('claude', 'Bash')).toBe(getPermissionReplyStyle('claude'))
+        expect(getPermissionReplyStyle('agy', 'Edit')).toBe(getPermissionReplyStyle('agy'))
     })
 
-    test('supportsEffort matches hasCapability', () => {
-        expect(supportsEffort('claude')).toBe(true)
-        expect(supportsEffort('codex')).toBe(false)
-        expect(supportsEffort('gemini')).toBe(false)
-        expect(supportsEffort('pi')).toBe(true)
-        expect(supportsEffort('grok')).toBe(true)
-        expect(supportsEffort('kimi')).toBe(true)
-        expect(supportsEffort(null)).toBe(false)
+    test('the prefix match is case-sensitive and anchored at the start', () => {
+        expect(getPermissionReplyStyle('claude', 'codexSearch')).toBe(getPermissionReplyStyle('claude'))
+        expect(getPermissionReplyStyle('claude', 'MyCodexTool')).toBe(getPermissionReplyStyle('claude'))
+    })
+})
+
+describe('permission mode membership', () => {
+    test.each([...AGENT_FLAVORS, ...UNREGISTERED].map((v) => [v] as const))('%p: every query agrees on which modes are allowed', (flavor) => {
+        const modes: readonly string[] = getPermissionModesForFlavor(flavor)
+        for (const mode of PERMISSION_MODES) {
+            expect(isPermissionModeAllowedForFlavor(mode, flavor)).toBe(modes.includes(mode))
+            if (isKnownFlavor(flavor)) {
+                expect(Flavors[flavor].allowsPermissionMode(mode)).toBe(modes.includes(mode))
+            }
+        }
+        if (isKnownFlavor(flavor)) {
+            expect(Flavors[flavor].allowsPermissionMode('not-a-mode')).toBe(false)
+        }
+    })
+
+    test('a flavor without modes allows none', () => {
+        for (const mode of PERMISSION_MODES) {
+            expect(isPermissionModeAllowedForFlavor(mode, 'pi')).toBe(false)
+        }
+    })
+})
+
+describe('getPermissionModeOptionsForFlavor', () => {
+    test('maps each mode to its label and tone', () => {
+        expect(getPermissionModeOptionsForFlavor('codex')).toEqual(
+            getPermissionModesForFlavor('codex').map((mode) => ({
+                mode,
+                label: getPermissionModeLabel(mode),
+                tone: getPermissionModeTone(mode)
+            }))
+        )
+    })
+
+    test('is empty for a flavor without modes', () => {
+        expect(getPermissionModeOptionsForFlavor('pi')).toEqual([])
     })
 })

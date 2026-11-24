@@ -115,6 +115,65 @@ struct ChatView: View {
                             Label("Scratchlist", systemImage: "note.text")
                         }
                     }
+                    Divider()
+                    if model.interactor.canForkCurrentConversation {
+                        Button {
+                            forkConfirmOpen = true
+                        } label: {
+                            Label("Fork Conversation", systemImage: "arrow.triangle.branch")
+                        }
+                        .disabled(model.interactor.historyActionPending)
+                    }
+                    if !model.historyPointMessages.isEmpty {
+                        Button {
+                            historyOpen = true
+                        } label: {
+                            Label("Rewind or Fork…", systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                    Button {
+                        model.exportConversation()
+                    } label: {
+                        Label("Export Conversation…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(model.isExporting)
+                    Divider()
+                    Button {
+                        renameText = model.header.title
+                        renameOpen = true
+                    } label: {
+                        Label("Rename…", systemImage: "pencil")
+                    }
+                    if model.showsTranslateInputToggle {
+                        // Web `SessionActionMenu` translate item: the label
+                        // names the action the tap performs.
+                        let enabled = model.interactor.translateInputEnabled
+                        Button {
+                            model.interactor.setTranslateInput(!enabled)
+                        } label: {
+                            if enabled {
+                                Label("Stop translating my messages", systemImage: "translate")
+                            } else {
+                                Label("Translate my messages to English", systemImage: "translate")
+                            }
+                        }
+                    }
+                    // Web `SessionActionMenu`: reopen/delete only for a known
+                    // inactive session; a removal closes this chat.
+                    if model.sessionIsActive == false {
+                        Button {
+                            model.interactor.reopenSession()
+                        } label: {
+                            Label("Reopen", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(model.interactor.sessionOpPending)
+                        Button(role: .destructive) {
+                            deleteOpen = true
+                        } label: {
+                            Label("Delete…", systemImage: "trash")
+                        }
+                        .disabled(model.interactor.sessionOpPending)
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -275,6 +334,162 @@ struct ChatView: View {
             Label("No messages yet", systemImage: "bubble.left.and.bubble.right")
         } description: {
             Text("Messages will appear here as the agent works.")
+        }
+    }
+}
+
+/// Folded iPhone Duo: once the reader scrolls toward newer output, the title
+/// row stays minimized (content reflows into it) until the transcript's top.
+/// The system offers no permanently minimized state.
+private struct FoldedTitleMinimization: ViewModifier {
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *), isActive {
+            content
+                .toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)
+                .toolbarMinimizationRestoration(.atScrollEdge, for: .navigationBar)
+                .toolbarMinimizationSafeAreaAdjustment(.enabled, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+
+/// Folded iPhone Duo and Mac: the system inline title is leading-aligned,
+/// unlike the fixed centered `.principal` slot (a leading item becomes a glass
+/// button). The subtitle is plain text, so the agent icon is omitted here;
+/// before iOS 26 (macOS 14/15) only the title is shown.
+private struct FoldedSystemTitle: ViewModifier {
+    let isActive: Bool
+    let title: String
+    let subtitle: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), isActive {
+            content
+                .navigationTitle(Text(verbatim: title))
+                .navigationSubtitle(Text(verbatim: subtitle ?? ""))
+        } else if isActive {
+            content.navigationTitle(Text(verbatim: title))
+        } else {
+            content
+        }
+    }
+}
+
+/// Fork or rewind at a loaded user message with a native history point
+/// (web message actions). Kept out of the transcript so its cached row
+/// heights and text selection stay untouched.
+private struct ConversationHistorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let model: ChatModel
+    @State private var pending: PendingAction?
+
+    private enum PendingAction: Identifiable {
+        case fork(String)
+        case rewind(String)
+
+        var id: String {
+            switch self {
+            case .fork(let localId): "fork:\(localId)"
+            case .rewind(let localId): "rewind:\(localId)"
+            }
+        }
+    }
+
+    var body: some View {
+        let messages = model.historyPointMessages
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(messages, id: \.id) { message in
+                        row(message)
+                    }
+                } footer: {
+                    Text("Only messages with a native history point are listed. Load older messages in the conversation to reach earlier ones.")
+                }
+            }
+            .overlay {
+                if messages.isEmpty {
+                    ContentUnavailableView("No History Points", systemImage: "clock.arrow.circlepath")
+                }
+            }
+            .disabled(model.interactor.historyActionPending)
+            .navigationTitle("Conversation History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .alert(
+                pendingTitle,
+                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                presenting: pending
+            ) { action in
+                switch action {
+                case .fork(let localId):
+                    Button("Fork") {
+                        model.interactor.forkConversation(fromMessageLocalId: localId)
+                        dismiss()
+                    }
+                case .rewind(let localId):
+                    Button("Rewind", role: .destructive) {
+                        model.interactor.rewindConversation(toMessageLocalId: localId)
+                        dismiss()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { action in
+                switch action {
+                case .fork:
+                    Text("Create a new session from this point? The current session will not be changed.")
+                case .rewind:
+                    Text("Rewind this session to this point? Later conversation history will be permanently removed. Files will not be changed.")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var pendingTitle: Text {
+        switch pending {
+        case .some(.rewind): Text("Rewind Conversation")
+        default: Text("Fork Conversation")
+        }
+    }
+
+    private func row(_ message: UserTextBlock) -> some View {
+        let actions = model.interactor.historyActions(forMessageLocalId: message.localId)
+        // A translated prompt is listed as the user typed it (bubble default).
+        let text = message.translatedFrom ?? message.text
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: text.isEmpty ? " " : text)
+                    .lineLimit(3)
+                Text(verbatim: Date(timeIntervalSince1970: Double(message.createdAt) / 1000)
+                    .formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                if actions.fork, let localId = message.localId {
+                    Button("Fork from Here", systemImage: "arrow.triangle.branch") {
+                        pending = .fork(localId)
+                    }
+                }
+                if actions.rewind, let localId = message.localId {
+                    Button("Rewind to Here", systemImage: "arrow.uturn.backward", role: .destructive) {
+                        pending = .rewind(localId)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("History actions")
         }
     }
 }

@@ -1,37 +1,6 @@
 import chalk from 'chalk'
-import { agyCommand } from './agy'
-import { authCommand } from './auth'
-import { claudeCommand } from './claude'
-import { codexCommand } from './codex'
-import { dshCommand } from './dsh'
-import { cursorCommand } from './cursor'
-import { connectCommand } from './connect'
-import { runnerCommand } from './runner'
-import { resumeCommand } from './resume'
-import { doctorCommand } from './doctor'
-import { kimiCommand } from './kimi'
-import { copilotCommand } from './copilot'
-import { grokCommand } from './grok'
-import { opencodeCommand } from './opencode'
-import { piCommand } from './pi'
-import { hookForwarderCommand } from './hookForwarder'
-import { mcpCommand } from './mcp'
-import { mcpProxyCommand } from './mcpProxy'
-import { notifyCommand } from './notify'
-import { linkPrCommand } from './linkPr'
 import { hubCommand } from './hub'
-import { pingPeerCommand } from './pingPeer'
-import { inspectPeerCommand } from './inspectPeer'
-import { archivePeerCommand } from './archivePeer'
 import { helpCommand } from './help'
-import { jobCommand } from './job'
-import { spawnPeerCommand } from './spawnPeer'
-import { displayLinksCommand } from './displayLinks'
-import { versionCommand } from './version'
-import { searchPeersCommand } from './searchPeers'
-import { searchContentCommand } from './searchContent'
-import { linkIssueCommand } from './linkIssue'
-import { setModeCommand } from './setMode'
 import type { CommandContext, CommandDefinition } from './types'
 
 // Gemini CLI was sunset (Google stopped serving the consumer Gemini CLI on
@@ -54,6 +23,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['auth', async () => (await import('./auth')).authCommand],
     ['attach', async () => (await import('./attach')).attachCommand],
     ['detach', async () => (await import('./attach')).detachCommand],
+    ['codex-desktop', async () => (await import('./codexDesktop')).codexDesktopCommand],
     ['claude', async () => (await import('./claude')).claudeCommand],
     ['connect', async () => (await import('./connect')).connectCommand],
     ['codex', async () => (await import('./codex')).codexCommand],

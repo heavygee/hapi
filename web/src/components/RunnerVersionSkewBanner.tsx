@@ -190,10 +190,13 @@ export function collectConfirmedAutoUpgradeToasts(options: {
 export function RunnerVersionSkewBanner({
     topClassName,
     stacked = false,
+    inStatusStack = false,
 }: {
     topClassName?: string
-    /** When true, parent owns fixed positioning (share a vertical stack). */
+    /** Fork: TopFleetBanners owns fixed positioning and shares a vertical stack. */
     stacked?: boolean
+    /** Upstream: rendered inside the status stack, which spaces its own children. */
+    inStatusStack?: boolean
 } = {}) {
     const { api, token, baseUrl } = useAppContext()
     const queryClient = useQueryClient()
@@ -476,6 +479,14 @@ export function RunnerVersionSkewBanner({
         return null
     }
 
+    // Three placements, because the two stacked callers have different
+    // containers: TopFleetBanners lays out full-width rows, upstream's status
+    // stack spaces its own children, and standalone is fixed-positioned.
+    const placement = stacked
+        ? 'relative w-full'
+        : inStatusStack
+            ? 'mx-4 mt-2 shrink-0'
+            : topClassName ?? `fixed left-4 right-4 z-40 ${isOnline ? 'top-2' : 'top-10'}`
     const hosts = skewed.map(machineDisplayHost).join(', ')
 
     if (minimized) {
@@ -483,7 +494,7 @@ export function RunnerVersionSkewBanner({
             <div
                 data-testid="runner-version-skew-banner"
                 data-state="minimized"
-                className={positionClass}
+                className={placement}
             >
                 <button
                     type="button"
@@ -504,7 +515,7 @@ export function RunnerVersionSkewBanner({
             data-testid="runner-version-skew-banner"
             data-state="expanded"
             role="alert"
-            className={`${positionClass} max-h-[40vh] overflow-y-auto rounded-lg border-2 border-amber-500 bg-zinc-50 p-3 shadow-lg dark:bg-zinc-900`}
+            className={`${placement} max-h-[40vh] overflow-y-auto rounded-lg border-2 border-amber-500 bg-amber-50 p-3 shadow-lg dark:bg-amber-950/90`}
         >
             <div className="flex items-start justify-between gap-2">
                 <p className="min-w-0 flex-1 text-sm font-semibold text-zinc-900 dark:text-zinc-50">

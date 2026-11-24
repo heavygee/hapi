@@ -58,6 +58,7 @@ import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { isUserInputMessage } from '../store/sessionUserActivity'
@@ -92,6 +93,7 @@ import {
     writeAutoBridgeTransientModelErrorsEnabled
 } from '../config/autoBridgeTransientModelErrors'
 import { getConfiguration } from '../configuration'
+import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
@@ -253,6 +255,7 @@ export class SyncEngine {
     private readonly machineCache: MachineCache
     private readonly messageService: MessageService
     private readonly titleSuggestionService: TitleSuggestionService
+    private readonly inputTranslationService: InputTranslationService
     private readonly automaticTitleSuggestionService: AutomaticTitleSuggestionService
     /** Sessions whose turn already reported completion, so one turn fires once. */
     private readonly titleTurnCompletedIds = new Set<string>()
@@ -402,11 +405,19 @@ export class SyncEngine {
             }
         })
         this.machineCache = new MachineCache(store, this.eventPublisher, rpcRegistry)
+        this.inputTranslationService = createInputTranslationService()
         this.messageService = new MessageService(
             store,
             io,
             this.eventPublisher,
-            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt)
+            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt),
+            this.inputTranslationService,
+            async () => {
+                const dataDir = this.resolveSettingsDataDir()
+                if (!dataDir) return false
+                const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir))
+                return settings.translateInputByDefault === true
+            }
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         // The service, its own test, and every metadata field it writes were
@@ -1142,7 +1153,11 @@ export class SyncEngine {
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
     }): void {
-        const before = this.sessionCache.getSession(payload.sid)
+        const before = this.sessionCache.getSession(payload.sid) ?? this.sessionCache.refreshSession(payload.sid)
+        // A buffered keepalive is not a reopen. Hub-archived rows can only be
+        // revived after clearSessionArchiveMetadata; self-archived CLIs keep
+        // their existing reconnect path. Drop before replaying queued prompts.
+        if (before?.metadata?.lifecycleState === 'archived' && before.metadata.archivedBy === 'hub') return
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
         if (!wasThinking && payload.thinking === true) {
@@ -5163,6 +5178,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         return await this.sessionCache.mutateSessionExternalRefs(sessionId, mutate)
     }
 
+    /** Whether a translation provider is configured (drives the web toggle's visibility). */
+    isInputTranslationAvailable(): boolean {
+        return this.inputTranslationService.available
+    }
+
+    async setSessionTranslateInput(sessionId: string, enabled: boolean): Promise<void> {
+        if (enabled && !this.inputTranslationService.available) {
+            throw new Error('Input translation is not configured on this hub')
+        }
+        await this.sessionCache.setSessionTranslateInput(sessionId, enabled)
+    }
+
     async suggestSessionTitle(sessionId: string): Promise<string> {
         return await this.titleSuggestionService.suggestTitle(sessionId)
     }
@@ -5918,7 +5945,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         const session = access.session
         const metadata = session.metadata
         if (metadata?.codexRuntime?.kind === 'attached') {
-            return { type: 'error', message: 'Externally attached Codex session: run hapi attach on its machine; owned cold resume is disabled', code: 'resume_unavailable' }
+            return { type: 'error', message: 'Open this Codex session on the owning desktop to sync it, or use hapi attach for a manual bridge. HAPI cannot cold-resume it.', code: 'resume_unavailable' }
         }
         if (!metadata || typeof metadata.path !== 'string' || metadata.path.length === 0) {
             return { type: 'error', message: 'Session metadata missing path', code: 'resume_unavailable' }
@@ -5980,6 +6007,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     updatedAt: session?.updatedAt ?? 0,
                     name: session?.metadata?.name,
                     summary: session?.metadata?.summary?.text,
+                    promptTitle: session?.metadata?.promptTitle,
                     firstUserMessage: this.resolveFirstUserMessage(target.sessionId)
                 }
             })

@@ -244,17 +244,30 @@ No third-party pushback on #2355/#2356. Upstream `main` @ `6ea40f9e4`. Signals f
 | #1733 | **MERGED** 2026-11-19 (operator-directed Lane B / elapsed dogfooded). Gate A + exit reflection filed; peer idle for Meta archive. Promote filed: mirror-hygiene `~` expand. |
 | #1772 | **MERGED** 2026-11-19 (Lane B / elapsed dogfooded + operator umbrella auth). Squash `3ae9c77c4` (38 files). Gate A' done — retro `2026-11-19-1772-session-list-filters-exit.md` (promote none), emit+archive [assist](/sessions/3c5af7c8-540d-4d7c-b7a1-5df17abe5b37); assist wt removed. Soup layers for stack left for Meta. |
 | #2376 | **MERGED** 2026-11-19 (Lane B / elapsed dogfooded + umbrella auth). Squash `fa9fd8cc0`. Gate A' done — retro `2026-11-19-2002-active-working-lenses-exit.md`; promote applied (`rebase --onto` recipe → `driver-soup.md`); soup layer 3/3 dropped; [peer](/sessions/ea9e52cc-cf3d-4f5d-95d8-9944bf08b0d6) archived. Layers 1–2 (#1772/#1996) left for Meta remat re-thread. |
-| #1717 | **UPSTREAM [#2520](https://github.com/tiann/hapi/pull/2520)** tip `a67af1240` — round-6 7/7 (corrected false CollapsiblePanelHold claim; swept_at read-path caught pre-push). Soup HARD HOLD. Dogfood ~42h; **no laneb**. [peer](/sessions/83d28e01-5852-4926-b163-99a95f46c931) |
-| #1996 | **UPSTREAM [#2530](https://github.com/tiann/hapi/pull/2530)** tip `fd3ffc660` atop #2520 `a67af1240`. Idle-hold. [peer](/sessions/eddfb230-ebc4-4196-b2b7-c33a2f5f71f8) |
+| #1717 | **UPSTREAM [#2520](https://github.com/tiann/hapi/pull/2520)** tip `8254b8c8a` — r16 withdrew `applyLaterDeliveryEvidence` (3 Majors = one bad decision). Soft kill: **one more wave grace**; then freeze if ≥2 Majors are limits of this round. Soup HARD HOLD. [peer](/sessions/83d28e01-5852-4926-b163-99a95f46c931) |
+| #1996 | **UPSTREAM [#2530](https://github.com/tiann/hapi/pull/2530)** tip `1d94280d8` rebased onto #2520 `8254b8c8a` (clean, 7-file). Idle-hold. Needs-changes expected until #2520 merges. [peer](/sessions/eddfb230-ebc4-4196-b2b7-c33a2f5f71f8) |
 
 Operator umbrella merge auth active (2026-11-19): merge attention children when three-dim CLEAN. #2515 closed absorbed into #2376. Orch resumed after parking wrongly post-#2376.
 
-### #2520 status (2026-11-19T22:19Z)
 
-- Tip `a67af1240`: round-6 7/7 fixed+RESOLVED. Prior green tip `8ab5173d9` (3rd consecutive full CI green).
-- Peer corrected round-5 claim: `CollapsiblePanelHoldContext` does not keep a row alive after it leaves `blockedSectionSessions` — real fix shipped; admitted in-thread.
-- Standing pattern r4–r6: persisted field without read path (`refreshSession` ×2, `toStoredMessage`/`sweptAt` caught pre-push).
-- Soup HARD HOLD (Meta absorb). No laneb. #2530 rebase kicked.
+
+### #2526 watch-only sticky-🔧 (2026-11-20T08:40Z)
+
+Third-party merge (Overbaker) Meta tracked for the settings.lock ENOENT flake. No soup/peer — chip was sticky 🔧 with drop-soup brief forever. Same defect class as #2376 prose scrape: assumed ownership. Fix: `mw_merged_nothing_owed` → 🧹 nothing-owed; orphan + daily overlay. Batch `--table` overlays too. Cite reads repo provenance (`hapi_manifest_provenance_path`); composition may stay on stale `HAPI_META_MANIFEST` ~/.config mirror without inverse-classifying owned DROPPED PRs. Meta defers remirror/`HAPI_META_MANIFEST` repoint until absorb remat-hold clears (owed, not done).
+
+### #2376 Meta 🔧 ping loop (2026-11-20T08:15Z)
+
+Peer [ea9e52cc](/sessions/ea9e52cc-cf3d-4f5d-95d8-9944bf08b0d6) flagged identical hourly "are you done yet" pings. Not a forgetful watcher: Gate A was **false-dirty**. `mw_manifest_incomplete_drop_active` scraped every `driver/…` token in the DROPPED #2376 comment, including parent prose "stacked on `driver/1996-consolidate-blocked-filter-wip`", and treated the still-live #1996 soup layer as an incomplete #2376 drop → sticky 🔧 forever.
+
+Fix: incomplete_drop now only uses `Was:` / `- branch:` subject lines (`_mw_block_drop_subject_branches`); regression in `meta-wave.test.sh`; DROPPED comment rephrased. Dry-run: Gate A clean / archive pending. Meta archived `ea9e52cc`. **Pushed** `d2ff1692b` → `origin/main` (was local-only; dance≠compose-base trap). Leftover `driver/2002-*` refs kept (provenance; same as 1772 set).
+
+**CLOSED 2026-11-20T23:08Z (live):** first hourly carrying `e78e67d88`+`05734c33b` → `#2376 [ea9e52cc] COMPLETE — babysit ended (no ping)`, chip 🧹. Root: pipefail SIGPIPE on `printf|grep -q` + wave/peer drop-state reading stale `~/.config` composition; both now read recipe. Remirror still owed after absorb.
+
+### #2520 status (2026-11-20T02:04Z)
+
+- Tip `8254b8c8a`: round-16 fixed+RESOLVED (0 unresolved). `core` SUCCESS. Criterion letter met (3/3 Majors = prior-fix limits) but **no freeze**: one withdrawal of `applyLaterDeliveryEvidence` dissolved three symptoms; prior tip would have stamped future-scheduled prompts invoked (scheduler never sends them).
+- Soft kill updated: next wave after this tip — if ≥2 Majors are limits of *this* round → freeze, no further grace. 0 Major → automatic stop.
+- Soup HARD HOLD. #2530 tip `1d94280d8` on `8254b8c8a` (idle-hold). No laneb (~39h calendar).
 
 
 ### #2530 status (2026-11-19T21:25Z)
@@ -285,4 +298,12 @@ Stale comment note: `hub/src/store/index.ts` still says SCHEMA_VERSION=23; actua
 - SCHEMA_VERSION=23 comment was soup-only drift (never on fork main); redo drops it. Fork main = 36.
 - **User-visible on :3006 now:** `ProjectGroupRow.tsx` is zero-byte (from `b97537bd1` 2026-11-11 compile-fix) — project-group right-click/long-press menu (#881/#2357) dead. Restored by absorb redo; not spinning a separate peer.
 - Tip-forward vs full-recipe: Meta flagged to 028d0a86 for ruling.
+
+### Tooling false-green (2026-11-20T00:21Z) — Meta `27aaff11d`
+
+`prt_fetch_threads` / `prt_checks_settled` / `prt_external_review_count` used unpinned `gh` → default `lhs.ghe.com` → NOT_FOUND → **0 unresolved** (fail-soft). Lesson: unpinned fails loud; defect was 0-on-failure making silence look clean (same *class* as absorb, different mechanism). **Correction:** #2147's 0→5 was two real moments (pre-push clean vs post-push re-review), not an agent trusting a false green. Orch GraphQL used `GH_HOST=github.com`; re-measure found **#2520 = 4 unresolved** on tip `b3307de4c` (CI 9/9) — round 11 kicked.
+
+### Routed upstream (2026-11-20T01:47Z)
+
+- [#2531](https://github.com/tiann/hapi/issues/2531) — `expireInactive` leaves dispatching delivery pending (flaky `steerDeliveryLifecycle`). Meta diagnosis via #2147 re-verify; byte-identical to upstream; not fork. Filed; no peer spawned mid-absorb.
 

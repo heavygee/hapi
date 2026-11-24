@@ -81,6 +81,80 @@ final class ChatModel {
     /// Delayed session-pipe notice; stable until the hub handshake arrives.
     var isReconnecting: Bool { chat.reconnectNotice.isVisible }
 
+    // MARK: Export
+
+    /// A hub answer that needs the user's decision before saving.
+    enum ExportPrompt: Equatable {
+        case warning(count: Int, limit: Int, estimatedBytes: Int)
+        case tooLarge(count: Int, estimatedBytes: Int, maxBytes: Int)
+    }
+
+    private(set) var isExporting = false
+    var exportPrompt: ExportPrompt?
+    /// Set when the export is ready; drives the Files save panel.
+    var exportDocument: SessionExportDocument?
+
+    /// `GET /export` (web JSON download); a large export asks first and is
+    /// retried with `force`.
+    func exportConversation(force: Bool = false) {
+        guard !isExporting else { return }
+        isExporting = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isExporting = false }
+            do {
+                switch try await self.hub.api.exportSession(sessionId: self.sessionId, force: force) {
+                case .file(let file):
+                    self.exportDocument = SessionExportDocument(file: file)
+                case .warning(let count, let limit, let estimatedBytes):
+                    self.exportPrompt = .warning(count: count, limit: limit, estimatedBytes: estimatedBytes)
+                case .tooLarge(let count, let estimatedBytes, let maxBytes):
+                    self.exportPrompt = .tooLarge(count: count, estimatedBytes: estimatedBytes, maxBytes: maxBytes)
+                }
+            } catch {
+                self.showNotice(hubErrorMessage(error) ?? String(localized: "Failed to export conversation"))
+            }
+        }
+    }
+
+    func exportFinished(_ result: Result<URL, any Error>) {
+        exportDocument = nil
+        switch result {
+        case .success:
+            showNotice(String(localized: "Conversation exported"))
+        case .failure(let error as CocoaError) where error.code == .userCancelled:
+            break
+        case .failure:
+            showNotice(String(localized: "Failed to export conversation"))
+        }
+    }
+
+    /// Loaded user messages with a native fork/rewind point, newest first.
+    var historyPointMessages: [UserTextBlock] {
+        blocks.reversed().compactMap { visible in
+            guard case .block(.userText(let message)) = visible else { return nil }
+            let actions = interactor.historyActions(forMessageLocalId: message.localId)
+            return actions.fork || actions.rewind ? message : nil
+        }
+    }
+
+    /// `GET /api/features` `inputTranslation.available` (false until loaded
+    /// or on an older hub). The menu toggle also shows while the session's
+    /// translation is already on, so it can always be turned off.
+    private(set) var inputTranslationAvailable = false
+    @ObservationIgnored private var featuresTask: Task<Void, Never>?
+
+    var showsTranslateInputToggle: Bool {
+        inputTranslationAvailable || interactor.translateInputEnabled
+    }
+
+    /// Lifecycle actions need a known state: nil until the detail or the
+    /// list row is loaded (the header defaults to inactive before that).
+    var sessionIsActive: Bool? {
+        hub.sessionStore.detail(for: sessionId)?.active
+            ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.active
+    }
+
     // MARK: Wiring
 
     private let hub: HubSession
@@ -208,6 +282,22 @@ final class ChatModel {
             }
         }
         interactor.activate()
+        if featuresTask == nil {
+            featuresTask = Task { [weak self] in
+                guard let api = self?.hub.api else { return }
+                guard let features = try? await api.features() else {
+                    // Retry on the next start (e.g. opened while offline).
+                    self?.featuresTask = nil
+                    return
+                }
+                self?.inputTranslationAvailable = features.isInputTranslationAvailable
+                // Sessions without an explicit choice follow the hub default.
+                if features.isInputTranslationAvailable,
+                   let settings = try? await api.hubSettings() {
+                    self?.interactor.translateInputByDefault = settings.isTranslateInputByDefault
+                }
+            }
+        }
         dictation.onEvent = { [weak self] event in
             guard let self else { return }
             switch event {

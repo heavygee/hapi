@@ -77,8 +77,24 @@ if [ "$MERGEABLE" = "MERGEABLE" ]; then
 else
     _mv="$(dirname "$(readlink -f "$0")")/hapi-pr-merge-verdict.sh"
     _hint=""
-    if [ -x "$_mv" ]; then
-        if _out="$("$_mv" --repo "$REPO" "$PR" 2>&1)"; then
+    # Trial-merge against the PR's OWN base. hapi-pr-merge-verdict.sh defaults
+    # to origin/main (the FORK's main, ~1,674 commits divergent), so for an
+    # upstream PR this compared against a base the PR was never written for.
+    # Observed 2026-11-23 on #945: GitHub said CONFLICTING and this rescue
+    # replied "trial merge is CLEAN, so this verdict is STALE: do not rebase" —
+    # advising against the exact merge required. Same bug fixed in
+    # hapi-pr-emoji-batch.sh; this copy was missed.
+    _vb="origin/main"
+    if [ "${REPO%%/*}" != "heavygee" ]; then
+        if git -C "${HAPI_PRIMARY:-$HOME/coding/hapi}" rev-parse --verify --quiet \
+            refs/remotes/upstream/main >/dev/null 2>&1; then
+            _vb="refs/remotes/upstream/main"
+        else
+            _vb=""
+        fi
+    fi
+    if [ -n "$_vb" ] && [ -x "$_mv" ]; then
+        if _out="$("$_mv" --repo "$REPO" --base "$_vb" "$PR" 2>&1)"; then
             _hint=" — local trial merge is CLEAN, so this verdict is STALE: wait and re-run, do not rebase"
         else
             [ "$?" = "2" ] || _hint=" — local trial merge CONFLICTS too: $(printf '%s' "$_out" | grep -A2 'conflicting path' | tail -n +2 | tr -s ' \n' ' ')"
@@ -101,9 +117,50 @@ fi
 # accepted context must be success, and NEITHER surface having anything is a
 # refusal exactly as before.
 TRUSTED_STATUS_CONTEXTS="${HAPI_GATE_TRUSTED_STATUS_CONTEXTS:-oos-linux/test}"
+
+# OPTIONAL (non-required) check-runs that must not block a merge.
+#
+# Why this exists as a sanctioned mechanism: on #1424 the gate blocked on the
+# optional `mention-response` workflow (hardcoded `ref: dev`), and the operator
+# merged via `/usr/bin/gh` after the dogfood window had elapsed. The retro
+# recorded that as a "known false alarm class" and checked off the fix as a
+# promote item. Reaching for a raw gh to defeat a fail-closed gate is a bad
+# habit to need; an explicit, named, auditable exemption is not.
+#
+# It is NOT derivable from the API at our permission level: branch protection on
+# tiann/hapi returns 404 (no admin) and statusCheckRollup carries no isRequired
+# field, so the gate cannot tell required from optional by itself.
+#
+# DEFAULTS TO EMPTY — nothing is exempt until a human names it, so behaviour is
+# unchanged until someone takes that decision deliberately. Prefer fixing the
+# upstream workflow over adding a name here; the retro's own first choice was
+# `ref: dev` → `main`.
+OPTIONAL_CHECKS="${HAPI_GATE_OPTIONAL_CHECKS:-}"
 CR="$("$REAL_GH" api "repos/$REPO/commits/$HEAD/check-runs" --jq '.check_runs[] | "\(.name)\t\(.status)\t\(.conclusion)"' 2>/dev/null || true)"
 if [ -n "$CR" ]; then
-    BAD=$(awk -F'\t' '$2!="completed" || ($3!="success" && $3!="neutral" && $3!="skipped")' <<<"$CR" | head -5)
+    # A `cancelled` run is ignorable ONLY when another run of the SAME name on
+    # the SAME head concluded success — i.e. it was superseded by a re-run.
+    # Observed on #2544: pr-review cancelled at 08:22:20 after 16s, a second
+    # pr-review started 08:22:22 and succeeded at 08:24:42, every other check
+    # green. Blocking on the corpse of a superseded run blocks a genuinely
+    # ready PR, and a gate that false-blocks is how people learn to route
+    # around it (cf. the #1424 override). Narrow by construction: it cannot
+    # turn a real failure green, and an unsuperseded cancellation still blocks.
+    BAD=$(awk -F'\t' -v optional_list="$OPTIONAL_CHECKS" '
+        BEGIN { n = split(optional_list, o, /[[:space:]]+/); for (i = 1; i <= n; i++) if (o[i] != "") optional[o[i]] = 1 }
+        {
+            line[NR] = $0; nm[NR] = $1; st[NR] = $2; cc[NR] = $3
+            if ($2 == "completed" && $3 == "success") ok[$1] = 1
+        }
+        END {
+            for (i = 1; i <= NR; i++) {
+                if (st[i] != "completed" || (cc[i] != "success" && cc[i] != "neutral" && cc[i] != "skipped")) {
+                    if (cc[i] == "cancelled" && (nm[i] in ok)) continue
+                    if (nm[i] in optional) { print "OPTIONAL\t" line[i] > "/dev/stderr"; continue }
+                    print line[i]
+                }
+            }
+        }' <<<"$CR" | head -5)
     [ -z "$BAD" ] && pass "all checks green on head ${HEAD:0:9}" \
         || fail "checks not green on head ${HEAD:0:9}: $(tr '\n' ' ' <<<"$BAD")"
 else
@@ -132,8 +189,94 @@ else
     fi
 fi
 
+# 2b. TRUSTED COMMIT STATUSES, when check-runs ALSO exist.
+#
+# The block above reads commit statuses only in its `else` — i.e. when there are
+# NO check-runs at all. So the moment a repo produces check-runs, a trusted
+# status is never looked at again. Reported by the flake-quarantine seat off
+# heavygee/hapi#275: "the gate only reads check-runs, never the local-CI-bridge's
+# status API." Correct, and my earlier fallback patch did not cover it — that
+# fixed "no check-runs", not "statuses ignored when check-runs are present".
+#
+# Latent until now and about to go live: fork PRs currently have ZERO check-runs
+# (heavygee#275: check-runs=0, status oos-linux/test=success), so the else branch
+# still reads them. Actions on the fork was dead for 32 days and the operator has
+# just re-enabled it, so check-runs will start appearing there — and on that day
+# the bridge's verdict would silently stop being read.
+#
+# Blocks only on a trusted context that is PRESENT and not success. Absence does
+# not block: the bridge legitimately never runs on upstream PRs (all three I
+# checked have zero statuses), so requiring one would refuse every upstream merge.
+if [ -n "$CR" ]; then
+    ST2="$("$REAL_GH" api "repos/$REPO/commits/$HEAD/status" --jq '.statuses[] | "\(.context)\t\(.state)"' 2>/dev/null || true)"
+    BADTRUST=""
+    if [ -n "$ST2" ]; then
+        while IFS=$'\t' read -r ctx state; do
+            [ -n "$ctx" ] || continue
+            for want in $TRUSTED_STATUS_CONTEXTS; do
+                [ "$ctx" = "$want" ] && [ "$state" != "success" ] \
+                    && BADTRUST="${BADTRUST}${ctx}=${state} "
+            done
+        done <<<"$ST2"
+    fi
+    if [ -n "$BADTRUST" ]; then
+        fail "trusted commit status not green alongside check-runs on head ${HEAD:0:9}: $BADTRUST"
+    else
+        pass "trusted commit statuses ok (or absent) alongside check-runs"
+    fi
+fi
+
+
 # 3. review decision must not be a rejection
 [ "$REVIEW" = "CHANGES_REQUESTED" ] && fail "reviewDecision=CHANGES_REQUESTED" || pass "no CHANGES_REQUESTED"
+
+# 3b. THE BOT VERDICT ITSELF — reviewDecision does NOT carry it.
+#
+# This gate exists because "CI green never meant reviewed" (#1842): tiann's
+# "fix before merging" was a plain comment, so GitHub reported CLEAN and
+# reviewDecision="". The bot posts COMMENTED reviews, which leave reviewDecision
+# empty exactly the same way — so step 3 says "ok" while the tip-matched verdict
+# reads "⚠️ Needs changes" with Majors standing. Observed 2026-11-20 on #2147:
+# five standing Majors, every thread resolved, step 3 and step 4 both ok, and
+# the only BLOCKs were CI-in-progress and the absent lane B grant. Resolving
+# threads does not change a verdict the bot re-derives from the diff.
+#
+# Bound to the tip by the review's own commit_id — never scraped from the body.
+# A verdict for an older head is not a verdict for this one, so it fails closed;
+# a tip-fresh cold-review-clean label is the sanctioned human attestation and
+# satisfies this step (same contract as the chip classifier).
+BOT_STEP_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-emoji-core.sh"
+if [ -r "$BOT_STEP_LIB" ]; then
+    # shellcheck source=lib/pr-emoji-core.sh
+    . "$BOT_STEP_LIB"
+    CRC_AT="$("$REAL_GH" api "repos/$REPO/issues/$PR/timeline" --paginate --slurp 2>/dev/null \
+        | jq -r 'add | [.[] | select(.event == "labeled" and .label.name == "cold-review-clean")]
+                 | last | .created_at // empty' 2>/dev/null || echo "")"
+    HEAD_AT="$("$REAL_GH" api "repos/$REPO/pulls/$PR/commits" --paginate --slurp 2>/dev/null \
+        | jq -r 'add | last | .commit.committer.date // empty' 2>/dev/null || echo "")"
+    if [ -n "$CRC_AT" ] && ! pec_attestation_is_stale "$CRC_AT" "$HEAD_AT"; then
+        pass "cold-review-clean attests this head (labelled $CRC_AT)"
+    else
+        BOT_JSON="$("$REAL_GH" api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp 2>/dev/null || echo "")"
+        BOT_CID="$(printf '%s' "$BOT_JSON" | jq -r '(if (.[0]|type)=="array" then flatten else . end)
+            | [.[] | select(.user.login == "github-actions[bot]")] | last | .commit_id // empty' 2>/dev/null || echo "")"
+        BOT_BODY="$(printf '%s' "$BOT_JSON" | jq -r '(if (.[0]|type)=="array" then flatten else . end)
+            | [.[] | select(.user.login == "github-actions[bot]")] | last | .body // empty' 2>/dev/null || echo "")"
+        if [ -z "$BOT_CID" ]; then
+            fail "no bot review found for head ${HEAD:0:9} — absence is not a clean verdict (attest with cold-review-clean)"
+        elif [ "$BOT_CID" != "$HEAD" ]; then
+            fail "bot verdict is for ${BOT_CID:0:9}, not head ${HEAD:0:9} — stale verdict is not a clean verdict"
+        elif echo "$BOT_BODY" | grep -qiE '\[Major\]|\[Blocker\]'; then
+            fail "tip-matched bot verdict has Major/Blocker findings: $(printf '%s' "$BOT_BODY" | head -1)"
+        elif ! pec_bot_body_findings_clean "$BOT_BODY"; then
+            fail "tip-matched bot verdict is not clean: $(printf '%s' "$BOT_BODY" | head -1)"
+        else
+            pass "tip-matched bot verdict clean ($(printf '%s' "$BOT_BODY" | head -1))"
+        fi
+    fi
+else
+    fail "cannot read lib/pr-emoji-core.sh — bot-verdict step cannot run (gate fails closed)"
+fi
 
 # 4. UNRESOLVED REVIEW THREADS — the thing status APIs hide
 #

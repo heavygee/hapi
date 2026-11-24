@@ -183,12 +183,217 @@ assumed to supply it — on the one case found: fork main **does** carry
 idempotent tolerate-ahead `ALTER TABLE ... ADD COLUMN` guard, so that drop was
 sound and the soup's bespoke function is genuinely superseded.
 
-Not thrashing between approaches mid-compose. Staying on full-recipe until the
-predecessor or operator rules otherwise; switching is cheap in one direction
-only, since rerere resolutions are keyed to conflict content and layer-merge
-resolutions do not transfer to a single `origin/main` merge.
+### Resolved — canon was right, and now I know why
 
-## Where the compose actually stands (resume here)
+**Corrected myself back to tip-forward.** Layer 7 (`feat/overseer-readonly-entity`)
+produced **66 MANUAL hunks across 26 files**, only 1 of 26 files fully
+resolvable. That is absorb-scale work inside a single layer, and it exposed the
+mechanism §3b never spelled out:
+
+`driver_remat_layer_gate` (`scripts/tooling/lib/driver-remat-layer-gate.sh`)
+refuses any layer diverging by more than 20 commits or 40 files, and in
+**tip-forward mode only** such a layer is SKIPPED — *"Re-thin onto current soup
+tip, then remat again to refresh this layer"*, i.e. the **layer owner's** job.
+Full-recipe has no such gate, so it silently converts 84 layer owners' re-thin
+work into one seat's hand-merging. That is the real content of "full-recipe is
+worse, not better" — not the hunk count, the **work assignment**. §3b point 4
+says ping owners when a layer tip is fat or moved; full-recipe makes that
+impossible, because every layer must merge for the compose to complete.
+
+The drift objection that drove me to full-recipe is answered by the guard
+rather than by the mode: tip-forward + `union-resolve` restores
+`ProjectGroupRow.tsx` mechanically (SUPERSET_THEIRS), and the completeness gate
+now fails closed on any empty or dropped file that survives. That was the
+predecessor's plan from the start — guard first, then tip-forward.
+
+Six layers' worth of resolutions remain cached in rerere. They do not transfer
+to the `origin/main` merge (different conflicts), but they are not wasted:
+every one of those layers still has to merge after the absorb, and three of
+them taught real findings — the mermaid `<render-issue>` prefix, the
+serial-stop flake fix, and the Garden chip re-placement, all now heals
+(`soup-heals/109`, `110`, `111`) rather than resolutions that a recompose would
+discard.
+
+## CURRENT STATE — tip-forward absorb, resume here
+
+Live tip `360c9d58` UNCHANGED and serving. Remat hold owned by `cbd1073e`.
+Mode is now **tip-forward** (the default — do not pass `HAPI_REMAT_MODE`).
+
+The remat stopped where it should: `merge conflict merging origin/main into
+tip-forward WIP`, **258 files**. That merge is the absorb proper and is this
+seat's work; the 84 layers replay afterwards, and fat ones get skipped for
+their owners to re-thin.
+
+`union-resolve.py --apply` over all 258 (after the import-merge fix):
+
+| Verdict | Hunks |
+|---|---|
+| SUPERSET_THEIRS | 283 |
+| SUPERSET_OURS | 67 |
+| IMPORT_UNION | 23 |
+| ADDITIVE_UNION | 14 |
+| **MANUAL** | **405** |
+
+**115 files staged clean. 143 files / 405 hunks remain for hand union.** Zero
+zero-byte source files after the pass, so the mechanical half hollowed nothing.
+
+`IMPORT_UNION` fell 27→23 and MANUAL rose correspondingly *after* the
+specifier-merge fix: four import hunks that the old line-dedupe would have
+spliced into duplicate-identifier errors are now correctly refused.
+
+Next: hand-union the 405. Hot files to expect, from the earlier measurement —
+`SessionList.tsx` (61), `sessionCache.ts` (22), `syncEngine.ts` (16),
+`startHappyServer.ts` (16), `NewSession/index.tsx` (15), `SessionChat.tsx` (13).
+§3b hot-file rule applies: keep **both** the call site and the declaration,
+prefer the fuller helper module over a partial stub. Then the completeness gate
+must pass **before** any typecheck celebration, then layers, then promote, then
+`hapi-restart-hub` (patient — live WORKING sessions).
+
+## Deliberate divergence: upstream's agent-state touch gate is NOT adopted
+
+`hub/src/store/sessions.ts` — upstream gates the `updated_at` bump in
+`updateSessionAgentState` on `hasNewAgentStateRequest(prior, next)`, so an
+agent-state write with no new request stops bumping session activity. That is
+plausibly a fix for the fork's own "session-list spinner dance" (hub thinking
+flips every 1–2s, noted in the manifest near the harness-wake merge).
+
+**I did not adopt it, deliberately.** Upstream calls it with the prior row, but
+the fork's `updateSessionAgentState` delegates to `updateVersionedField` and
+never reads prior — there is no `prior` in scope to pass. Wiring it means either
+reading the row first or threading it through the generic helper, i.e. a
+restructure, and guessing at one inside an absorb is how behaviour gets
+silently changed. I dropped the helper rather than leave it defined-and-unused.
+
+Everything else from upstream in that file IS in: `preserveForkSummary`,
+`preserveModelErrorHubFields` (hub ack/watermark survive stale CLI rewrites,
+keyed on `eventId`), `HUB_OWNED_METADATA_FIELDS`, the `conversationBranch`
+regression guard, and `preservePreallocation` — the last now gating the fork's
+stub-tag release so a hub-authored PR attach cannot release a tag that
+`adoptPreallocatedSession` still needs.
+
+**Follow-up owed:** decide the agent-state touch gate on its own merits, with
+the spinner-dance symptom as the test.
+
+## Tool gap: port-fork-symbols only sees EXPORTED definitions
+
+It bit twice in one file. `mergeContributionFields` and
+`preserveExternalRefsStatusCache` (fork) and `preserveForkSummary` /
+`preserveModelErrorHubFields` / `hasNewAgentStateRequest` (upstream) are all
+module-private `function` declarations, so the tool reported "ported 0" and
+silently left the carrier missing helpers its own call sites needed. Both
+directions had to be spliced by hand.
+
+Worth fixing in the tool: match `^function` as well as `^export …`, and report
+*which* names were skipped as unexportable rather than only counting what moved.
+Until then, after running it, check that every call site in the carrier resolves.
+
+## Known PRE-EXISTING failure — do not chase it as absorb damage
+
+When the gate finally runs, this one fails and it is **not** mine:
+
+`hub/src/sync/steerDeliveryLifecycle.test.ts` → *keeps pending delivery during
+a live reconnect but resolves an expired owner to unknown*.
+
+Investigated 2026-11-20 after `fc47e8d8` hit it on `feat/boards`. It is
+**upstream's bug**: `messageService.ts` (which produces the field) and the test
+file are byte-identical across `feat/boards`, `origin/main` and `upstream/main`,
+and `syncEngine.ts` differs from upstream by one unrelated hunk (+28 lines, a
+`flavor === 'claude' && resumeToken` transcript check) touching nothing in the
+expiry path. It reproduces on fork `main`.
+
+**Flaky, not deterministic** — same SHA, no change, whole file: 1 fail, then 2,
+then 1. opencode fails consistently, claude wobbles. (The reporter's "3/3
+deterministic" was the claude case *in isolation*, and isolation changes the
+ordering this test is sensitive to.)
+
+Mechanism: `getQueuedState` spreads the field conditionally
+(`...(dispatchingLocalIds.length ? { dispatchingLocalIds } : {})`), so it is
+omitted when empty — which is why the strict `toEqual` in `expectUnknown`
+normally passes. The "unexpected `dispatchingLocalIds`" is therefore a
+behaviour report: after `expireInactive()` the pending message stays
+`dispatching` instead of resolving to `indeterminate`. The test is right.
+
+Routed to the umbrella (`c89dc806`) as an upstream PR candidate. Counterpart to
+the lesson that a green gate proves nothing: a red one that predates the work
+is not evidence against it either. Check provenance before resolving.
+
+## The shared/ PR-ref cluster — union, and one trap
+
+`shared/src/externalRefs.ts` (7), `shared/src/schemas.ts` (4) and
+`web/src/components/SessionPrChip.tsx` (5) are one problem, not three. Upstream
+rewrote PR refs for GHES/custom hosts (`isValidGitHubHost`,
+`hostFromGithubPrUrl`, `getGitHubUrlForRepo`), added cached forge snapshots
+(`openState` / `checks` / `merge`) and a chip-display profile
+(`shared/src/prChipDisplay.ts` — one of the files my broken absorb left at zero
+bytes, now correctly restored at 5709 bytes). The fork has the Meta
+title-emoji contract (`githubPrStatusFromEmoji`, ADR D8) plus
+`status`/`statusCheckedAt`/`statusAction`.
+
+**Both are live, so it is a union, not a side-take.** `GithubPrStatus` is
+referenced in 9 files and `statusAction` in 8; upstream's `prChipDisplay` in 14
+and `DEFAULT_PR_CHIP_DISPLAY` in 11. Note `githubPrStatusFromEmoji` itself has
+only two references — its own definition and `SessionPrChip.test.ts` — so judge
+it by the enum's reach, not the function's.
+
+Resolved so far in `externalRefs.ts`: hunk 2 `both` (fork emoji contract +
+upstream host-aware `githubPrUrl`), 3/4 `theirs` (`isValidGitHubHost` supersedes
+the github.com-only check), 6 `theirs` (host-aware `isSameGithubPrIdentity`).
+**Hunks 1, 5 and 7 are left conflicted on purpose:** both sides define
+`buildGithubPrExternalRef` with different signatures, and they have to become
+one function taking the fork's `status`/`statusAction` *and* upstream's
+`openState`/`checks`/`merge`/`host`/`url`. That is a 130-line read, not a splice.
+
+**The trap in `schemas.ts` hunk 3:** upstream narrows
+`ExternalRefSchema` to `GithubPrExternalRefSchema` alone, dropping the
+`discriminatedUnion` that carries `github_issue`. The fork needs that union —
+it backs the `link_issue` MCP tool (`LinkIssueRequest` is in the fork-only
+apiTypes set). Taking upstream there silently removes issue links. Keep ours'
+union and add upstream's `MAX_EXTERNAL_REFS` / `ExternalRefsSchema`.
+
+`shared/src/messages.ts` (1 hunk) is also deliberately untouched: it is the
+AGENT_NOTIFY_SUMMARY matcher. The fork has a `collapseRepeats`-tolerant
+`findNotifyTokenStart`; upstream has `eligibleTokenStarts` shared between the
+strict matcher and near-miss detection. Competing implementations of the same
+concern, in the contract the operator cares most about — read both callers
+before choosing.
+
+Done in this cluster: `shared/src/index.ts` (barrel union, five modules),
+`shared/src/types.ts` (type-name union keeping `GithubPrStatus`),
+`shared/src/runnerCapabilities.ts` (additive both sides — fork
+`RunnerSelfUpgrade`/`CliArtifactGeneration`, upstream `UsageQuery`/
+`WorkspaceFileAccess`/`LocalSessionImport`).
+
+## SessionList.tsx — analysis done, apply it rather than re-reading
+
+The single hardest file: **41 hunks, all MANUAL**, 117 soup-only symbols against
+79 main-only. Both sides carry real features — fork has the blocked-list UX
+(`BLOCKED_DIRECTION_GLYPH`, `BlockedJumpPill`), `ProjectGroupHeader`, pinned
+sections, dictation and content search; upstream has `CollapsiblePanelOpenContext`,
+`LEGACY_LIST_ORDER`, `LowRatePulseDot`, `MACHINE_LOCAL_AGENT_FLAVORS`, search
+match modes.
+
+**Do not try to offload this to layer owners.** Checked: nearly every manifest
+layer touching this file (`driver/blocked-list-ux`, `driver/search-peers`,
+`driver/in-session-content-search`, `driver/a2a-2251-strict-delta`,
+`driver/1931-spawn-machine-delta`, ...) is already an **ancestor of the WIP**, so
+tip-forward skips them on replay and their code only survives if this resolution
+preserves it.
+
+Decisions already reached for the first hunks (reading them again is the
+expensive part, not applying them):
+
+| # | Resolution |
+|---|---|
+| 2 | `both` — ours declares `shouldShowPinnedDivider`, theirs `sessionMatchesSearchMode`; different functions |
+| 3 | **custom** — union the props (`api?`, `searchMode?`, `onSearchModeChange?`, `showDateFilter?`, `searchMatchMode?`, `onSearchMatchModeChange?`, `chromeMinPx?`, `maxWidthPx?`) and keep **both** `useState` lines (`datePickerOpen` and `searchMatchModeOpen`). A plain `both` duplicates the `}) { const { t } = useTranslation()` opening |
+| 4 | **custom** — theirs' effect close (adds `setSearchMatchModeOpen(false)`) followed by ours' `formatTimeFilterChipLabel` |
+| 5 | **custom** — a rename (`renderDateFilter` → `renderDateButton`). Take theirs' declaration but keep ours' comment block: it records an operator decision (Layout A, 2026-10-15) and the Quest 48×48 minimum. Hunks 8/9/10 must then use the `renderDateButton` name consistently |
+| 6 | `ours` — genuine competing styling for the standalone variant, and the fork's is an explicit operator decision, so §3b soup-wins applies |
+
+Hunks 7–41 still need reading. Expect more renames like hunk 5, where the
+call sites in later hunks have to agree with whichever name survives.
+
+## Superseded: where the full-recipe compose got to
 
 Live tip `360c9d58` UNCHANGED and serving throughout. Remat hold ACTIVE, owned
 by `cbd1073e`, reason `merge conflict on feat/garden-route`.
