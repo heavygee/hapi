@@ -82,10 +82,10 @@ wouldn't surface them otherwise and they're good news:
 
 ## Why this isn't a triage problem
 
-Clearing today's 22+4 is a one-time sweep (underway — handed to the
-tooling/meta bot, 2026-11-26). It will refill. Nothing in the current
-architecture notifies a blocked session when the thing it's waiting on
-resolves:
+Clearing today's backlog is a one-time sweep — handed to the tooling/meta
+bot, 2026-11-26, outcome in the addendum below. It will refill. Nothing in
+the current architecture notifies a blocked session when the thing it's
+waiting on resolves:
 
 - A PR merging doesn't ping the session that cited it as a blocker.
 - A token rotation, a remat/compose landing, a runner coming back online —
@@ -204,3 +204,65 @@ unilaterally from here.
 "Session learned?" = did the session itself ever record the resolution, vs.
 sitting on the stale `blocked` status until archived/forgotten. The **no**
 rows are the purest cases of the failure mode this doc is about.
+
+## Addendum — this finding demonstrated itself within the hour
+
+Three things happened after the first draft of this document, each one a
+live instance of the same thesis — not an analogy, the actual failure mode
+catching the people who had just finished describing it.
+
+**1. The sweep's real outcome corrected the sweep's own instructions.**
+26 session IDs were handed to the tooling bot to archive. The real count:
+**12 newly archived, 13 already archived before the bot touched anything,
+1 correctly refused.** The 13 already-archived —
+`40da5da5 b0640d2b e029e0e0 902820d3 8e8f4e6e 8445729b f18e5597 fcd5b3c5
+7692782b 45287c08 e8f11359 a833f693 6ce7f124` — were marked
+`lifecycle=archived` in the original per-session triage that produced this
+document's own evidence table. That fact was sitting in hand and went
+unused: "archive all 26" was issued without filtering against the state
+already collected. The same disease — treating a bucket label as current
+truth instead of re-checking the evidence already held — reproduced inside
+the census that exists to catch exactly that.
+
+**2. The one refusal was correct, and the instruction that triggered it was
+self-contradicting.** The bot declined to archive `ec072f2a`. This
+document's own evidence row for it (above) reads *"session is live,
+actively rebasing PR tiann/hapi#2251"* — and the same message that carried
+that line also told the bot to archive it. `ec072f2a` had just force-pushed
+the rebase the operator was waiting on; archiving it would have killed the
+session mid-task. The bot was right to refuse. The instruction should never
+have included it, and the evidence to know that was already written down
+one paragraph earlier in the same message.
+
+**3. The refusal reveals the root cause from the other direction.**
+`archive_peer` gates on whether a session is **thinking**. `ec072f2a` reads
+`thinking: false` — not because it was idle or abandoned, but because it
+was waiting on a CI run. A session blocked on an external result is live
+but not thinking, and nothing in that check distinguishes it from a ghost
+that died mid-task weeks ago. This is the same missing concept as the main
+finding, approached from the opposite side:
+
+- The main finding: the hub has no notion of "this session is waiting on
+  X," so it never notices when X resolves.
+- This near-miss: the hub has no notion of "this session is waiting on X,"
+  so a batch tool can't tell a session that's waiting from one that's dead.
+
+**One missing concept — a first-class "waiting" state, distinct from both
+"thinking" and "idle" — produces both failures.** Variant A/B above fixes
+the first. Whatever carries the blocker reference (Variant A's parsed
+prose or Variant B's structured field) is also the natural fix for the
+second: `archive_peer` and anything like it should treat "has an open
+waiting-reference" as equivalent to "thinking" for the purposes of refusing
+to archive, not just literal mid-generation state.
+
+**4. While all of the above was being verified and written up, the census
+session itself sat reporting "still waiting on cbd1073e's sweep" in its own
+status, to the operator, after the sweep had already completed.** Nobody
+pinged it (it had told the bot to report to the orchestrator, not to
+itself, so this wasn't even a tooling bug) — it simply had no mechanism to
+learn that its own blocker had cleared except being told, manually, after
+the fact. The session that spent the afternoon proving *"being unblocked
+was never an event anybody received"* then sat blocked on exactly that for
+part of an hour. That is not a coincidence worth smoothing over in the
+retelling — it is the strongest evidence in this document, because nobody
+had to go looking for it.
