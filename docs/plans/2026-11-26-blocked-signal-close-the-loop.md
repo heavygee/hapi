@@ -312,3 +312,35 @@ was never an event anybody received"* then sat blocked on exactly that for
 part of an hour. That is not a coincidence worth smoothing over in the
 retelling — it is the strongest evidence in this document, because nobody
 had to go looking for it.
+
+**6. A third instance of item 4's failure mode, this time on the vite gap
+itself — making the running tally three for three in one afternoon.** The
+original remit dispatched to fix the vite gap (above, and in the earlier
+message to the Overseer correcting the staleness window to "nine days,
+upstream commit `75aa277aa`") asserted the cause was a missing Vite
+multi-page `rollupOptions.input` entry for `web/src/passkey-site/`. That
+was never checked against the actual build — it was a plausible story
+built from "multi-page entry + no MPA config = missing MPA config," and it
+was wrong. The peer sent to fix it (and merged as
+[heavygee/hapi#346](https://github.com/heavygee/hapi/pull/346)) found the
+real cause: `passkey-site` is a **separate Bun build** that outputs to
+`website/dist/auth`, never part of `vite build` → `web/dist` at all — there
+was no missing Vite config, because `passkey-site` was never supposed to
+be in that bundle in the second place. The verify script's marker
+derivation just didn't know to exempt it (and separately mis-parsed
+double-quoted `en.ts` locale keys as missing). Two unrelated false-fails,
+zero Vite gap.
+
+So: this document now contains three confident-wrong-mechanism claims from
+three different contributions in one afternoon — mine on `archive_peer`
+(item 3), the Overseer's correction of mine on the same (item 4), and mine
+again on the vite gap (this item) — each with a true observation (a
+refusal happened; a verify step failed) and a plausible, unchecked,
+incorrect story about why. None of the three were caught by the person who
+made the claim; all three were caught by whoever went and read the actual
+code next. That is not a flattering thing to have happened inside a
+document about missed signals, but it is on-topic: the fix for "nobody
+checks whether a blocker actually cleared" and the fix for "nobody checks
+whether a stated mechanism is actually real" are the same muscle, exercised
+inconsistently by everyone who touched this document today, including its
+author.
