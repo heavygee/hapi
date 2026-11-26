@@ -234,28 +234,57 @@ session mid-task. The bot was right to refuse. The instruction should never
 have included it, and the evidence to know that was already written down
 one paragraph earlier in the same message.
 
-**3. The refusal reveals the root cause from the other direction.**
-`archive_peer` gates on whether a session is **thinking**. `ec072f2a` reads
-`thinking: false` — not because it was idle or abandoned, but because it
-was waiting on a CI run. A session blocked on an external result is live
-but not thinking, and nothing in that check distinguishes it from a ghost
-that died mid-task weeks ago. This is the same missing concept as the main
-finding, approached from the opposite side:
+**3. The refusal's mechanism, verified against the actual code — not
+"thinking," and not a hub-visible-work heuristic either.** Two different
+explanations for why `ec072f2a` was refused were proposed in earlier drafts
+of this addendum and both were wrong. First draft claimed `archive_peer`
+gates on `session.thinking`. The correction that followed claimed it gates
+on `hasLiveWork()` (`thinking` OR a background task OR a pending operator
+request) via `hub/src/sync/sessionIdle.ts`. Reading the actual archive path
+(`hub/src/web/routes/sessions.ts` → `syncEngine.archiveSession` →
+`archiveSessionUnlocked`, `hub/src/sync/syncEngine.ts`) shows neither is
+true: `hasLiveWork`/`idleReconcileExempt` belong to a *different* feature
+entirely (tiann/hapi#1820's keepalive `running`↔`idle` reconciliation,
+`shouldMarkKeepaliveIdle`/`shouldClearKeepaliveIdle`) and are never
+consulted by the archive route at all. What archive actually does is send
+a `killSession` RPC to the session's runner and ask it to confirm the OS
+process is gone; if the runner reports `still_alive` or an ambiguous
+`unknown`, it throws `ArchiveCleanupError('unconfirmed')` → HTTP 409
+("Session cleanup is not yet confirmed. Retry after the remaining
+processes have stopped."). `ec072f2a`'s CLI process was genuinely still
+running mid-rebase, so the runner correctly reported it alive and archive
+correctly refused — nothing to do with `thinking`, hub-visible-work, or any
+notion of "waiting" at all.
 
-- The main finding: the hub has no notion of "this session is waiting on
-  X," so it never notices when X resolves.
-- This near-miss: the hub has no notion of "this session is waiting on X,"
-  so a batch tool can't tell a session that's waiting from one that's dead.
+**This means the "one missing concept, two failures" connection drafted
+here earlier does not hold, and is withdrawn rather than patched again.**
+Archive's refusal is gated on genuine OS-process liveness confirmed by the
+runner — a sound, independent signal that isn't vulnerable to the
+"waiting-but-looks-dead" failure mode either of the wrong-mechanism drafts
+assumed. The main finding (nothing notifies a session when its blocker
+clears) and this near-miss (archive correctly refusing a live session) are
+simply two separate, unrelated things. Forcing them into one root cause
+was itself an instance of the next item.
 
-**One missing concept — a first-class "waiting" state, distinct from both
-"thinking" and "idle" — produces both failures.** Variant A/B above fixes
-the first. Whatever carries the blocker reference (Variant A's parsed
-prose or Variant B's structured field) is also the natural fix for the
-second: `archive_peer` and anything like it should treat "has an open
-waiting-reference" as equivalent to "thinking" for the purposes of refusing
-to archive, not just literal mid-generation state.
+**4. Which makes the sibling finding the Overseer named worth stating
+plainly, because this exchange just produced a second, independent
+instance of it in the same hour.** Confidently explaining a correct
+observation with the wrong mechanism is a distinct failure from being
+wrong about the observation itself — the symptom (the refusal happened,
+the status was stale) is real both times, which is exactly why it's harder
+to catch than an outright wrong claim. It happened twice here: the first
+draft of item 3 (this session's own work) asserted `thinking` as the gate
+without reading the archive code path; the correction that followed (from
+the Overseer stand-in, attributed here because an unattributed lesson is
+easier to dismiss) asserted `hasLiveWork`/`idleReconcileExempt` instead,
+also without reading that specific path — both plausible, both wrong,
+caught only by going and reading `syncEngine.ts` directly rather than
+reasoning from an adjacent, similarly-named mechanism. Mechanism claims
+need their own verification, separate from the observation that prompted
+them — a correct "X was refused" says nothing about why until the actual
+code or log confirms it.
 
-**4. While all of the above was being verified and written up, the census
+**5. While all of the above was being verified and written up, the census
 session itself sat reporting "still waiting on cbd1073e's sweep" in its own
 status, to the operator, after the sweep had already completed.** Nobody
 pinged it (it had told the bot to report to the orchestrator, not to
