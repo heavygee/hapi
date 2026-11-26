@@ -405,3 +405,139 @@ checks whether a blocker actually cleared" and the fix for "nobody checks
 whether a stated mechanism is actually real" are the same muscle, exercised
 inconsistently by everyone who touched this document today, including its
 author.
+
+## The real census — all 118, live, verified (commissioned directly by the operator)
+
+Everything above was written against 30 sessions found by full-history text
+search. The operator then pointed at the live hub UI and asked for the
+actual thing it shows him: **every session currently in the "Blocked"
+group, right now**, categorized by what's actually still true, not by which
+reason-label the hub assigned it.
+
+**Tooling first.** `scripts/tooling/blocked-sessions-report.mjs` (this
+commit) calls the hub's real `GET /api/sessions` endpoint — authenticating
+via the same `CLI_API_TOKEN` → JWT exchange the web client uses
+(`POST /api/auth`) — and applies a faithful copy of the actual
+classification logic (see the correction section above). Run with no
+`limit` query param, it returns every session in the namespace (1,451 at
+time of writing, back to 2026-05-31) rather than the 500-cap this document
+hit on its first attempt. This is reusable: the operator has asked for this
+exact analysis before and expects to again.
+
+Run right now: **118 sessions classify as currently blocked.** Reason
+breakdown: `needs_decision` 61, `needs_review` 30, `blocked` 23, `question`
+2, `stalled` 1, `failed` 1. 114 of 118 are past the 24h stale-dim threshold
+(muted in the UI, still counted) — consistent with this document's central
+finding at ten times the scale.
+
+Seven parallel agents verified all 118 against live reality — `gh pr view`
+/ `gh issue view` on github.com and, where the cwd pointed at the
+operator's Lockhouse client estate, `lhs.ghe.com` (a separate GitHub
+Enterprise host) — rather than trusting any session's self-report or
+title. Final categories:
+
+| Category | Count | % |
+|---|---|---|
+| **Already resolved** — blocker cleared, nobody told the session | **45** | 38% |
+| **Dead / moot** — abandoned, superseded, or no longer matters | **21** | 18% |
+| **Genuinely waiting on the operator** — a real, current decision | **25** | 21% |
+| **Genuinely waiting on another person** (Doug, Ian, tiann, a Sparling colleague) | **8** | 7% |
+| **Genuinely waiting on another session** — dependency chain | **5** | 4% |
+| **Falsely flagged** — not actually blocked despite the classifier | **4** | 3% |
+| **Unclear** — needs a human spot-check, not independently verifiable from here | **10** | 8% |
+
+59% (45+21+4=70) is pure noise, clearable in one sweep. Only 21% is
+real work for the operator specifically.
+
+### The 25 that are genuinely his to decide
+
+1. `9bfd8e1f` — run the curl check (gc-in-work-win → gc-in-linux:3006) to confirm the port is dead
+2. `c88d8c52` — record the self-paced voice tape; clear the motion rig's `Init_Internal` block (toyplane)
+3. `b70cb8e4` — direction on lockhouse/infra#491 (fleet-wide HAPI install design), untouched 5+ weeks
+4. `71f90281` — approve or reject the proposed LAN range table
+5. `ca2ad51b` — assign a peer to fix a confirmed-still-reproducible bug in `cursorMcpOverlay.ts` (resume wrongly escalates to a fresh worktree)
+6. `e7cd08f9` — SSH-test `arthur-demo` from a personal device before the agent closes port 22
+7. `cd4b4993` — push + schedule the Lockhouse-extraction cutover, or shelve it
+8. `ffa0771b` / `e61ccbee` (chained) — show up at the desk, webcam off, say READY for the live voice-tape hardware test
+9. `c6a436e3` — add the Organizr callback URL to the Google OAuth client (CF Access shared-identity)
+10. `1c3c68aa` — provide a Discord channel ID / webhook URL for the fan-out-ready ping
+11. `b6efa3c2` — approve teardown of a dead "resume-o-matic" Cloudflare Tunnel
+12. `323b5419` — pick a DNS posture for the personal tailnet (three options on the table)
+13. `08c68270` — run `opunlock`; resolve the remaining CTO-call checkboxes on infra#501
+14. `41fab312` — say "merge" or "close" on lockhouse/arthur PR #1025 (meeting-minutes doc)
+15. `0519e8b8` — confirm PR shape for tiann/hapi#2063 (fold into #1922 vs. new)
+16. `a6f66251` — click-test Settings→Machines webhook-timeout control, then approve the PR for tiann/hapi#2062
+17. `7e279093` — supply receipts/amounts for 3 expense lines (low priority, 108 days stale)
+18. `f34d2f74` — let upstream PR tiann/hapi#1729 land (duplicates this work) or still push the fork's own
+19. `873c4016` — review/merge heavygee/mindmuse PR #4 (zero activity since filed)
+20. `e8a6f6c4` — decide who applies the root-owned fix to `in-linux` / whether it joins the Ansible fleet
+21. `1e2674dd` — get or grant journal access on `in-linux` to confirm the TOCTOU race theory
+22. `486ee278` — decide who re-runs the rootless-Docker bootstrap on the live box (infra#325 / PR #327)
+23. `65a12a90` — pick the session-naming/ownership convention (3 open points, dl-dotfiles#86)
+24. `4c0a0f02` — confirm the handoff self-archive mechanism + cross-repo wiring (dl-dotfiles#85)
+25. `84bbd9b5` — pick the review-gate approver identity + scope (dl-dotfiles#143) — the gap is already acknowledged in `AGENTS.md`
+
+(Note: 3 of these — #23/24/25 — were tagged "waiting on another person" by
+the verifying agent because the transcript says "Gavin's call," but Gavin
+*is* the operator on the Lockhouse estate too. Reclassified here rather
+than left as a miscount.)
+
+### The 8 waiting on someone else — a nudge, not a decision
+
+- **Doug** (4): confirm Samba connects (`5bcdfa98`); on-box GPU numbers for a Kokoro ONNX spike (`d2a444a4`); mint his own PAT + set his own Samba password (`ecdc5311`); review/merge PR #148 jointly with Gavin (`42eecd33`)
+- **Ian** (1): review `lockhouse/IT-Systems` PR #242 (a DRAFT-pattern logbook), untouched since Oct 8 (`7aebcbd0`)
+- **tiann** (1): pick a distribution option (A/B/C) for hapi-companion, upstream discussion #746, never answered (`1490bde2`)
+- **A Sparling colleague** (2): merge or close PR #393 (3.5 months untouched, `f877aff2`); review/merge PR #434 (`42091b63`)
+
+None of these are the operator's to action directly — they're "whose queue
+is this really in" items, exactly the category this census was supposed to
+surface and remove from his list.
+
+### A genuine self-correction, caught by the same verification discipline
+
+`b7083ddc` ("App tokens vs the tenant container registry") was categorized
+in **this document's own original 30-session census** as "genuinely
+waiting on the operator" — a real, open decision (grant `packages:read` on
+a GitHub App). Re-verified today as part of the 118: both referenced
+Lockhouse issues were **closed over a month ago** (2026-10-14), one by Ian
+directly. The original finding was wrong — not because the method was
+unsound, but because the agent that verified it the first time didn't
+check deeply enough. Recorded here rather than quietly fixed, per the rest
+of this document's own argument: a correction is only worth something if
+it says what was wrong, not just what's right now.
+
+### Two classifier gaps worth reporting upstream alongside the main proposal
+
+Found independently by multiple verification batches, not hypothesized in
+advance:
+
+1. **Archived sessions still occupy the live "Blocked" queue.** At least
+   13 of the 118 have `lifecycle=archived` yet still render as blocked —
+   `getSessionBlockedState` has no `active`/`lifecycle` gate on its
+   notify-based path (confirmed by direct code read, this document's own
+   earlier lesson applied here too). An archived session is, by
+   definition, not live attention anyone can act on through it; it
+   shouldn't be in the count at all.
+2. **A "ghost" lifecycle state**: several sessions show `lifecycle=running`
+   with `active=false` simultaneously — the CLI socket is dead but nothing
+   ever flipped the lifecycle to `idle`/`archived` (the exact split-brain
+   case tiann/hapi#1820's keepalive reconciliation was built to catch,
+   apparently not catching all of them). These sit in the blocked queue
+   looking identically "current" to a session someone is still actively
+   waiting on.
+
+Both are small, mechanical additions to the same fix this document already
+proposes (Variant A/B's resolution-checker is the natural place to also
+exclude `lifecycle=archived` and reap true ghosts).
+
+### Batch recommendation, restated against the real numbers
+
+- **70 (45 resolved + 21 dead + 4 falsely-flagged) → archive in one sweep.**
+  Exact IDs in `scripts/tooling/blocked-sessions-report.mjs --json` output
+  cross-referenced against this section's verification notes (full
+  per-session detail lives in this task's agent transcripts, not
+  re-transcribed here to keep this document a finding, not a database).
+- **25 → the operator's actual list**, itemized above.
+- **8 → route to the named person**, not the operator's queue at all.
+- **5 → dependency chains**, resolve on their own or need one nudge to the
+  session that owns the chain, not the operator.
