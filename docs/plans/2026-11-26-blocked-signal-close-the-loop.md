@@ -80,6 +80,67 @@ wouldn't surface them otherwise and they're good news:
   routing problem some estates have — agents blocked on people who don't
   know they're being waited on — doesn't show up in this set.
 
+## Correction, same day — this census covers a narrower slice than "blocked" actually means
+
+Written after the operator pointed at the live hub UI showing **80**
+sessions under a "Blocked" group, not 30. Checked before writing anything
+further, same discipline as the rest of this document:
+
+The hub's real blocked-classification logic (`driver/shared/src/notifyAttention.ts`,
+`driver/web/src/lib/sessionAttention.ts` — built, dogfooded, and not yet
+merged to `main`, which is why it didn't surface in this doc's earlier
+source-reading) treats "blocked" as a **union of seven reasons**: the
+`blocked`/`stalled`/`needs_decision`/`needs_review`/`failed` notify
+statuses, plus two *live* reasons that aren't notify-based at all — a
+pending permission or input request a session is literally parked on
+right now. A code comment there states the operator's own framing exactly:
+these "mean the same thing to an operator scanning 600 sessions, so they
+share one count, one section, and one row treatment." There's also a wider
+status vocabulary feeding it than the six-value contract this whole
+document assumed: `pending`, `waiting`, `needs_input`,
+`blocked_on_operator`, `awaiting_review`, and `error` are all treated as
+blocking too, per a fleet measurement cited in that file (683-session
+fleet: `pending` alone, 92 occurrences).
+
+This census's 30 covers one reason (`blocked`) plus manual follow-up checks
+on `needs_decision`/`failed`/`stalled`. It never checked `needs_review` at
+all — a follow-up search_content sweep for it alone turned up **21 more
+sessions**, entirely unaccounted for in the table above. It also never
+checked the synonym statuses, and a sweep for those came back almost empty
+(`pending` 1, `error` 1, the rest 0) — which doesn't match the 92 the code
+comment cites, most likely because non-Claude flavors (Cursor, Codex) may
+serialize their notify footer differently than the compact JSON this
+document's searches assumed, a blind spot this methodology can't see
+past without checking.
+
+**And the two measurements aren't even counting the same thing.** This
+census asked "did this session ever, across its full history, report one
+of these statuses" (retrospective, all-time). The hub's live (80) asks
+"what is this session's state right now" (current, point-in-time). A
+session that was `blocked` in June and `done` since contributes to this
+census's 30 but not to the live 80. The two numbers were never going to
+match, and treating them as the same measurement would be exactly the
+kind of unverified equivalence this document has spent all day warning
+against.
+
+**What this changes:** the proposal below doesn't need to be invented —
+half of it already exists. `PUT /sessions/:id/blocked-ack` (tiann/hapi#1717,
+dogfooded here) is a real "mark unblocked, with a required reason"
+endpoint, and blocked rows past 24h already demote to a muted-but-still-
+counted state. What's confirmed still missing, by reading the same code:
+nothing calls that endpoint automatically. It's a human, clicking, per
+row, today. The fix this document proposes is narrower than it looked
+this morning: wire an automated checker to the *existing* `blocked-ack`
+endpoint when a referenced blocker resolves, rather than build new
+unblock infrastructure from scratch.
+
+**What this doesn't change:** a live re-census against the real 80,
+reason-by-reason, with the same verification discipline as the 30 here,
+is a bigger undertaking than this document attempts — it would mean
+another fan-out at roughly today's scale or larger, this time against
+current state rather than full history. That's a legitimate next step,
+not something to quietly absorb into this document's existing numbers.
+
 ## Why this isn't a triage problem
 
 Clearing today's backlog is a one-time sweep — handed to the tooling/meta
