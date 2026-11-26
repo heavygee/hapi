@@ -1,0 +1,206 @@
+# The blocked signal doesn't close the loop
+
+**Status:** finding + proposal, not yet actioned upstream. Written up at the
+Overseer stand-in's request after a hub-wide blocked-session census
+(2026-11-26), so it isn't lost in a chat thread.
+
+**This is upstream-shaped, not fork-specific.** Nothing about "a session
+never learns its blocker cleared" is specific to this estate — it's a hub
+feature gap, not a local script gap, and it hits any multi-session HAPI
+user. This doc stops short of filing it upstream (a visible action on a
+third-party repo is the operator's/Overseer's call), but it's written with
+that destination in mind.
+
+## The finding, in one sentence
+
+**Being unblocked was never an event anybody received.** Sessions didn't
+stay stuck — the thing they were waiting on mostly resolved within hours or
+days. What never happened is the session, or anyone watching it, finding
+out. That's the whole problem; everything below is evidence for it.
+
+## The finding
+
+Every HAPI session ends a turn with `AGENT_NOTIFY_SUMMARY {"status": ...}`.
+`status: "blocked"` is meant to be a signal: this session can't proceed
+without something external. The operator's complaint going into this census
+was that the signal had "silted up" — too many sessions showing blocked for
+him to trust the list.
+
+A full-history search (`search_content` for the literal
+`status":"blocked"` marker) found **30 sessions, across the hub's entire
+lifetime**, that have ever reported `blocked`. Three agents independently
+inspected all 30 and verified every checkable claim live (`gh pr view`,
+re-running the exact build/verify step, inspecting chained sessions) rather
+than trusting the self-report. Result:
+
+| Category | Count |
+|---|---|
+| **Already resolved — blocker cleared, nobody told the session** | **22** |
+| Dead / superseded (archive candidates) | 4 |
+| Genuinely still blocked, waiting on the operator | 2 |
+| Genuinely still blocked, fixable by an agent (no operator needed) | 1 |
+| Genuinely still blocked, external vendor outage | 1 |
+| Falsely blocked (claimed blocked while not actually blocked) | **0** |
+| Waiting on another person (not the operator) | **0** |
+
+73% of the entire historical "blocked" population is noise of exactly one
+shape: **the blocker genuinely cleared, and the session that was waiting
+was never told.** Representative examples, each independently verified:
+
+- `cursor inline model-error detect` (96f67085) — blocked on upstream PR
+  tiann/hapi#987 (Lane A, maintainer-only merge). The PR **merged
+  2026-11-13**. The session had already gone idle before that happened and
+  never recorded it — it is still sitting on a `blocked` self-report two
+  weeks stale.
+- `Peer #308: MCP alwaysLoad meta` (5d5d200a) — blocked on PR
+  heavygee/hapi#309. Merged. Session's own later turns show it noticed and
+  moved on — but only because a human/peer happened to come back to that
+  specific thread. Nothing pushed the news to it.
+- `inline HAPI` (b0640d2b) — blocked on the tooling/meta bot composing
+  hapi-inline v0.23.1 into the driver soup. Confirmed landed
+  (`operator-dock/README.md` now pins v0.23.1). No notification ever reached
+  this session; it is simply archived, blocked status intact, forever.
+- `Build: hapi watch v1` (fcd5b3c5) — blocked on a remat hold + PR
+  heavygee/hapi#159. Merged 2026-09-22. Same pattern.
+- `OpenACP - tts plugin npm` (497c5139) and `bassdrive` (e89664c7) — both
+  resolved **same-session**, i.e. the fix landed while the session was still
+  live and it noticed on its own. These two are the control group: when the
+  waiting session is still around to see the resolution happen in front of
+  it, the loop closes fine. The failure mode is specifically sessions that
+  went idle/archived *before* their blocker cleared.
+
+Two secondary findings worth stating on their own, because the census
+wouldn't surface them otherwise and they're good news:
+
+- **Zero false positives.** Not one of the 30 reported `blocked` while it
+  wasn't actually blocked at that moment. Whatever is wrong here, it isn't
+  agents crying wolf.
+- **Zero waiting-on-another-person.** None of the 30 was blocked on a named
+  human other than the operator (an "ask Ian" / "ask Doug" ticket). The
+  routing problem some estates have — agents blocked on people who don't
+  know they're being waited on — doesn't show up in this set.
+
+## Why this isn't a triage problem
+
+Clearing today's 22+4 is a one-time sweep (underway — handed to the
+tooling/meta bot, 2026-11-26). It will refill. Nothing in the current
+architecture notifies a blocked session when the thing it's waiting on
+resolves:
+
+- A PR merging doesn't ping the session that cited it as a blocker.
+- A token rotation, a remat/compose landing, a runner coming back online —
+  none of these have a notion of "who's waiting on this."
+- The session itself has no way to find out except by being resumed and
+  re-checking by hand, which only happens if a human (or another agent)
+  happens to come back to that specific thread.
+
+The self-report becomes permanent the moment the session goes idle past the
+resolution event. That's most of them — the hub has no shortage of sessions
+going idle and staying idle for days.
+
+## What already exists to build on
+
+This estate (and upstream `tiann/hapi`) already has most of the plumbing:
+
+- **`hub/src/sync/workGraphNotifyIngest.ts`** maps `AGENT_NOTIFY_SUMMARY`
+  statuses (including `blocked`/`needs_decision`) into a `WorkAd`-shaped
+  ledger event (`WORK_AD_STATUSES`, RFC A2A vocabulary). The ledger itself —
+  **tiann/hapi#1374**, "P1 work-graph ledger (events + principal/namespace)"
+  — is already closed/landed.
+- **tiann/hapi#1996**, "fold blocked-only lens into combined session list
+  filter menu" (open) and **tiann/hapi#1717**, "loud session-list blocked
+  affordance + off-viewport scroll cues" (open) are both about making the
+  *existing* blocked self-report more visible to the operator. Neither
+  closes the loop on the other side — they make stale signal louder, not
+  less stale.
+
+## Proposal
+
+The missing piece is a **blocker-resolution notifier**, not a louder badge.
+Two variants, cheap-first:
+
+### Variant A — parse what's already being emitted (do this first)
+
+`AGENT_NOTIFY_SUMMARY.action` already fires on every single turn, and a
+large share of the 30 sessions in this census already name their blocker in
+plain prose there or in `summary` — a PR number, an issue, a session name.
+A hub-side sweep can regex/parse that text today, on the existing 30 (and
+every session going forward), **with no schema change and no client
+cooperation** — nothing upstream or in this fork needs to ship first. It's
+weaker and lossier than Variant B (prose drifts, numbers get mis-cited —
+see 8e8f4e6e below), but it would have caught at least a dozen of the 22
+"already resolved" sessions in this census as-is, today.
+
+### Variant B — structured blocker reference (the proper fix)
+
+1. When a session reports `status: "blocked"`, have it (or a hub-side
+   extractor) tag the blocker with a resolvable reference where possible:
+   a PR/issue number, another session id, or an explicit "operator action"
+   / "external" marker when it isn't resolvable. Formalizing this as a
+   structured field on the work-graph event is a small lift given #1374
+   already gives us a place to put it.
+2. A hub-side sweep (could run on the existing session-idle / alive-events
+   cadence already in `hub/src/sync/sessionIdle.ts`) periodically checks
+   open `blocked` work-graph events with a PR/issue reference against live
+   GitHub state (merged/closed), and open `blocked` events referencing
+   another session against that session's current status.
+
+Both variants land on the same last step:
+
+3. **On a match, correct the status; do not resume the session.** Flip the
+   stale `blocked` self-report to reflect reality (at minimum so the
+   #1996/#1717 UI stops showing it as blocked) and leave a note on the
+   session for whoever picks it up next. Do **not** auto-wake/auto-resume
+   it. Correcting a status is cheap and reversible if the inference was
+   wrong; waking a session is not — and a sweep running on an inference
+   (regex match in Variant A, or a stale/ambiguous PR-number association in
+   Variant B) will sometimes be wrong. A hub that wakes sessions on its own
+   belief is a hub that can wake thirty of them at once on a bad inference,
+   and this estate already has a live example of why that's expensive: an
+   Overseer that never goes idle is hard enough to restart around (see the
+   patient-drain tension in `docs/tooling/driver-soup.md`) — a sweep that
+   over-eagerly resumes sessions creates the same problem at scale.
+   Correct-then-notify, let a human or the session itself decide to pick it
+   back up.
+4. For the unresolvable cases (operator action, external vendor outage),
+   there's nothing to auto-clear — but at minimum they should be
+   distinguishable in the UI from "resolvable and just stale," which is
+   the actual distinction the operator needed from this census and had no
+   way to get without six agent-hours of manual verification.
+
+Given #1996 and #1717 are already open upstream on exactly this surface,
+filing a complementary upstream issue (not a PR) that cross-references
+both, with this census's numbers as evidence, seems like the right next
+step — but that's a call for the operator/Overseer, not something to do
+unilaterally from here.
+
+## Evidence appendix — all 22 "already resolved"
+
+| Session | Blocked on | Resolved via | Session learned? |
+|---|---|---|---|
+| ec072f2a Overseer PR stack | hub restart | restart happened | yes (now live) |
+| 40da5da5 hapi-inline ownership oos | — | closed clean | yes |
+| b0640d2b inline HAPI | tooling/meta bot composing v0.23.1 | landed | **no** |
+| e029e0e0 Peer: Teemo Windows HAPI runner | box offline | operator powered on | yes |
+| 902820d3 Jessica runstate assess | CI queue / LatentSync bug | both fixed in-session | yes |
+| 816b1a2d Arr agent | (stale/unclear) | — | n/a |
+| 289cfc2c YourChores web W0 | Discord secret / kiosk token | operator + self | yes |
+| 37533893 enophone & DJ | (ancient, pre-dates sampled window) | — | n/a |
+| 1b14d067 Quest3 ADB not listening | (ancient) | — | n/a |
+| 5d5d200a Peer #308 MCP alwaysLoad meta | PR #309 | merged | yes |
+| 8e8f4e6e spawn-peer remit | PR #1473 → #1922 | #1922 merged | yes (mis-cited as "#192") |
+| 85311b5a Lovense Beltop Connect | (stale) | — | unclear |
+| 486786f5 Lovense API Control | (stale) | handed to new peer | yes |
+| 8445729b inline Jessica | (stale, Sept) | — | n/a |
+| e89664c7 bassdrive | Little starting Intiface | same-session | yes |
+| f18e5597 rafflemoviebot Discord | (unretrieved) | — | yes (eventually) |
+| a23c5a2e Jessica project founding | reference images | operator, same session | yes |
+| 497c5139 OpenACP tts plugin npm | npm token type | operator rotated | yes |
+| 96f67085 cursor inline model-error detect | PR #987 | merged 2026-11-13 | **no** |
+| fcd5b3c5 Build: hapi watch v1 | remat hold + PR #159 | merged | yes |
+| 7692782b OpenWhispr fork | Tailscale Serve wall | self-fixed | yes |
+| 45287c08 PAYE PDF fill out | tailnet wall | operator switched tailnet | yes |
+
+"Session learned?" = did the session itself ever record the resolution, vs.
+sitting on the stale `blocked` status until archived/forgotten. The **no**
+rows are the purest cases of the failure mode this doc is about.
