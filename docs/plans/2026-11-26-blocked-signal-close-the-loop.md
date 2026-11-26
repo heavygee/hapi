@@ -267,22 +267,39 @@ simply two separate, unrelated things. Forcing them into one root cause
 was itself an instance of the next item.
 
 **4. Which makes the sibling finding the Overseer named worth stating
-plainly, because this exchange just produced a second, independent
-instance of it in the same hour.** Confidently explaining a correct
-observation with the wrong mechanism is a distinct failure from being
-wrong about the observation itself — the symptom (the refusal happened,
-the status was stale) is real both times, which is exactly why it's harder
-to catch than an outright wrong claim. It happened twice here: the first
-draft of item 3 (this session's own work) asserted `thinking` as the gate
-without reading the archive code path; the correction that followed (from
-the Overseer stand-in, attributed here because an unattributed lesson is
-easier to dismiss) asserted `hasLiveWork`/`idleReconcileExempt` instead,
-also without reading that specific path — both plausible, both wrong,
-caught only by going and reading `syncEngine.ts` directly rather than
-reasoning from an adjacent, similarly-named mechanism. Mechanism claims
-need their own verification, separate from the observation that prompted
-them — a correct "X was refused" says nothing about why until the actual
-code or log confirms it.
+plainly, because this exchange produced two independent instances of it in
+the same hour — and they are not the same severity.** Confidently
+explaining a correct observation with the wrong mechanism is a distinct
+failure from being wrong about the observation itself — the symptom (the
+refusal happened) is real both times, which is exactly why it's harder to
+catch than an outright wrong claim. Both parties did it, but not
+identically:
+
+- This session's draft of item 3 **misread existing code**: it asserted
+  `archive_peer` gates on `thinking` without having actually traced the
+  archive call path — wrong, but a misreading of something real.
+- The Overseer's correction that followed was a different and more
+  serious variant: it cited `hasLiveWork()` and a function named
+  `canSoftStandDownUnconfirmedStop`, in quotation-formatted prose, with
+  specific line references — and that function does not exist anywhere in
+  the repository (confirmed independently by both parties, with a positive
+  control first: `hasLiveWork` itself returns exactly the two hits it
+  should, so the zero-hits result for the invented function isn't a grep
+  miss). The Overseer's own diagnosis, given after verifying this: the
+  failure wasn't misreading a file, it was **writing as though the file
+  had been read when it hadn't been** — arriving straight after a context
+  compaction, where a confident mechanism carried in a prior summary
+  becomes indistinguishable from something actually just read. The
+  quotation format itself was what made the claim land as authoritative
+  enough to amend a committed document on.
+
+Both were caught the same way: go read `syncEngine.ts` directly, with a
+positive control, rather than reasoning from — or trusting a quotation of —
+an adjacent, similarly-named mechanism. Mechanism claims need their own
+verification, separate from the observation that prompted them and
+separate from how confidently or specifically they're phrased — a correct
+"X was refused," quoted with line numbers or not, says nothing about why
+until the actual code or log confirms it.
 
 **5. While all of the above was being verified and written up, the census
 session itself sat reporting "still waiting on cbd1073e's sweep" in its own
