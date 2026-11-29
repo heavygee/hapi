@@ -227,11 +227,34 @@ jobs:
                   # Deliberately NOT applied to the quota path: there, Codex posting
                   # a usage-limit message is itself the signal, and adding a new
                   # precondition would silently change behaviour that works today.
+                  # DEDUPE TO THE LATEST RUN PER CHECK NAME. The commits/<sha>/check-runs
+                  # endpoint returns EVERY run for the sha, including ones cancelled
+                  # because a newer run superseded them — it is not latest-per-check.
+                  # Measured on tiann/hapi#2659: 25 raw runs against 17 rollup rows,
+                  # with `mention-response` and `owner-approval` at 8 copies each.
+                  # Since `cancelled` counts as substantive here, a single superseded
+                  # run would have suppressed the fallback review on a PR whose CI is
+                  # actually green — and silently, printing "fix those first" about a
+                  # check that already passed on re-run. A gate that cannot fire is
+                  # worse than no gate, because it reads as coverage.
+                  #
+                  # group_by(.name) then max_by(.started_at) keeps one row per check,
+                  # the newest. (`gh pr view --json statusCheckRollup` is already
+                  # latest-per-check and would also work — that is why the merge gate's
+                  # first-match is correct — but it needs a PR context this step does
+                  # not always have, so dedupe the raw endpoint instead.)
                   if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+                      # NOT --paginate: with --jq, gh applies the filter PER PAGE, so
+                      # `length` would emit one number per page and break the numeric
+                      # comparison below — and grouping per page would mis-dedupe a
+                      # check whose runs straddle a page boundary. per_page=100 covers
+                      # the observed worst case (25 runs on #2659) with wide margin.
                       SUBSTANTIVE_FAILS="$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
                           --jq '[.check_runs[]
-                                 | select(.name != "pr-review")
-                                 | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")]
+                                 | select(.name != "pr-review")]
+                                | group_by(.name)
+                                | map(max_by(.started_at))
+                                | map(select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))
                                 | length' 2>/dev/null)"
                       if [[ -z "$SUBSTANTIVE_FAILS" ]]; then
                           echo "run=false" >>"$GITHUB_OUTPUT"
