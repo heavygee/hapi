@@ -1265,6 +1265,16 @@ layers:
   # strictly more-correct one sits unused. Single layer replaces all five:
   - branch: feat/boards
 
+  # heavygee/hapi#238 closed 2026-11-29 (superseded by feat/boards above,
+  # Meta measurement: 33/36 board-ish files already there) — these five
+  # genuinely-new files carried forward on their own branch rather than
+  # bundled into feat/boards itself, since that branch doubles as the
+  # live upstream PR diff for tiann/hapi#2147 and this is fork-only
+  # dogfooding work (a demo-repo-specific e2e suite, a not-yet-consumed
+  # assignee-picker hook + its plumbing). Depends on feat/boards above
+  # for todoBoard.ts/the Boards API surface — layer order matters.
+  - branch: driver/238-carry
+
   # Retired 2026-11-28, superseded by feat/boards above — kept commented
   # for history/rollback reference only, not active layers.
   # heavygee/hapi#235 / PR #238 — Boards view (cards/chips/relative-time,
