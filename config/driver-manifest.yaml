@@ -1432,9 +1432,11 @@ layers:
   # tiann/hapi#2020 - first-class archive_peer / hapi archive-peer soft stand-down.
   # CLI+MCP twin of ping_peer; hub allows Peer Done (non-thinking) archive when
   # StopSession still reports still_alive/unknown, refuses WORKING (hasLiveWork).
-  # Thin tip @ 1003b6cdb (2026-11-28): re-thin onto merge-base(origin/main,
-  # soup 10d4dd83a) with 21 archive/MCP restore files from live soup — fat tip
-  # 04c4c3f89 parked at feat/archive-peer-2020-fat. Re-thin after dogfood bump.
+  # Thin tip @ 7327d45b8 (2026-11-29): re-thin onto origin/main as ADDITIONS
+  # (keep CHANGE_TITLE/LIST_PEERS/SESSION_WAITING + enableLinkPr; add ARCHIVE_PEER
+  # + MCP tools + github_issue + /sessions/search + soft stand-down). Prior MB
+  # checkout tip 1003b6cdb remat-rolled via rerere→main. Fat tip 04c4c3f89 parked
+  # at feat/archive-peer-2020-fat.
   # Worktree: ~/coding/hapi/worktrees/archive-peer-2020
   # Hub+cli -> remat (no --build-web required) + hapi-restart-hub; Cursor MCP
   # sessions may need resume before archive_peer appears in the tool list.
