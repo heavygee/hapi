@@ -223,7 +223,7 @@ layers:
   # (router.tsx), App provider+overlay host, web/src/garden/* preserved.
   # Parked tip bak: feat/garden-route-parked-5d256086. Local-only ref OK
   # (pre-push blocks garden/* on non-daily origin branches).
-  - branch: feat/garden-route
+  - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
@@ -674,7 +674,7 @@ layers:
   # Based on driver tip 8c5b5aea5 (soup band-aid pattern). Topmost for cheap
   # rollback. Worktree: ~/coding/hapi/worktrees/garden-voice-fix
   # Tip: 7b8effaed. Fold into feat/garden-route on next garden re-thin.
-  - branch: fix/garden-voice-orb-routing
+  - branch: driver/garden-voice-orb-routing
 
 
   # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392
@@ -833,7 +833,7 @@ layers:
   # (Codex bridge kept them). Restore schema + handler forwarding for Claude sessions.
   # Worktree: ~/coding/hapi/worktrees/claude-mcp-spawn-model @ fix/claude-mcp-spawn-model-effort
   # Tip: f0803e996
-  - branch: fix/claude-mcp-spawn-model-effort
+  - branch: driver/claude-mcp-spawn-model-effort
 
   # heavygee/hapi#120 / heavygee/hapi-inline#576 — vendor hapi-inline operator dock (fork-local, not tiann).
   # Tip: 6eb224ffa (driver/hapi-inline-revendor-0231) — pin v0.23.1 replies title after change_title (#576/#575).
@@ -1621,7 +1621,7 @@ layers:
   # now refuses outright instead of leaking another orphaned process (new exit codes 5/6).
   # See docs/plans/2026-11-03-oos-linux-oom-orphaned-session-trees-postmortem.md
   # tooling-only → no build-web required; remat picks it up.
-  - branch: chore/claude-orphan-resurrect
+  - branch: driver/claude-orphan-resurrect
 
   # 2026-11-09 driver/fue-unlabelled-controls — thin re-base of
   # feat/fue-unlabelled-controls (upstream-bound, a788cba01, based cleanly on
