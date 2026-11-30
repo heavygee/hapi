@@ -5,6 +5,7 @@ import { SyncEngine } from './syncEngine'
 import { RpcTargetMissingError, RunnerStopRpcError } from './rpcGateway'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import type { SessionCache } from './sessionCache'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 
 /**
  * #1910 / #1705: `killSession` is a session-socket RPC. A missing target does
@@ -1132,16 +1133,16 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('archives a Windows session with durable work after unplanned exit (#2660 scope)', async () => {
-        // Platform scope: durable Archive refuse requires generation-bound exit
-        // evidence. Windows lacks that without launch-time containment (#2660),
-        // so outstanding durable work must not permanently 409 — fall through
-        // to merge-base StopSession cleanup (exactly as good as today).
-        // Abandoned runner requests must neither block nor authorise either —
-        // same win32 scope as the durable map.
+    it.each(['legacy', 'not_contained', 'already_gone', 'unknown', 'still_alive'] as const)(
+        'scopes Windows Archive to generation-bound proof: %s', async (probeResult) => {
         engine.getOrCreateMachine(
             'machine-win',
-            { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
+            {
+                host: 'win-host', platform: 'win32', happyCliVersion: 'test',
+                ...(probeResult !== 'legacy' ? {
+                    capabilities: [MACHINE_CAPABILITIES.ProbeSessionExit, MACHINE_CAPABILITIES.WindowsSessionJobProbe],
+                } : {}),
+            },
             null,
             NAMESPACE,
         )
@@ -1194,20 +1195,26 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
                 probeRunnerSessionExit: unknown
             }
         }
-        // Probe would return unknown (no generation tombstone after unplanned
-        // exit) — under the Windows scope we must not even require it.
-        gateway.rpcGateway.probeRunnerSessionExit = async () => {
+        gateway.rpcGateway.probeRunnerSessionExit = async (_machine: string, target: string, opts: Record<string, unknown>) => {
+            expect(target).toBe('PID-9001')
+            expect(opts).toMatchObject({ windowsJobOnly: true, processStartMarker: 'worker-A', namespace: NAMESPACE })
             probes++
-            return 'unknown'
+            return probeResult === 'legacy' ? 'unknown' : probeResult
         }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+        let stops = 0
+        gateway.rpcGateway.stopRunnerSession = async () => { stops++; return 'already_gone' }
 
-        await engine.archiveSession(sessionId)
-        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
-        expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeUndefined()
-        // Durable Windows owners are skipped for ProbeSessionExit refuse.
-        expect(probes).toBe(0)
+        if (probeResult === 'unknown' || probeResult === 'still_alive') {
+            await expect(engine.archiveSession(sessionId)).rejects.toMatchObject({ code: 'archive-session-working' })
+            expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeDefined()
+            expect(stops).toBe(0)
+        } else {
+            await engine.archiveSession(sessionId)
+            expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+            expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeUndefined()
+        }
+        expect(probes).toBe(probeResult === 'legacy' ? 0 : 1)
     })
 
     it('still refuses POSIX Archive when durable work has no verified exit', async () => {

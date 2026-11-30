@@ -162,6 +162,9 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     if (!remaining()) return finish(false)
     const initial = await readWindowsProcessTable(Math.min(15_000, remaining()))
     if (!initial) {
+        // Generation-scoped callers require ancestry as well as root identity.
+        // A targeted PID probe cannot authorize signalling an unknown tree.
+        if (expectedMarker !== undefined) return finish(false)
         // A transient CIM failure must not leave the cancellation path with no
         // termination attempt. A direct process probe still supplies a
         // generation-safe witness for the known root; descendants remain
@@ -169,8 +172,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         phase = 'root-fallback-probe'; snapshots++
         const rootProbe = await readWindowsProcessTable(Math.min(5_000, remaining()), [rootPid])
         const rootEntry = rootProbe?.get(rootPid)
-        // Never signal a reused root when the expected marker is known (#2658).
-        if (rootEntry && (!expectedMarker || rootEntry.marker === expectedMarker)) {
+        if (rootEntry) {
             await signal(rootPid, force, true)
         }
         return finish(false)

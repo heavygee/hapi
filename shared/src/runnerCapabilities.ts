@@ -41,6 +41,7 @@ export const MACHINE_CAPABILITIES = {
     LocalSessionImport: 'local-session-import',
     /** Non-signaling session/PID exit probe (generation-keyed live-work clear). */
     ProbeSessionExit: RPC_METHODS.ProbeSessionExit,
+    WindowsSessionJobProbe: 'windows-session-job-probe',
 } as const
 
 export type MachineCapability =
@@ -57,6 +58,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
     MACHINE_CAPABILITIES.LocalSessionImport,
     MACHINE_CAPABILITIES.ProbeSessionExit,
+    MACHINE_CAPABILITIES.WindowsSessionJobProbe,
 ]
 
 /**

@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 
 import { handleDisclaimExecEntry, takeDisclaimFallbackNote } from './runtime/disclaimExec'
+import { joinWindowsSessionJobAtEntry } from './runtime/windowsJobEntry'
 
 async function main(): Promise<void> {
     // Before the CLI module graph loads: the macOS responsibility re-exec must
     // happen before any module side effects.
     await handleDisclaimExecEntry()
+    await joinWindowsSessionJobAtEntry()
     const fallbackNote = takeDisclaimFallbackNote()
     // Dependency-free, so `--help` and `--version` work even when HAPI_HOME cannot be created.
     const { captureLauncherPid } = await import('./runtime/launcherPid')
