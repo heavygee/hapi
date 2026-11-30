@@ -15,6 +15,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { windowsSessionWrapperMarker } from '@/runtime/windowsJobEntry'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
 
@@ -137,7 +138,7 @@ export function buildSessionMetadata(options: {
         // PID. It never reads the marker of a terminal session, so skip the
         // probe there (on Windows it is a synchronous PowerShell spawn).
         ...(options.startedBy === 'runner'
-            ? { hostStartMarker: getProcessStartMarker(process.pid) ?? undefined }
+            ? { hostStartMarker: windowsSessionWrapperMarker() ?? getProcessStartMarker(process.pid) ?? undefined }
             : {}),
         startedBy: options.startedBy,
         lifecycleState: 'running',

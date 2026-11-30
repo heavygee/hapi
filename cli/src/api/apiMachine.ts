@@ -109,8 +109,8 @@ type MachineRpcHandlers = {
     /** Read-only exit probe — never tree-kills (#2658). */
     probeSessionExit: (
         sessionId: string,
-        opts?: { processStartMarker?: string }
-    ) => Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'>
+        opts?: { processStartMarker?: string; hubSessionId?: string; windowsJobOnly?: boolean }
+    ) => Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'not_contained'>
     requestShutdown: () => void
 }
 
@@ -717,7 +717,7 @@ export class ApiMachineClient {
         })
 
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ProbeSessionExit, async (params: any) => {
-            const { sessionId, processStartMarker, hubSessionId } = params || {}
+            const { sessionId, processStartMarker, hubSessionId, windowsJobOnly } = params || {}
             if (!sessionId) {
                 throw new Error('Session ID is required')
             }
@@ -725,6 +725,7 @@ export class ApiMachineClient {
                 sessionId,
                 {
                     ...(typeof processStartMarker === 'string' ? { processStartMarker } : {}),
+                    ...(windowsJobOnly === true ? { windowsJobOnly } : {}),
                     ...(typeof hubSessionId === 'string' && hubSessionId.length > 0
                         ? { hubSessionId }
                         : {}),

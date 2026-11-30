@@ -355,6 +355,15 @@ bun scripts/tooling/hapi-display-image.mjs /absolute/path/to/image.png "optional
   hook falls back to a plain exec or to continuing in-process, and is logged.
   Implementation: `src/runtime/disclaimExec.ts`, `src/runtime/responsibility.ts`.
 
+- On Windows, Runner-spawned wrappers join a private Job Object before loading
+  the CLI or launching agents. The Runner and wrapper each hold a handle; a
+  normal Runner stop or crash does not kill the session. A new Runner reopens
+  the Job only when the original wrapper generation can still prove membership.
+  A missing handle or a root-only exit is not proof that descendants are gone.
+  Only an empty, verified Job authorizes generation-scoped Archive exit proof.
+  `StopSession` targets the Job, after shared-root protection, rather than a
+  list of PIDs. Legacy sessions do not gain Job ownership retroactively.
+
 When changing agent bootstrap, handoff, or shared-session plumbing:
 
 - One conversation keeps one HAPI session id. `HAPI_SESSION_ID` is exported into the agent process at bootstrap and cannot change afterwards, so a resume must pick the HAPI session *before* the agent starts. Terminal `hapi claude --resume <id>` / `--continue` look up the owning session (`GET /cli/sessions/resume-target-by-agent`, which also matches rotated-away ids in `claudeSessionIdHistory`) and reopen it with `--existing-session-id`, handing an active remote session over first, asking the hub to clear a hub-authored archive on an inactive one (`POST /cli/sessions/:id/prepare-local-resume`; bootstrap still refuses hub-archived rows), and refusing one already controlled by another terminal; bare `--resume` uses the `hapi resume` picker filtered to Claude. `--fork-session` and conversations unknown to HAPI start a new session. Implementation: `src/claude/resumeIdentity.ts`, `src/commands/resume.ts` (`prepareLocalResume`).

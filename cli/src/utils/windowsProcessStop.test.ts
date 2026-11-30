@@ -285,7 +285,7 @@ describe('Windows asynchronous tree stop', () => {
         expect(kills).toEqual([])
     })
 
-    it('does not signal a reused root through the CIM-failure fallback', async () => {
+    it.each(['reused-root', 'gen-100'])('requires a full snapshot even if targeted probe reports %s', async (probeMarker) => {
         execFileMock.mockImplementation((file, args, _options, callback) => {
             queueMicrotask(() => {
                 if (file === windowsSystemTool('powershell')) {
@@ -293,7 +293,7 @@ describe('Windows asynchronous tree stop', () => {
                     if (script.includes('Get-CimInstance')) callback(new Error('CIM failed'), '', '')
                     else callback(null, JSON.stringify({
                         complete: true,
-                        processes: [row(100, 0, 'reused-root')],
+                        processes: [row(100, 0, probeMarker)],
                     }), '')
                 } else {
                     const pid = Number(args[args.indexOf('/PID') + 1])

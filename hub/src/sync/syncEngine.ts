@@ -3965,7 +3965,7 @@ export class SyncEngine {
             // skip. Transport loss alone never clears (#2658).
             const probeSupported = Boolean(ownerMachine)
                 && (!ownerCaps || ownerCaps.includes(MACHINE_CAPABILITIES.ProbeSessionExit))
-            let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' = 'unknown'
+            let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'not_contained' = 'unknown'
             const sessionSocketGone = !this.rpcGateway.hasSessionRpcTarget(sessionId)
             if (probeSupported) {
                 const timeoutMs = Math.ceil(deadline - performance.now())
@@ -4088,18 +4088,21 @@ export class SyncEngine {
             }
 
             const verifiedExitedOwners = new Set<string>()
-            // Windows durable refuse is deferred to #2660 — generation-bound
-            // tree-exit evidence is not obtainable from the normal child-exit
-            // path. These owners fall through to merge-base StopSession cleanup
-            // instead of permanently 409ing Archive.
+            // Legacy/uncontained Windows sessions keep merge-base cleanup. A
+            // capable Runner distinguishes those from contained generations
+            // with unknown exit evidence, which must keep their durable latches.
             const windowsScopedOwners = new Set<string>()
+            const usesLegacyWindowsStop = (machine: { metadata?: { platform?: string; capabilities?: readonly string[] } | null } | undefined) =>
+                machinePlatformIsWindows(machine?.metadata?.platform)
+                && !machine?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.WindowsSessionJobProbe)
             for (const [ownerKey, owner] of ownersToProbe) {
                 const ownerMachine = this.getMachineByNamespace(owner.machineId, liveBeforeStop.namespace)
                     ?? this.getMachine(owner.machineId)
-                if (machinePlatformIsWindows(ownerMachine?.metadata?.platform)) {
+                if (usesLegacyWindowsStop(ownerMachine)) {
                     windowsScopedOwners.add(ownerKey)
                     continue
                 }
+                const windowsJobOnly = machinePlatformIsWindows(ownerMachine?.metadata?.platform)
                 const ownerCaps = ownerMachine?.metadata?.capabilities
                 // Legacy machines with no capability list still probe; an
                 // explicit list without ProbeSessionExit skips (older Runner).
@@ -4108,7 +4111,7 @@ export class SyncEngine {
                 if (!probeSupported) continue
                 const timeoutMs = Math.ceil(deadline - performance.now())
                 if (timeoutMs <= 0) throw new ArchiveCleanupError('timeout')
-                let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' = 'unknown'
+                let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'not_contained' = 'unknown'
                 try {
                     status = await this.rpcGateway.probeRunnerSessionExit(
                         owner.machineId,
@@ -4118,6 +4121,7 @@ export class SyncEngine {
                             hubSessionId: sessionId,
                             timeoutMs,
                             processStartMarker: owner.hostStartMarker,
+                            ...(windowsJobOnly ? { windowsJobOnly: true } : {}),
                         },
                     )
                 } catch (error) {
@@ -4125,6 +4129,10 @@ export class SyncEngine {
                         throw new ArchiveCleanupError('timeout', error)
                     }
                     status = 'unknown'
+                }
+                if (windowsJobOnly && status === 'not_contained') {
+                    windowsScopedOwners.add(ownerKey)
+                    continue
                 }
                 // Clear-only-where-provable (#2658): record verified exit, but
                 // defer durable clear until Archive is unblocked — otherwise a
@@ -4216,7 +4224,7 @@ export class SyncEngine {
                 if (verifiedExitedOwners.has(ownerKey) || windowsScopedOwners.has(ownerKey)) continue
                 const machine = this.getMachineByNamespace(entry.machineId, afterProbe.namespace)
                     ?? this.getMachine(entry.machineId)
-                if (machinePlatformIsWindows(machine?.metadata?.platform)) {
+                if (usesLegacyWindowsStop(machine)) {
                     windowsScopedOwners.add(ownerKey)
                 }
             }
@@ -4240,7 +4248,7 @@ export class SyncEngine {
                     if (windowsScopedOwners.has(ownerKey) || verifiedExitedOwners.has(ownerKey)) continue
                     const machine = this.getMachineByNamespace(request.machineId, afterProbe.namespace)
                         ?? this.getMachine(request.machineId)
-                    if (machinePlatformIsWindows(machine?.metadata?.platform)) {
+                    if (usesLegacyWindowsStop(machine)) {
                         windowsScopedOwners.add(ownerKey)
                         if (!ownersToProbe.has(ownerKey)) {
                             ownersToProbe.set(ownerKey, {

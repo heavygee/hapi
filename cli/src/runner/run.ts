@@ -12,6 +12,8 @@ import { configuration } from '@/configuration';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
+import { WINDOWS_SESSION_JOB_ENV } from '@/runtime/windowsJobEntry';
+import { loadWindowsSessionJobs, type WindowsJobReservation } from './windowsSessionJobs';
 import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
@@ -314,6 +316,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const { machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[RUNNER RUN] Auth and machine setup complete');
 
+    const windowsJobs = await loadWindowsSessionJobs(`${configuration.runnerStateFile}.windows-jobs.json`, error => {
+      logger.debug('[RUNNER RUN] Windows session Job state unavailable:', error);
+    });
+    windowsJobs?.refresh();
+
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
     // Retained until actual child exit even if webhook timeout removes normal
@@ -492,6 +499,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       logger.debug(`[RUNNER RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
 
       // Check if we already have this PID (runner-spawned)
+      windowsJobs?.refresh(pid);
       const existingSession = pidToTrackedSession.get(pid);
 
       if (existingSession && sessionMetadata.capabilities?.concurrentClients) {
@@ -509,6 +517,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       if (existingSession && existingSession.startedBy === 'runner') {
+        if (sessionMetadata.hostStartMarker) {
+          windowsJobs?.associate(pid, sessionMetadata.hostStartMarker, sessionId);
+        }
         // Update runner-spawned session with reported data
         invalidateVerifiedExit(sessionId);
         invalidateVerifiedExit(`PID-${pid}`);
@@ -684,6 +695,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
+      let jobReservation: WindowsJobReservation | null = null;
       let copiedCodexConfigPath: string | null = null;
 
       const cleanupCopiedCodexConfig = async (reason: string): Promise<void> => {
@@ -871,6 +883,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           logger.debug('[RUNNER RUN] Child stderr tail', trimmed);
         };
 
+        jobReservation = windowsJobs?.reserve() ?? null;
         happyProcess = spawnHappyCLI(args, {
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
@@ -880,7 +893,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // high-water mark. Placed before process.env so users can override it.
             BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
             ...process.env,
-            ...extraEnv
+            ...extraEnv,
+            [WINDOWS_SESSION_JOB_ENV]: jobReservation?.name,
           }
         });
         happyProcess.once('exit', () => {
@@ -898,6 +912,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         happyProcess.once('error', captureSpawnErrorBeforePidCheck);
 
         if (!happyProcess.pid) {
+          jobReservation?.job.close();
+          jobReservation = null;
           // Allow the async 'error' event to fire before we read it
           await new Promise((resolve) => setImmediate(resolve));
           const details = [`cwd=${spawnDirectory}`];
@@ -928,6 +944,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
 
         const pid = happyProcess.pid;
+        const jobMarker = jobReservation ? windowsJobs?.register(pid, jobReservation,
+          options.existingSessionId ?? options.reservedSessionId ?? options.sessionId) : undefined;
+        jobReservation = null;
         const trackHubId = options.existingSessionId ?? options.reservedSessionId;
         if (trackHubId) {
           existingSessionIdByChildPid.set(pid, trackHubId);
@@ -997,7 +1016,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         pidToTrackedSession.set(pid, trackedSession);
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
-          const processStartMarker = getProcessStartMarker(pid);
+          const processStartMarker = jobMarker ?? getProcessStartMarker(pid);
           if (processStartMarker) {
             persistedResumeProcesses.set(pid, {
               requestedSessionId: trackedSession.requestedHappySessionId,
@@ -1093,9 +1112,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               // and-forget: under load an unawaited kill can fail silently and
               // leave an immortal detached child.
               // Capture marker before cleanup deletes resume-process state.
-              const timeoutMarker = persistedResumeProcesses.get(pid)?.processStartMarker;
-              let treeDead = false;
-              if (happyProcess) {
+              const timeoutMarker = persistedResumeProcesses.get(pid)?.processStartMarker ?? jobMarker ?? undefined;
+              const canUseJob = !!timeoutMarker && !!windowsJobs?.tracks(pid, timeoutMarker);
+              let treeDead = canUseJob && await windowsJobs!.stop(pid, timeoutMarker!, () =>
+                !pidToTrackedSession.has(pid) && pidToRequestedSessionId.get(pid) === trackedSession.requestedHappySessionId,
+              ) === 'exited';
+              if (!canUseJob && (!isWindows() || timeoutMarker) && happyProcess) {
                 try {
                   treeDead = await killProcessByChildProcess(
                     happyProcess, false, 'SIGTERM', undefined, undefined, timeoutMarker,
@@ -1104,7 +1126,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                   logger.debug(`[RUNNER RUN] Webhook-timeout tree-kill failed for PID ${pid}:`, error);
                 }
               }
-              if (!treeDead && isProcessAlive(pid)) {
+              if (!canUseJob && (!isWindows() || timeoutMarker) && !treeDead && isProcessAlive(pid)) {
                 try {
                   treeDead = await killProcessTreeByPid(
                     pid, false, 'SIGTERM', undefined, undefined, timeoutMarker,
@@ -1186,6 +1208,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return spawnResult;
       } catch (error) {
+        jobReservation?.job.close();
         const errorMessage = error instanceof Error ? error.message : String(error);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
         await cleanupCopiedCodexConfig('exception');
@@ -1257,18 +1280,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       logger.debug(`[RUNNER RUN] Attempting to stop session ${sessionId}`);
       const signalDeadlines = new Map<number, number>();
-      const prepareSessionStop = async (id: string, pid: number, expectedMarker?: string): Promise<boolean> => {
-        if (!isProcessAlive(pid)) return true;
+      const prepareSessionStop = async (id: string, pid: number, expectedMarker?: string,
+        ownsWrapper?: () => boolean): Promise<boolean> => {
         const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
           ?? persistedResumeProcesses.get(pid)?.flavor;
         if (flavor && flavor !== 'opencode') return true;
+        if (!(ownsWrapper ? ownsWrapper() : isProcessAlive(pid))) return true;
         const marker = expectedMarker ?? getProcessStartMarker(pid);
         if (!marker) return false;
         try {
           const client = await ApiClient.create();
           const expiresAt = await client.prepareOpenCodeSessionStop(id, machineId, pid, marker);
           if (expiresAt !== undefined) signalDeadlines.set(pid, expiresAt);
-          return (!isProcessAlive(pid) || getProcessStartMarker(pid) === marker)
+          // A Job owns the exact generation even if its wrapper disappears
+          // during drain. Legacy callers must still recheck the numeric PID.
+          return (ownsWrapper || !isProcessAlive(pid) || getProcessStartMarker(pid) === marker)
             && (expiresAt === undefined || monotonicTimeMs() < expiresAt);
         } catch (error) {
           logger.debug(`[RUNNER RUN] Session ${id} shutdown preparation unconfirmed: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -1309,7 +1335,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const possiblyLiveGenerations = new Set<string>();
       const runtimeGenerationKey = (record: Awaited<ReturnType<typeof readRuntimes>>[number]) =>
         JSON.stringify([record.pid, record.marker, record.serverPid, record.serverMarker]);
-      const readLiveRuntimesForStop = async () => {
+      const readLiveRuntimesForStop = async (strict = false) => {
         try {
           const scanStarted = Date.now();
           const records = (await readRuntimes({ strict: true })).filter(runtime =>
@@ -1339,7 +1365,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // KillSession PID-* fallback cannot prove the OS pid is not a shared
           // Codex wrapper when the registry is unreadable — soft [] would
           // tree-kill sibling roots (#1911 Overseer B2).
-          if (sessionId.startsWith('PID-')) return null;
+          if (strict || sessionId.startsWith('PID-')) return null;
           // findRuntime also soft-fails; if a shared Codex root may still exist,
           // refuse the orphan sweep. Non-Codex stops proceed with [] so archive
           // is not machine-wide blocked by schema drift.
@@ -1363,7 +1389,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: async (pid, marker) => {
+            if (!windowsJobs?.tracks(pid, marker)) {
+              return killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid), undefined, marker);
+            }
+            const result = await stopRegisteredJob(pid, marker);
+            return result === 'stopped' || result === 'already_gone';
+          },
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
@@ -1428,11 +1460,52 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return wrapperHasActiveSiblingRoots(live, sessionId, pid);
       };
 
+      async function stopRegisteredJob(pid: number, marker: string): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> {
+        const job = windowsJobs!;
+        const state = job.observe(pid, marker);
+        job.flush();
+        if (state === 'exited') return 'already_gone';
+        if (state === 'unknown') return 'unknown';
+        const raw = sessionId.startsWith('PID-');
+        const original = pidToTrackedSession.get(pid);
+        const memoryAllowsStop = () => {
+          const current = pidToTrackedSession.get(pid);
+          if (!current) return true;
+          if (current !== original) return false;
+          return raw ? !Object.keys(current.sharedSessions ?? {}).length : !keepWrapperForSharedSiblings(current, sessionId);
+        };
+        const registryAllowsStop = async () => {
+          const live = await readLiveRuntimesForStop(true);
+          return live !== null && !(raw ? pidHasActiveSharedRoots(live, pid) : wrapperHasActiveSiblingRoots(live, sessionId, pid));
+        };
+        if (!memoryAllowsStop() || !await registryAllowsStop()) return 'unknown';
+        const logicalId = raw ? original?.happySessionId ?? pidToConfirmedSessionId.get(pid)
+          ?? persistedResumeProcesses.get(pid)?.confirmedSessionId ?? pidToRequestedSessionId.get(pid) : sessionId;
+        // Publication drain is addressed to the wrapper, not its reused numeric PID.
+        if (logicalId && job.ownsWrapper(pid, marker)) {
+          if (!await prepareSessionStop(logicalId, pid, marker, () => job.ownsWrapper(pid, marker))) return 'still_alive';
+          if (!await registryAllowsStop()) return 'unknown';
+        }
+        const deadline = signalDeadlines.get(pid);
+        const result = await job.stop(pid, marker, () => memoryAllowsStop()
+          && (deadline === undefined || monotonicTimeMs() < deadline),
+        deadline === undefined ? undefined : Math.max(0, deadline - monotonicTimeMs()));
+        if (result === 'exited') {
+          terminated.add(pid);
+          return 'stopped';
+        }
+        return result === 'alive' ? 'still_alive' : 'unknown';
+      }
+
       // KillSession pid fallback must verify the start marker BEFORE any tracked
       // PID match can tree-kill a reused OS pid.
       if (sessionId.startsWith('PID-')) {
         const pid = parseInt(sessionId.slice(4), 10);
         if (Number.isFinite(pid) && pid > 0) {
+          const marker = opts?.processStartMarker;
+          if (marker && windowsJobs?.tracks(pid, marker)) {
+            return stopRegisteredJob(pid, marker);
+          }
           const liveForPid = await liveRegistryRuntimes();
           if (liveForPid === null) return 'still_alive';
           const decision = decideRawPidStop({
@@ -1575,6 +1648,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // persistedResumeProcesses during tree wait (#2658).
           const stopGenerationMarker = persistedResumeProcesses.get(pid)?.processStartMarker
             ?? opts?.processStartMarker;
+          if (stopGenerationMarker && windowsJobs?.tracks(pid, stopGenerationMarker)) {
+            return stopRegisteredJob(pid, stopGenerationMarker);
+          }
           if (session.startedBy === 'runner') {
             // Adopted post-restart sessions have no ChildProcess handle — still
             // tree-kill so agent grandchildren cannot outlive the wrapper.
@@ -1609,6 +1685,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (isWindows()) return await finishWithOrphanSweep('unknown')
                 return await finishWithOrphanSweep('already_gone');
               }
+              if (isWindows() && !stopGenerationMarker) return 'unknown';
               if (stopGenerationMarker && getProcessStartMarker(pid) !== stopGenerationMarker) return 'unknown';
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
@@ -1689,6 +1766,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const requestedSessionId = pidToRequestedSessionId.get(pid) ?? persisted?.requestedSessionId;
         const confirmedSessionId = pidToConfirmedSessionId.get(pid) ?? persisted?.confirmedSessionId;
         if (requestedSessionId !== sessionId && confirmedSessionId !== sessionId) continue;
+        if (persisted && windowsJobs?.tracks(pid, persisted.processStartMarker)) {
+          return stopRegisteredJob(pid, persisted.processStartMarker);
+        }
         if (isProcessAlive(pid)) {
           if (!persisted) return 'still_alive';
           const generation = probeRecoveredProcessGeneration(pid, persisted);
@@ -1755,6 +1835,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return await finishWithOrphanSweep('already_gone');
       }
 
+      // A tracked Job can still own descendants even after wrapper bookkeeping
+      // was cleared. Never choose a Job by PID alone or guess among generations.
+      const knownJobs = windowsJobs?.generationsForSession(sessionId) ?? [];
+      if (knownJobs.length > 1) return 'unknown';
+      if (knownJobs.length === 1) {
+        const { pid, marker } = knownJobs[0];
+        return stopRegisteredJob(pid, marker);
+      }
+
       // Maps missed (or marker-mismatch cleared a stale row). Scan live argv for
       // `--started-by runner` + this HAPI session id and tree-kill matches —
       // excluding PIDs that still host active shared sibling roots (registry
@@ -1767,7 +1856,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: async (pid, marker) => {
+            if (!windowsJobs?.tracks(pid, marker)) {
+              return killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid), undefined, marker);
+            }
+            const result = await stopRegisteredJob(pid, marker);
+            return result === 'stopped' || result === 'already_gone';
+          },
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
@@ -1844,12 +1939,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     const probeSessionExit = async (
       sessionId: string,
-      opts?: { processStartMarker?: string; hubSessionId?: string },
-    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
+      opts?: { processStartMarker?: string; hubSessionId?: string; windowsJobOnly?: boolean },
+    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'not_contained'> => {
       if (sessionId.startsWith('PID-')) {
         const pid = parseInt(sessionId.slice(4), 10);
         if (!Number.isFinite(pid) || pid <= 0) return 'unknown';
         const expected = opts?.processStartMarker;
+        if (opts?.windowsJobOnly && !expected) return 'unknown';
+        if (opts?.windowsJobOnly && !windowsJobs?.tracks(pid, expected)) return 'not_contained';
         const witnessKey = `${pid}:${expected ?? ''}`
 
         const captureWindowsTreeWitness = async (): Promise<void> => {
@@ -1910,6 +2007,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             if (runtimeMayBeAlive(runtime)) return 'still_alive'
           }
           return null
+        }
+
+        if (expected && windowsJobs?.tracks(pid, expected)) {
+          const result = windowsJobs.observe(pid, expected);
+          windowsJobs.flush();
+          if (result === 'unknown') return 'unknown';
+          if (result === 'alive') return 'still_alive';
+          return await codexOwnedStillAlive() ?? 'already_gone';
         }
 
         if (isProcessAlive(pid)) {
@@ -2048,6 +2153,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Do not tombstone PID-* here — wrapper exit alone is not full-tree
       // proof. ProbeSessionExit / StopSession record tombstones after
       // descendant checks (#2658).
+      windowsJobs?.refresh(pid);
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);
       if (existingSessionId) {
@@ -2271,6 +2377,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug(`[RUNNER RUN] Health check started at ${new Date().toLocaleString()}`);
       }
 
+      // An orphaned Job can become empty after its wrapper exited.
+      windowsJobs?.refresh();
       // Prune stale sessions
       const pidsToCheck = new Set([
         ...pidToTrackedSession.keys(),
@@ -2473,6 +2581,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       await new Promise(resolve => setTimeout(resolve, 100));
 
       apiMachine.shutdown();
+      windowsJobs?.close();
       await stopControlServer();
       await cleanupRunnerState();
       await releaseRunnerLock(runnerLockHandle);

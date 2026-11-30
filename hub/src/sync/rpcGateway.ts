@@ -312,8 +312,9 @@ export class RpcGateway {
             hubSessionId?: string
             processStartMarker?: string
             timeoutMs?: number
+            windowsJobOnly?: boolean
         },
-    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> {
+    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'not_contained'> {
         if (typeof opts.namespace !== 'string' || opts.namespace.length === 0) {
             return 'unknown'
         }
@@ -343,6 +344,7 @@ export class RpcGateway {
                 method,
                 params: JSON.stringify({
                     sessionId: probeTargetId,
+                    ...(opts.windowsJobOnly === true ? { windowsJobOnly: true } : {}),
                     ...(opts.hubSessionId ? { hubSessionId: opts.hubSessionId } : {}),
                     ...(opts.processStartMarker ? { processStartMarker: opts.processStartMarker } : {}),
                 }),
@@ -355,6 +357,7 @@ export class RpcGateway {
         }
         const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
         if (status === 'stopped' || status === 'already_gone' || status === 'still_alive' || status === 'unknown') return status
+        if (opts.windowsJobOnly && status === 'not_contained') return status
         throw new Error('Unexpected probe-session-exit response')
     }
 
