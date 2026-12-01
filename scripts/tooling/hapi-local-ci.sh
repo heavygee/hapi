@@ -55,6 +55,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$STATE" "$LOGDIR" "$ROOT"
+# Postmortem 2026-12-01: test temp homes must land under TMPDIR (set to a
+# non-root partition by the systemd unit), not fall back to /tmp on root.
+# mkdir -p is a no-op if it already exists, so this is safe when TMPDIR is
+# unset too (defaults to /tmp, same as before).
+mkdir -p "${TMPDIR:-/tmp}"
 LOCK="$ROOT/hapi-local-ci.lock"
 # Stale pending older than this many seconds is ignored (crashed runner).
 PENDING_MAX_AGE="${HAPI_LOCAL_CI_PENDING_MAX_AGE:-7200}"
