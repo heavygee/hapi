@@ -135,6 +135,37 @@ bun run test           # cli + hub
 cd web && bun run build   # before hub UI test
 ```
 
+**Always `bun run test`, never bare `bun test`.** `bun run test` executes the
+package's own `test` script and is correct in all four packages, so the bare
+form is never needed — and in two of them it is silently wrong:
+
+| package | `test` script | bare `bun test` |
+|---|---|---|
+| `hub` | `bun test` | identical — this is where the habit forms |
+| `shared` | `bun test` | identical |
+| `web` | `vitest run` | **wrong runner** |
+| `cli` | `bun run tools:unpack && vitest run` | **wrong runner AND skips `tools:unpack`** |
+
+The counterexample matters, which is why the table is here rather than a bare
+rule: an agent that learns "`bun test` works" in `hub` or `shared` has learned
+something true — it is literally the script — and then carries a correct rule
+into a package where it breaks.
+
+The `cli` case is the expensive one, and not merely because the runner differs.
+Bare `bun test` there also skips the `tools:unpack` prerequisite, so Bun's
+native runner is pointed at a vitest suite with a build step missing. It
+**hangs** rather than failing with a message, which reads as a regression in the
+code under test. That cost a session about two hours on 2026-12-01 before it was
+diagnosed as a wrong-runner trap. A rule phrased as "use the right runner" would
+not have conveyed that.
+
+Related trap, same family: invoking the runner directly (`npx vitest`, `bunx
+vitest`) instead of the script. This tree currently has three vitest versions
+installed side by side — 2.1.9, 4.1.8 and 4.1.12 — against `web`'s `^4.1.12`
+pin, so a direct invocation can resolve a different runner than the package
+expects and report failures that say nothing about the code. Same fix: run the
+script, not the runner.
+
 Meta bot does not merge or declare "done" without evidence from these (or the repo's documented subset for a given change).
 
 ### 5. Fork `main` sync (mandatory cadence)
