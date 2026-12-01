@@ -38,7 +38,17 @@ export function resolveSessionIdleTimeoutMs(
     return parsed
 }
 
-/** Work the hub can see that must never be reconciled away as a zombie. */
+/**
+ * Work the hub can see that must never be reconciled away as a zombie.
+ *
+ * Reports hub *visibility*, not process liveness. A false result means none of
+ * these signals are set — not that the session is safe to reap. A session can
+ * be alive while waiting on CI, a vendor, or a peer reply with none of the
+ * original three turn signals; callers that destroy state must not promote a
+ * false result into a liveness verdict (tiann/hapi#2020). Prefer consulting
+ * `metadata.waiting` / `idleReconcileExempt` as well when the action is
+ * irreversible.
+ */
 export function hasLiveWork(session: Session): boolean {
     if (session.thinking) return true
     if ((session.backgroundTaskCount ?? 0) > 0) return true
@@ -46,21 +56,10 @@ export function hasLiveWork(session: Session): boolean {
     // agent is blocked on, not an abandoned socket.
     const requests = session.agentState?.requests
     if (requests && Object.keys(requests).length > 0) return true
+    // Externally blocked work distinct from turn-scoped thinking (#2020).
+    const waiting = session.metadata?.waiting
+    if (waiting && typeof waiting === 'object') return true
     return false
-}
-
-/**
- * Positive evidence that archive may soft stand-down past an unconfirmed
- * StopSession (`still_alive` / `unknown`) — tiann/hapi#2020.
- *
- * Only a still-connected row (`active`) with no hub-visible work is fresh
- * enough. `expireInactive` clears thinking without clearing a stale
- * `lifecycleState=idle`, and cache restore initializes thinking=false - so
- * idle lifecycle alone is unknown after transport loss (#2021 Major).
- */
-export function canSoftStandDownUnconfirmedStop(session: Session): boolean {
-    if (hasLiveWork(session)) return false
-    return session.active === true
 }
 
 /**

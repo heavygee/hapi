@@ -9,24 +9,17 @@ const harness = vi.hoisted(() => ({
 }))
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
-    startHappyServer: vi.fn(async (_client: unknown, options: {
-        skillLookup?: { flavor?: string }
-        enableDisplayLinks?: boolean
-    }) => {
+    startHappyServer: vi.fn(async (_client: unknown, options: { skillLookup?: unknown; enabledTools?: string[] }) => {
         harness.startOptions = options
-        const cursorLinks = options.enableDisplayLinks === true
-            || (options.enableDisplayLinks !== false && options.skillLookup?.flavor === 'cursor')
-        const names = ['change_title', 'link_pr', 'display_image', 'display_video', 'display_media']
-        if (cursorLinks) names.push('display_links')
-        names.push('list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer', 'session_job')
-        if (options.skillLookup) names.push('skill_lookup')
+        const defaultTools = options.skillLookup
+            ? ['change_title', 'link_pr', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'session_job', 'session_waiting', 'skill_lookup']
+            : ['change_title', 'link_pr', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'session_job', 'session_waiting']
+        const toolNames = options.enabledTools
+            ? defaultTools.filter((name) => options.enabledTools!.includes(name))
+            : defaultTools
         return {
             url: 'http://127.0.0.1:43006/',
-            // Computed, not hardcoded: every expectation in this file is written
-            // against this list, and an earlier absorb already replaced it with
-            // upstream's static arrays once — which drops the display_links
-            // conditional and omits search_peers / archive_peer.
-            toolNames: names,
+            toolNames,
             stop: vi.fn()
         }
     })
@@ -85,7 +78,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,link_pr,display_image,display_video,display_media,list_peers,search_peers,search_content,ping_peer,inspect_peer,spawn_peer,archive_peer,session_job,skill_lookup',
+            'change_title,link_pr,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting,skill_lookup',
             '--hapi-session-id',
             'hub-session-1',
         ])
@@ -96,9 +89,9 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
-            search_peers: { approval_mode: 'approve' },
             search_content: { approval_mode: 'approve' },
             session_job: { approval_mode: 'approve' },
+            session_waiting: { approval_mode: 'approve' },
             skill_lookup: { approval_mode: 'approve' }
         })
     })
@@ -121,7 +114,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,link_pr,display_image,display_video,display_media,list_peers,search_peers,search_content,ping_peer,inspect_peer,spawn_peer,archive_peer,session_job',
+            'change_title,link_pr,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting',
             '--hapi-session-id',
             'hub-session-1',
         ])
@@ -132,9 +125,8 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
-            search_peers: { approval_mode: 'approve' },
-            search_content: { approval_mode: 'approve' },
-            session_job: { approval_mode: 'approve' }
+            session_job: { approval_mode: 'approve' },
+            session_waiting: { approval_mode: 'approve' }
         })
     })
 
@@ -158,13 +150,24 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         expect(process.env[HAPI_SESSION_ID_ENV]).toBeUndefined()
     })
 
-    it('auto-approves display_links for cursor sessions', async () => {
+    it('restricts registered server tools and bridge config when enabledTools is provided', async () => {
         const bridge = await buildHapiMcpBridge(createClient(), {
-            enableDisplayLinks: true,
-            skillLookup: { workingDirectory: '/repo', flavor: 'cursor' }
+            workingDirectory: '/repo',
+            skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            enabledTools: ['change_title', 'session_job', 'skill_lookup']
         })
-        const toolsArg = harness.cliArgs[harness.cliArgs.indexOf('--tools') + 1]
-        expect(toolsArg).toContain('display_links')
-        expect(bridge.mcpServers.hapi.tools?.display_links).toEqual({ approval_mode: 'approve' })
+
+        expect(harness.startOptions).toMatchObject({
+            workingDirectory: '/repo',
+            skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            enabledTools: ['change_title', 'session_job', 'skill_lookup']
+        })
+        const toolsFlagIdx = harness.cliArgs.indexOf('--tools')
+        expect(harness.cliArgs[toolsFlagIdx + 1]).toBe('change_title,session_job,skill_lookup')
+        expect(bridge.mcpServers.hapi.tools).toEqual({
+            change_title: { approval_mode: 'approve' },
+            session_job: { approval_mode: 'approve' },
+            skill_lookup: { approval_mode: 'approve' }
+        })
     })
 })

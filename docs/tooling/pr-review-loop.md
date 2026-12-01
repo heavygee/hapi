@@ -406,6 +406,33 @@ If the operator ever moves to an OpenAI API plan, re-enabling `Codex PR Review` 
 
 Kill criterion: any open non-draft fork PR with unresolved non-outdated Codex threads and no chip owner for >48h → Meta soup escalates; cold-review corpses get closed. Agents that report Ready YES while tip-ahead of Codex or while live P1/P2 threads sit open are process-broken — Meta PR watcher must refuse.
 
+### What re-fires the Codex review (and what doesn't)
+
+`.github/workflows/codex-pr-review.yml` triggers on:
+
+```yaml
+pull_request_target:
+  types: [opened, reopened, ready_for_review, synchronize, edited]
+```
+
+**`edited` means a title or body change re-runs the whole review — on an unchanged commit.** Rule 3 above covers `synchronize` (every tip push); this is the trigger people miss, because nothing about editing a description *feels* like asking for a re-judgement.
+
+**Resolving a review thread fires nothing.** Thread resolution is not a `pull_request` event, so it cannot trigger that workflow. Neither can posting a comment.
+
+**The operational pair:**
+
+- **Resolving threads is safe — do it freely.** It cannot cost you a verdict.
+- **Editing title or body re-judges everything.** Do it once, deliberately, and **never while holding a clean verdict you want to keep.**
+
+Both halves cost real time on 2026-11-29, in opposite directions:
+
+- **#2664** held a clean `✅ All stages passed`, then cleared its last threads *and* edited the body in the same window. The re-review flipped it to Needs-changes on an unchanged commit. The verdict was lost to the body edit, not to the thread resolution — a true observation with a false cause, which is worse than no diagnosis, because two sessions were told the wrong rule.
+- **#2147** then waited for a re-judgement that *could never arrive*: its owner had posted rebuttals as **comments**, which trigger nothing. It would have waited indefinitely. Moving the rebuttals into the body fixed it — which is both the right place for them and the thing that fires the review. Verified: run started within 15 seconds, unchanged commit.
+
+So if you need a re-judgement without a new commit, a deliberate body edit is the lever. If you have a verdict worth keeping, leave the description alone.
+
+Credit: raised as a Promote candidate by [session-attached jobs + wake](/sessions/6e70f97b-24c6-49bd-907f-98ce9bfc8b8f) in `docs/plans/retros/2026-11-30-session-jobs-exit.md`; gap confirmed and mechanism corrected by the Meta PR watcher.
+
 ---
 
 ## Finding thread / comment IDs

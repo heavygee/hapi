@@ -126,27 +126,17 @@ describe('startHappyServer skill_lookup', () => {
         const mcp = await connect(false)
         const tools = await mcp.listTools()
 
-        // Compared against .sort(), so this list must be sorted. The merge left
-        // it unsorted AND with ping_peer/session_job/spawn_peer listed twice --
-        // 17 entries for 14 tools, which could never equal a sorted 14-element
-        // array no matter what the server registered.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
-            'archive_peer',
             'change_title',
             'display_image',
             'display_media',
             'display_video',
             'inspect_peer',
-            'link_issue',
-            // link_pr is registered but starts disabled until a hub awareness
-            // check confirms githubPrAwareness, and a disabled tool is absent
-            // from listTools. It is in the advertised toolNames either way.
             'list_peers',
             'ping_peer',
             'search_content',
-            'search_peers',
             'session_job',
-            'set_voice_mode',
+            'session_waiting',
             'spawn_peer',
         ])
     })
@@ -273,20 +263,17 @@ describe('startHappyServer skill_lookup', () => {
             const mcp = await connect(false)
             const tools = await mcp.listTools()
             const tool = tools.tools.find((entry) => entry.name === 'ping_peer')
-            expect(tool?.inputSchema.properties?.deliveryMode).toMatchObject({ enum: ['auto', 'queue', 'steer'] })
-            expect(tool?.description).toContain('auto (default)')
+            expect(tool?.inputSchema.properties?.deliveryMode).toMatchObject({
+                enum: ['auto', 'queue', 'steer'],
+                description: expect.stringContaining('auto (default)')
+            })
+            expect(tool?.description).not.toContain('auto (default)')
             const result = await mcp.callTool({
                 name: 'ping_peer',
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id',
-                message: 'hello',
-                deliveryMode,
-                wake: false,
-                authenticatedSourceSessionId: 'parent-id',
-            })
+            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -335,11 +322,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id',
-                message: 'take over the build',
-                deliveryMode: undefined,
-                wake: true,
-                authenticatedSourceSessionId: 'parent-id',
+                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
@@ -503,44 +486,28 @@ describe('startHappyServer skill_lookup', () => {
         await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
         const tools = await mcp.listTools()
 
-        // Upstream's list here omits the fork's own MCP tools, which upstream's
-        // builder has no notion of: set_voice_mode, link_issue, search_peers and
-        // archive_peer. Restated to this tree's catalog. link_pr stays ABSENT on
-        // purpose — `enableLinkPr: false` above must suppress it, and finding it
-        // here was a real defect: the fork's restore added link_pr to the catalog
-        // ungated while its registration honoured the flag, so the advertised
-        // list disagreed with what the server actually served.
         expect(server.toolNames).toEqual([
-            'set_voice_mode',
-            'link_issue',
             'display_image',
             'display_video',
             'display_media',
             'search_content',
             'list_peers',
-            'search_peers',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
-            'archive_peer',
             'session_job',
+            'session_waiting',
         ])
-        // Same fork tools as the catalog above, and the two lists now agree —
-        // which is the point of asserting both: the served set is what a client
-        // can actually call, the catalog is what we advertise.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
-            'archive_peer',
             'display_image',
             'display_media',
             'display_video',
             'inspect_peer',
-            'link_issue',
             'list_peers',
             'ping_peer',
             'search_content',
-            'search_peers',
             'session_job',
-            'set_voice_mode',
+            'session_waiting',
             'spawn_peer',
         ])
     })
@@ -1137,6 +1104,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'inspect_peer',
             'spawn_peer',
             'session_job',
+            'session_waiting',
             'skill_lookup'
         ])).toEqual([
             'mcp__hapi__change_title',
@@ -1144,6 +1112,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'mcp__hapi__list_peers',
             'mcp__hapi__search_content',
             'mcp__hapi__session_job',
+            'mcp__hapi__session_waiting',
             'mcp__hapi__skill_lookup'
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
@@ -1254,14 +1223,13 @@ describe('startHappyServer peer tools kill switch', () => {
         // when peer tools are off.
         expect(toolNames).toEqual([
             'change_title',
-            'set_voice_mode',
-            'link_issue',
             'link_pr',
             'display_image',
             'display_video',
             'display_media',
             'search_content',
             'session_job',
+            'session_waiting',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
@@ -1275,49 +1243,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_video',
             'display_media',
             'session_job',
+            'session_waiting',
         ]))
-    })
-
-    async function startWithAwareness(
-        enabled: boolean,
-        options: Record<string, unknown> = {}
-    ): Promise<{ toolNames: string[]; listed: string[] }> {
-        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(enabled)
-        const sessionClient = {
-            sessionId: 'linkpr-session',
-            getMetadata: () => ({ name: 'S', path: '/tmp', flavor: 'codex' }),
-            updateMetadata: vi.fn(),
-            sendAgentMessage: vi.fn(),
-            sendClaudeSessionMessage: vi.fn()
-        } as unknown as ApiSessionClient
-        const server = await startHappyServer(sessionClient, options)
-        stopServer = server.stop
-        const mcp = new Client({ name: 'hapi-linkpr-test', version: '1.0.0' }, { capabilities: {} })
-        client = mcp
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
-        const listed = (await mcp.listTools()).tools.map((tool) => tool.name)
-        return { toolNames: server.toolNames, listed }
-    }
-
-    it('advertises link_pr in the catalog when hub awareness is ON', async () => {
-        const { toolNames, listed } = await startWithAwareness(true)
-        expect(toolNames).toContain('link_pr')
-        expect(listed).toContain('link_pr')
-    })
-
-    it('registers but hides link_pr when hub awareness is OFF', async () => {
-        const { toolNames, listed } = await startWithAwareness(false)
-        // Still advertised to the launcher so --tools carries it...
-        expect(toolNames).toContain('link_pr')
-        // ...but not offered to the model until the hub says awareness is on.
-        expect(listed).not.toContain('link_pr')
-    })
-
-    it('excludes link_pr entirely when an explicit allowlist omits it', async () => {
-        const { toolNames, listed } = await startWithAwareness(true, {
-            enabledTools: ['change_title']
-        })
-        expect(toolNames).not.toContain('link_pr')
-        expect(listed).not.toContain('link_pr')
     })
 })

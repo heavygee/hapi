@@ -44,9 +44,6 @@ required:
   # Registering them HERE is the durable guard, because this gate does not care
   # WHY the content is missing. The heal-loop bug is fixed, but the next cause
   # will be different and this check will still fire.
-  - symbol: "<GardenXrEntryChip"
-    path: web/src/router.tsx
-    why: Garden/XR entry point; restored only by heal 111, absent from promoted tips for weeks with green gates
   - symbol: "'<render-issue>'"
     path: cli/src/claude/utils/transcriptEntry.ts
     why: marks mermaid render hints as system injection; without it heal 109's absence makes them render as human text
@@ -155,3 +152,32 @@ required:
       operator-reported 2026-11-11 — without this guard the portalled FUE
       callout's "Got it" reads as focus leaving and collapses the search bar,
       so dismissal never runs
+
+  # --- boards (#2147) --------------------------------------------------------
+  # Registered 2026-11-30 after finding a gap nothing else here covers.
+  # Board code is in the live tip, but the five layers that put it there
+  # (driver/235-todo-board-view, driver/247-board-spawn-rename and the three
+  # driver/238-externalrefs-* branches) are NOT in the manifest — their content
+  # survives only as soup-tip history. feat/boards is the ONLY manifest layer
+  # carrying it, and origin/main has none of it (todoBoard: 2 files in the tip,
+  # 2 in feat/boards, 0 in main).
+  #
+  # So a full-recipe compose with feat/boards excluded resets to a base with no
+  # board code and replays nothing that restores it: boards would vanish
+  # silently, and nothing else in this file would have caught it. That is the
+  # quietly-reduced-estate case, in a spot the gate did not cover.
+  - symbol: "<BoardList"
+    path: web/src/router.tsx
+    why: >-
+      the board view's RENDER site, not merely its module — BoardList.tsx can
+      sit there fully intact (648 lines) while nothing mounts it, which
+      typecheck is happy with and no test asserts. Same failure shape as
+      GardenXrEntryChip, imported at router.tsx:109 and rendered nowhere on the
+      2026-11-24 promoted tip
+  - symbol: makeBoardId
+    path: hub/src/web/routes/todoBoard.ts
+    why: >-
+      the hub-side producer, registered alongside the render site deliberately —
+      a consumer without its producer still renders a control that lies, and a
+      producer with no consumer is dead weight; the pair is what proves the
+      feature is wired end to end

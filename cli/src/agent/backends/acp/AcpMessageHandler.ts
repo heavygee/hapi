@@ -3,16 +3,12 @@ import { logger } from '@/ui/logger';
 import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
-import { asString, isObject, isDisplayLinksToolName, redactDisplayLinksToolInput } from '@hapi/protocol';
+import { asString, isObject } from '@hapi/protocol';
 import { extractNotifySummary } from '@hapi/protocol/messages';
-import { deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
+import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
-
-function redactIfDisplayLinks(name: string, input: unknown): unknown {
-    return isDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input;
-}
 
 function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
@@ -47,6 +43,13 @@ function resolveToolInputFallbacks(
 type DerivedToolName = ReturnType<typeof deriveToolNameWithSource>;
 
 const REASONING_SNAPSHOT_INTERVAL_MS = 250;
+
+// ACP gives no "message finished" signal for a turn's last text segment. HAPI
+// buffers assistant text and only emits it at explicit boundaries (tool_call /
+// plan / image / rate-limit) or at turn-boundary drains; when neither arrives
+// the segment would sit in the buffer until the next user prompt. This idle
+// timer closes that gap without touching the turn lifecycle.
+const TEXT_IDLE_FLUSH_INTERVAL_MS = 1000;
 
 /**
  * Extracts _meta.kind from the first diff block in a content array.
@@ -105,81 +108,6 @@ function extractTitleArgument(title: string, kind: string | null): string {
 }
 
 /**
- * True when `title` is a tool display name (Cursor: "Read File") rather than
- * a path / command / pattern. Synthesizing `{file_path: "Read File"}` from
- * these titles poisons the heatmap and tool cards.
- */
-function isDisplayOnlyToolTitle(title: string): boolean {
-    const t = title.trim();
-    if (!t) return true;
-    if (/^(Read|Edit|Write|Delete)(\s+File)?$/i.test(t)) return true;
-    if (/^(Shell|Bash|Grep|Search|Find|Glob|Tool)$/i.test(t)) return true;
-    return false;
-}
-
-/** Loose path heuristic — rejects display titles and empty strings. */
-function looksLikePath(value: string): boolean {
-    const v = value.trim();
-    if (!v || isDisplayOnlyToolTitle(v)) return false;
-    if (v.includes('/') || v.includes('\\')) return true;
-    if (/\.[A-Za-z0-9]{1,12}$/.test(v)) return true;
-    return false;
-}
-
-function extractPathFromLocations(locations: unknown): string | null {
-    if (!Array.isArray(locations)) return null;
-    for (const loc of locations) {
-        if (!isObject(loc)) continue;
-        const path = asString(loc.path) ?? asString(loc.filePath) ?? asString(loc.uri);
-        if (path && looksLikePath(path)) return path;
-    }
-    return null;
-}
-
-function hasUsableFilePath(input: unknown): boolean {
-    if (!isObject(input)) return false;
-    for (const key of ['file_path', 'path', 'filePath', 'file', 'target_file'] as const) {
-        const value = input[key];
-        if (typeof value === 'string' && looksLikePath(value)) return true;
-    }
-    return false;
-}
-
-function enrichInputWithPath(input: unknown, path: string): Record<string, unknown> {
-    const base: Record<string, unknown> = isObject(input) ? { ...input } : {};
-    if (!hasUsableFilePath(base)) {
-        base.file_path = path;
-    }
-    return base;
-}
-
-/** Cursor Edit File completion payload: `{ path, oldText, newText }`. */
-function extractPathFromToolOutput(output: unknown): string | null {
-    if (!isObject(output)) return null;
-    for (const key of ['path', 'file_path', 'filePath', 'file', 'target_file'] as const) {
-        const value = output[key];
-        if (typeof value === 'string' && looksLikePath(value)) return value;
-    }
-    return null;
-}
-
-function needsInputEnrichment(
-    existingInput: unknown,
-    updateTitle: string | null,
-    kind: string | null
-): boolean {
-    if (existingInput == null) return true;
-    if (isObject(existingInput) && Object.keys(existingInput).length === 0) return true;
-    if (isObject(existingInput)) {
-        for (const key of ['file_path', 'path', 'filePath'] as const) {
-            const value = existingInput[key];
-            if (typeof value === 'string' && isDisplayOnlyToolTitle(value)) return true;
-        }
-    }
-    return isStaleDerivedInput(existingInput, updateTitle, kind);
-}
-
-/**
  * Fallback for ACP agents that omit `rawInput` and emit prose thoughts
  * (no JSON-form to hoist). The `tool_call` event still carries a
  * human-readable `title`, a structural `kind`, and (for file-touching tools)
@@ -188,10 +116,9 @@ function needsInputEnrichment(
  * "README.md" / "ls -la /tmp".
  *
  * Conservative on purpose:
- * - `read` / `edit` prefer `locations[0].path` when present (Cursor + Gemini).
- * - `read` / `execute` / `search` may derive from `title` when it looks like a
- *   real argument — not when it is a display name like "Read File".
- * - `edit` never derives path from title (prose: "Writing to foo.txt").
+ * - `read` / `edit` prefer `locations[0].path` because file-tool titles can be prose.
+ * - `read` falls back to the title when no location was supplied.
+ * - `execute` / `search` derive the command or pattern from the title.
  * - `think` stays null — its title carries topic-update prose with no clean
  *   argument mapping; fabricating one would mislead.
  * - Unknown kinds fall through to null rather than guessing a shape.
@@ -202,22 +129,21 @@ function deriveInputFromKindAndTitle(
     locations: unknown
 ): Record<string, unknown> | null {
     const normalizedKind = normalizeToolKind(kind);
-    const pathFromLoc = extractPathFromLocations(locations);
-    if ((normalizedKind === 'edit' || normalizedKind === 'read') && pathFromLoc) {
-        return { file_path: pathFromLoc };
-    }
-    if (normalizedKind === 'edit') {
-        return null;
+    if (normalizedKind === 'read' || normalizedKind === 'edit') {
+        const first = Array.isArray(locations) ? locations[0] : null;
+        const path = isObject(first) ? asString(first.path) : null;
+        if (path) return { file_path: path };
+        if (normalizedKind === 'edit') return null;
     }
     if (!title) return null;
     const arg = extractTitleArgument(title, kind);
     switch (normalizedKind) {
         case 'read':
-            return looksLikePath(arg) ? { file_path: arg } : null;
+            return { file_path: arg };
         case 'execute':
-            return isDisplayOnlyToolTitle(arg) ? null : { command: arg };
+            return { command: arg };
         case 'search':
-            return isDisplayOnlyToolTitle(arg) ? null : { pattern: arg };
+            return { pattern: arg };
         default:
             return null;
     }
@@ -322,6 +248,39 @@ function hoistDiffContentIntoInput(content: unknown): HoistedDiff | null {
         return { name: 'Edit', input: { file_path: path, old_string: oldText, new_string: newText } };
     }
 
+    return null;
+}
+
+type ToolCallInput = { name: string; input: unknown };
+
+function getFilePath(input: unknown): string | null {
+    return isObject(input) ? asString(input.file_path ?? input.filePath ?? input.path) : null;
+}
+
+function isPathOnlyInput(input: unknown): boolean {
+    return isObject(input) && Object.keys(input).length === 1 && Boolean(getFilePath(input));
+}
+
+function hoistCursorDiffInput(content: unknown, rawInput: unknown, previous?: ToolCallInput): ToolCallInput | null {
+    if (!Array.isArray(content) || content.length !== 1) return null;
+    const [diff] = content;
+    if (!isObject(diff) || diff.type !== 'diff' || typeof diff.newText !== 'string') return null;
+    const path = asString(diff.path);
+    const hasCurrentInput = isUsableRawInput(rawInput);
+    if (hasCurrentInput && !isPathOnlyInput(rawInput)) return null;
+    if (!path || getFilePath(hasCurrentInput ? rawInput : previous?.input) !== path) return null;
+
+    // Cursor sends the full-file diff separately from its tool args. Preserve
+    // richer args for the same file, such as old_string plus replace_all.
+    if (previous && getFilePath(previous.input) === path && !isPathOnlyInput(previous.input)) return previous;
+
+    const metaKind = isObject(diff._meta) ? asString(diff._meta.kind) : null;
+    if (metaKind === 'add' || (!metaKind && diff.oldText == null)) {
+        return { name: 'Write', input: { file_path: path, content: diff.newText } };
+    }
+    if ((!metaKind || metaKind === 'modify') && typeof diff.oldText === 'string') {
+        return { name: 'Edit', input: { file_path: path, old_string: diff.oldText, new_string: diff.newText } };
+    }
     return null;
 }
 
@@ -513,13 +472,75 @@ function getSuffixPrefixOverlap(base: string, next: string): number {
     return 0;
 }
 
+// Control envelopes this codebase must never surface as visible assistant text
+// (see isInternalEventJson / parseRateLimitText). They arrive in pieces - delta
+// mode sends one fragment per chunk and cumulative dedupe can also hold a
+// partial one - so an early idle flush cannot tell a partial envelope from a
+// partial answer. A partial object stays deferred only while its first key (or
+// its `type` value) can still turn out to be an envelope, so property order is
+// not assumed and brace-leading text that is ruled out immediately (e.g.
+// `{"name":...`) still flushes at idle.
+const CONTROL_ENVELOPE_KEYS = ['data', 'rate_limit_info', 'type'];
+const CONTROL_ENVELOPE_TYPES = ['output', 'rate_limit_event'];
+
+function isCompleteJsonObject(text: string): boolean {
+    try {
+        JSON.parse(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * True when `text` may be a control envelope that has not been fully received
+ * yet. A complete object is never a candidate: a fully received envelope is
+ * filtered by isInternalEventJson / the rate-limit parser instead, and a
+ * genuine JSON answer must be able to flush at idle. For a partial object the
+ * answer is decided from the first key as far as it has arrived: once the key
+ * (or a `type` value) can no longer become an envelope shape, the text is
+ * ordinary content and may be emitted. Whitespace is ignored so leading
+ * indentation or embedded newlines do not hide the shape. The boundary flush
+ * is where a split envelope is reassembled and filtered.
+ */
+function mayBeUnfinishedControlEnvelope(text: string): boolean {
+    if (isCompleteJsonObject(text)) return false;
+    const compact = text.trimStart().replace(/\s+/g, '');
+    if (!compact.startsWith('{')) return false;
+    const keyMatch = /^\{"([A-Za-z_][A-Za-z0-9_-]*)/.exec(compact);
+    if (!keyMatch) return true;
+    const key = keyMatch[1];
+    if (compact[keyMatch[0].length] !== '"') {
+        return CONTROL_ENVELOPE_KEYS.some((candidate) => candidate.startsWith(key));
+    }
+    if (!CONTROL_ENVELOPE_KEYS.includes(key)) return false;
+    if (key !== 'type') return true;
+    const afterKey = compact.slice(keyMatch[0].length + 1);
+    const valueMatch = /^:"([A-Za-z_]*)/.exec(afterKey);
+    if (!valueMatch) return true;
+    const value = valueMatch[1];
+    if (afterKey[valueMatch[0].length] !== '"') {
+        return CONTROL_ENVELOPE_TYPES.some((candidate) => candidate.startsWith(value));
+    }
+    return CONTROL_ENVELOPE_TYPES.includes(value);
+}
+
 export class AcpMessageHandler {
-    private readonly toolCalls = new Map<string, { name: string; input: unknown }>();
+    private readonly toolCalls = new Map<string, ToolCallInput>();
     // The agent's own tool name and args by call id (agy sends `name`/`args`
     // on every tool_call and tool_call_update).
     private readonly nativeTools = new Map<string, { nativeName: string; nativeArgs: unknown }>();
     private acceptingUpdates = true;
     private bufferedText = '';
+    // Stable stream id for a text segment that has already been emitted by an
+    // idle flush. Mirrors the reasoning snapshot scheme (see flushReasoning):
+    // the web reducer replaces a text block in place when a repeated stream id
+    // arrives, so later snapshots settle the segment without duplicating or
+    // reordering what is already rendered. Null until the first idle emission
+    // of the current segment; a boundary that never saw one keeps the upstream
+    // message shape (no id).
+    private textStreamId: string | null = null;
+    private textIdleTimer: ReturnType<typeof setTimeout> | null = null;
     // Array buffer avoids the O(N²) string concatenation that per-token
     // ACP streams (OpenCode/Zen emits one chunk per generated token) would
     // otherwise incur — a 10k-token reasoning trace allocates 10k full-buffer
@@ -535,7 +556,7 @@ export class AcpMessageHandler {
 
     constructor(
         onMessage: (message: AgentMessage) => void,
-        private readonly options: { textChunkMode?: AcpTextChunkMode; flavor?: string } = {}
+        private readonly options: { textChunkMode?: AcpTextChunkMode; flavor?: string; textIdleFlushMs?: number } = {}
     ) {
         this.onMessage = (message) => {
             if (this.acceptingUpdates) onMessage(message);
@@ -547,34 +568,76 @@ export class AcpMessageHandler {
     deactivate(): void {
         this.acceptingUpdates = false;
         this.bufferedText = '';
+        this.textStreamId = null;
+        this.clearTextIdleFlushTimer();
         this.bufferedReasoning = [];
         this.resetReasoningState();
     }
 
     /**
-     * Emits any buffered assistant text as a single message and clears the
-     * buffer. Callers must treat this as a text-segment boundary: it is
-     * invoked internally before tool_call / plan events and externally at
-     * turn boundaries by AcpSdkBackend.
+     * Emits buffered assistant text. A true segment boundary clears the buffer
+     * and is invoked internally before tool_call / plan events and externally
+     * at turn boundaries by AcpSdkBackend; `mode: 'idle'` is the idle timer's
+     * opportunistic flush (see refreshTextIdleFlushTimer).
      *
      * The internal-event check in `handleUpdate` only sees one chunk at a
-     * time, so it cannot recognise an envelope that arrived in pieces — in
+     * time, so it cannot recognise an envelope that arrived in pieces - in
      * `delta` mode (OpenCode) every chunk is a fragment and none of them
-     * parses as JSON on its own. This flush boundary is the first place the
-     * reassembled text exists, so it is the only place a split envelope can
-     * be caught. Re-checking here is what makes the filter complete rather
-     * than merely likely to fire.
+     * parses as JSON on its own. This flush (or the boundary) is the first
+     * place the reassembled text exists, so it is the only place a split
+     * envelope can be caught. Re-checking here is what makes the filter
+     * complete rather than merely likely to fire.
+     *
+     * Idle emissions stream full-text snapshots under a stable id, matching
+     * flushReasoning: the reducer replaces a text block in place for a
+     * repeated stream id, so a pause inside an open Markdown fence does not
+     * split the rendered answer, and a dedupe rewrite settles on the full text
+     * instead of emitting a reordered prefix. The boundary then emits one
+     * final message with the same id, or the plain upstream shape when no idle
+     * emission happened.
+     *
+     * Idle flushes defer, keeping the buffer open, while a reasoning block is
+     * still open (the boundary drain exists to keep Reasoning above the
+     * answer - see drainBuffers) or while the buffer may still be a control
+     * envelope (see mayBeUnfinishedControlEnvelope).
      */
-    flushText(): void {
-        if (!this.bufferedText) {
+    flushText(mode: 'boundary' | 'idle' = 'boundary'): void {
+        const text = this.bufferedText;
+        if (!text) {
+            if (mode === 'boundary') {
+                this.textStreamId = null;
+                this.clearTextIdleFlushTimer();
+            }
             return;
         }
-        const text = this.bufferedText;
+        if (mode === 'idle') {
+            if (this.bufferedReasoning.length > 0) return;
+            if (mayBeUnfinishedControlEnvelope(text)) return;
+            // A complete envelope can only reach this point unchecked by the
+            // guard; never let one become visible text.
+            if (isInternalEventJson(text)) return;
+            if (!this.textStreamId) {
+                this.textStreamId = randomUUID();
+            }
+            this.onMessage({
+                type: 'text',
+                text,
+                id: this.textStreamId,
+                streamSnapshot: true,
+                live: true
+            });
+            return;
+        }
+        const id = this.textStreamId;
         this.bufferedText = '';
+        this.textStreamId = null;
+        this.clearTextIdleFlushTimer();
         if (isInternalEventJson(text)) {
             return;
         }
-        this.onMessage({ type: 'text', text });
+        this.onMessage(id
+            ? { type: 'text', text, id, streamSnapshot: true }
+            : { type: 'text', text });
     }
 
     /**
@@ -624,11 +687,14 @@ export class AcpMessageHandler {
 
     /**
      * Drop buffered speech/reasoning without emitting. Used when a post-done
-     * harness resume was suppressed (#2267): the next prompt()'s pre-swap drain
-     * must not forward previously silenced harness-resume text.
+     * harness resume was suppressed as live snapshots (#2267): idle flush keeps
+     * the text in the buffer, and the next prompt()'s pre-swap drain would
+     * otherwise forward it once the silence gate reopens.
      */
     discardBuffers(): void {
         this.bufferedText = '';
+        this.textStreamId = null;
+        this.clearTextIdleFlushTimer();
         this.resetReasoningState();
     }
 
@@ -647,7 +713,39 @@ export class AcpMessageHandler {
         return true;
     }
 
+    private clearTextIdleFlushTimer(): void {
+        if (this.textIdleTimer !== null) {
+            clearTimeout(this.textIdleTimer);
+            this.textIdleTimer = null;
+        }
+    }
+
+    /**
+     * (Re)arms the idle text flush. Called on every incoming update and after
+     * each appended text chunk so the timer only fires once the stream has been
+     * silent for a full interval. A non-positive `textIdleFlushMs` disables the
+     * timer entirely.
+     */
+    private refreshTextIdleFlushTimer(): void {
+        this.clearTextIdleFlushTimer();
+        const idleFlushMs = this.options.textIdleFlushMs ?? TEXT_IDLE_FLUSH_INTERVAL_MS;
+        if (idleFlushMs <= 0 || !this.bufferedText) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            this.textIdleTimer = null;
+            this.flushText('idle');
+        }, idleFlushMs);
+        timer.unref?.();
+        this.textIdleTimer = timer;
+    }
+
     private appendTextChunk(text: string): void {
+        this.appendTextChunkContent(text);
+        this.refreshTextIdleFlushTimer();
+    }
+
+    private appendTextChunkContent(text: string): void {
         if (this.textChunkMode === 'delta') {
             if (text) {
                 this.bufferedText += text;
@@ -743,6 +841,10 @@ export class AcpMessageHandler {
         if (!isObject(update)) return;
         const updateType = asString(update.sessionUpdate);
         if (!updateType) return;
+
+        // Any activity postpones the idle text flush so a segment is not split
+        // while the agent is still working.
+        this.refreshTextIdleFlushTimer();
 
         if (updateType === ACP_SESSION_UPDATE_TYPES.agentThoughtChunk) {
             // Thought chunks do not participate in intra-turn ordering and
@@ -899,7 +1001,7 @@ export class AcpMessageHandler {
             rawInput: update.rawInput,
             metaKind: null
         });
-        const name = derivedName.name;
+        let name = derivedName.name;
         // Priority: usable rawInput > kind+title fallback > content JSON fallback.
         // Empty `{}` is treated as missing (OpenCode tool-start / permission clobber).
         // Kimi ACP streams tool arguments as JSON text in the content array
@@ -912,12 +1014,20 @@ export class AcpMessageHandler {
                 update.locations,
                 update.content
             );
-        let input = redactIfDisplayLinks(name, isUsableRawInput(candidate) ? candidate : null);
-        const locPath = extractPathFromLocations(update.locations);
-        if (locPath && !hasUsableFilePath(input)) {
-            input = redactIfDisplayLinks(name, enrichInputWithPath(input, locPath));
-        }
+        // Content JSON can be `{}` (same as unusable rawInput); never lock that in.
+        let input = isUsableRawInput(candidate) ? candidate : null;
         const status = normalizeStatus(update.status);
+
+        // Agents that keep native argument shapes (OpenCode: {filePath,
+        // oldString, newString} / {filePath, content}) must be canonicalized to
+        // the Claude-shaped Edit/Write inputs the web diff views render — the
+        // same contract as hoistDiffContentIntoInput for Gemini's diff blocks.
+        // Gate on the kind so an arbitrary non-edit tool isn't misclassified.
+        const canonical = input == null ? null : canonicalizeDiffToolInput(input, asString(update.kind) ?? derivedName.name);
+        if (canonical) {
+            name = canonical.name;
+            input = canonical.input;
+        }
 
         this.toolCalls.set(toolCallId, { name, input });
 
@@ -945,13 +1055,23 @@ export class AcpMessageHandler {
             ...this.nativeToolFields(toolCallId, update)
         };
 
-        if (isUsableRawInput(update.rawInput)) {
+        const cursorDiff = status === 'completed' && this.options.flavor === 'cursor'
+            ? hoistCursorDiffInput(update.content, update.rawInput, existing)
+            : null;
+        if (cursorDiff) {
+            this.toolCalls.set(toolCallId, cursorDiff);
+            this.onMessage({ type: 'tool_call', id: toolCallId, ...cursorDiff, status, ...presentation });
+        } else if (isUsableRawInput(update.rawInput)) {
             const derivedName = deriveToolNameFromUpdate(update);
-            const name = this.selectToolNameForUpdate(existing?.name ?? null, derivedName);
-            let input = redactIfDisplayLinks(name, update.rawInput);
-            const locPath = extractPathFromLocations(update.locations);
-            if (locPath && !hasUsableFilePath(input)) {
-                input = redactIfDisplayLinks(name, enrichInputWithPath(input, locPath));
+            let name = this.selectToolNameForUpdate(existing?.name ?? null, derivedName);
+            let input: unknown = update.rawInput;
+            // Native-shape args (OpenCode) arrive here as the first usable
+            // input; canonicalize before storing so the web diff views match.
+            // Gate on the kind so an arbitrary non-edit tool isn't misclassified.
+            const canonical = canonicalizeDiffToolInput(input, asString(update.kind) ?? derivedName.name);
+            if (canonical) {
+                name = canonical.name;
+                input = canonical.input;
             }
             this.toolCalls.set(toolCallId, { name, input });
             this.onMessage({
@@ -971,7 +1091,7 @@ export class AcpMessageHandler {
             let name = existing.name;
             let rederived = false;
             const updateTitle = asString(update.title);
-            if (needsInputEnrichment(input, updateTitle, asString(update.kind))) {
+            if (!isUsableRawInput(input) || isStaleDerivedInput(input, updateTitle, asString(update.kind))) {
                 const fallback = resolveToolInputFallbacks(
                     asString(update.kind),
                     updateTitle,
@@ -979,32 +1099,21 @@ export class AcpMessageHandler {
                     update.content
                 );
                 if (isUsableRawInput(fallback)) {
-                    const derivedName = deriveToolNameFromUpdate(update);
-                    name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
-                    input = redactIfDisplayLinks(name, fallback);
+                    let nextInput: unknown = fallback;
+                    const canonical = canonicalizeDiffToolInput(fallback, existing.name);
+                    if (canonical) {
+                        name = canonical.name;
+                        nextInput = canonical.input;
+                    } else {
+                        const derivedName = deriveToolNameFromUpdate(update);
+                        name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
+                    }
+                    input = nextInput;
                     this.toolCalls.set(toolCallId, { name, input });
                     rederived = true;
                 }
             }
-            const locPath = extractPathFromLocations(update.locations);
-            if (locPath && !hasUsableFilePath(input)) {
-                input = redactIfDisplayLinks(name, enrichInputWithPath(input, locPath));
-                const derivedName = deriveToolNameFromUpdate(update);
-                name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
-                this.toolCalls.set(toolCallId, { name, input });
-                rederived = true;
-            }
-            if (!rederived && needsInputEnrichment(input, updateTitle, asString(update.kind))) {
-                const fromContent = extractJsonInputFromContent(update.content);
-                if (fromContent && isObject(fromContent)) {
-                    const derivedName = deriveToolNameFromUpdate(update);
-                    name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
-                    input = redactIfDisplayLinks(name, fromContent);
-                    this.toolCalls.set(toolCallId, { name, input });
-                    rederived = true;
-                }
-            }
-            const justEnriched = (existing.input == null && input != null) || rederived;
+            const justEnriched = (!isUsableRawInput(existing.input) && isUsableRawInput(input)) || rederived;
             if (status === 'in_progress' || status === 'pending' || justEnriched) {
                 this.onMessage({
                     type: 'tool_call',
@@ -1029,7 +1138,7 @@ export class AcpMessageHandler {
             // Only runs on status=completed (not failed): a failed write_file must never
             // promote the tool name to Write/Edit, as no diff was actually applied.
             // Skip when a usable rawInput already supplied the input above.
-            if (status === 'completed' && !isUsableRawInput(update.rawInput) && existing) {
+            if (status === 'completed' && !cursorDiff && !isUsableRawInput(update.rawInput) && existing) {
                 const hoisted = hoistDiffContentIntoInput(update.content);
                 if (hoisted) {
                     this.toolCalls.set(toolCallId, { name: hoisted.name, input: hoisted.input });
@@ -1045,25 +1154,6 @@ export class AcpMessageHandler {
             }
 
             const output = resolveToolResultOutput(update.rawOutput, update.content);
-
-            const current = this.toolCalls.get(toolCallId) ?? existing;
-            if (current && !hasUsableFilePath(current.input)) {
-                const pathFromOut = extractPathFromToolOutput(output);
-                const pathFromLoc = extractPathFromLocations(update.locations);
-                const path = pathFromOut ?? pathFromLoc;
-                if (path) {
-                    const enrichedInput = enrichInputWithPath(current.input, path);
-                    this.toolCalls.set(toolCallId, { name: current.name, input: enrichedInput });
-                    this.onMessage({
-                        type: 'tool_call',
-                        id: toolCallId,
-                        name: current.name,
-                        input: enrichedInput,
-                        status,
-                        ...presentation
-                    });
-                }
-            }
             this.onMessage({
                 type: 'tool_result',
                 id: toolCallId,

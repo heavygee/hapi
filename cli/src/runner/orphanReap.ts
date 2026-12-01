@@ -197,7 +197,12 @@ export function listWindowsProcessesWithCommandLine(): ProcessSnapshot[] {
     if (result.error || result.status !== 0) {
         throw result.error ?? new Error(`powershell Win32_Process exit ${result.status}`)
     }
-    const raw = (result.stdout ?? '').trim()
+    return parseWindowsProcessSnapshot((result.stdout ?? '').toString())
+}
+
+/** Reject incomplete/invalid listings before absence can prove a PID exited. */
+export function parseWindowsProcessSnapshot(stdout: string): ProcessSnapshot[] {
+    const raw = stdout.trim()
     // Empty stdout is a failed scan, not "no processes" — a live Windows host
     // always has System/Idle. Match process.ts collectWindowsProcessTree
     // fail-closed semantics so orphan reap does not claim archive-ok (#1911).
@@ -208,7 +213,11 @@ export function listWindowsProcessesWithCommandLine(): ProcessSnapshot[] {
         | Array<{ ProcessId?: number; Name?: string; CommandLine?: string; CreationDate?: string }>
         | { ProcessId?: number; Name?: string; CommandLine?: string; CreationDate?: string }
     const rows = Array.isArray(parsed) ? parsed : [parsed]
-    return rows
+    if (!rows.length || rows.some(row => !row || typeof row.ProcessId !== 'number'
+        || !Number.isInteger(row.ProcessId) || row.ProcessId < 0)) {
+        throw new Error('powershell Win32_Process returned an invalid process snapshot')
+    }
+    const processes = rows
         .map((row) => ({
             pid: Number(row.ProcessId),
             name: row.Name ?? '',
@@ -218,11 +227,17 @@ export function listWindowsProcessesWithCommandLine(): ProcessSnapshot[] {
                 : null,
         }))
         .filter((proc) => Number.isFinite(proc.pid) && proc.pid > 0)
+    if (!processes.length) throw new Error('powershell Win32_Process returned no verifiable processes')
+    return processes
 }
 
 export async function listProcessesForOrphanScan(): Promise<ProcessSnapshot[]> {
     if (process.platform === 'win32') {
-        return listWindowsProcessesWithCommandLine()
+        const table = await readWindowsProcessTable(15_000, undefined, true)
+        if (!table) throw new Error('Cannot verify Windows orphan process snapshot')
+        return [...table].map(([pid, entry]) => ({
+            pid, name: entry.name, cmd: entry.commandLine, startMarker: entry.marker,
+        }))
     }
     return listPosixProcessesWithStartMarker()
 }
@@ -265,6 +280,50 @@ export async function findRunnerSpawnedOrphanPids(
 }
 
 /**
+ * Start-marker identity must be a string (or null = unknown).
+ *
+ * Silent-success scar: a dropped `await` left `getStartMarker()` returning a
+ * Promise. `Promise !== expectedMarker` took the PID-reuse branch, incremented
+ * `resolved`, never called killTree, and still returned `'stopped'`. Rejecting
+ * non-strings as `START_MARKER_INVALID` makes that path fail closed
+ * (`still_alive`) even if an await is dropped again —
+ * `normalizeStartMarker(promise)` is invalid, not a reuse success.
+ *
+ * `undefined` is also invalid (omitted return), not null. Null alone means
+ * "probe could not read a marker" and keeps the liveness fallback; treating
+ * undefined as null let a dead PID report `'stopped'` without killTree
+ * (#2591 / Codex Minor on #2592).
+ *
+ * Symbol (not the string `'invalid'`) so a second normalize of an already-invalid
+ * result cannot be mistaken for a real marker string.
+ */
+export const START_MARKER_INVALID: unique symbol = Symbol('start-marker-invalid')
+export type StartMarkerResult = string | null | typeof START_MARKER_INVALID
+
+export function normalizeStartMarker(value: unknown): StartMarkerResult {
+    if (value === null) return null
+    if (value === undefined) return START_MARKER_INVALID
+    if (value === START_MARKER_INVALID) return START_MARKER_INVALID
+    if (typeof value === 'string') return value
+    return START_MARKER_INVALID
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+    return typeof value === 'object'
+        && value !== null
+        && typeof (value as PromiseLike<unknown>).then === 'function'
+}
+
+async function resolveStartMarker(
+    getStartMarker: (pid: number) => string | null | Promise<string | null>,
+    pid: number
+): Promise<StartMarkerResult> {
+    const value: unknown = getStartMarker(pid)
+    const settled: unknown = isThenable(value) ? await value : value
+    return normalizeStartMarker(settled)
+}
+
+/**
  * Tree-kill every argv-matched orphan for `sessionId`.
  * Returns null when none were found (caller continues to other stop paths).
  * Returns still_alive when the process scan fails — empty is not proof gone.
@@ -292,10 +351,18 @@ export async function reapRunnerSpawnedOrphans(
         const { killProcessTreeByPid } = await import('@/utils/process')
         return killProcessTreeByPid(pid)
     })
-    const getStartMarker = deps.getStartMarker ?? getProcessStartMarker
-    const isAlive = deps.isAlive ?? isProcessAlive
+    const getStartMarker = deps.getStartMarker ?? (process.platform === 'win32'
+        ? async (pid: number) => (await readWindowsProcessTable(10_000, [pid]))?.get(pid)?.marker ?? null
+        : getProcessStartMarker)
+    const isAlive = deps.isAlive ?? (process.platform === 'win32'
+        ? async (pid: number) => { const table = await readWindowsProcessTable(10_000, [pid]); return table === null || table.has(pid) }
+        : isProcessAlive)
 
     let targets: OrphanTarget[]
+    // Legacy findOrphans path: malformed initial probes must not become null
+    // (null + dead PID → stopped). Track them as unconfirmed and omit from
+    // kill targets (#2592 Codex Minor follow-up).
+    let initialUnconfirmed = false
     if (deps.findTargets) {
         const found = await deps.findTargets(sessionId)
         if (found === 'scan_failed') return 'still_alive'
@@ -304,22 +371,27 @@ export async function reapRunnerSpawnedOrphans(
         // Legacy: pids only — capture markers in a separate probe (tests / older callers).
         const orphanPids = await deps.findOrphans(sessionId)
         if (orphanPids === 'scan_failed') return 'still_alive'
-        targets = await Promise.all(orphanPids.map(async (pid) => ({
-            pid,
-            startMarker: await getStartMarker(pid),
-        })))
+        targets = []
+        for (const pid of orphanPids) {
+            const marker = await resolveStartMarker(getStartMarker, pid)
+            if (marker === START_MARKER_INVALID) {
+                initialUnconfirmed = true
+                continue
+            }
+            targets.push({ pid, startMarker: marker })
+        }
     } else {
         const found = await findRunnerSpawnedOrphanTargets(sessionId)
         if (found === 'scan_failed') return 'still_alive'
         targets = found
     }
 
-    if (targets.length === 0) return null
+    if (targets.length === 0) return initialUnconfirmed ? 'still_alive' : null
 
     // killProcessTreeByPid returns false if any collected descendant survives,
     // even when the stamped root PID has already exited. Trust that result —
     // do not downgrade to stopped based on root liveness alone (#1910 / #1911 B2).
-    let anyUnconfirmed = false
+    let anyUnconfirmed = initialUnconfirmed
     let resolved = 0
     for (const target of targets) {
         const { pid: orphanPid, startMarker: expectedMarker } = target
@@ -335,12 +407,14 @@ export async function reapRunnerSpawnedOrphans(
             continue
         }
 
-        // await: these deps are async upstream. The merge kept the fork's
-        // synchronous call sites, so getStartMarker returned a Promise that
-        // never equalled expectedMarker — every orphan took the "generation
-        // changed" branch, prepare() was never reached, and nothing was ever
-        // killed while the function still reported success.
-        const currentMarker = await getStartMarker(orphanPid)
+        // Outer normalizeStartMarker: if `await` on resolveStartMarker is dropped,
+        // the value is still a Promise and normalizes to START_MARKER_INVALID
+        // (fail closed) instead of taking the PID-reuse success branch.
+        const currentMarker = normalizeStartMarker(await resolveStartMarker(getStartMarker, orphanPid))
+        if (currentMarker === START_MARKER_INVALID) {
+            anyUnconfirmed = true
+            continue
+        }
         if (currentMarker === null) {
             // Probe failed mid-flight. Null is not proof of PID reuse (psutil
             // lesson: unknown create_time ≠ recycled). Skip kill; if still
@@ -362,7 +436,8 @@ export async function reapRunnerSpawnedOrphans(
         if (deps.prepare) {
             if (!await deps.prepare(target)) { anyUnconfirmed = true; continue }
             if (!await isAlive(orphanPid)) { resolved++; continue }
-            if (await getStartMarker(orphanPid) !== expectedMarker) { anyUnconfirmed = true; continue }
+            const afterPrepare = normalizeStartMarker(await resolveStartMarker(getStartMarker, orphanPid))
+            if (afterPrepare !== expectedMarker) { anyUnconfirmed = true; continue }
         }
         if (!(await killTree(orphanPid))) {
             anyUnconfirmed = true

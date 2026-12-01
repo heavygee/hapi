@@ -63,8 +63,30 @@ _hapi_driver_integration_hand_edit_match() {
     fi
 
     # 2026-06-24 #962: hand merge/cherry-pick/reset on driver/integration instead of manifest rebuild.
-    if printf '%s' "$lc" | grep -qE 'git[[:space:]]+(-c[[:space:]]+[^[:space:]]+[[:space:]]+)?(-c[[:space:]]+[^[:space:]]+[[:space:]]+)?(merge|cherry-pick|rebase|reset|checkout[[:space:]]+[^-])' \
-        && printf '%s' "$lc" | grep -qE '(^|[[:space:]/"'\''])driver(/integration)?([[:space:]"'\''`/]|$)|coding/hapi/driver'; then
+    #
+    # Both halves key on the TARGET, not on a substring appearing anywhere in the
+    # command. Two precision defects fixed 2026-11-29 after four false positives
+    # in one night (reported by the meta PR watcher plus three of my own):
+    #
+    #   1. `(merge|...)` had no trailing boundary, so it matched inside
+    #      `merge-base` — a READ-ONLY command that cannot mutate anything. Three
+    #      of the four refusals were plain `git merge-base --is-ancestor` checks,
+    #      and one was a `grep` of this very file whose PATTERN contained the
+    #      words. Now each verb must end at a space or end-of-string.
+    #
+    #   2. `driver(/integration)?` made `/integration` OPTIONAL while the trailing
+    #      character class accepted `/`, so the predicate matched the entire
+    #      `driver/*` branch namespace. A plain `git checkout driver/238-carry` in
+    #      an unrelated feature worktree was refused — a legitimate and
+    #      well-populated namespace, nothing to do with the soup runtime. Now the
+    #      branch form must be `driver/integration` itself.
+    #
+    # Deliberately still blocked: driver/integration and driver/integration-wip
+    # (prefix match, so both), and the driver runtime path. #962 was a hand merge
+    # on the live tip, and that remains refused. This narrows WHICH targets match,
+    # never which operations.
+    if printf '%s' "$lc" | grep -qE 'git[[:space:]]+(-c[[:space:]]+[^[:space:]]+[[:space:]]+)?(-c[[:space:]]+[^[:space:]]+[[:space:]]+)?(merge([[:space:]]|$)|cherry-pick([[:space:]]|$)|rebase([[:space:]]|$)|reset([[:space:]]|$)|checkout[[:space:]]+[^-])' \
+        && printf '%s' "$lc" | grep -qE '(^|[[:space:]/"'\''])driver/integration|coding/hapi/driver([[:space:]"'\''`/]|$)'; then
         return 0
     fi
 
