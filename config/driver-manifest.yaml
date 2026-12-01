@@ -223,7 +223,14 @@ layers:
   # (router.tsx), App provider+overlay host, web/src/garden/* preserved.
   # Parked tip bak: feat/garden-route-parked-5d256086. Local-only ref OK
   # (pre-push blocks garden/* on non-daily origin branches).
-  - branch: driver/garden-route
+  # RETIRED 2026-12-01 (operator: "we don't need the garden layer anymore").
+  # Commented, not deleted: the branch and its parked tip still exist, so this
+  # is reversible by uncommenting. Garden CODE remains in the live tip — tip-forward
+  # never resets to base, so retiring the layer stops it being re-composed but does
+  # not strip it from the running soup. Removing it from the soup is a separate job.
+  # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
+  # commit, or every future compose would fail demanding a deliberately dropped feature.
+  # - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
@@ -674,7 +681,14 @@ layers:
   # Based on driver tip 8c5b5aea5 (soup band-aid pattern). Topmost for cheap
   # rollback. Worktree: ~/coding/hapi/worktrees/garden-voice-fix
   # Tip: 7b8effaed. Fold into feat/garden-route on next garden re-thin.
-  - branch: driver/garden-voice-orb-routing
+  # RETIRED 2026-12-01 (operator: "we don't need the garden layer anymore").
+  # Commented, not deleted: the branch and its parked tip still exist, so this
+  # is reversible by uncommenting. Garden CODE remains in the live tip — tip-forward
+  # never resets to base, so retiring the layer stops it being re-composed but does
+  # not strip it from the running soup. Removing it from the soup is a separate job.
+  # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
+  # commit, or every future compose would fail demanding a deliberately dropped feature.
+  # - branch: driver/garden-voice-orb-routing
 
 
   # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392

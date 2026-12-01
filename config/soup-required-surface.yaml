@@ -44,9 +44,6 @@ required:
   # Registering them HERE is the durable guard, because this gate does not care
   # WHY the content is missing. The heal-loop bug is fixed, but the next cause
   # will be different and this check will still fire.
-  - symbol: "<GardenXrEntryChip"
-    path: web/src/router.tsx
-    why: Garden/XR entry point; restored only by heal 111, absent from promoted tips for weeks with green gates
   - symbol: "'<render-issue>'"
     path: cli/src/claude/utils/transcriptEntry.ts
     why: marks mermaid render hints as system injection; without it heal 109's absence makes them render as human text
