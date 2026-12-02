@@ -139,6 +139,7 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 | Wave 0 issue | https://github.com/tiann/hapi/issues/2736 |
 | Wave 0 PR | https://github.com/tiann/hapi/pull/2737 |
 | Registry Discussion (ask first) | https://github.com/tiann/hapi/discussions/2738 |
+| Wave 1 search_peers successor | https://github.com/tiann/hapi/pull/2739 (supersedes #2010; Fixes #1710) |
 
 ## Status
 
