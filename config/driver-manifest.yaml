@@ -1699,3 +1699,12 @@ layers:
   - branch: driver/agent-title-name-once
     sentinel: agentTitlePolicy
     sentinel_path: shared/src/apiTypes.ts
+
+  # 2026-12-02 tiann/hapi#2733 / PR #2735 — work-graph open-loops query over
+  # elevated AGENT_NOTIFY_SUMMARY work_ads. Hub-only tip on upstream/main.
+  # Tip c55ea2e4b: feat/open-loops-detector. Remat --verify + hapi-restart-hub
+  # (no --build-web). Tip-unique: queryWorkGraphOpenLoops / GET /work-graph/open-loops
+  # Worktree: /work/coding/hapi/worktrees/open-loops-detector
+  - branch: feat/open-loops-detector
+    sentinel: queryWorkGraphOpenLoops
+    sentinel_path: hub/src/store/workGraphOpenLoops.ts
