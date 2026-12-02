@@ -143,6 +143,22 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 | Wave 1 archive_peer successor | https://github.com/tiann/hapi/pull/2740 (supersedes #2021; Fixes #2020) |
 | Wave 1 display_links successor | https://github.com/tiann/hapi/pull/2741 (supersedes #1564; Fixes #1516) |
 
+### Actions outage window (do not re-litigate “0 checks / CLEAN”)
+
+**2026-12-02 ~15:20Z–ongoing (status still major as of ~16:55Z):** githubstatus.com reported **Actions = major_outage**, **Webhooks = degraded_performance** (overall Partial System Outage). Git Ops / PRs / API stayed operational.
+
+| PR | Last tip with suites | Tips with **0** suites (new SHAs during outage) |
+|----|----------------------|--------------------------------------------------|
+| #2740 | `602e7d99f` (15:20Z; Test green; Codex Analyze hung×3 then cancelled) | `cf29f2482`, `239257494` — also 0 after draft/ready + close/reopen |
+| #2741 | `9656f699b` / `0d94bd625` earlier same day | `23445e947` |
+| #2739 | `b90fda49e` still had suites (partial delivery) | — |
+
+**Ruled out (Meta + orchestrator):** fork approval gating, `paths` filters, broken workflow YAML on head, PR permissions. Sibling PRs still getting suites does **not** disprove a partial webhook/Actions outage.
+
+**Standing plan until status goes green:** leaves idle; **no** fresh SHA on #2740/#2741 (would burn history into degraded delivery); **no** CRC. After Actions recovers, expect suites on existing tips or one prescribed kick. Only escalate as per-branch if zero suites persist **after** status is operational.
+
+Wave 1 code state at pause: #2740 tip addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched bot never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 tip-matched All-stages + Nit fixed on `b90fda49e`. #2737 CLEAN awaiting Lane B. #2741 tip had Major+Minors cleared in threads; awaiting tip-matched after outage.
+
 ## Status
 
 - [x] Triage three open PRs
@@ -152,5 +168,5 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 - [x] Meta review of this plan
 - [x] Wave 0 lodged (#2737)
 - [x] Registry Discussion opened (#2738)
-- [ ] Wave 1: re-cut #2010 + supersede #2021; rebase #1564
+- [ ] Wave 1: re-cut #2010 + supersede #2021; rebase #1564 (PRs lodged; babysit paused on Actions outage)
 - [ ] Wave 2: search_content + link_issue (hub+CLI)
