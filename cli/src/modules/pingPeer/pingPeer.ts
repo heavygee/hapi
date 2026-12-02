@@ -633,7 +633,9 @@ export type FormatPeerSessionsListOptions = {
      * an exact omitted count from the sample.
      */
     hasMore?: boolean
+    /** Keep hub rank order (search_peers) instead of sorting by updatedAt. */
     preserveOrder?: boolean
+    /** Compact one-line rows for MCP context. */
     dense?: boolean
     emptyMessage?: string
 }
@@ -674,10 +676,6 @@ const PEER_LIST_FOOTER =
     'Directory, not a recipient list: message only peers tied to your task; ' +
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'
 
-/**
- * Human/agent-readable shortlist for MCP `list_peers` and `hapi ping-peer --list`.
- * Newest `updatedAt` first. Same hub/namespace as the caller credentials.
- */
 export type SearchPeerSessionsOptions = {
     query: string
     apiUrl?: string
@@ -687,6 +685,9 @@ export type SearchPeerSessionsOptions = {
     limit?: number
 }
 
+/**
+ * Keyword inventory via GET /api/sessions/search — not recency-bounded like list_peers.
+ */
 export async function searchPeerSessions(
     options: SearchPeerSessionsOptions
 ): Promise<PingPeerSessionSummary[]> {
@@ -730,6 +731,10 @@ export async function searchPeerSessions(
     return sessions as PingPeerSessionSummary[]
 }
 
+/**
+ * Human/agent-readable shortlist for MCP `list_peers` and `hapi ping-peer --list`.
+ * Newest `updatedAt` first (unless preserveOrder). Same hub/namespace as caller credentials.
+ */
 export function formatPeerSessionsList(
     sessions: PeerSessionListEntry[],
     options: FormatPeerSessionsListOptions = {}
@@ -741,13 +746,16 @@ export function formatPeerSessionsList(
         ? sessions.filter((session) => session.id !== excludeId)
         : sessions
     if (filtered.length === 0) {
+        if (options.emptyMessage) return options.emptyMessage
         return options.includeInactive
             ? 'No peer sessions found on this hub/namespace.'
             : 'No active peer sessions found on this hub/namespace.'
     }
     const callerMachineId = caller?.metadata?.machineId ?? null
     const callerPath = caller?.metadata?.path ?? null
-    const sorted = options.preserveOrder ? filtered : [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const sorted = options.preserveOrder
+        ? filtered
+        : [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     const rows = sorted.slice(0, Math.max(1, maxRows)).map((session) => {
         const meta = session.metadata
         const flavor = meta?.flavor ?? '?'
@@ -757,9 +765,24 @@ export function formatPeerSessionsList(
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
+        if (options.dense) {
+            const flag = session.active ? 'a' : 'i'
+            return `${session.id} ${flag} ${flavor} ${name}`
+        }
         return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
+    if (options.dense) {
+        const legend = 'id a|i flavor title'
+        const omitted = sorted.length - rows.length
+        const tail: string[] = []
+        if (options.hasMore || omitted > 0) {
+            tail.push(options.hasMore
+                ? '… more matches (narrow with inspect_peer / ping_peer by id)'
+                : `… ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
+        }
+        return [legend, ...rows, ...tail].join('\n')
+    }
     const omitted = sorted.length - rows.length
     if (options.hasMore) {
         rows.push('  … more sessions available (narrow with inspect_peer / ping_peer by id)')

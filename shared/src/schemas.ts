@@ -234,6 +234,7 @@ export const GithubPrExternalRefSchema = z.object({
 
 export type GithubPrExternalRef = z.infer<typeof GithubPrExternalRefSchema>
 
+/** Issue chip for `link_issue` / `hapi link-issue` (fork + soup). */
 export const GithubIssueExternalRefSchema = z.object({
     kind: z.literal('github_issue'),
     url: z.string(),
@@ -249,6 +250,7 @@ export const ExternalRefSchema = z.discriminatedUnion('kind', [
 
 export type ExternalRef = z.infer<typeof ExternalRefSchema>
 export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
+
 export const MAX_EXTERNAL_REFS = 32
 
 /**
@@ -262,6 +264,8 @@ export const MAX_EXTERNAL_REFS = 32
  * `github_issue` with the same repo/number/url shape, so the unprefixed key
  * makes issue #5 and PR #5 in one repo collide and rejects a legitimate pair as
  * a duplicate.
+ * Array boundary: at most one github_pr with role primary; bounded count.
+ * Identity key is kind-prefixed so issue #N and PR #N in the same repo can coexist.
  */
 export const ExternalRefsSchema = z.array(ExternalRefSchema)
     .max(MAX_EXTERNAL_REFS, `at most ${MAX_EXTERNAL_REFS} external refs are allowed`)
@@ -381,6 +385,8 @@ const ISSUE_URL_RE = new RegExp(`^(?:https?:\\/\\/)?(${URL_HOST_SEGMENT})\\/(${G
 // end up with a confidently-wrong link.
 const ISSUE_SHORTHAND_RE = new RegExp(`^(?:(${URL_HOST_SEGMENT}):)?(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})#(\\d+)$`)
 
+
+/** Parse a GitHub/GHE issue URL or `[host:]owner/repo#N` shorthand. */
 export function parseIssueUrl(input: string): { url: string; repo: string; number: number } | null {
     const trimmed = input.trim()
 
@@ -428,6 +434,7 @@ function sameExternalRefIdentity(a: ExternalRef, b: ExternalRef): boolean {
  * write path (`sessionCache.linkIssue`) and the CLI/MCP socket write path
  * (`applyLinkIssue`) so both agree on what counts as a duplicate.
  */
+/** Upsert by host+kind+repo+number (shared by MCP socket path and hub REST). */
 export function upsertExternalRef(existing: ExternalRef[], ref: ExternalRef): ExternalRef[] {
     const withoutMatch = existing.filter(candidate => !sameExternalRefIdentity(candidate, ref))
     return [...withoutMatch, ref]
@@ -784,6 +791,9 @@ export const MetadataSchema = z.object({
     }).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
+    // Structured session↔contribution links (e.g. GitHub PRs). tiann/hapi#1160.
+    // Bound to a voice relay — agent-facing instructions switch to short replies.
+    // Not inherited by spawned/pinged peers.
     lastModelError: z.object({
         /** Stable identity for this error event (not wall-clock order). */
         eventId: z.string().min(1),

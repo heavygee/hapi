@@ -71,6 +71,7 @@ export const SESSION_ID_PREFIX_PARAM_DESCRIPTION =
     'Prefer the full UUID from [title](/sessions/<id>) or Copy-reference See session "…" (/sessions/<id>) for context; ' +
     'agentSessionId survives hub-row churn when the cited hub id is stale. ' +
     'Do not pass invented titles or nicknames - UUID only.'
+/** Headline of {@link PEER_CONTACT_RULE}; the only part repeated in system prompts. */
 
 /**
  * Who a peer message may go to. Peers carry other agents' work: an unrelated

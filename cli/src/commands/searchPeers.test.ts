@@ -40,6 +40,10 @@ describe('parseSearchPeersArgs', () => {
     it('rejects bad limit', () => {
         expect(() => parseSearchPeersArgs(['q', '--limit', '0'])).toThrow(PingPeerError)
     })
+
+    it('parses --help', () => {
+        expect(parseSearchPeersArgs(['--help']).help).toBe(true)
+    })
 })
 
 describe('handleSearchPeersCommand overflow probe', () => {

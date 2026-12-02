@@ -21,7 +21,6 @@ import {
     type RunnerSelfUpgradeResponse,
 } from '@hapi/protocol/upgradeChannel'
 import type { CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, ImplementCodexPlanResult, CopilotReasoningEffortResponse, KimiReasoningEffortResponse, AbortChunkedUploadResponse, InitChunkedUploadRequest, InitChunkedUploadResponse, UploadChunkResponse, BranchConversationRequest, BranchConversationResponse, OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
-import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { ExternalRef, AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent, BackgroundTask } from '@hapi/protocol/types'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope, extractAssistantPlainText } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
@@ -30,6 +29,7 @@ import { getEffectiveFleetUpgradePolicy } from '../upgrade/fleetUpgradePolicy'
 import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
+import { upsertExternalRef, type SteerQueuedMessageResponse, MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
@@ -64,10 +64,10 @@ import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import { RpcGateway, RpcTargetMissingError, RunnerStopRpcError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcListOpencodeSessionsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { isUserInputMessage } from '../store/sessionUserActivity'
-import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
 import { OverseerEventRecorder, toSessionSnapshot } from './overseerEventRecorder'
 import { createOverseerLlmFallbackClient } from './overseerLlmFallback'
 import { loadOverseerLlmFallbackConfig, redactOverseerLlmBaseUrlForLog } from './overseerLlmFallbackConfig'
@@ -86,7 +86,6 @@ import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySumm
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
 const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
 import {
     readAutoBridgeTransientModelErrorsEnabled,
@@ -4988,6 +4987,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                         throw new ArchiveCleanupError('unconfirmed')
                     }
                     throw new SessionArchiveUncontrollableError(sessionId)
+                // tiann/hapi#2020: Peer Done workers may still report still_alive
+                // after KillSession+StopSession (ghost keepalive). Soft stand-down
+                // only while still connected with no live work — never trust cleared
+                // thinking or stale lifecycle=idle after transport expiry (#2021).
                 }
                 // Fall through: hub-author archive metadata below.
             }
