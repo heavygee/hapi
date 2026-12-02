@@ -14,7 +14,6 @@ import {
     MACHINE_CAPABILITIES,
 } from '@hapi/protocol/runnerCapabilities'
 import {
-    DEFAULT_FLEET_UPGRADE_POLICY,
     inferMachineArch,
     machineTrailsUpgradeOffer,
     type FleetUpgradePolicy,
@@ -236,12 +235,6 @@ export type SyncEngineOptions = {
     getUpgradeOffer?: (platform?: string, arch?: string) => HubUpgradeOffer
     /** Ensure hub-artifact bytes exist; returns offer with sha256 filled. */
     prepareArtifactOffer?: (offer: HubUpgradeOffer, platform: string, arch: string) => Promise<HubUpgradeOffer>
-    /**
-     * Hub-default fleet policy (banner / fallback). Keepalive apply uses
-     * {@link getEffectiveFleetUpgradePolicy} (hub default or per-machine
-     * override). Hub default `auto` (#292) keepalive pull-applies.
-     */
-    getFleetUpgradePolicy?: () => FleetUpgradePolicy
 }
 
 export class SyncEngine {
@@ -317,7 +310,6 @@ export class SyncEngine {
     private static readonly FLEET_UPGRADE_COOLDOWN_MS = 15 * 60_000
     private readonly getUpgradeOffer: ((platform?: string, arch?: string) => HubUpgradeOffer) | null
     private readonly prepareArtifactOffer: SyncEngineOptions['prepareArtifactOffer']
-    private readonly getFleetUpgradePolicy: () => FleetUpgradePolicy
     /**
      * Single-flight + last-good caches for session enumerations. The backing
      * RPCs can queue for tens of seconds behind a busy engine (mid-turn or
@@ -383,7 +375,6 @@ export class SyncEngine {
     ) {
         this.getUpgradeOffer = options?.getUpgradeOffer ?? null
         this.prepareArtifactOffer = options?.prepareArtifactOffer
-        this.getFleetUpgradePolicy = options?.getFleetUpgradePolicy ?? (() => DEFAULT_FLEET_UPGRADE_POLICY)
         this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
             // mergeSessionData is the single choke point that deletes rows for

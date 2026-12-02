@@ -12,10 +12,20 @@
  * (GH named seal → …/releases/download/<tag>/manifest.json).
  * Digest-only newness → local soup-artifacts materialize → existing offer/#251.
  *
+ * Materialize ("apply" on this path) is gated by hub fleetUpgradePolicy
+ * (heavygee/hapi#358). Precedence — deliberate, do not flip casually:
+ *   1. HAPI_UPSTREAM_SEAL_APPLY=0|false|off|no → never materialize (ops kill-switch)
+ *   2. else hub policy `auto` → materialize
+ *   3. else `alert`/`silent` → do not materialize; `alert` fires the pluggable
+ *      external notify hook (see fleetUpgradeNotify.ts)
+ * Pre-#358 default was APPLY unset → materialize always. That ignored Settings.
+ *
  * Not Layer B. Not a companion process. Foundry (oos) leaves URL unset.
  */
 
 import { createHash } from 'node:crypto'
+import type { FleetUpgradePolicy } from '@hapi/protocol/upgradeChannel'
+import { emitFleetUpgradeAlert } from './fleetUpgradeNotify'
 import {
     chmodSync,
     createReadStream,
@@ -49,8 +59,60 @@ export type UpstreamSealConfig = {
     platform: string
     arch: string
     publicUrl: string | null
-    /** When false, digest-new only logs — no materialize (HAPI_UPSTREAM_SEAL_APPLY=0). */
+    /**
+     * When false, digest-new does not materialize.
+     * See {@link resolveUpstreamSealApplyDecision} for env vs policy precedence.
+     */
     apply: boolean
+    /** Hub-default fleet policy used for the apply decision (seal is hub-scoped). */
+    policy: FleetUpgradePolicy
+    /** Human-readable why apply is true/false (logs / tick reason). */
+    applyReason: string
+}
+
+export type UpstreamSealApplyDecision = {
+    apply: boolean
+    reason: string
+    policy: FleetUpgradePolicy
+}
+
+/**
+ * Decide whether Layer A may materialize a digest-new tip.
+ *
+ * Env kill-switch wins over policy so operators can freeze materialize without
+ * flipping Settings. Unset env no longer means "always apply" — policy decides.
+ */
+export function resolveUpstreamSealApplyDecision(options: {
+    env?: NodeJS.ProcessEnv
+    policy: FleetUpgradePolicy
+}): UpstreamSealApplyDecision {
+    const env = options.env ?? process.env
+    const policy = options.policy
+    const applyRaw = env.HAPI_UPSTREAM_SEAL_APPLY?.trim().toLowerCase()
+    if (
+        applyRaw === '0'
+        || applyRaw === 'false'
+        || applyRaw === 'off'
+        || applyRaw === 'no'
+    ) {
+        return {
+            apply: false,
+            reason: 'apply disabled via HAPI_UPSTREAM_SEAL_APPLY=0',
+            policy,
+        }
+    }
+    if (policy === 'auto') {
+        return {
+            apply: true,
+            reason: 'fleetUpgradePolicy=auto',
+            policy,
+        }
+    }
+    return {
+        apply: false,
+        reason: `fleetUpgradePolicy=${policy} (materialize only when auto)`,
+        policy,
+    }
 }
 
 export type UpstreamSealCheckResult = {
@@ -90,7 +152,11 @@ export function resolveUpstreamSealPollMs(env: NodeJS.ProcessEnv = process.env):
  */
 export function resolveUpstreamSealConfig(
     env: NodeJS.ProcessEnv = process.env,
-    _options: { execPath?: string } = {},
+    options: {
+        execPath?: string
+        /** Hub-default policy; required for apply decision (#358). */
+        policy?: FleetUpgradePolicy
+    } = {},
 ): UpstreamSealConfig | null {
     const explicit = env.HAPI_UPSTREAM_SEAL_URL?.trim()
     const tag = env.HAPI_UPSTREAM_SEAL_TAG?.trim()
@@ -111,8 +177,8 @@ export function resolveUpstreamSealConfig(
         return null
     }
 
-    const applyRaw = (env.HAPI_UPSTREAM_SEAL_APPLY ?? '1').trim().toLowerCase()
-    const apply = !(applyRaw === '0' || applyRaw === 'false' || applyRaw === 'off' || applyRaw === 'no')
+    const policy = options.policy ?? 'auto'
+    const applyDecision = resolveUpstreamSealApplyDecision({ env, policy })
 
     const artifactsRoot = defaultSoupArtifactsRoot()
     const publicUrl = env.HAPI_PUBLIC_URL?.trim() || null
@@ -133,7 +199,9 @@ export function resolveUpstreamSealConfig(
         platform: process.platform,
         arch: process.arch,
         publicUrl,
-        apply,
+        apply: applyDecision.apply,
+        policy: applyDecision.policy,
+        applyReason: applyDecision.reason,
     }
 }
 
@@ -514,7 +582,7 @@ export async function runUpstreamSealTick(options: {
     if (!config.apply) {
         return {
             action: 'new',
-            reason: `${decision.reason} (apply disabled via HAPI_UPSTREAM_SEAL_APPLY=0)`,
+            reason: `${decision.reason} (${config.applyReason || 'apply disabled'})`,
             tag: decision.tag,
             remoteSha256: decision.remoteSha256,
             materialized: false,
@@ -542,18 +610,47 @@ export function startUpstreamSealSubscriber(options: {
     invalidateOfferCache?: () => void
     onResult?: (result: UpstreamSealCheckResult) => void
     onError?: (error: unknown) => void
+    /**
+     * Optional override for alert external notify (defaults to emitFleetUpgradeAlert).
+     * Deduped per tag so poll interval does not spam the sink.
+     */
+    onAlert?: (event: Parameters<typeof emitFleetUpgradeAlert>[0]) => void | Promise<void>
+    /** Test seam — defaults to {@link runUpstreamSealTick}. */
+    runTick?: (args: { config: UpstreamSealConfig }) => Promise<UpstreamSealCheckResult>
 }): UpstreamSealSubscriber {
     let stopped = false
     let inFlight = false
+    let lastAlertedTag: string | null = null
+    const notifyAlert = options.onAlert ?? emitFleetUpgradeAlert
+    const runTick = options.runTick ?? runUpstreamSealTick
 
     const tick = async () => {
         if (stopped || inFlight) return
         inFlight = true
         try {
-            const result = await runUpstreamSealTick({ config: options.config })
+            const result = await runTick({ config: options.config })
             options.onResult?.(result)
             if (result.materialized) {
                 options.invalidateOfferCache?.()
+            }
+            // alert: digest-new, not materialized — tell external consumers once per tag
+            if (
+                result.action === 'new'
+                && !result.materialized
+                && options.config.policy === 'alert'
+                && result.tag
+                && result.tag !== lastAlertedTag
+            ) {
+                lastAlertedTag = result.tag
+                await notifyAlert({
+                    kind: 'upstream-seal-new',
+                    tag: result.tag,
+                    remoteSha256: result.remoteSha256,
+                    manifestUrl: options.config.manifestUrl,
+                    reason: result.reason,
+                    policy: 'alert',
+                    at: new Date().toISOString(),
+                })
             }
         } catch (err) {
             options.onError?.(err)
