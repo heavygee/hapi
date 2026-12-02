@@ -141,6 +141,7 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 | Registry Discussion (ask first) | https://github.com/tiann/hapi/discussions/2738 |
 | Wave 1 search_peers successor | https://github.com/tiann/hapi/pull/2739 (supersedes #2010; Fixes #1710) |
 | Wave 1 archive_peer successor | https://github.com/tiann/hapi/pull/2740 (supersedes #2021; Fixes #2020) |
+| Wave 1 display_links successor | https://github.com/tiann/hapi/pull/2741 (supersedes #1564; Fixes #1516) |
 
 ## Status
 
