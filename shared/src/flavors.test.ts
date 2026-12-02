@@ -50,9 +50,6 @@ describe('flavor registry', () => {
 })
 
 describe('capability queries', () => {
-    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s: the convenience queries agree with hasCapability', (flavor) => {
-        expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, Capabilities.ModelChange))
-        expect(supportsEffort(flavor)).toBe(hasCapability(flavor, Capabilities.Effort))
     test.each(AGENT_FLAVORS)('%s: the convenience queries agree with hasCapability', (flavor) => {
         expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, 'model-change'))
         expect(supportsEffort(flavor)).toBe(hasCapability(flavor, 'effort-change'))
@@ -66,8 +63,8 @@ describe('capability queries', () => {
     // and the same pass renamed the test to 'agy supports model-change but not
     // effort', so nothing reported it.
     test('agy supports model-change AND effort (upstream #2244)', () => {
-        expect(hasCapability('agy', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('agy', Capabilities.Effort)).toBe(true)
+        expect(hasCapability('agy', 'model-change')).toBe(true)
+        expect(hasCapability('agy', 'effort-change')).toBe(true)
     })
 })
 
@@ -125,8 +122,6 @@ describe('YOLO toggle migration', () => {
 })
 
 describe('unregistered flavors', () => {
-    test.each(UNREGISTERED.map((v) => [v] as const))('%p falls back to the neutral record', (flavor) => {
-        expect(hasCapability(flavor, Capabilities.ModelChange)).toBe(false)
     test.each(UNREGISTERED)('%p falls back to the neutral record', (flavor) => {
         expect(hasCapability(flavor, 'model-change')).toBe(false)
         expect(supportsModelChange(flavor)).toBe(false)

@@ -206,7 +206,10 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         translateInputByDefault: true,
         agentTitlePolicy: 'name_once',
         peerSpawnDefaults: { agent: 'claude' },
-        sessionStartTimeoutMs: 60_000
+        sessionStartTimeoutMs: 60_000,
+        // Arrived with upstream's follow-up delivery setting. Named here because
+        // this guard demands a sample for every declared field — see above.
+        followUpDefault: 'steer'
     }
 
     it('rejects an empty patch', () => {

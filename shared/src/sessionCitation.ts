@@ -125,7 +125,8 @@ export const PING_PEER_TOOL_DESCRIPTION =
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. ' +
     PEER_IDENTITY_UUID_RULE + ' ' +
-    PEER_CONTACT_RULE
+    PEER_CONTACT_RULE + ' ' +
+    `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION}`
 
 /**
  * Hub session ids have no dots. Reject dotted tails so source paths like
