@@ -108,6 +108,65 @@ function extractTitleArgument(title: string, kind: string | null): string {
 }
 
 /**
+ * True when `title` is a tool display name (Cursor: "Read File") rather than
+ * a path / command / pattern. Synthesizing `{file_path: "Read File"}` from
+ * these titles poisons the heatmap and tool cards.
+ */
+function isDisplayOnlyToolTitle(title: string): boolean {
+    const t = title.trim();
+    if (!t) return true;
+    if (/^(Read|Edit|Write|Delete)(\s+File)?$/i.test(t)) return true;
+    if (/^(Shell|Bash|Grep|Search|Find|Glob|Tool)$/i.test(t)) return true;
+    return false;
+}
+
+/** Loose path heuristic — rejects display titles and empty strings. */
+function looksLikePath(value: string): boolean {
+    const v = value.trim();
+    if (!v || isDisplayOnlyToolTitle(v)) return false;
+    if (v.includes('/') || v.includes('\\')) return true;
+    if (/\.[A-Za-z0-9]{1,12}$/.test(v)) return true;
+    return false;
+}
+
+function hasUsableFilePath(input: unknown): boolean {
+    if (!isObject(input)) return false;
+    for (const key of ['file_path', 'path', 'filePath', 'file', 'target_file'] as const) {
+        const value = input[key];
+        if (typeof value === 'string' && looksLikePath(value)) return true;
+    }
+    return false;
+}
+
+function enrichInputWithPath(input: unknown, path: string): Record<string, unknown> {
+    const base: Record<string, unknown> = isObject(input) ? { ...input } : {};
+    if (!hasUsableFilePath(base)) {
+        base.file_path = path;
+    }
+    return base;
+}
+
+/** Cursor Edit File completion payload: `{ path, oldText, newText }`. */
+function extractPathFromToolOutput(output: unknown): string | null {
+    if (!isObject(output)) return null;
+    for (const key of ['path', 'file_path', 'filePath', 'file', 'target_file'] as const) {
+        const value = output[key];
+        if (typeof value === 'string' && looksLikePath(value)) return value;
+    }
+    return null;
+}
+
+function extractPathFromLocations(locations: unknown): string | null {
+    if (!Array.isArray(locations)) return null;
+    for (const loc of locations) {
+        if (!isObject(loc)) continue;
+        const path = asString(loc.path) ?? asString(loc.filePath) ?? asString(loc.uri);
+        if (path && looksLikePath(path)) return path;
+    }
+    return null;
+}
+
+/**
  * Fallback for ACP agents that omit `rawInput` and emit prose thoughts
  * (no JSON-form to hoist). The `tool_call` event still carries a
  * human-readable `title`, a structural `kind`, and (for file-touching tools)
@@ -116,9 +175,10 @@ function extractTitleArgument(title: string, kind: string | null): string {
  * "README.md" / "ls -la /tmp".
  *
  * Conservative on purpose:
- * - `read` / `edit` prefer `locations[0].path` because file-tool titles can be prose.
- * - `read` falls back to the title when no location was supplied.
- * - `execute` / `search` derive the command or pattern from the title.
+ * - `read` / `edit` prefer `locations[0].path` when present (Cursor + Gemini).
+ * - `read` / `execute` / `search` may derive from `title` when it looks like a
+ *   real argument — not when it is a display name like "Read File".
+ * - `edit` never derives path from title (prose: "Writing to foo.txt").
  * - `think` stays null — its title carries topic-update prose with no clean
  *   argument mapping; fabricating one would mislead.
  * - Unknown kinds fall through to null rather than guessing a shape.
@@ -129,21 +189,22 @@ function deriveInputFromKindAndTitle(
     locations: unknown
 ): Record<string, unknown> | null {
     const normalizedKind = normalizeToolKind(kind);
-    if (normalizedKind === 'read' || normalizedKind === 'edit') {
-        const first = Array.isArray(locations) ? locations[0] : null;
-        const path = isObject(first) ? asString(first.path) : null;
-        if (path) return { file_path: path };
-        if (normalizedKind === 'edit') return null;
+    const pathFromLoc = extractPathFromLocations(locations);
+    if ((normalizedKind === 'edit' || normalizedKind === 'read') && pathFromLoc) {
+        return { file_path: pathFromLoc };
+    }
+    if (normalizedKind === 'edit') {
+        return null;
     }
     if (!title) return null;
     const arg = extractTitleArgument(title, kind);
     switch (normalizedKind) {
         case 'read':
-            return { file_path: arg };
+            return looksLikePath(arg) ? { file_path: arg } : null;
         case 'execute':
-            return { command: arg };
+            return isDisplayOnlyToolTitle(arg) ? null : { command: arg };
         case 'search':
-            return { pattern: arg };
+            return isDisplayOnlyToolTitle(arg) ? null : { pattern: arg };
         default:
             return null;
     }
@@ -1154,6 +1215,25 @@ export class AcpMessageHandler {
             }
 
             const output = resolveToolResultOutput(update.rawOutput, update.content);
+
+            // Cursor finishes an Edit File with the real path only in the completion
+            // payload, so a tool card derived before it would keep a useless input.
+            const current = this.toolCalls.get(toolCallId) ?? existing;
+            if (current && !hasUsableFilePath(current.input)) {
+                const path = extractPathFromToolOutput(output) ?? extractPathFromLocations(update.locations);
+                if (path) {
+                    const enrichedInput = enrichInputWithPath(current.input, path);
+                    this.toolCalls.set(toolCallId, { name: current.name, input: enrichedInput });
+                    this.onMessage({
+                        type: 'tool_call',
+                        id: toolCallId,
+                        name: current.name,
+                        input: enrichedInput,
+                        status,
+                        ...presentation
+                    });
+                }
+            }
             this.onMessage({
                 type: 'tool_result',
                 id: toolCallId,

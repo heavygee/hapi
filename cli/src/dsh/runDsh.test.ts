@@ -41,6 +41,19 @@ const harness = vi.hoisted(() => {
     }
 })
 
+const formatUserMessageForAgent = vi.hoisted(() =>
+    vi.fn((text: string, _attachments?: unknown, meta?: unknown) => {
+        if (meta && typeof meta === 'object' && (meta as { sentFrom?: string }).sentFrom === 'peer') {
+            return `From: /sessions/peer-sender\n\n${text}`
+        }
+        return text
+    })
+)
+
+vi.mock('@/utils/attachmentFormatter', () => ({
+    formatUserMessageForAgent
+}))
+
 vi.mock('@/agent/sessionFactory', () => ({
     bootstrapExistingSession: harness.bootstrapExistingSession,
     bootstrapSession: harness.bootstrapSession
@@ -76,7 +89,6 @@ vi.mock('./dshRemoteLauncher', () => ({
 }))
 
 import { runDsh } from './runDsh'
-import { formatUserMessageForAgent } from '@/utils/attachmentFormatter'
 
 describe('runDsh', () => {
     beforeEach(() => {

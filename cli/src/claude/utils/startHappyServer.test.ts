@@ -146,6 +146,7 @@ describe('startHappyServer skill_lookup', () => {
             'search_content',
             'search_peers',
             'session_job',
+            'session_waiting',
             'set_voice_mode',
             'spawn_peer',
         ])
@@ -544,6 +545,7 @@ describe('startHappyServer skill_lookup', () => {
             'search_content',
             'search_peers',
             'session_job',
+            'session_waiting',
             'set_voice_mode',
             'spawn_peer',
         ])
