@@ -136,6 +136,18 @@ function looksLikePath(value: string): boolean {
  * completion-time path reads the map.
  * Restored 2026-12-02: the 0.37.0 absorb took upstream's copy of this file and
  * dropped every one of the fork's redaction points.
+ *
+ * AFTER tiann/hapi#2741 LANDS, DO NOT LEAVE THIS ON isDisplayLinksToolName.
+ * That predicate matches ANY `*_display_links`, including a third party's
+ * `other_server_display_links`, and blanket-redacting those was raised as a
+ * review Minor on #2741. #2741 adds the narrower pair the hub/export path uses:
+ * shouldRedactDisplayLinksToolInput = bare `display_links` / "Display Links"
+ * OR isHapiDisplayLinksToolName (/^hapi_..._display_links$/). Neither exists in
+ * the tree yet, which is the only reason this uses the broad matcher — the
+ * live tip used it too. Switch when they arrive, and keep the suffix-style test
+ * so a dropped HAPI name is still caught. #2741 also drops `texts` in favour of
+ * HTTP(S) link cards, so the regression guard's payload needs updating with it.
+ * Source: /sessions/6a109dcf-9977-4d58-b526-78fb1b41cd76, which owns #2741.
  */
 function redactIfDisplayLinks(name: string, input: unknown): unknown {
     return isDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input;
