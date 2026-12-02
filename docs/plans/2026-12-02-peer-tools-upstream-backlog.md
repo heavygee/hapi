@@ -151,7 +151,7 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 |----|----------------------|--------------------------------------------------|
 | #2740 | `602e7d99f` (15:20Z; Test green; Codex Analyze hung×3 then cancelled) | `cf29f2482`, `239257494` — also 0 after draft/ready + close/reopen |
 | #2741 | `9656f699b` / `0d94bd625` earlier same day | `23445e947` |
-| #2739 | `b90fda49e` still had suites (partial delivery) | — |
+| #2739 | `b90fda49e` (CI green; tip-matched All-stages+Nit on prior tip) | `499932307`, `af7c3354a` (empty/docs kicks during outage; 0 suites) |
 
 **Ruled out (Meta + orchestrator):** fork approval gating, `paths` filters, broken workflow YAML on head, PR permissions. Sibling PRs still getting suites does **not** disprove a partial webhook/Actions outage.
 
