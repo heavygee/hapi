@@ -138,30 +138,42 @@ export async function buildHapiMcpBridge(
         };
     }
 
-    // Discovery shortlist only - same trust as skill_lookup / change_title.
-    // Skipped under HAPI_DISABLE_PEER_TOOLS (tool is not registered then).
     // Discovery shortlist / keyword inventory - same trust as skill_lookup / change_title.
     // Skipped under HAPI_DISABLE_PEER_TOOLS (tools are not registered then).
     if (!isPeerToolsDisabled()) {
-        tools.list_peers = {
-            approval_mode: 'approve'
-        };
-        tools.search_peers = {
+        if (enabledTools.has('list_peers')) {
+            tools.list_peers = {
+                approval_mode: 'approve'
+            };
+        }
+        if (enabledTools.has('search_peers')) {
+            tools.search_peers = {
+                approval_mode: 'approve'
+            };
+        }
+    }
+    // Transcript fleet search — read-only hub REST (kept under peer-tools disable).
+    if (enabledTools.has('search_content')) {
+        tools.search_content = {
             approval_mode: 'approve'
         };
     }
-    // Transcript fleet search — read-only hub REST (kept under peer-tools disable).
-    tools.search_content = {
-        approval_mode: 'approve'
-    };
     // Own-session progress meter (tiann/hapi#1404) — hub REST, not peer inject.
-    tools.session_job = {
-        approval_mode: 'approve'
-    };
+    if (enabledTools.has('session_job')) {
+        tools.session_job = {
+            approval_mode: 'approve'
+        };
+    }
+    // Own-session external-wait latch (#2020 / #2616) — versioned metadata only.
+    if (enabledTools.has('session_waiting')) {
+        tools.session_waiting = {
+            approval_mode: 'approve'
+        };
+    }
     // ping_peer / inspect_peer / spawn_peer / archive_peer are registered on the HTTP MCP
     // server / stdio bridge, but are not auto-approved: they target another
     // session (resume + inject, read peer histories, create + inject, or soft-archive).
-    if (options.skillLookup) {
+    if (options.skillLookup && enabledTools.has('skill_lookup')) {
         tools.skill_lookup = {
             approval_mode: 'approve'
         };

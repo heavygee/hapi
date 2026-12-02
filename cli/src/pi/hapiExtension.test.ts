@@ -103,9 +103,9 @@ describe('pi peer MCP integration', () => {
             exposure: 'direct',
             description: 'HAPI peer-session tools for this HAPI session',
         });
-        expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
+        expect(harness.prompt()).toContain(`Call "mcp__hapi__inspect_peer" with sessionIdPrefix=<id>`);
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
-        expect(harness.prompt().length).toBeLessThanOrEqual(800);
+        expect(harness.prompt().length).toBeLessThanOrEqual(2_900); // fork ceiling; see promptBudget.test.ts
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
     });
 
@@ -128,9 +128,9 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__ping_peer' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
-        expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
+        expect(harness.prompt()).toContain(`Call "mcp__hapi__inspect_peer" with sessionIdPrefix=<id>`);
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
-        expect(harness.prompt().length).toBeLessThanOrEqual(800);
+        expect(harness.prompt().length).toBeLessThanOrEqual(2_900); // fork ceiling; see promptBudget.test.ts
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
     });
 

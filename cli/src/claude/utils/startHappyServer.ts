@@ -1311,9 +1311,6 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         hapiMcpUrl: mcpUrl,
     }));
 
-    if (options.skillLookup) {
-        toolNames.push('skill_lookup');
-    }
     // Upstream #2312 allowlist. Applied after the kill switch so it can narrow
     // the set but never re-enable a peer tool HAPI_DISABLE_PEER_TOOLS removed.
     if (options.enabledTools) {

@@ -455,7 +455,8 @@ async function sendMessage(
     message: string,
     localId: string,
     http: AxiosInstance,
-    deliveryMode: MessageDeliveryMode,
+    /** `default` lets the Hub apply its follow-up default; an older Hub rejects it. */
+    deliveryMode: MessageDeliveryMode | 'default',
     autoSteerFallback = false,
     onProgress?: (message: string) => void,
     authenticatedSourceSessionId?: string
@@ -480,7 +481,7 @@ async function sendMessage(
         : http.post(
             // Outside a session: still mark as peer, never operator webapp.
             `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-            { text: message, localId },
+            deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
             {
                 headers: {
                     ...authHeaders(jwt),
@@ -498,7 +499,10 @@ async function sendMessage(
     if (response.status >= 200 && response.status < 300 && response.data?.ok === true) {
         // HTTP success means hub-accepted, not proof the row is still queued:
         // the recipient runtime's consumption ACK may race this response.
-        if (deliveryMode === 'queue') return { delivery: 'accepted' }
+        // 'default' hands the choice to the Hub's followUpDefault, so the CLI must
+        // not also try to steer. NOT upstream's `!== 'steer'`: the fork's 'auto'
+        // deliberately attempts a steer and falls back (autoSteerFallback).
+        if (deliveryMode === 'queue' || deliveryMode === 'default') return { delivery: 'accepted' }
         let hubRejection: string | null = null
         try {
             const steer = await http.post(
@@ -1565,7 +1569,9 @@ export async function forwardPeerReply(options: ForwardPeerReplyOptions): Promis
             const jwt = await exchangeJwt(apiUrl, accessToken, http)
             // fork sendMessage takes the CLI token as its third argument; upstream's
             // forwardPeerReply was written against the narrower upstream signature.
-            await sendMessage(apiUrl, jwt, accessToken, options.callerSessionId, text, localId, http, 'queue')
+            // A busy caller gets the reply the way the Hub delivers the user's own
+            // follow-ups. A retry queues: it also covers a Hub that predates `default`.
+            await sendMessage(apiUrl, jwt, accessToken, options.callerSessionId, text, localId, http, attempt === 1 ? 'default' : 'queue')
             return
         } catch (error) {
             if (attempt >= SEND_ATTEMPTS) throw error

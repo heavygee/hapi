@@ -122,7 +122,11 @@ describe('buildSessionCitationSteerInstruction', () => {
     it('guides collaboration toward auto and preserves explicit modes and retry safety', () => {
         const text = buildSessionCitationSteerInstruction({ inspectTool: 'inspect_peer', pingTool: 'ping_peer' })
         expect(text).toContain(PEER_DELIVERY_MODE_DESCRIPTION)
-        expect(PING_PEER_TOOL_DESCRIPTION).toContain(PEER_DELIVERY_MODE_DESCRIPTION)
+        // Upstream moved this guidance to the steer instruction above and added
+        // guards (cli startHappyServer/happyMcpStdioBridge) asserting the tool
+        // description does NOT repeat it — every session pays for both. Documented
+        // in ONE place; this asserts the no-duplication half.
+        expect(PING_PEER_TOOL_DESCRIPTION).not.toContain(PEER_DELIVERY_MODE_DESCRIPTION)
         expect(text).toContain('auto (default)')
         expect(text).toContain('active turn when the target supports steering and is ready')
         expect(text).toContain('auto retains the same single accepted message without resending')
