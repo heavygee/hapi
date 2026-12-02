@@ -119,11 +119,35 @@ Hold until Meta reviews this plan. Then:
 
 If Meta wants public framing: one upstream Discussion + umbrella issue titled around **removing sync conflict set**, not "please take our fork tools." Link each child PR. Skip if operator prefers quiet sequential PRs.
 
+## Meta cuts (2026-12-02 — proceed, no iterative review)
+
+- Wave 0 **alone first** (citation-optional). Do **not** bundle registry.
+- Registry = **Discussion/Issue only** until tiann buys in (#1108 maintenance-burden precedent). Kill criterion kept.
+- Quiet tool PRs; umbrella **only** for registry.
+- #2021 supersede (no rescue). set_voice_mode hold confirmed.
+- Wave 2: search_content + link_issue (hub half required for link_issue).
+- Thread counts: re-confirmed with repo-copy gate symlink (`5f9cabb32`); #2021 = **0 unresolved across all 222 threads** (paginated).
+
+### Process finding (generalise the twins)
+
+`#2021`'s `re-thin onto origin/main` and `search_content` landing on fork main with no upstream PR are the **same root cause**: work lands in the fork and the upstream step is never taken, so the fork accumulates orphans that every sync then tries to delete. Not two incidents — one process gap. Required-surface catches drops; it does not catch "never proposed upstream."
+
+## Lodged
+
+| Artifact | URL |
+|----------|-----|
+| Wave 0 issue | https://github.com/tiann/hapi/issues/2736 |
+| Wave 0 PR | https://github.com/tiann/hapi/pull/2737 |
+| Registry Discussion (ask first) | https://github.com/tiann/hapi/discussions/2738 |
+
 ## Status
 
 - [x] Triage three open PRs
 - [x] Scope three missing tools
 - [x] Explain search_content anomaly
 - [x] Structural seam assessment
-- [ ] Meta review of this plan (blocking before any new/re-cut PR)
-- [ ] Wave 0+ execution
+- [x] Meta review of this plan
+- [x] Wave 0 lodged (#2737)
+- [x] Registry Discussion opened (#2738)
+- [ ] Wave 1: re-cut #2010 + supersede #2021; rebase #1564
+- [ ] Wave 2: search_content + link_issue (hub+CLI)
