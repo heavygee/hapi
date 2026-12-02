@@ -404,6 +404,7 @@ export class Store {
         if (currentVersion === SCHEMA_VERSION) {
             this.assertRequiredTablesPresent()
             this.ensureUsageScanParserVersion()
+            this.finishSchemaInit()
             return
         }
 
@@ -411,6 +412,7 @@ export class Store {
             this.createSchema()
             this.ensureUsageScanParserVersion()
             this.setUserVersion(SCHEMA_VERSION)
+            this.finishSchemaInit()
             return
         }
 
