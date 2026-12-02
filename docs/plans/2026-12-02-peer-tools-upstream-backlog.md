@@ -145,19 +145,31 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 
 ### Actions outage window (do not re-litigate “0 checks / CLEAN”)
 
-**2026-12-02 ~15:20Z–ongoing (status still major as of ~16:55Z):** githubstatus.com reported **Actions = major_outage**, **Webhooks = degraded_performance** (overall Partial System Outage). Git Ops / PRs / API stayed operational.
+**Named incident:** [Incident with Webhooks and Actions](https://www.githubstatus.com/) — created **2026-12-02T16:26:01Z**, status `investigating`, impact `critical` (still open when last checked ~18:12Z). Component snapshot during window: **Actions = major_outage**, **Webhooks = degraded_performance** (overall Partial System Outage). Git Ops / API stayed up; PRs later also listed degraded in incident updates.
 
-| PR | Last tip with suites | Tips with **0** suites (new SHAs during outage) |
-|----|----------------------|--------------------------------------------------|
-| #2740 | `602e7d99f` (15:20Z; Test green; Codex Analyze hung×3 then cancelled) | `cf29f2482`, `239257494` — also 0 after draft/ready + close/reopen |
-| #2741 | `9656f699b` / `0d94bd625` earlier same day | `23445e947` |
-| #2739 | `b90fda49e` (CI green; tip-matched All-stages+Nit on prior tip) | `499932307`, `af7c3354a` (empty/docs kicks during outage; 0 suites) |
+**Do not misread suite counts on abandoned tips:** a PR can show suites>0 on an older tip and **0 on later tips** without any workflow/config breakage. That pattern is intermittent webhook/Actions delivery drop, not “tip12 broke CI.” Query **current head at recovery time**, never a hardcoded SHA from this note.
 
-**Ruled out (Meta + orchestrator):** fork approval gating, `paths` filters, broken workflow YAML on head, PR permissions. Sibling PRs still getting suites does **not** disprove a partial webhook/Actions outage.
+| PR | Last tip with suites (content) | Zero-suite / burned tips during incident |
+|----|--------------------------------|------------------------------------------|
+| #2740 | `602e7d99f` (15:20Z product CI green; Codex Analyze hung×3 cancelled). Later queue drain attached some suites to `239257494` (~17:07Z) but tip-matched Approach never published. | **Retrigger/no-op:** `cf29f2482`. **Real docs clarify:** `239257494` (also 0 suites for a stretch + close/reopen no help). |
+| #2741 | `9656f699b` / `0d94bd625` earlier same day | **Retrigger:** `23445e947` (chore requeue). Suites later drained onto it; tip-matched still pending. |
+| #2739 | `b90fda49e` (CI green; prior tip-matched All-stages+Nit) | **Retrigger burns (0 suites):** `499932307` (empty chore), `af7c3354a` (docs nudge). Head moved here during outage — do not treat as CI-config regression. |
 
-**Standing plan until status goes green:** leaves idle; **no** fresh SHA on #2740/#2741 (would burn history into degraded delivery); **no** CRC. After Actions recovers, expect suites on existing tips or one prescribed kick. Only escalate as per-branch if zero suites persist **after** status is operational.
+**Ruled out (Meta + orchestrator):** fork approval gating, `paths` filters, broken workflow YAML on head, PR permissions. Sibling PRs getting suites does **not** disprove a partial outage (intermittent by definition).
 
-Wave 1 code state at pause: #2740 tip addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched bot never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 tip-matched All-stages + Nit fixed on `b90fda49e`. #2737 CLEAN awaiting Lane B. #2741 tip had Major+Minors cleared in threads; awaiting tip-matched after outage.
+**Recovery sequence (locked — current head, not frozen SHAs):**
+
+```bash
+# per PR, only after githubstatus Actions AND Webhooks are operational:
+HEAD=$(gh pr view <N> -R tiann/hapi --json headRefOid --jq .headRefOid)
+gh api "repos/tiann/hapi/commits/$HEAD/check-suites" --jq .total_count
+# if non-zero → babysit tip-matched; spend no commits
+# if still 0 → Parent prescribes ONE trivial kick; if still 0 → Meta escalates
+```
+
+Until then: leaves idle; **no** fresh SHA; **no** CRC. Meta will not ask for another remat quiet window (operator owns impatient bounce); hub-on-`ad51ea786` ping is independent of outage state.
+
+Wave 1 code state at pause: #2740 addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 Nit fixed on `b90fda49e`; head now `af7c3354a` with no suites. #2737 CLEAN awaiting Lane B. #2741 Majors/Minors cleared in threads; awaiting tip-matched after recovery.
 
 ## Status
 
