@@ -91,6 +91,7 @@ A tool that exists only in soup, with no upstream home, is exactly what every up
 - Upstream `buildSessionCitationSteerInstruction({ inspectTool })` — inspect only.
 - Fork/driver richer helper **requires** `pingTool` today (optional: list/search/spawn/content). Measured on driver tip 2026-12-02: `pingTool` still required — Meta's "made optional locally today" is absorb WIP / not on tip; verify before lodging.
 - Upstream callers (`agy/utils/systemPrompt.ts`, `pi/hapiExtension.ts`) pass `{ inspectTool }` alone and would not compile against the fork shape.
+- Meta already made `pingTool` optional in compose repair `e29d3947d` (absorb WIP) — still needs an **upstream** PR so the shape stops fighting every sync.
 - **PR shape:** make `pingTool` (and other fork extras) optional; keep inspect-only path byte-compatible with upstream callers. Turns our richer prompt into a pure addition.
 
 ### B. Tool-registration table in `startHappyServer.ts`
