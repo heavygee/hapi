@@ -1,16 +1,71 @@
-# Paths the soup DELIBERATELY does not carry from the base, with reasons.
+# Allowlist for scripts/tooling/hapi-soup-base-completeness-check.mjs.
 #
-# Read this before adding a line. The completeness gate exists because dropping
-# an upstream ADDITION is the classic silent-loss bug: the tip merges the base,
-# so absence means a resolution ate it. Its default rule is right — upstream
-# additions are never a soup-wins tie-break.
+# One path (or path#SYMBOL) per line. Comments and blank lines are ignored, and
+# a trailing comment on an entry line would become part of the key — so every
+# reason lives on its own `#` line immediately above its entry.
 #
-# An entry here is therefore a claim that the path is NOT droppable-because-
-# inconvenient, but genuinely unusable in the soup as composed. Every entry must
-# carry: why, which commit decided it, and what would remove the entry. An entry
-# with no exit condition is a gate being hollowed out, which is how gates stop
-# being read at all.
+# WHAT BELONGS HERE: a file whose absence from the composed tip is a deliberate
+# deletion with named evidence — an upstream commit that removed it, or a fork
+# decision recorded in docs/operator/absorb-decision-ledger.md.
 #
+# WHAT DOES NOT: anything you have not traced. The paired-vanish check exists
+# because the 2026-11-19 absorb reported EXIT=0 while missing 209 upstream
+# files — every lost implementation had its test leave with it, so the suite
+# stayed green. An entry added to quiet a finding you have not traced
+# reproduces that outcome on purpose. An empty source file is never
+# allowlistable; the check refuses those separately.
+#
+# The key for a paired impl+test vanish is the TEST path (check line 171).
+
+# ---------------------------------------------------------------------------
+# Upstream 175b768ff "chore: remove dead tests and the unreachable code they
+# covered" deleted these three implementations together with their tests. They
+# are absent from upstream at the absorb parent (f288d8511), from upstream/main
+# today, and from fork origin/main — the live driver tip 360c9d58d still
+# carries them only because it predates absorbing that deletion. Taking an
+# upstream deletion is the absorb's first rule, and all three have zero
+# consumers left in this tree (verified by grep across cli/hub/web/shared/relay
+# src, with cli typecheck at 0 errors confirming no dangling imports).
+# ---------------------------------------------------------------------------
+
+# Upstream 175b768ff; 0 consumers in this tree.
+cli/src/agent/AgentPtyManager.test.ts
+
+# Upstream 175b768ff; 0 consumers in this tree.
+cli/src/codex/utils/appServerWrappedEvents.test.ts
+
+# Upstream 175b768ff; 0 consumers in this tree. The only surviving mention is a
+# comment in cli/src/commands/resume.test.ts:116 left by an earlier pass of
+# this absorb, already recording that upstream deleted this module and
+# assertCodexLocalSupported with it.
+cli/src/codex/utils/codexVersion.test.ts
+
+# Upstream e57df1822 "feat: preview forks and rewinds with the boundary the
+# fork will use (#2421)" deleted this module and moved the function into
+# shared/src/forkBoundary.ts. Ledger row B13 — upstream's own commit message
+# calls it "the same function with identical behavior". 0 consumers left.
+hub/src/sync/forkTranscript.test.ts
+
+# Upstream 01dabad20 "fix(sessions): stabilize ordering by latest user input"
+# deleted BOTH of these across web, iOS and Android, replacing the fixed-order
+# setting with lastUserMessageAt ordering plus the per-list view sort. The
+# feature was upstream's own (#2033, 8121d0df6 — an ancestor of the merge-base),
+# so our copy was a keep-tip revert artifact, not un-upstreamed fork work: no
+# non-merge fork commit ever authored it. Removed deliberately, with the two
+# earlier adjudications that protected it reversed in SessionList.order.test.tsx
+# and routes/settings/index.test.tsx. 0 consumers left; web typecheck at 0.
+web/src/hooks/useFixedSessionOrder.ts
+web/src/hooks/useFixedSessionOrder.test.ts
+
+# Same commit. This web-local module shadowed shared/src/sessionOrder.ts with a
+# DIFFERENT key — `createdAt ?? updatedAt` here versus
+# `lastUserMessageAt ?? createdAt` in shared — under the same exported names, so
+# the two orderings could never agree. SessionList now uses the shared
+# comparator and getSessionSortKey (upstream #2263), which also un-inerts the
+# list's Sort preference in the grouped view.
+web/src/lib/sessionOrder.ts
+web/src/lib/sessionOrder.test.ts
+
 # ---------------------------------------------------------------------------
 # 0.37.0 web grouping — deferred by c0c1a3a95, this file created 2026-12-02.
 #
@@ -42,6 +97,10 @@ web/src/components/SessionChat.config-visibility.test.tsx
 web/src/components/SessionChat.shortcuts.test.tsx
 web/src/components/SessionFilesPanel.tsx
 web/src/components/SessionList.groups.test.tsx
+# NOTE 2026-12-02: this one entry is NOT pure deferral. Its commit (#2683,
+# codex child statuses on history replay) WAS adopted into the fork-shaped web;
+# only this test file stays out, because it imports from ProjectGroupRow. So the
+# behaviour it covers is live — do not read this line as the fix being absent.
 web/src/components/SessionStatusPanel.test.tsx
 web/src/components/ToolCard/codexPatch.test.tsx
 web/src/components/ToolCard/codexPatch.ts
