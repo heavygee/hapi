@@ -1385,6 +1385,15 @@ layers:
   # Hub → remat + hapi-restart-hub (startHub poller). No --activate from agents.
   - branch: driver/hub-upstream-seal-url
 
+  # heavygee/hapi#358 — Layer A seal materialize gated by fleetUpgradePolicy
+  # (FORK-ONLY). auto materializes; alert/silent do not; HAPI_UPSTREAM_SEAL_APPLY=0
+  # remains ops kill-switch. alert fires pluggable external notify
+  # (HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL). Deletes dead SyncEngine policy inject.
+  # Worktree: ~/coding/hapi/worktrees/fleet-upgrade-policy-wiring
+  # Thin tip on soup HEAD 10d4dd83a: driver/358-fleet-upgrade-policy-wiring @ 5f53b9945
+  # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
+  - branch: driver/358-fleet-upgrade-policy-wiring
+
   # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
   # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
   # upstream/main; keeping the layer would double-apply / conflict.
