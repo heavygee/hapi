@@ -3,6 +3,7 @@ import { toSessionSummary, type Session } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
 import { sessionIsUnread } from '@/lib/sessionAttention'
 import {
+    computeOpenSessionTickRatio,
     deduplicateSessionsByAgentId,
     expandSelectedSessionCollapseOverrides,
     groupSessionsByDirectory,
@@ -25,6 +26,7 @@ import {
     prepareSidebarSessions,
     sessionMatchesQuery,
     sessionMatchesSearchMode,
+    shouldShowOpenSessionTick,
     shouldShowPinnedDivider,
     shouldShowSessionInSidebar,
     filterSessionsByMachine,

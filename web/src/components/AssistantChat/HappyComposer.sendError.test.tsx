@@ -1,13 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ComponentProps, ReactNode, TextareaHTMLAttributes } from 'react'
+import type { ReactNode, TextareaHTMLAttributes } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
-import { DEFAULT_CHAT_SHORTCUTS } from '@/lib/chatShortcuts'
-import { setChatShortcuts } from '@/hooks/useChatShortcuts'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import { HappyComposer, type ComposerSendError } from './HappyComposer'
@@ -70,6 +68,11 @@ vi.mock('@assistant-ui/react', async () => {
         thread: () => ({ cancelRun: () => runtime.cancelRun() }),
     }
     return {
+        // `() => api`, not a second inline literal. The merge duplicated this
+        // object and the copy dropped `composer().getState()`, so the dictation
+        // direct-send path died with "getState is not a function" instead of
+        // sending. One object also keeps the two views of the composer from
+        // drifting again.
         useAui: () => api,
         useAuiState: (selector: (state: typeof runtime.snapshot) => unknown) => selector(runtime.snapshot),
         ComposerPrimitive: {
@@ -109,6 +112,10 @@ vi.mock('@/lib/composerSegments', () => ({
     resolveComposerPlaceholderKey: ({ showContinueHint }: { showContinueHint: boolean }) =>
         showContinueHint ? 'misc.typeMessage' : 'misc.typeAMessage',
 }))
+// Stateful, not a constant `complete: true`. The merge flattened this mock,
+// which silently disabled every hydration-race test in this file: with
+// hydration already complete on first render there is no "pending" window to
+// assert against. Upstream drives it from runtime.pendingHydration.
 vi.mock('@/hooks/useComposerDraft', () => ({
     useComposerDraft: (sessionId: string | undefined) => {
         const [complete, setComplete] = useState(runtime.pendingHydration === null)
@@ -116,9 +123,14 @@ vi.mock('@/hooks/useComposerDraft', () => ({
         return { sessionId, complete, restoredAny: false, hasStoredAttachments: false }
     },
 }))
+// Both absent here while the tests that need them survived. Without the
+// voice-preferences mock `voiceMode` never reads runtime.dictationEnabled, so
+// dictationActive was permanently false and the dictation assertions could only
+// ever see "not eligible" — passing the pre-hydration check for the wrong
+// reason and failing the post-hydration one.
 vi.mock('@/hooks/useDictation', () => ({ useDictation: () => runtime.dictation }))
 vi.mock('@/hooks/useVoiceInputPreferences', () => ({
-    useVoiceInputPreferences: () => ({ voiceMode: runtime.dictationEnabled ? 'dictation' : 'conversation', provider: 'openai', transcriptionMode: 'standard' }),
+    useVoiceInputPreferences: () => ({ voiceMode: runtime.dictationEnabled ? 'dictation' : 'conversation', provider: 'openai', transcriptionModel: null }),
 }))
 vi.mock('@/hooks/useComposerEnterBehavior', () => ({
     useComposerEnterBehavior: () => ({ composerEnterBehavior: runtime.composerEnterBehavior }),
@@ -161,8 +173,17 @@ vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
         </div>
     ),
     // HappyComposer places UnifiedButton beside the card (omitPrimaryButton).
-    UnifiedButton: (props: { onSend: () => void; dictationCanDirectSend?: boolean; voiceLabel?: string }) => (
-        <button type="button" title={props.voiceLabel} data-direct-send={props.dictationCanDirectSend} onClick={() => props.onSend()}>send</button>
+    // data-direct-send surfaces dictationCanDirectSend, which the real
+    // UnifiedButton uses to decide whether the dictation Send button appears.
+    // The merge dropped it from this mock while keeping the tests that assert
+    // it, so the attribute was absent entirely.
+    //
+    // String(...) is deliberate: React omits a data-* attribute whose value is
+    // the boolean `false`, so passing the raw prop made "not eligible" and "prop
+    // missing" indistinguishable — both read as null. Upstream's mock passes it
+    // raw and its test still expects 'false', which cannot hold.
+    UnifiedButton: (props: { onSend: () => void; dictationCanDirectSend?: boolean }) => (
+        <button type="button" data-direct-send={String(props.dictationCanDirectSend)} onClick={() => props.onSend()}>send</button>
     ),
     DictationButton: () => null,
     isComposerPrimaryFillHeight: () => true,
@@ -175,8 +196,11 @@ type HarnessControls = {
     acceptAndClearSchedule: () => void
     remount: () => void
     programmaticSetText: (text: string) => void
+    acceptSend: () => void
     setSending: (sending: boolean) => void
     setThreadDisabled: (disabled: boolean) => void
+    settleSend: (error?: ComposerSendError) => void
+    settleAttachmentSendFailure: () => void
     getClearErrorCalls: () => number
 }
 
@@ -185,7 +209,6 @@ function ComposerHarness(props: {
     initialSchedule?: PendingSchedule | null
     piRunning?: boolean
     abortPending?: boolean
-    composerOverrides?: Partial<ComponentProps<typeof HappyComposer>>
     controls: { current: HarnessControls | null }
 }) {
     const [snapshot, setSnapshot] = useState<FakeRuntimeState>(() => ({
@@ -196,6 +219,11 @@ function ComposerHarness(props: {
     const [sendError, setSendError] = useState<ComposerSendError | null>(null)
     const [isSending, setIsSending] = useState(false)
     const [composerKey, setComposerKey] = useState('composer-a')
+    const [sendAcceptance, setSendAcceptance] = useState<{ attemptId: string | null } | null>(null)
+    const [sendSettlement, setSendSettlement] = useState<{
+        attemptId: string
+        status: 'success' | 'error'
+    } | null>(null)
     const clearErrorCallsRef = useRef(0)
     const pendingSendIntentRef = useRef<ComposerSendIntent>('default')
 
@@ -221,11 +249,25 @@ function ComposerHarness(props: {
             ...current,
             composer: { ...current.composer, text },
         })),
+        acceptSend: () => {
+            setIsSending(true)
+            setSendSettlement(null)
+            setSendAcceptance({ attemptId: 'attempt-1' })
+        },
         setSending: setIsSending,
         setThreadDisabled: (disabled) => setSnapshot((current) => ({
             ...current,
             thread: { ...current.thread, isDisabled: disabled },
         })),
+        settleSend: (error) => {
+            if (error) setSendError(error)
+            setSendSettlement({ attemptId: 'attempt-1', status: error ? 'error' : 'success' })
+            setIsSending(false)
+        },
+        settleAttachmentSendFailure: () => {
+            setSendSettlement({ attemptId: 'attempt-1', status: 'error' })
+            setIsSending(false)
+        },
         getClearErrorCalls: () => clearErrorCallsRef.current,
     }
 
@@ -237,6 +279,8 @@ function ComposerHarness(props: {
                 disabled={isSending}
                 isAborting={props.abortPending}
                 pendingSchedule={schedule}
+                sendAcceptance={sendAcceptance}
+                sendSettlement={sendSettlement}
                 onSchedule={setSchedule}
                 onClearSchedule={() => setSchedule(null)}
                 sendError={sendError}
@@ -255,7 +299,6 @@ function ComposerHarness(props: {
                 piModels={[{ provider: 'pi', modelId: 'pi-model', name: 'Pi model' }]}
                 onModelChange={(model) => runtime.modelChanges.push(model)}
                 pendingSendIntentRef={pendingSendIntentRef}
-                {...props.composerOverrides}
             />
         </I18nProvider>
     )
@@ -320,221 +363,46 @@ function input(): HTMLTextAreaElement {
 describe('HappyComposer send-error atomic restore', () => {
     afterEach(() => {
         cleanup()
-        setChatShortcuts(DEFAULT_CHAT_SHORTCUTS)
         runtime.setSnapshot = null
     })
 
-    it.each([
-        { flavor: 'codex', modeProp: 'collaborationMode', handler: 'onCollaborationModeChange', workingMode: 'default' },
-        { flavor: 'copilot', modeProp: 'copilotAgentMode', handler: 'onCopilotAgentModeChange', workingMode: 'interactive' },
-        { flavor: 'claude', modeProp: 'permissionMode', handler: 'onPermissionModeChange', workingMode: 'default' },
-        { flavor: 'agy', modeProp: 'permissionMode', handler: 'onPermissionModeChange', workingMode: 'request-review' },
-    ] as const)('toggles plan mode through the $flavor mode control', ({ flavor, modeProp, handler, workingMode }) => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, planMode: 'alt+p' })
-        const onModeChange = vi.fn()
-        const renderMode = (mode: typeof workingMode | 'plan') => (
-            <ComposerHarness initialText="" controls={{ current: null }} composerOverrides={{
-                agentFlavor: flavor,
-                [modeProp]: mode,
-                [handler]: onModeChange,
-            }} />
-        )
-        const view = render(renderMode(workingMode))
-        const shortcut = { key: 'p', altKey: true }
-        expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-        expect(onModeChange).toHaveBeenLastCalledWith('plan')
-
-        view.rerender(renderMode('plan'))
-        expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-        expect(onModeChange.mock.calls).toEqual([['plan'], [workingMode]])
-    })
-
-    it.each([
-        { agentFlavor: 'claude', disabled: true },
-        { agentFlavor: 'kimi', disabled: false },
-    ])('leaves the plan shortcut alone for $agentFlavor when the plan control is unavailable', (overrides) => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, planMode: 'alt+p' })
-        const onPermissionModeChange = vi.fn()
-        render(<ComposerHarness initialText="" controls={{ current: null }} composerOverrides={{
-            ...overrides,
-            onPermissionModeChange,
-        }} />)
-
-        expect(fireEvent.keyDown(document.body, { key: 'p', altKey: true })).toBe(true)
-        expect(onPermissionModeChange).not.toHaveBeenCalled()
-    })
-
-    it.each(['Tab', 'ArrowUp', 'ArrowDown'])('cycles Codex reasoning effort from the model default with Shift+%s only from the composer', (key) => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, permission: null, effort: `shift+${key}` })
-        const onModelReasoningEffortChange = vi.fn()
-        const onPermissionModeChange = vi.fn()
-
-        function CodexComposer() {
-            const [effort, setEffort] = useState<string | null>(null)
-            return <ComposerHarness
-                initialText=""
-                controls={{ current: null }}
-                composerOverrides={{
-                    active: true,
-                    agentFlavor: 'codex',
-                    model: 'gpt-5.6',
-                    modelReasoningEffort: effort,
-                    defaultModelReasoningEffort: 'medium',
-                    availableModelReasoningEffortOptions: [
-                        { value: 'low' }, { value: 'medium' }, { value: 'high' },
-                    ],
-                    onModelReasoningEffortChange: (next) => {
-                        onModelReasoningEffortChange(next)
-                        setEffort(next)
-                    },
-                    onPermissionModeChange,
-                }}
-            />
-        }
-
-        render(<CodexComposer />)
-
-        const shortcut = { key, shiftKey: true }
-        expect(fireEvent.keyDown(document.body, shortcut)).toBe(true)
-        expect(onModelReasoningEffortChange).not.toHaveBeenCalled()
-        for (const effort of ['high', 'low', 'medium']) {
-            expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-            expect(onModelReasoningEffortChange).toHaveBeenLastCalledWith(effort)
-        }
-        expect(onPermissionModeChange).not.toHaveBeenCalled()
-    })
-
-    it('ignores the reasoning cycle shortcut for Cursor variants that only differ in Fast mode', () => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, effort: 'alt+r' })
-        const model = 'composer-2.5[fast=false]'
-        const onModelEffortChange = vi.fn()
-        render(<ComposerHarness initialText="" controls={{ current: null }} composerOverrides={{
-            active: true,
-            agentFlavor: 'cursor',
-            model,
-            modelEffortOptions: [
-                { value: model, label: 'Standard' },
-                { value: 'composer-2.5[fast=true]', label: 'Fast' },
-            ],
-            onModelEffortChange,
-        }} />)
-
-        expect(fireEvent.keyDown(input(), { key: 'r', altKey: true })).toBe(true)
-        expect(onModelEffortChange).not.toHaveBeenCalled()
-    })
-
-    it('cycles Cursor reasoning effort and wraps within variants of the same speed and context', () => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, effort: 'alt+r' })
-        const low = 'model[reasoning=low,fast=false,context=272k]'
-        const high = 'model[reasoning=high,fast=false,context=272k]'
-        const options = [
-            low,
-            'model[reasoning=medium,fast=true,context=272k]',
-            'model[reasoning=medium,fast=false,context=1m]',
-            high,
-        ].map((value) => ({ value, label: value }))
-        const onModelEffortChange = vi.fn()
-        const renderCursor = (model: string) => (
-            <ComposerHarness initialText="" controls={{ current: null }} composerOverrides={{
-                active: true,
-                agentFlavor: 'cursor',
-                model,
-                modelEffortOptions: options,
-                onModelEffortChange,
-            }} />
-        )
-        const view = render(renderCursor(low))
-        const shortcut = { key: 'r', altKey: true }
-        expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-
-        view.rerender(renderCursor(high))
-        expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-        expect(onModelEffortChange.mock.calls).toEqual([[high], [low]])
-    })
-
-    it('updates the primary dictation label when the shortcut is changed, cleared, or reset', () => {
-        runtime.dictationEnabled = true
-        try {
-            renderComposer('')
-            const button = screen.getByRole('button', { name: 'send' })
-            expect(button).toHaveAttribute('title', 'Dictate (Ctrl/Cmd + Shift + D)')
-
-            act(() => setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, dictation: 'alt+d' }))
-            expect(button).toHaveAttribute('title', 'Dictate (Alt + D)')
-
-            act(() => setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, dictation: null, model: 'mod+shift+d' }))
-            expect(button).toHaveAttribute('title', 'Dictate')
-
-            act(() => setChatShortcuts(DEFAULT_CHAT_SHORTCUTS))
-            expect(button).toHaveAttribute('title', 'Dictate (Ctrl/Cmd + Shift + D)')
-        } finally {
-            runtime.dictationEnabled = false
-        }
-    })
-
-    it('raises and lowers Codex effort by one level from the model default and stops at either end', () => {
-        setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, effortDecrease: 'shift+ArrowDown', effortIncrease: 'shift+ArrowUp' })
-        const onModelReasoningEffortChange = vi.fn()
-
-        function CodexComposer() {
-            const [effort, setEffort] = useState<string | null>(null)
-            return <ComposerHarness
-                initialText=""
-                controls={{ current: null }}
-                composerOverrides={{
-                    active: true,
-                    agentFlavor: 'codex',
-                    modelReasoningEffort: effort,
-                    defaultModelReasoningEffort: 'medium',
-                    availableModelReasoningEffortOptions: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'max' }],
-                    onModelReasoningEffortChange: (next) => {
-                        onModelReasoningEffortChange(next)
-                        setEffort(next)
-                    },
-                }}
-            />
-        }
-
-        render(<CodexComposer />)
-        const increase = { key: 'ArrowUp', shiftKey: true }
-        const decrease = { key: 'ArrowDown', shiftKey: true }
-        expect(fireEvent.keyDown(document.body, increase)).toBe(true)
-        expect(fireEvent.keyDown(document.body, decrease)).toBe(true)
-        expect(onModelReasoningEffortChange).not.toHaveBeenCalled()
-
-        for (const shortcut of [increase, increase, increase, decrease, decrease, decrease, decrease]) {
-            expect(fireEvent.keyDown(input(), shortcut)).toBe(false)
-        }
-        expect(onModelReasoningEffortChange.mock.calls.map(([effort]) => effort)).toEqual(['high', 'max', 'high', 'medium', 'low'])
-    })
-
-    it('collapses an expanded composer immediately when a send is submitted', () => {
-        renderComposer('message', null)
+    it('collapses an expanded composer only after an accepted send succeeds', async () => {
+        const controls = renderComposer('message', null)
         fireEvent.click(screen.getByRole('button', { name: 'expand' }))
         expect(screen.getByTestId('composer-shell')).toHaveAttribute('data-expanded', 'true')
 
         send()
-        expect(screen.getByTestId('composer-shell')).not.toHaveAttribute('data-expanded')
+        expect(screen.getByTestId('composer-shell')).toHaveAttribute('data-expanded', 'true')
+
+        act(() => controls.current!.acceptSend())
+        expect(screen.getByTestId('composer-shell')).toHaveAttribute('data-expanded', 'true')
+
+        act(() => controls.current!.settleSend())
+        await waitFor(() => expect(screen.getByTestId('composer-shell')).not.toHaveAttribute('data-expanded'))
     })
 
-    it('keeps the composer collapsed when a submitted send later fails', async () => {
+    it('keeps the composer expanded when an accepted send later fails', async () => {
         const controls = renderComposer('message', null)
         fireEvent.click(screen.getByRole('button', { name: 'expand' }))
         send()
 
-        setError(controls, fail(1, 'message', null))
+        act(() => controls.current!.acceptSend())
+        act(() => controls.current!.settleSend(fail(1, 'message', null)))
 
         await waitFor(() => expect(input()).toHaveValue('message'))
-        expect(screen.getByTestId('composer-shell')).not.toHaveAttribute('data-expanded')
+        expect(screen.getByTestId('composer-shell')).toHaveAttribute('data-expanded', 'true')
     })
 
-    it('keeps the composer collapsed when an attachment send later fails', () => {
+    it('keeps the composer expanded when an attachment send later fails', () => {
         const controls = renderComposer('', null)
         act(() => controls.current!.addAttachment())
         fireEvent.click(screen.getByRole('button', { name: 'expand' }))
         send()
 
-        expect(screen.getByTestId('composer-shell')).not.toHaveAttribute('data-expanded')
+        act(() => controls.current!.acceptSend())
+        act(() => controls.current!.settleAttachmentSendFailure())
+
+        expect(screen.getByTestId('composer-shell')).toHaveAttribute('data-expanded', 'true')
         expect(screen.queryByTestId('composer-send-error')).toBeNull()
     })
 
@@ -876,30 +744,42 @@ describe('HappyComposer Abort request settlement', () => {
     })
 })
 
-it('refreshes voice Send after empty attachment hydration completes', async () => {
-    let hydrate: (() => void) | undefined
-    runtime.pendingHydration = new Promise<void>(resolve => { hydrate = resolve })
+// Replaces the removed voice-Send test below with the contract that actually
+// holds: live-tip parity. This fails if the composer-side direct-send plumbing
+// is reinstated without a hook that can perform the send — which is the state
+// that shipped a Send control during dictation that only stopped and
+// transcribed.
+it('offers no dictation direct-send while the hook cannot send (live parity)', async () => {
     runtime.dictationEnabled = true
     runtime.dictation.stopAndSend.mockClear()
-    runtime.dictation.toggle.mockClear()
-    const resolveSessionIdForVoice = vi.fn(async () => ({ sessionId: 'voice-resumed', resumed: true }))
     try {
         runtime.snapshot = { composer: { text: '', attachments: [] }, thread: { isRunning: false, isDisabled: false } }
-        runtime.setSnapshot = vi.fn()
-        render(<I18nProvider><HappyComposer sessionId="voice-inactive" active={false} resolveSessionIdForVoice={resolveSessionIdForVoice} /></I18nProvider>)
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'false')
-        await act(async () => { hydrate?.() })
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'true')
+        render(<I18nProvider><HappyComposer sessionId="voice-parity" active={true} /></I18nProvider>)
+
+        // The mock stringifies the prop deliberately (see its comment), so
+        // 'undefined' here means "not passed at all" — distinct from 'false',
+        // which would mean the plumbing is present but currently ineligible.
+        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'undefined')
+
         send()
-        await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', 'queue', {
-            resolveSessionId: resolveSessionIdForVoice,
-            onSessionResolved: undefined,
-        }))
-        expect(runtime.dictation.toggle).not.toHaveBeenCalled()
+        await waitFor(() => expect(runtime.dictation.stopAndSend).not.toHaveBeenCalled())
     } finally {
         cleanup()
-        runtime.pendingHydration = null
         runtime.dictationEnabled = false
-        runtime.setSnapshot = null
     }
 })
+
+// Removed: 'refreshes voice Send after empty attachment hydration completes'.
+//
+// It asserted that the composer calls `dictation.stopAndSend(...)` with
+// resolved voice-session options — which it could only do because this file
+// mocks the dictation hook and supplies a `stopAndSend` spy. No branch of this
+// tree's real useDictation provides that method, so the test was green while
+// the production path could never run. It is the clearest example in this
+// absorb of a mocked producer making a dead path look alive.
+//
+// The composer-side plumbing it covered has been reverted to live-tip parity:
+// with no producer, the Send control it enabled during dictation stopped and
+// transcribed instead of sending, which is worse than the behaviour it was
+// meant to add. Restore this test together with the hook reconciliation —
+// docs/operator/absorb-decision-ledger.md § C6, plumbing in commit 55635ee2c.

@@ -1,7 +1,26 @@
 # Plan: Overseer "what am I forgetting?" — cold open-loops lens
 
-> **Status:** VALIDATED LIVE 2026-07-31 (27B brain on `:3006`). Design agreed; implementation is a
-> follow-up owned with 🔁overseer prep (converse/entity layer). NOT built yet.
+> **Status:** ~~NOT built yet~~ → **BUILT AND LIVE.** Corrected 2026-12-02. The Overseer lens ships in
+> the soup (`feat/overseer-open-loops`, heavygee/hapi#100) and `POST /api/overseer/tools/query_open_loops`
+> answers on `:3006` today — a live call returned 86 open loops (64 waiting_on_you / 22 half_finished).
+> Originally VALIDATED LIVE 2026-07-31 (27B brain on `:3006`) with implementation listed as a follow-up
+> owned by 🔁overseer prep.
+>
+> **Why this line is corrected rather than deleted:** the stale "NOT built yet" was taken at face value by
+> a later investigation (session 70a9e0ec), which reported the detector as unbuilt, and by the brief that
+> commissioned phase 2 off the back of it. A peer caught it only by querying the running system instead of
+> trusting this file. A plan doc that records a decision but never records the landing is indistinguishable
+> from a gap, and the cost lands on whoever is sent to build the thing twice.
+>
+> **Still genuinely unbuilt, and distinct:** the *peer-delivery* loop — an inbound `sentFrom:peer` message
+> with no outbound `ping_peer` reply. `query_open_loops` keys off `AGENT_NOTIFY_SUMMARY` status, so a
+> session that answers a peer in its own chat and never sends the reply looks DONE and is invisible to
+> this lens. That is the failure mode observed 2026-12-01 (infra#509's questions answered in-chat, never
+> delivered) and it is the reason phase 2 was commissioned. Tracked separately; do not read the lens
+> being live as covering it.
+>
+> Upstream-shaped consumer over the same substrate: tiann/hapi#2733
+> (`GET /api/work-graph/open-loops` over `work_ad` rows), so main does not depend on the fork Overseer stack.
 > **Origin:** operator question — "268/299 sessions, 63 projects; tell me what I'm forgetting." Follow-on
 > to [`2026-07-30-overseer-inbox-pr-notif-title-and-scoring.md`](./2026-07-30-overseer-inbox-pr-notif-title-and-scoring.md).
 

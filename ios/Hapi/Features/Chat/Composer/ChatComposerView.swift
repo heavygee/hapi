@@ -412,11 +412,25 @@ struct ChatComposerView: View {
             .accessibilityLabel("Stop the current turn")
         case .send(let enabled):
             let label = sendLabel(enabled: enabled)
-            if composer.canSteer && enabled {
-                // Tap sends (queue); long-press opens the deliberate steer intent.
+            if scheduled {
+                Button {
+                    interactor.sendMessage()
+                } label: {
+                    label
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                .accessibilityLabel("Schedule send")
+            } else if composer.canSteer && enabled {
+                // Tap sends (hub default, else queue); long-press picks one explicitly.
                 Menu {
                     Button("Send & steer into current turn") {
-                        interactor.sendMessage(steer: true)
+                        interactor.sendMessage(as: .steer)
+                    }
+                    if interactor.followUpDefault != nil {
+                        Button("Send & queue until the turn ends") {
+                            interactor.sendMessage(as: .queue)
+                        }
                     }
                 } label: {
                     label

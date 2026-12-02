@@ -365,6 +365,7 @@ export class AcpSdkBackend implements AgentBackend {
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
                 signal,
+                shouldRetry: () => this.transport !== null && this.transport.isAlive?.() !== false,
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] Initialize attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -516,7 +517,10 @@ export class AcpSdkBackend implements AgentBackend {
         await this.setConfigOption(sessionId, modeOption.id, modeId);
     }
 
-    async newSession(config: AgentSessionConfig): Promise<string> {
+    async newSession(
+        config: AgentSessionConfig,
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -529,6 +533,7 @@ export class AcpSdkBackend implements AgentBackend {
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] session/new attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -577,7 +582,10 @@ export class AcpSdkBackend implements AgentBackend {
      * `session/load`, DSH returns config options without replaying history;
      * HAPI's Hub remains the transcript source for the chat UI.
      */
-    async resumeSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async resumeSession(
+        config: AgentSessionConfig & { sessionId: string },
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -591,6 +599,7 @@ export class AcpSdkBackend implements AgentBackend {
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 // Only transport-indeterminate failures (child exited,
                 // transport closed, failed stdin write) are worth retrying.
                 // dsh answers a mismatched cwd (compared by realpath) or an

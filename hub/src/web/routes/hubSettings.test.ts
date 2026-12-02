@@ -47,7 +47,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
     })
 
@@ -66,7 +67,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
 
         const get = await app.request('/api/hub-settings')
@@ -77,7 +79,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
     })
 
@@ -98,7 +101,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
     })
 
@@ -117,8 +121,20 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
+    })
+
+    it('persists the follow-up default for owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ followUpDefault: 'queue' })
+        })
+        expect(put.status).toBe(200)
+        expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
     })
 
     it('persists peer spawn defaults', async () => {
@@ -141,6 +157,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'cursor',
                 permissionMode: 'yolo',
@@ -185,6 +202,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
@@ -262,7 +280,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
 
         const put = await tenantApp.request('/api/hub-settings', {
@@ -286,7 +305,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            agentTitlePolicy: 'allow_rename'
+            agentTitlePolicy: 'allow_rename',
+            followUpDefault: 'steer',
         })
     })
 

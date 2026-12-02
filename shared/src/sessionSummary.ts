@@ -67,6 +67,8 @@ export type SessionSummaryMetadata = {
     promptTitle?: string
     flavor?: string | null
     worktree?: WorktreeMetadata
+    /** Leader of this session's group; absent for leaders and ungrouped sessions. */
+    groupLeaderId?: string
     agentSessionId?: string
     /** Native Claude transcript id when flavor is claude (not the flattened agentSessionId). */
     claudeSessionId?: string
@@ -276,6 +278,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         promptTitle: metadata.promptTitle,
         flavor: metadata.flavor ?? null,
         worktree: metadata.worktree,
+        groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
         claudeSessionId: metadata.claudeSessionId ?? undefined,
         codexImportedAt: metadata.codexImportedAt,

@@ -2,11 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+    Navigate,
     Outlet,
     createRootRoute,
     createRoute,
     createRouter,
-    redirect,
     useLocation,
     useMatchRoute,
     useNavigate,
@@ -44,12 +44,6 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { useSplitViewport } from '@/hooks/useSplitViewport'
-import {
-    SESSION_FILES_PANEL_QUERY,
-    SESSION_FILES_PANEL_RESIZE,
-    SessionFilesPanelProvider,
-    useSessionFilesPanelAvailable,
-} from '@/components/SessionFilesPanel'
 import { useMessages } from '@/hooks/queries/useMessages'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -101,7 +95,6 @@ import SettingsGeneralPage from '@/routes/settings/general'
 import SettingsRunnerManagementPage from '@/routes/settings/runner-management'
 import SettingsDisplayPage from '@/routes/settings/display'
 import SettingsChatPage from '@/routes/settings/chat'
-import SettingsShortcutsPage from '@/routes/settings/shortcuts'
 import SettingsVoicePage from '@/routes/settings/voice'
 import SettingsVoiceVoicesPage from '@/routes/settings/voice-voices'
 import SettingsVoiceAdvancedPage from '@/routes/settings/voice-advanced'
@@ -1727,29 +1720,6 @@ function SessionPage() {
         }
     }, [api, navigate, queryClient, session])
 
-    const resolveVoiceSessionId = useCallback(async (currentSessionId: string) => {
-        if (!api) throw new Error('API unavailable')
-        return resolveVoiceSession(api, currentSessionId)
-    }, [api])
-
-    // Voice dictation direct-sends finish asynchronously after transcription
-    // and may complete long after the operator navigated away (stopAndSend is
-    // designed to survive unmount, #1435). Only navigate to the resumed
-    // session when the operator is still on the source session's page;
-    // otherwise the completed background send would yank them away from where
-    // they moved. The router instance is stable and its state is read live at
-    // callback time — a render-time pathname would be stale once the source
-    // SessionPage unmounts.
-    const router = useRouter()
-    const handleVoiceSessionResolved = useCallback((resolvedSessionId: string) => {
-        // On wide viewports the files routes keep this chat visible beside them.
-        const chatBesideFiles = typeof window !== 'undefined'
-            && typeof window.matchMedia === 'function'
-            && window.matchMedia(SESSION_FILES_PANEL_QUERY).matches
-        if (!isOnSessionPage(router.state.location.pathname, sessionId, { chatBesideFiles })) return
-        handleSessionResolved(resolvedSessionId)
-    }, [handleSessionResolved, router, sessionId])
-
     const {
         sendMessage,
         retryMessage,
@@ -2097,25 +2067,6 @@ function SessionDetailRoute() {
     useSessionBrowserTitle(session)
     const basePath = `/sessions/${sessionId}`
     const isChat = pathname === basePath || pathname === `${basePath}/`
-    const filesPanelAvailable = useSessionFilesPanelAvailable()
-    const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
-    const closeFilesPanel = useCallback(() => {
-        navigate({
-            to: '/sessions/$sessionId',
-            params: { sessionId },
-            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-        })
-    }, [navigate, sessionId])
-    const chatFilesPanelState = useMemo(() => ({
-        open: !isChat,
-        inPanel: false,
-        close: closeFilesPanel,
-    }), [closeFilesPanel, isChat])
-    const panelFilesPanelState = useMemo(() => ({
-        open: true,
-        inPanel: true,
-        close: closeFilesPanel,
-    }), [closeFilesPanel])
     const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
@@ -2178,46 +2129,7 @@ function SessionDetailRoute() {
         )
     }
 
-    const isFilesPanelRoute = pathname === `${basePath}/files`
-        || pathname === `${basePath}/files/`
-        || pathname === `${basePath}/file`
-        || pathname === `${basePath}/file/`
-    const filesPanelOpen = filesPanelAvailable && isFilesPanelRoute
-
-    // Narrow viewports (and the terminal route) keep the full-pane behavior.
-    if (!isChat && !filesPanelOpen) {
-        return <Outlet />
-    }
-
-    // Keep SessionPage at the same tree position whether or not the files panel
-    // is open so toggling the panel doesn't remount the chat (scroll, composer).
-    return (
-        <div className="flex h-full min-h-0">
-            <SessionFilesPanelProvider value={chatFilesPanelState}>
-                <div className="flex min-w-0 flex-1 flex-col">
-                    <SessionPage />
-                </div>
-            </SessionFilesPanelProvider>
-            {filesPanelOpen ? (
-                <>
-                    <div
-                        className="sidebar-resize-handle shrink-0"
-                        data-dragging={filesPanel.isDragging || undefined}
-                        onPointerDown={filesPanel.onPointerDown}
-                    />
-                    <SessionFilesPanelProvider value={panelFilesPanelState}>
-                        <aside
-                            className="flex min-w-0 shrink-0 flex-col bg-[var(--app-bg)]"
-                            style={{ width: `min(${filesPanel.width}px, calc(100% - 424px))` }}
-                            data-session-files-panel="true"
-                        >
-                            <Outlet />
-                        </aside>
-                    </SessionFilesPanelProvider>
-                </>
-            ) : null}
-        </div>
-    )
+    return isChat ? <SessionPage /> : <Outlet />
 }
 
 function NewSessionPage() {
@@ -2489,15 +2401,7 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    // Redirect while the route loads, not from a one-shot <Navigate> render:
-    // a direct link like `/?token=...` strips its sign-in params with a history
-    // replace that can race the index redirect. If the router settled on `/`
-    // after that race, the already-fired <Navigate> rendered nothing and the
-    // app stayed blank under a `/sessions` address bar. Keep the search so the
-    // sign-in params survive until auth has read and cleared them.
-    beforeLoad: ({ search }) => {
-        throw redirect({ to: '/sessions', search, replace: true })
-    },
+    component: () => <Navigate to="/sessions" replace />,
 })
 
 const sessionsRoute = createRoute({
@@ -2725,12 +2629,6 @@ const settingsChatRoute = createRoute({
     component: SettingsChatPage,
 })
 
-const settingsShortcutsRoute = createRoute({
-    getParentRoute: () => settingsRoute,
-    path: 'shortcuts',
-    component: SettingsShortcutsPage,
-})
-
 const settingsVoiceRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'voice',
@@ -2818,7 +2716,6 @@ export const routeTree = rootRoute.addChildren([
         settingsRunnerManagementRoute,
         settingsDisplayRoute,
         settingsChatRoute,
-        settingsShortcutsRoute,
         settingsVoiceRoute,
         settingsVoiceVoicesRoute,
         settingsVoiceAdvancedRoute,

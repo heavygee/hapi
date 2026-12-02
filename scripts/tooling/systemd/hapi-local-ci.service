@@ -9,6 +9,12 @@ Type=oneshot
 # Prefer PATH that includes bun + gh for the heavygee user.
 Environment=HOME=/home/heavygee
 Environment=PATH=/home/heavygee/.bun/bin:/home/heavygee/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Postmortem 2026-12-01: test temp homes (mkdtempSync(tmpdir())) defaulted to
+# /tmp on root (/dev/sda1, 23GB free), not the 66GB-free /work partition this
+# unit already uses for WORKDIR/LOGDIR. A runaway test log filled root and
+# crashed the production hub. TMPDIR is honored by os.tmpdir()/mkdtempSync
+# directly, so this one var moves every test temp-home off root.
+Environment=TMPDIR=/work/hapi-local-ci/tmp
 # Full suite is heavy; timer fires often — keep e2e on, but allow override in drop-in.
 # Environment=HAPI_LOCAL_CI_SKIP_E2E=1
 # Installed copy — sync from scripts/tooling/hapi-local-ci.sh after merge.

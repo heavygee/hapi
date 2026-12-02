@@ -2,6 +2,8 @@ import { describe, expect, it } from 'bun:test'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
 import { SessionIdentityConflictError } from './sessions'
+import type { Database } from 'bun:sqlite'
+import { mergeSessionMetadata } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -2415,5 +2417,67 @@ describe('setSessionBlockedAck (#1717 manual unblock)', () => {
             'other'
         )).toBe(false)
         expect(store.sessions.getSession(session.id)?.blockedAckAt).toBeNull()
+    })
+
+    it('keeps the resume token but drops the per-launch confirmation', () => {
+        const prior = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1',
+            dshSessionId: 'd1',
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }
+        const next = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1'
+        }
+
+        const merged = mergeSessionMetadata(prior, next) as Record<string, unknown>
+        expect(merged.dshSessionId).toBe('d1')
+        expect('dshConfirmedNativeId' in merged).toBe(false)
+    })
+    it('only advances updated_at when a new permission request arrives', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('agent-state-recency', { path: '/tmp/p', host: 'h' }, null, 'default')
+        const resetUpdatedAt = () => (store as unknown as { db: Database }).db
+            .prepare('UPDATE sessions SET updated_at = 1000 WHERE id = ?').run(session.id)
+        resetUpdatedAt()
+        const update = (state: unknown, version: number) =>
+            store.sessions.updateSessionAgentState(session.id, state, version, 'default')
+
+        expect(update({ codexUsage: { primary: 1 }, requests: {} }, 1).result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
+
+        expect(update({ requests: { r1: { tool: 'Bash', arguments: {} } } }, 2).result).toBe('success')
+        const touched = store.sessions.getSession(session.id)?.updatedAt ?? 0
+        expect(touched).toBeGreaterThan(1000)
+
+        resetUpdatedAt()
+        expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
+        expect(update({}, 3).result).toBe('version-mismatch')
+    })
+    it('preserves the group leader across sparse metadata updates', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'group-member',
+            { path: '/tmp/project', host: 'example', groupLeaderId: 'leader-1' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.groupLeaderId).toBe('leader-1')
+        store.close()
     })
 })

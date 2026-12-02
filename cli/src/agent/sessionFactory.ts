@@ -130,7 +130,7 @@ export function buildSessionMetadata(options: {
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
 
-    return {
+    const metadata: Metadata = {
         path: options.workingDirectory,
         host: process.env.HAPI_HOSTNAME || os.hostname(),
         version: packageJson.version,
@@ -159,6 +159,10 @@ export function buildSessionMetadata(options: {
         worktree: worktreeInfo ?? undefined,
         ...options.metadataOverrides
     }
+    // The confirmation describes one launch and an ACP-confirmed native id.
+    // No caller may preseed it, including metadata overrides.
+    delete metadata.dshConfirmedNativeId
+    return metadata
 }
 
 function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Partial<Metadata> {
@@ -188,6 +192,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     // Without it reactivating a DSH session dropped its resume anchor, so the
     // native resume upstream added (ledger B3) could never be used on a
     // reactivated row — it would silently start a fresh DSH thread.
+    // The resume token survives a reopen; the per-launch confirmation must not,
+    // so only this id goes into the rebuilt metadata.
     if (metadata.dshSessionId !== undefined) preserved.dshSessionId = metadata.dshSessionId
     if (metadata.piResumeAttempt !== undefined) preserved.piResumeAttempt = metadata.piResumeAttempt
     if (metadata.ptyResumeAttempt !== undefined) preserved.ptyResumeAttempt = metadata.ptyResumeAttempt
@@ -635,7 +641,7 @@ export async function bootstrapExistingSession(options: {
     })
     const buildUpdatedMetadata = (current: Metadata | null | undefined): Metadata => {
         const preserved = pickExistingSessionMetadata(current)
-        return {
+        const updated: Metadata = {
             ...baseMetadata,
             ...preserved,
             ...options.metadataOverrides,
@@ -645,6 +651,10 @@ export async function bootstrapExistingSession(options: {
                 ...options.metadataOverrides?.capabilities
             }
         }
+        // A reopen invalidates any earlier confirmation before ACP reopens the
+        // native session, including one supplied through metadata overrides.
+        delete updated.dshConfirmedNativeId
+        return updated
     }
     const metadata = buildUpdatedMetadata(sessionInfo.metadata)
 

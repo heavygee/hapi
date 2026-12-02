@@ -41,7 +41,8 @@ export async function runDsh(opts: {
             sessionId: opts.existingSessionId,
             flavor: 'dsh',
             startedBy,
-            workingDirectory
+            workingDirectory,
+            requireMetadataFlush: (prior) => prior?.dshConfirmedNativeId !== undefined
         })
         : await bootstrapSession({
             flavor: 'dsh',
@@ -55,7 +56,37 @@ export async function runDsh(opts: {
     // anchor); the merge dropped it from this destructure, leaving that read
     // referring to a name that does not exist.
     const { api, session, sessionInfo } = bootstrap
+    if (opts.existingSessionId && session.getMetadata()?.dshConfirmedNativeId !== undefined) {
+        throw new Error('Existing DSH session retained native-id confirmation after bootstrap')
+    }
     setControlledByUser(session, startingMode)
+
+    // Read only the frozen pre-reopen snapshot. Live metadata may already have
+    // been restamped by bootstrap, which intentionally dropped the marker.
+    const priorMetadata = opts.existingSessionId ? sessionInfo.metadata : null
+    const priorEligibleForExisting = !opts.existingSessionId || (
+        priorMetadata !== null
+        && priorMetadata !== undefined
+        && priorMetadata.flavor === 'dsh'
+        && typeof priorMetadata.machineId === 'string'
+        && priorMetadata.machineId.length > 0
+        && priorMetadata.machineId === bootstrap.machineId
+    )
+    let boundNativeId: string | null = opts.existingSessionId
+        ? (priorMetadata?.dshSessionId ?? null)
+        : null
+    const canConfirmNativeId = (confirmedId: string): boolean => {
+        if (!priorEligibleForExisting) return false
+        if (opts.existingSessionId && priorMetadata?.dshSessionId) {
+            return priorMetadata.dshConfirmedNativeId?.machineId === bootstrap.machineId
+                && priorMetadata.dshConfirmedNativeId?.sessionId === confirmedId
+        }
+        if (boundNativeId === null) {
+            boundNativeId = confirmedId
+            return true
+        }
+        return boundNativeId === confirmedId
+    }
 
     const queue = new MessageQueue2<DshMode>((mode) => hashObject(mode))
     const sessionRef: { current: DshSession | null } = { current: null }
@@ -133,7 +164,9 @@ export async function runDsh(opts: {
         sessionId: opts.resumeSessionId ?? sessionInfo.metadata?.dshSessionId,
         messageQueue: queue,
         onModeChange: () => {},
-        startedBy
+        startedBy,
+        machineId: bootstrap.machineId,
+        canConfirmNativeId
     })
     const launcher = new DshRemoteLauncher(dshSession, {
         model: opts.model,

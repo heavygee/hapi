@@ -102,6 +102,9 @@ export const CreateSessionResponseSchema = z.object({
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
 
+export const MessageDeliveryModeSchema = z.enum(['queue', 'steer'])
+export type MessageDeliveryMode = z.infer<typeof MessageDeliveryModeSchema>
+
 export const HubSettingsResponseSchema = z.object({
     sessionSummaryContract: z.boolean(),
     /** Show compact AGENT_NOTIFY_SUMMARY in chat (default off / hide). */
@@ -117,7 +120,9 @@ export const HubSettingsResponseSchema = z.object({
      * before it kills the child (tiann/hapi#2062). `null` = runner default.
      * `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS` on the runner host still wins.
      */
-    sessionStartTimeoutMs: z.number().int().positive().nullable()
+    sessionStartTimeoutMs: z.number().int().positive().nullable(),
+    /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
+    followUpDefault: MessageDeliveryModeSchema.optional(),
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -137,7 +142,8 @@ export const UpdateHubSettingsRequestSchema = z
             .min(SESSION_START_TIMEOUT_MS_MIN)
             .max(SESSION_START_TIMEOUT_MS_MAX)
             .nullable()
-            .optional()
+            .optional(),
+        followUpDefault: MessageDeliveryModeSchema.optional(),
     })
     .refine(
         (data) =>
@@ -147,7 +153,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.translateInputByDefault !== undefined
             || data.agentTitlePolicy !== undefined
             || data.peerSpawnDefaults !== undefined
-            || data.sessionStartTimeoutMs !== undefined,
+            || data.sessionStartTimeoutMs !== undefined
+            || data.followUpDefault !== undefined,
         { message: 'At least one hub setting field is required' }
     )
 
@@ -871,8 +878,6 @@ export const MessagesQuerySchema = z.object({
 
 export type MessagesQuery = z.infer<typeof MessagesQuerySchema>
 
-export const MessageDeliveryModeSchema = z.enum(['queue', 'steer'])
-export type MessageDeliveryMode = z.infer<typeof MessageDeliveryModeSchema>
 
 /**
  * Soft peer nametag on user-message meta (#1203 / peer soft nametag).
@@ -900,9 +905,10 @@ export const SendMessageRequestSchema = z.object({
     localId: z.string().min(1).optional(),
     attachments: z.array(AttachmentMetadataSchema).optional(),
     scheduledAt: z.number().int().positive().nullable().optional(),
-    deliveryMode: MessageDeliveryModeSchema.optional(),
     // Ignored by hub on the web JWT path (soft nametag is CLI path-only).
-    peer: PeerDeliveryMetaSchema.optional()
+    peer: PeerDeliveryMetaSchema.optional(),
+    /** `default` follows the hub's `followUpDefault`; omitted means queue. */
+    deliveryMode: z.enum([...MessageDeliveryModeSchema.options, 'default']).optional()
 }).refine(
     (data) => data.scheduledAt == null || typeof data.localId === 'string',
     { message: 'scheduledAt requires localId', path: ['localId'] }
@@ -1083,7 +1089,10 @@ export const SpawnSessionRequestSchema = z.object({
     serviceTier: z.enum(['fast', 'standard']).optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
     copilotAgentMode: CopilotAgentModeSchema.optional(),
-    startingMode: z.enum(['remote', 'pty']).optional()
+    startingMode: z.enum(['remote', 'pty']).optional(),
+    /** Session that asked for this spawn (spawn_peer). The hub derives the new
+     *  session's group leader from it; an unknown id leaves the session ungrouped. */
+    parentSessionId: z.string().min(1).optional()
 })
 
 export type SpawnSessionRequest = z.infer<typeof SpawnSessionRequestSchema>

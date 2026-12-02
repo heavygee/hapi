@@ -99,6 +99,19 @@ const SIMPLE_RESUME_TOKENS = [
 ] as const
 
 const ALERT_STATE_FIELDS = ['lastModelError'] as const
+// Hub-owned metadata that must survive sparse CLI metadata replacements.
+// `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
+const HUB_OWNED_METADATA_FIELDS = [
+    'codexArchivedFork',
+    'codexResumePending',
+    'titleSuggestionAutoAttemptedAt',
+    'titleSuggestionTurn',
+    'promptTitle',
+    'translateInput',
+    'forkedFrom',
+    'groupLeaderId',
+    'conversationBranch'
+] as const
 
 const CONTRIBUTION_FIELDS = ['externalRefs'] as const
 
@@ -327,16 +340,6 @@ function preserveModelErrorHubFields(
 
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
-const HUB_OWNED_METADATA_FIELDS = [
-    'codexArchivedFork',
-    'codexResumePending',
-    'titleSuggestionAutoAttemptedAt',
-    'titleSuggestionTurn',
-    'promptTitle',
-    'translateInput',
-    'forkedFrom',
-    'conversationBranch'
-] as const
 
 
 export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { replaceExternalRefs?: boolean }): unknown {
