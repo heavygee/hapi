@@ -3195,6 +3195,12 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 localId
             }
         } catch (error) {
+            // A lost reply is exactly the case where the native side may have
+            // accepted anyway: the RPC timed out, so the await THREW and the
+            // post-await settled lookup above never ran. Check before reporting
+            // failure, or a delivered steer is reported as a timeout.
+            const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+            if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             const message = error instanceof Error ? error.message : 'Steer failed'
             return { status: 'failed', error: message, localId }
         }
