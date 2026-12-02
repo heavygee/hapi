@@ -47,7 +47,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -68,7 +67,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -81,7 +79,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -104,7 +101,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -125,7 +121,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -285,7 +280,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -311,7 +305,6 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             peerSpawnDefaults: stockPeerSpawnDefaults,
-            followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
             followUpDefault: 'steer',
         })
@@ -480,7 +473,6 @@ describe('GET/PUT /api/hub-settings', () => {
         const put = await app.request('/api/hub-settings', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            followUpDefault: 'steer',
             body: JSON.stringify({ agentTitlePolicy: 'name_once' })
         })
         expect(put.status).toBe(200)
