@@ -169,6 +169,8 @@ gh api "repos/tiann/hapi/commits/$HEAD/check-suites" --jq .total_count
 
 Until then: leaves idle; **no** fresh SHA; **no** CRC. Meta will not ask for another remat quiet window (operator owns impatient bounce); hub-on-`ad51ea786` ping is independent of outage state.
 
+**On Actions recovery (queue drain):** expect a burst of verdicts including stale OIDs, empty-tip/ghost reviews, and zero-finding “greens” that never read code. Leaves must **not act** until bot `commit_id` equals **current** `headRefOid` **and** Requirement/Approach/Code dimension lines are read. Thread count / chip / PR summary alone are not enough. Take latest by `submitted_at` when multiple land for one SHA. (Meta PR watcher 2026-12-02: webhooks recovered, Actions still major_outage, PRs newly degraded.)
+
 Wave 1 code state at pause: #2740 addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 Nit fixed on `b90fda49e`; head now `af7c3354a` with no suites. #2737 CLEAN awaiting Lane B. #2741 Majors/Minors cleared in threads; awaiting tip-matched after recovery.
 
 ## Status
