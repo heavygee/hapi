@@ -51,6 +51,8 @@ export interface HapiMcpBridgeOptions {
     enableChangeTitle?: boolean;
     enableLinkPr?: boolean;
     onChangeTitle?: (title: string) => void;
+    /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
+    enableDisplayLinks?: boolean;
     /** Session project cwd for relative spawn_peer directories (Codex --cd aware). */
     workingDirectory?: string;
     skillLookup?: {
@@ -91,6 +93,7 @@ export async function buildHapiMcpBridge(
         enableChangeTitle: options.enableChangeTitle,
         enableLinkPr: options.enableLinkPr,
         onChangeTitle: options.onChangeTitle,
+        enableDisplayLinks: options.enableDisplayLinks,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})
@@ -114,6 +117,13 @@ export async function buildHapiMcpBridge(
                 approval_mode: 'prompt'
             };
         }
+    };
+    // Cursor-only (#1516) — no local-file read; auto-approve so the model uses it
+    // instead of typing doubled-letter-mangled URLs.
+    if (happyServer.toolNames.includes('display_links')) {
+        tools.display_links = {
+            approval_mode: 'approve'
+        };
     }
     if (options.enableChangeTitle !== false && enabledTools.has('change_title')) {
         tools.change_title = {
@@ -130,8 +140,13 @@ export async function buildHapiMcpBridge(
 
     // Discovery shortlist only - same trust as skill_lookup / change_title.
     // Skipped under HAPI_DISABLE_PEER_TOOLS (tool is not registered then).
-    if (!isPeerToolsDisabled() && enabledTools.has('list_peers')) {
+    // Discovery shortlist / keyword inventory - same trust as skill_lookup / change_title.
+    // Skipped under HAPI_DISABLE_PEER_TOOLS (tools are not registered then).
+    if (!isPeerToolsDisabled()) {
         tools.list_peers = {
+            approval_mode: 'approve'
+        };
+        tools.search_peers = {
             approval_mode: 'approve'
         };
     }
@@ -140,21 +155,13 @@ export async function buildHapiMcpBridge(
         approval_mode: 'approve'
     };
     // Own-session progress meter (tiann/hapi#1404) — hub REST, not peer inject.
-    if (enabledTools.has('session_job')) {
-        tools.session_job = {
-            approval_mode: 'approve'
-        };
-    }
-    // Own-session external-wait latch (#2020 / #2616) — versioned metadata only.
-    if (enabledTools.has('session_waiting')) {
-        tools.session_waiting = {
-            approval_mode: 'approve'
-        };
-    }
-    // ping_peer / inspect_peer / spawn_peer are registered on the HTTP MCP
+    tools.session_job = {
+        approval_mode: 'approve'
+    };
+    // ping_peer / inspect_peer / spawn_peer / archive_peer are registered on the HTTP MCP
     // server / stdio bridge, but are not auto-approved: they target another
-    // session (resume + inject, read peer histories, or create + inject).
-    if (options.skillLookup && enabledTools.has('skill_lookup')) {
+    // session (resume + inject, read peer histories, create + inject, or soft-archive).
+    if (options.skillLookup) {
         tools.skill_lookup = {
             approval_mode: 'approve'
         };

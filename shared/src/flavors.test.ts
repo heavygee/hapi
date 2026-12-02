@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+// Runner note: this file runs under bun:test, whose `test.each` typing takes a
+// table of ROWS, while upstream's copy passes flat arrays. Each flat table is
+// wrapped into one-element rows — runtime behaviour is identical (a row's single
+// element is passed as the single callback argument), it is only the typing that
+// differs between runners.
 import {
     Flavors,
     getFlavorLabel,
@@ -35,19 +40,34 @@ describe('flavor registry', () => {
         ])
     })
 
-    test.each(AGENT_FLAVORS)('%s is a known flavor', (flavor) => {
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s is a known flavor', (flavor) => {
         expect(isKnownFlavor(flavor)).toBe(true)
     })
 
-    test.each(UNREGISTERED)('%p is not a known flavor', (value) => {
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p is not a known flavor', (value) => {
         expect(isKnownFlavor(value)).toBe(false)
     })
 })
 
 describe('capability queries', () => {
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s: the convenience queries agree with hasCapability', (flavor) => {
+        expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, Capabilities.ModelChange))
+        expect(supportsEffort(flavor)).toBe(hasCapability(flavor, Capabilities.Effort))
     test.each(AGENT_FLAVORS)('%s: the convenience queries agree with hasCapability', (flavor) => {
         expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, 'model-change'))
         expect(supportsEffort(flavor)).toBe(hasCapability(flavor, 'effort-change'))
+    })
+
+    // Ledger B1's alarm, carried over from the fork's version of this file.
+    // The consistency check above cannot replace it: it asserts only that
+    // supportsEffort agrees with hasCapability, so flipping agy's Effort off
+    // keeps both sides agreeing and the suite green. That is exactly how the
+    // capability was lost before — a previous absorb reverted upstream #2244
+    // and the same pass renamed the test to 'agy supports model-change but not
+    // effort', so nothing reported it.
+    test('agy supports model-change AND effort (upstream #2244)', () => {
+        expect(hasCapability('agy', Capabilities.ModelChange)).toBe(true)
+        expect(hasCapability('agy', Capabilities.Effort)).toBe(true)
     })
 })
 
@@ -66,7 +86,7 @@ describe('auto-approve mode', () => {
         expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
     })
 
-    test.each(AGENT_FLAVORS)('%s: the auto-approve mode is one of its own modes', (flavor) => {
+    test.each(AGENT_FLAVORS.map((v) => [v] as const))('%s: the auto-approve mode is one of its own modes', (flavor) => {
         const mode = resolveHapiYoloPermissionMode(flavor)
         if (mode !== null) expect(getPermissionModesForFlavor(flavor)).toContain(mode)
     })
@@ -105,6 +125,8 @@ describe('YOLO toggle migration', () => {
 })
 
 describe('unregistered flavors', () => {
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p falls back to the neutral record', (flavor) => {
+        expect(hasCapability(flavor, Capabilities.ModelChange)).toBe(false)
     test.each(UNREGISTERED)('%p falls back to the neutral record', (flavor) => {
         expect(hasCapability(flavor, 'model-change')).toBe(false)
         expect(supportsModelChange(flavor)).toBe(false)
@@ -119,7 +141,7 @@ describe('unregistered flavors', () => {
         expect(isSteeringSupportedForSession({ flavor })).toBe(false)
     })
 
-    test.each(UNREGISTERED)('%p keeps the Claude permission mode list', (flavor) => {
+    test.each(UNREGISTERED.map((v) => [v] as const))('%p keeps the Claude permission mode list', (flavor) => {
         expect(getPermissionModesForFlavor(flavor)).toEqual(getPermissionModesForFlavor('claude'))
         expect(getPermissionModeOptionsForFlavor(flavor)).toEqual(getPermissionModeOptionsForFlavor('claude'))
         for (const mode of PERMISSION_MODES) {
@@ -129,7 +151,7 @@ describe('unregistered flavors', () => {
 })
 
 describe('getPermissionReplyStyle with a tool name', () => {
-    test.each(['CodexSearch', 'GeminiAsk', 'OpenCodeRead', 'CopilotChat', 'CursorList'])(
+    test.each((['CodexSearch', 'GeminiAsk', 'OpenCodeRead', 'CopilotChat', 'CursorList'] as const).map((v) => [v] as const))(
         'a %s tool is answered with decisions in any flavor',
         (toolName) => {
             for (const flavor of [...AGENT_FLAVORS, null, 'unknown-flavor']) {
@@ -150,7 +172,7 @@ describe('getPermissionReplyStyle with a tool name', () => {
 })
 
 describe('permission mode membership', () => {
-    test.each([...AGENT_FLAVORS, ...UNREGISTERED])('%p: every query agrees on which modes are allowed', (flavor) => {
+    test.each([...AGENT_FLAVORS, ...UNREGISTERED].map((v) => [v] as const))('%p: every query agrees on which modes are allowed', (flavor) => {
         const modes: readonly string[] = getPermissionModesForFlavor(flavor)
         for (const mode of PERMISSION_MODES) {
             expect(isPermissionModeAllowedForFlavor(mode, flavor)).toBe(modes.includes(mode))

@@ -12,6 +12,7 @@ import { isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy';
 import { withSessionJobInstruction } from '@/modules/common/sessionJobInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 import { withVoiceModeInstruction } from '@/modules/common/voiceModeInstruction';
+import { buildTitleInstruction } from '@/modules/common/titleInstruction'
 
 const PEER_STEER = isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
     inspectTool: 'functions.hapi__inspect_peer',

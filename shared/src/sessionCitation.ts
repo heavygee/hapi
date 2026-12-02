@@ -1,3 +1,10 @@
+
+export const PEER_CONTACT_SUMMARY =
+    'Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to.'
+
+const SESSION_CITATION_STEER =
+    '/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file'
+
 /**
  * Session citation helpers shared by web Copy-reference, MCP tool descriptions,
  * and flavor system prompts (tiann/hapi#1370).
@@ -50,9 +57,20 @@ export const SPAWN_PEER_TOOL_DESCRIPTION =
     'In-session calls auto-stamp a durable Parent [title](/sessions/<uuid>) chip for this session onto the remit (fail-closed if parent id is missing). ' +
     PEER_IDENTITY_UUID_RULE
 
-/** Headline of {@link PEER_CONTACT_RULE}; the only part repeated in system prompts. */
-export const PEER_CONTACT_SUMMARY =
-    'Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to.'
+/** MCP `archive_peer` tool description (soft stand-down twin of spawn/ping). */
+export const ARCHIVE_PEER_TOOL_DESCRIPTION =
+    'Soft-archive another HAPI session (Peer Done / idle stand-down). Resolves by session id prefix, then POSTs /api/sessions/:id/archive on the same hub/namespace. ' +
+    'Archive only — never hard-deletes. Prefer this (or `hapi archive-peer`) over reinventing JWT+curl. ' +
+    'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
+    'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
+    'WORKING (thinking) peers may still refuse; Peer Done / idle ghosts should succeed.'
+
+/** Zod `.describe` for sessionIdPrefix on inspect_peer / ping_peer / archive_peer. */
+export const SESSION_ID_PREFIX_PARAM_DESCRIPTION =
+    'Target HAPI session id, hub id prefix, or durable agentSessionId prefix (another session - not this chat). ' +
+    'Prefer the full UUID from [title](/sessions/<id>) or Copy-reference See session "…" (/sessions/<id>) for context; ' +
+    'agentSessionId survives hub-row churn when the cited hub id is stale. ' +
+    'Do not pass invented titles or nicknames - UUID only.'
 
 /**
  * Who a peer message may go to. Peers carry other agents' work: an unrelated
@@ -100,19 +118,13 @@ export const PEER_DELIVERY_MODE_DESCRIPTION =
 
 /** MCP `ping_peer` tool description (same citation forms as inspect_peer). */
 export const PING_PEER_TOOL_DESCRIPTION =
-    'Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub/namespace. ' +
+    'Send a message to another HAPI session (peer handoff / nudge). Resolves by hub session id prefix or durable metadata.agentSessionId, then POSTs on the same hub/namespace. ' +
     'Inactive targets are refused unless wake=true. ' +
     'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. ' +
     PEER_IDENTITY_UUID_RULE + ' ' +
     PEER_CONTACT_RULE
-
-/** Zod `.describe` for sessionIdPrefix on inspect_peer / ping_peer. */
-export const SESSION_ID_PREFIX_PARAM_DESCRIPTION =
-    'Target HAPI session id or unique prefix (not this chat). ' +
-    'Prefer full UUID from [title](/sessions/<id>) or Copy-reference. ' +
-    'UUID only - no invented titles.'
 
 /**
  * Hub session ids have no dots. Reject dotted tails so source paths like
@@ -202,9 +214,48 @@ export function normalizeSessionIdPrefix(raw: string): string {
     return ids.length === 1 ? ids[0]! : ''
 }
 
-/** How citations look when pasted, and that they are not files. */
-const SESSION_CITATION_STEER =
-    '/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file'
+function unescapeCitationQuotes(value: string): string {
+    return value.replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim()
+}
+
+/**
+ * Display title from a pasted citation blob, for name fallback when the cited id
+ * was merged/deleted. Returns null when the paste carries no title.
+ */
+export function extractSessionCitationLabel(raw: string): string | null {
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+
+    const markdown = /^\[([^\]]+)\]\(\s*(?:[^)]*\/)?sessions\/[^)]+\s*\)/.exec(trimmed)
+    if (markdown?.[1]) {
+        const label = unescapeCitationQuotes(markdown[1])
+        return label.length > 0 ? label : null
+    }
+
+    const titledCopy = /^See session "((?:\\.|[^"\\])*)"/.exec(trimmed)
+    if (titledCopy?.[1]) {
+        const label = unescapeCitationQuotes(titledCopy[1])
+        return label.length > 0 ? label : null
+    }
+
+    return null
+}
+
+export type SessionCitationSteerTools = {
+    /** Flavor-specific inspect tool name, e.g. `mcp__hapi__inspect_peer`. */
+    inspectTool: string
+    /** Flavor-specific ping tool name, e.g. `mcp__hapi__ping_peer`.
+     *  Optional: upstream callers (agy, pi) pass inspect only. */
+    pingTool?: string
+    /** Flavor-specific discovery tool when no citation is available. */
+    listPeersTool?: string
+    /** Flavor-specific spawn-with-remit tool, e.g. `mcp__hapi__spawn_peer`. */
+    spawnTool?: string
+    /** Keyword inventory beyond list_peers recency (name/path/agentSessionId). */
+    searchPeersTool?: string
+    /** Transcript / tool-output fleet search (not titles). */
+    searchContentTool?: string
+}
 
 /**
  * System-prompt citation block used when peer tools are hidden by
@@ -222,9 +273,44 @@ export const SESSION_CITATION_DISABLED_STEER =
  * what an agent must know before it reads a peer tool's description (agents may
  * list MCP tools by name only). Usage rules belong in the tool descriptions.
  */
-export function buildSessionCitationSteerInstruction(tools: {
-    /** Flavor-specific inspect tool name, e.g. `mcp__hapi__inspect_peer`. */
-    inspectTool: string
-}): string {
-    return `${SESSION_CITATION_STEER}: read it with ${tools.inspectTool}. ${PEER_CONTACT_SUMMARY}`
+export function buildSessionCitationSteerInstruction(tools: SessionCitationSteerTools): string {
+    let text =
+        `When the user cites another HAPI session as [title](/sessions/<id>), ` +
+        `Copy-reference prose See session "…" (/sessions/<id>) for context, ` +
+        `or a bare /sessions/<id>, extract that <id>. ` +
+        `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
+        `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
+        `${PEER_CONTACT_RULE} ` +
+        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
+        `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
+        `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
+    if (tools.pingTool) {
+        text += ` Call "${tools.pingTool}" with sessionIdPrefix=<id> and a message to nudge or hand off.`
+    }
+    if (tools.listPeersTool) {
+        text +=
+            ` To find a specific peer without a citation, call "${tools.listPeersTool}" ` +
+            `(active sessions on the same hub/namespace; works from runner-spawned sessions) - it is a directory, not a recipient list. ` +
+            `Shell fallback: hapi ping-peer --list.`
+    }
+    if (tools.searchPeersTool) {
+        text +=
+            ` To find quiet or aged-out sessions by keyword (name/path/agentSessionId), call "${tools.searchPeersTool}" ` +
+            `(not bounded by list_peers recency). Shell fallback: hapi search-peers <query>.`
+    }
+    if (tools.searchContentTool) {
+        text +=
+            ` To search transcript / tool-output text across sessions (not just name/path), call "${tools.searchContentTool}" ` +
+            `with query=…. Prefer that over grepping ~/.claude/projects. ` +
+            `Shell fallback: hapi search-content <query> via PATH (~/.local/bin/hapi).`
+    }
+    if (tools.spawnTool) {
+        text +=
+            ` To spawn a new peer with work attached, call "${tools.spawnTool}" ` +
+            `with directory and a required message (the remit). ` +
+            `Do not POST /api/machines/.../spawn with a message/prompt/text field - ` +
+            `the hub rejects it (HTTP 400). Use spawn_peer instead. ` +
+            `Shell fallback: hapi spawn-peer --dir PATH --name TITLE --message-file -.`
+    }
+    return text
 }

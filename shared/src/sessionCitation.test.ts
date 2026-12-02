@@ -12,6 +12,7 @@ import {
     PING_PEER_TOOL_DESCRIPTION,
     buildSessionCitationSteerInstruction,
     extractSessionCitationIds,
+    extractSessionCitationLabel,
     normalizeSessionIdPrefix,
 } from './sessionCitation'
 
@@ -106,7 +107,28 @@ describe('normalizeSessionIdPrefix', () => {
     })
 })
 
+describe('extractSessionCitationLabel', () => {
+    it('extracts title from markdown composer chip form', () => {
+        expect(extractSessionCitationLabel(`[Antevorta setup](/sessions/${UUID})`)).toBe('Antevorta setup')
+    })
+
+    it('extracts title from Copy-reference prose', () => {
+        expect(extractSessionCitationLabel(`See session "Antevorta setup" (/sessions/${UUID}) for context`))
+            .toBe('Antevorta setup')
+    })
+
+    it('returns null for bare id pastes', () => {
+        expect(extractSessionCitationLabel(UUID)).toBeNull()
+        expect(extractSessionCitationLabel(`/sessions/${UUID}`)).toBeNull()
+    })
+})
+
 describe('buildSessionCitationSteerInstruction', () => {
+
+    it('guides collaboration toward auto and preserves explicit modes and retry safety', () => {
+        const text = buildSessionCitationSteerInstruction({ inspectTool: 'inspect_peer', pingTool: 'ping_peer' })
+        expect(text).toContain(PEER_DELIVERY_MODE_DESCRIPTION)
+        expect(PING_PEER_TOOL_DESCRIPTION).toContain(PEER_DELIVERY_MODE_DESCRIPTION)
     const text = buildSessionCitationSteerInstruction({ inspectTool: 'mcp__hapi__inspect_peer' })
 
     it('explains citations, names the inspect tool, and limits who may be messaged', () => {
@@ -167,6 +189,56 @@ describe('peer tool contracts', () => {
         expect(text).toContain('Steer requires insertion')
         expect(text).toContain('does not abort the current turn or guarantee an immediate response')
         expect(text).toContain('do not resend automatically')
+        expect(text).toContain('hapi ping-peer <id> <message> --delivery-mode auto')
+    })
+    it('mentions both citation forms and forbids local FS search', () => {
+        const text = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            listPeersTool: 'mcp__hapi__list_peers',
+        })
+        expect(text).toContain('[title](/sessions/<id>)')
+        expect(text).toContain('See session')
+        expect(text).toContain('/sessions/<id>')
+        expect(text).toContain('mcp__hapi__inspect_peer')
+        expect(text).toContain('mcp__hapi__ping_peer')
+        expect(text).toContain('mcp__hapi__list_peers')
+        expect(text.toLowerCase()).toMatch(/not.*(grep|glob|filesystem|local file)/i)
+    })
+
+    it('teaches spawn_peer for new peers with work and forbids stuffing remit into machine spawn', () => {
+        const text = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            listPeersTool: 'mcp__hapi__list_peers',
+            spawnTool: 'mcp__hapi__spawn_peer',
+        })
+        expect(text).toContain('mcp__hapi__spawn_peer')
+        expect(text).toMatch(/spawn-peer|spawn_peer/)
+        expect(text.toLowerCase()).toMatch(/400|reject/)
+        expect(text.toLowerCase()).not.toMatch(/strip/)
+    })
+
+    it('mentions search_peers when provided', () => {
+        const text = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            listPeersTool: 'mcp__hapi__list_peers',
+            searchPeersTool: 'mcp__hapi__search_peers',
+        })
+        expect(text).toContain('mcp__hapi__search_peers')
+        expect(text).toContain('hapi search-peers')
+    })
+
+    it('mentions search_content when searchContentTool is set', () => {
+        const text = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            searchContentTool: 'mcp__hapi__search_content',
+        })
+        expect(text).toContain('mcp__hapi__search_content')
+        expect(text).toContain('hapi search-content')
+        expect(text).toMatch(/transcript/i)
     })
 })
 
