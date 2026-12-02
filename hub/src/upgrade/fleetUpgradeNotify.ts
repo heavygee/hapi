@@ -1,0 +1,103 @@
+/**
+ * Pluggable external notification for fleet-upgrade **alert** policy.
+ *
+ * FORK-ONLY soup. Generic on purpose: Teams / Mattermost / email / custom
+ * scripts are **consumers** of this hook, not shapes baked into the hub.
+ * Ian's ansible `hapi_update.py` Teams path should post through a consumer of
+ * this hook instead of reimplementing seal poll + idle-gate from scratch
+ * (heavygee/hapi#358).
+ *
+ * Built-in consumer: `HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL` POSTs the event JSON
+ * as `application/json`. Not Teams Adaptive Card shaped — wrap externally if
+ * the sink needs a card.
+ */
+
+export type FleetUpgradeAlertEvent = {
+    kind: 'upstream-seal-new'
+    tag: string
+    remoteSha256?: string
+    manifestUrl: string
+    reason: string
+    policy: 'alert'
+    at: string
+}
+
+export type FleetUpgradeAlertNotifier = (
+    event: FleetUpgradeAlertEvent,
+) => void | Promise<void>
+
+const notifiers: FleetUpgradeAlertNotifier[] = []
+
+/** Register a notifier; returns disposer. */
+export function registerFleetUpgradeAlertNotifier(
+    notifier: FleetUpgradeAlertNotifier,
+): () => void {
+    notifiers.push(notifier)
+    return () => {
+        const i = notifiers.indexOf(notifier)
+        if (i >= 0) {
+            notifiers.splice(i, 1)
+        }
+    }
+}
+
+/** Test-only: drop every registered notifier. */
+export function clearFleetUpgradeAlertNotifiersForTests(): void {
+    notifiers.length = 0
+}
+
+export async function emitFleetUpgradeAlert(
+    event: FleetUpgradeAlertEvent,
+): Promise<void> {
+    const snapshot = notifiers.slice()
+    for (const notify of snapshot) {
+        try {
+            await notify(event)
+        } catch (err) {
+            console.warn(
+                '[fleet-upgrade-notify] notifier failed:',
+                err instanceof Error ? err.message : err,
+            )
+        }
+    }
+}
+
+/**
+ * Generic JSON webhook POST. Failures throw so callers/tests can assert;
+ * `emitFleetUpgradeAlert` already isolates per-notifier errors.
+ */
+export function createWebhookFleetUpgradeAlertNotifier(
+    url: string,
+    fetchImpl: typeof fetch = fetch,
+): FleetUpgradeAlertNotifier {
+    const trimmed = url.trim()
+    if (!trimmed) {
+        throw new Error('webhook URL required')
+    }
+    return async (event) => {
+        const res = await fetchImpl(trimmed, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json',
+            },
+            body: JSON.stringify(event),
+        })
+        if (!res.ok) {
+            throw new Error(
+                `fleet upgrade alert webhook HTTP ${res.status} ${res.statusText}`,
+            )
+        }
+    }
+}
+
+/** Wire the built-in webhook consumer from env when URL is set. */
+export function registerEnvFleetUpgradeAlertWebhook(
+    env: NodeJS.ProcessEnv = process.env,
+): (() => void) | null {
+    const url = env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL?.trim()
+    if (!url) {
+        return null
+    }
+    return registerFleetUpgradeAlertNotifier(createWebhookFleetUpgradeAlertNotifier(url))
+}

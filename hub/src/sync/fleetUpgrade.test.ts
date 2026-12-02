@@ -692,7 +692,7 @@ describe('SyncEngine fleet upgrade', () => {
 
     it('deliberate push upgrades pure semver drift when machine policy is auto', async () => {
         resetFleetUpgradePolicyForTests()
-        // Module-level policy drives keepalive (getFleetUpgradePolicy inject is unused).
+        // Keepalive / push use module-level getEffectiveFleetUpgradePolicy (#358).
         await setFleetUpgradePolicy('alert')
         const offer: HubUpgradeOffer = {
             channel: 'npm',
@@ -761,7 +761,7 @@ describe('SyncEngine fleet upgrade', () => {
             {} as never,
             registry,
             { broadcast() {} } as never,
-            { getUpgradeOffer: () => offer, getFleetUpgradePolicy: () => 'auto' },
+            { getUpgradeOffer: () => offer },
         )
 
         try {
@@ -806,7 +806,7 @@ describe('SyncEngine fleet upgrade', () => {
             {} as never,
             registry,
             { broadcast() {} } as never,
-            { getUpgradeOffer: () => offer, getFleetUpgradePolicy: () => 'auto' },
+            { getUpgradeOffer: () => offer },
         )
 
         try {
@@ -1024,7 +1024,7 @@ describe('SyncEngine fleet upgrade', () => {
             {} as never,
             registry,
             { broadcast() {} } as never,
-            { getUpgradeOffer: () => offer, getFleetUpgradePolicy: () => 'auto' },
+            { getUpgradeOffer: () => offer },
         )
 
         try {
@@ -1073,8 +1073,7 @@ describe('SyncEngine fleet upgrade', () => {
             { broadcast() {}, sendToast } as never,
             {
                 getUpgradeOffer: () => offer,
-                getFleetUpgradePolicy: () => 'auto',
-                prepareArtifactOffer: async () => {
+                                prepareArtifactOffer: async () => {
                     throw new TransientArtifactBuildError(
                         'bun compile failed (source changed during build): Could not resolve: "./settingsStore"',
                     )
@@ -1131,8 +1130,7 @@ describe('SyncEngine fleet upgrade', () => {
             { broadcast() {} } as never,
             {
                 getUpgradeOffer: () => offer,
-                getFleetUpgradePolicy: () => 'alert',
-                prepareArtifactOffer: async () => {
+                                prepareArtifactOffer: async () => {
                     throw new Error('bun compile failed: Could not resolve: "./settingsStore"')
                 },
             },
@@ -1184,8 +1182,7 @@ describe('SyncEngine fleet upgrade', () => {
             { broadcast() {} } as never,
             {
                 getUpgradeOffer: () => offer,
-                getFleetUpgradePolicy: () => 'alert',
-                prepareArtifactOffer: async () => {
+                                prepareArtifactOffer: async () => {
                     throw new Error('Missing tool archive for compile: ripgrep-win32-x64.tar.gz')
                 },
             },

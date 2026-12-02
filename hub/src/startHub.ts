@@ -42,6 +42,7 @@ import {
 } from './upgrade/upstreamSeal'
 import { readSettings } from './config/settings'
 import { getFleetUpgradePolicy, initFleetUpgradePolicy } from './upgrade/fleetUpgradePolicy'
+import { registerEnvFleetUpgradeAlertWebhook } from './upgrade/fleetUpgradeNotify'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -136,6 +137,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let notificationHub: NotificationHub | null = null
     let tunnelManager: TunnelManager | null = null
     let upstreamSealSubscriber: UpstreamSealSubscriber | null = null
+    let disposeFleetUpgradeAlertWebhook: (() => void) | null = null
 
     let cachedUpgradeOffer: {
         at: number
@@ -346,7 +348,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             platform ?? process.platform,
             arch ?? process.arch,
         ),
-        getFleetUpgradePolicy: () => getFleetUpgradePolicy(),
         prepareArtifactOffer: async (offer, platform, arch) => {
             const tip = preferPublishedSoupTip()
                 && offer.targetVersion.startsWith('hapi-soup-v')
@@ -590,15 +591,23 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Layer A: optional upstream seal subscriber (standalone hubs). When
     // HAPI_UPSTREAM_SEAL_URL / HAPI_UPSTREAM_SEAL_TAG is set, poll remote
     // fleet-latest manifest, digest-compare, materialize into local
-    // soup-artifacts — existing offer + #251 policy then apply to runners.
+    // soup-artifacts when hub policy is auto (#358) — then existing offer +
+    // per-machine keepalive policy apply to runners. alert fires the pluggable
+    // external notify hook (HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL consumer).
     // Foundry (oos) leaves this unset. No companion process.
+    disposeFleetUpgradeAlertWebhook = registerEnvFleetUpgradeAlertWebhook(process.env)
+    if (disposeFleetUpgradeAlertWebhook) {
+        console.log('[Hub] fleet upgrade alert webhook: HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL set')
+    }
     const upstreamSealConfig = resolveUpstreamSealConfig(process.env, {
         execPath: process.execPath,
+        policy: getFleetUpgradePolicy(),
     })
     if (upstreamSealConfig) {
         console.log(
             `[Hub] upstream seal: ${upstreamSealConfig.manifestUrl} `
-            + `(poll ${Math.round(upstreamSealConfig.pollIntervalMs / 1000)}s)`,
+            + `(poll ${Math.round(upstreamSealConfig.pollIntervalMs / 1000)}s; `
+            + `${upstreamSealConfig.applyReason})`,
         )
         upstreamSealSubscriber = startUpstreamSealSubscriber({
             config: upstreamSealConfig,
@@ -612,7 +621,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                         + `(sha256 ${result.remoteSha256?.slice(0, 12)}…)`,
                     )
                 } else if (result.action === 'new') {
-                    console.log(`[Hub] upstream seal newer (${result.tag}) but apply skipped`)
+                    console.log(
+                        `[Hub] upstream seal newer (${result.tag}) but apply skipped: `
+                        + result.reason,
+                    )
                 }
             },
             onError: (error) => {
@@ -629,6 +641,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         stop: async () => {
             upstreamSealSubscriber?.stop()
             upstreamSealSubscriber = null
+            disposeFleetUpgradeAlertWebhook?.()
+            disposeFleetUpgradeAlertWebhook = null
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()

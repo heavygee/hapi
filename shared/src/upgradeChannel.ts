@@ -206,12 +206,14 @@ export function machineTrailsUpgradeOffer(
 
 /**
  * Operator-facing fleet-management policy (3-pole switch in Settings):
- * - silent: hub neither alerts nor auto-upgrades drifted runners
- * - alert: hub surfaces the skew banner; operator upgrades manually
- * - auto: keepalive / machine-updated pull-apply when the live self-upgrade
- *   RPC is up; deliberate `POST /fleet/push-upgrade` applies immediately.
- *   Per-machine overrides can pin one host to alert/silent while the hub
- *   default stays auto (or the reverse).
+ * - silent: hub neither alerts nor auto-upgrades drifted runners; Layer A
+ *   seal poll does not materialize (#358)
+ * - alert: hub surfaces the skew banner; Layer A does not materialize but
+ *   fires the pluggable external notify hook; operator upgrades manually
+ * - auto: Layer A materializes digest-new tips; keepalive / machine-updated
+ *   pull-apply when the live self-upgrade RPC is up; deliberate
+ *   `POST /fleet/push-upgrade` applies immediately. Per-machine overrides can
+ *   pin one host to alert/silent while the hub default stays auto (or the reverse).
  *
  * Orthogonal to {@link UpgradeChannel}: `HAPI_UPGRADE_CHANNEL=off` is a hard
  * kill (no upgrades at all); this policy governs banner vs push-apply behavior.
