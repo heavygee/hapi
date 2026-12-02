@@ -3,7 +3,7 @@ import { logger } from '@/ui/logger';
 import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
-import { asString, isObject } from '@hapi/protocol';
+import { asString, isObject, isDisplayLinksToolName, redactDisplayLinksToolInput } from '@hapi/protocol';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
@@ -127,6 +127,18 @@ function looksLikePath(value: string): boolean {
     if (v.includes('/') || v.includes('\\')) return true;
     if (/\.[A-Za-z0-9]{1,12}$/.test(v)) return true;
     return false;
+}
+
+/**
+ * display_links tool input carries the operator's link text, and the web
+ * timeline renders tool inputs, so it is redacted where the handler RECORDS the
+ * call — the toolCalls map and the emitted message read the same value, and the
+ * completion-time path reads the map.
+ * Restored 2026-12-02: the 0.37.0 absorb took upstream's copy of this file and
+ * dropped every one of the fork's redaction points.
+ */
+function redactIfDisplayLinks(name: string, input: unknown): unknown {
+    return isDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input;
 }
 
 function hasUsableFilePath(input: unknown): boolean {
@@ -1090,6 +1102,7 @@ export class AcpMessageHandler {
             input = canonical.input;
         }
 
+        input = redactIfDisplayLinks(name, input);
         this.toolCalls.set(toolCallId, { name, input });
 
         this.onMessage({
@@ -1134,6 +1147,7 @@ export class AcpMessageHandler {
                 name = canonical.name;
                 input = canonical.input;
             }
+            input = redactIfDisplayLinks(name, input);
             this.toolCalls.set(toolCallId, { name, input });
             this.onMessage({
                 type: 'tool_call',
@@ -1170,6 +1184,7 @@ export class AcpMessageHandler {
                         name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
                     }
                     input = nextInput;
+                    input = redactIfDisplayLinks(name, input);
                     this.toolCalls.set(toolCallId, { name, input });
                     rederived = true;
                 }
@@ -1222,7 +1237,7 @@ export class AcpMessageHandler {
             if (current && !hasUsableFilePath(current.input)) {
                 const path = extractPathFromToolOutput(output) ?? extractPathFromLocations(update.locations);
                 if (path) {
-                    const enrichedInput = enrichInputWithPath(current.input, path);
+                    const enrichedInput = redactIfDisplayLinks(current.name, enrichInputWithPath(current.input, path));
                     this.toolCalls.set(toolCallId, { name: current.name, input: enrichedInput });
                     this.onMessage({
                         type: 'tool_call',

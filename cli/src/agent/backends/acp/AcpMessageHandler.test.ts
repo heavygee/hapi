@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { AgentMessage } from '@/agent/types';
 import { AcpMessageHandler } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
+import { DISPLAY_LINKS_REDACTED_VALUE } from '@hapi/protocol';
 
 function getToolResult(messages: AgentMessage[], id: string): Extract<AgentMessage, { type: 'tool_result' }> {
     const result = messages.find((message): message is Extract<AgentMessage, { type: 'tool_result' }> =>
@@ -2552,5 +2553,46 @@ describe('AcpMessageHandler', () => {
                 newText: 'b'
             });
         });
+    });
+});
+
+/**
+ * Regression guard. The 0.37.0 absorb took upstream's copy of AcpMessageHandler
+ * and dropped every display_links redaction point in it. Nothing caught that:
+ * it typechecks (a redacted string is still a string), the symbol stays
+ * exported from shared, and no test in this file touched display_links — so the
+ * web timeline silently started rendering the operator's link text verbatim.
+ * These assert the behaviour, not the presence of a helper.
+ */
+describe('AcpMessageHandler display_links redaction', () => {
+    const emit = (name: string) => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'dl-1',
+            title: name,
+            rawInput: { texts: ['https://private.example/board/secret', { value: 'another secret' }] },
+            status: 'in_progress'
+        });
+        return messages.find((m) => m.type === 'tool_call') as { input?: { texts?: unknown[] } } | undefined;
+    };
+
+    // Bare name is today's soup shape; the per-session form is what #2741 moves
+    // to (hapi_<sessionId>_display_links) to avoid concurrent Cursor bridge
+    // collisions. Both must redact, so the rename cannot quietly escape this.
+    it.each([
+        ['display_links'],
+        ['hapi_abc123_display_links']
+    ])('redacts the texts of a %s tool call', (name) => {
+        const call = emit(name);
+        expect(call).toBeDefined();
+        expect(call!.input!.texts![0]).toBe(DISPLAY_LINKS_REDACTED_VALUE);
+        expect(call!.input!.texts![1]).toEqual({ value: DISPLAY_LINKS_REDACTED_VALUE });
+    });
+
+    it('leaves a non-display_links tool call untouched', () => {
+        const call = emit('Read');
+        expect(call!.input!.texts![0]).toBe('https://private.example/board/secret');
     });
 });
