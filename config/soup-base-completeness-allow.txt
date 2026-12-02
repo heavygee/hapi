@@ -97,6 +97,10 @@ web/src/components/SessionChat.config-visibility.test.tsx
 web/src/components/SessionChat.shortcuts.test.tsx
 web/src/components/SessionFilesPanel.tsx
 web/src/components/SessionList.groups.test.tsx
+# NOTE 2026-12-02: this one entry is NOT pure deferral. Its commit (#2683,
+# codex child statuses on history replay) WAS adopted into the fork-shaped web;
+# only this test file stays out, because it imports from ProjectGroupRow. So the
+# behaviour it covers is live — do not read this line as the fix being absent.
 web/src/components/SessionStatusPanel.test.tsx
 web/src/components/ToolCard/codexPatch.test.tsx
 web/src/components/ToolCard/codexPatch.ts
