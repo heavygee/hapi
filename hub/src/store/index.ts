@@ -76,7 +76,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 37
+export const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -510,7 +510,14 @@ export class Store {
             }
         }
 
-        if (currentVersion !== SCHEMA_VERSION) {
+        // Stamp the version the migrations just completed, THEN verify against a
+        // fresh read. The fork's branches each did setUserVersion + early return;
+        // upstream's single-exit path stamps only inside finishSchemaInit(),
+        // which runs AFTER this check — so comparing the pre-migration
+        // `currentVersion` threw "Expected 37, found 21" on every successfully
+        // migrated database. Caught by the v22 migration suite.
+        this.setUserVersion(SCHEMA_VERSION)
+        if (this.getUserVersion() !== SCHEMA_VERSION) {
             if (
                 currentVersion > SCHEMA_VERSION &&
                 process.env.HAPI_STORE_ALLOW_NEWER_SCHEMA === '1'

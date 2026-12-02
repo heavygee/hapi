@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '.'
+import { SCHEMA_VERSION } from './index'
 
 it('upgrades to read-state columns (upstream ladder v29→v30)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'hapi-read-migration-'))
@@ -32,7 +33,7 @@ it('upgrades to read-state columns (upstream ladder v29→v30)', () => {
         expect((restarted as any).db?.prepare?.('PRAGMA user_version') || null)
         restarted.close()
         const versionDb = new Database(path)
-        expect((versionDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(36)
+        expect((versionDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION)
         versionDb.close()
     } finally { Bun.gc(true); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
 })

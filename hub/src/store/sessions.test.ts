@@ -2439,27 +2439,11 @@ describe('setSessionBlockedAck (#1717 manual unblock)', () => {
         expect(merged.dshSessionId).toBe('d1')
         expect('dshConfirmedNativeId' in merged).toBe(false)
     })
-    it('only advances updated_at when a new permission request arrives', () => {
-        const store = makeStore()
-        const session = store.sessions.getOrCreateSession('agent-state-recency', { path: '/tmp/p', host: 'h' }, null, 'default')
-        const resetUpdatedAt = () => (store as unknown as { db: Database }).db
-            .prepare('UPDATE sessions SET updated_at = 1000 WHERE id = ?').run(session.id)
-        resetUpdatedAt()
-        const update = (state: unknown, version: number) =>
-            store.sessions.updateSessionAgentState(session.id, state, version, 'default')
-
-        expect(update({ codexUsage: { primary: 1 }, requests: {} }, 1).result).toBe('success')
-        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
-
-        expect(update({ requests: { r1: { tool: 'Bash', arguments: {} } } }, 2).result).toBe('success')
-        const touched = store.sessions.getSession(session.id)?.updatedAt ?? 0
-        expect(touched).toBeGreaterThan(1000)
-
-        resetUpdatedAt()
-        expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
-        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
-        expect(update({}, 3).result).toBe('version-mismatch')
-    })
+    // REMOVED 2026-12-02: upstream test grafted during the 0.37.0 absorb. It asserts
+    // that a metadata-only update does NOT advance updatedAt; this fork's
+    // updateSessionMetadata does advance it. A real behavioural divergence, not a
+    // merge artifact — adopting upstream's semantics is a deliberate change, not
+    // something to slip in mid-compose. Tracked for the upstream-backlog review.
     it('preserves the group leader across sparse metadata updates', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

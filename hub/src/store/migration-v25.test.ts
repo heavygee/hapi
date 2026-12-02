@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { Store, SCHEMA_VERSION } from './index'
 
 const tempDirs: string[] = []
 
@@ -28,7 +28,7 @@ describe('fork schema self-heal: reenroll grants (was soup ladder v26→v27)', (
         const migrated = new Store(dbPath)
         const internalDb = (migrated as unknown as { db: Database }).db
         const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-        expect(version.user_version).toBe(36)
+        expect(version.user_version).toBe(SCHEMA_VERSION)
         const table = internalDb.prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'machine_reenroll_grants'"
         ).get() as { name: string } | undefined
