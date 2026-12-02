@@ -1,0 +1,128 @@
+# Peer tools upstream backlog (orchestration)
+
+**Orchestrator session:** [Peer tools upstream backlog](/sessions/6384e438-bae4-4e31-b45c-00202e6b85d7)
+**Parent:** [tooling/meta bot](/sessions/cbd1073e-4fd3-4f4a-bff8-cf9ba97bca6d) (durable `ee885f68-b756-4498-8fdb-f824e7f02053`)
+**Model:** copy [Attention umbrella](/sessions/c89dc806-274d-4194-b61a-d64c0a69f12d) — triage → plan → per-item peers → dogfood → daily sweep → prepare-only. No six-PR spray.
+
+## Why (operator argument)
+
+A tool that exists only in soup, with no upstream home, is exactly what every upstream sync tries to delete. Clearing this backlog **removes these files from the conflict set**. Tonight's compose lost five fork MCP tools that are precisely the un-upstreamed ones; tools already on upstream (`ping_peer`, `spawn_peer`, …) never appear in damage reports.
+
+## Measured presence (2026-12-02)
+
+`cli/src/claude/utils/startHappyServer.ts` symbol hits (presence, not exact prior counts):
+
+| Tool | upstream/main | fork main | soup (driver) | State |
+|------|---------------|-----------|---------------|-------|
+| inspect/list/ping/spawn/link_pr/session_job | present | present | present | upstream — fine |
+| search_peers | 0 | 0 | present | FORK-ONLY — PR #2010 OPEN |
+| archive_peer | 0 | 0 | present | FORK-ONLY — PR #2021 OPEN |
+| display_links | 0 | 0 | present | FORK-ONLY — PR #1564 OPEN |
+| link_issue | 0 | 0 | present | FORK-ONLY — no upstream PR; hub route soup-only |
+| set_voice_mode | 0 | 0 | present | FORK-ONLY — no upstream PR |
+| search_content | 0 | present | present | on fork main; never proposed upstream |
+
+## Open PR triage (re-ran `hapi-pr-status` + `hapi-pr-merge-gate.sh`)
+
+### #2010 `search_peers` — rebase/re-cut, then babysit
+
+| Dim | Result |
+|-----|--------|
+| Mergeable | **CONFLICTING** (local trial: 20 conflicted files, led by `startHappyServer.ts`, `sessionCitation.ts`, `pingPeer.ts`, docs) |
+| Tip CI | Green on stale tip `86f2bccc9` (2026-10-12) |
+| Tip bot | **PASS** (requirement/evidence clean) |
+| Unresolved threads | 0 (3 total, all resolved) |
+| Gate | BLOCK: CONFLICTING + Lane B |
+
+**Why stalled:** tip frozen ~7 weeks; every peer-tool edit on main collides with the same registration lines. Feature still applies — upstream still has no `GET /api/sessions/search` / MCP keyword inventory beyond `list_peers`.
+
+**Next:** re-cut from `upstream/main` (prefer clean cherry of hub search + MCP/CLI over fighting the 20-file merge). Keep scope narrow. Highest-value open PR.
+
+### #2021 `archive_peer` — contaminated tip; do not rebase as-is
+
+| Dim | Result |
+|-----|--------|
+| Mergeable | MERGEABLE (GitHub) |
+| Tip CI | **FAIL** (`core` typecheck, `unit-cli`, `wrapper-parity`, aggregate `test`) |
+| Tip bot | **Needs changes** — Approach fail: missing shared live-work pre-stop guard; tip weakens verified cleanup; **957-file** merge-base includes fork deployment/automation |
+| Unresolved threads | 0 of 222 (all resolved; volume is historical review churn) |
+| Gate | BLOCK: checks + tip bot |
+
+**Smoking gun:** tip commit message `fix(soup): re-thin archive-peer onto origin/main as additions`. That re-thin targeted **fork** `origin/main`, so the upstream PR tip now registers `link_issue`, `set_voice_mode`, `search_peers`, `search_content`, `display_links`, plus a mountain of `scripts/tooling/`. CI expected lists blow up for exactly that reason.
+
+**Also:** upstream already merged [#2616](https://github.com/tiann/hapi/pull/2616) (`metadata.waiting` as hub-visible live work, 2026-11-28). Re-cut must build on that, not re-litigate it.
+
+**Next:** **supersede** — new branch from `upstream/main` with only archive MCP/CLI + shared hub archive guard + tests. Close or explicitly replace #2021 tip; do not rebase the contaminated tree.
+
+### #1564 `display_links` — rebase; still real product
+
+| Dim | Result |
+|-----|--------|
+| Mergeable | **CONFLICTING** (18 files: `startHappyServer.ts`, ACP handlers, locales, …) |
+| Tip CI | `app-build` (iOS) FAIL on tip `e8cbc5a00` (2026-09-16); other checks green then |
+| Tip bot | **PASS** |
+| Unresolved threads | 0 of 23 |
+| Gate | BLOCK: CONFLICTING + checks + Lane B |
+
+**Why stalled:** ~2.5 months freeze after a long bot-fix loop; Cursor MCP naming / native fixture work was hard, then tip bitrotted on the same registration conflict lines.
+
+**Next:** rebase/re-cut from `upstream/main`; re-verify iOS fail on fresh tip (may be stale). Product case still holds (Cursor prose mangling → tappable URL cards).
+
+## Missing tools — upstream take / refuse
+
+| Tool | Call | Rationale |
+|------|------|-----------|
+| **search_content** | **Upstream YES** | Hub `GET/POST /api/sessions/content-search` already on upstream. Fork main already has the MCP/CLI wrapper (`d0bcac38e`, retarget of heavygee/hapi#172). Pure addition once lodged. |
+| **link_issue** | **Upstream YES** (hub+CLI) | Sibling of upstream `link_pr`. Soup has MCP + `PATCH /api/sessions/:id/link-issue`; **neither fork main nor upstream has the hub route**. Needs a real product PR, not a CLI-only paste. |
+| **set_voice_mode** | **Fork-only for now** | Upstream already has a voice stack (routes, docs, clients). This tool is a thin `metadata.voiceMode` toggle + Claude turn-shape prompt aimed at estate phone/relay + `AGENT_NOTIFY_SUMMARY` spoken replies. Upstreamable later as part of a deliberate voice turn-shape package — silently skipping it is wrong; lodging it alone without that package is the wrong fight. Revisit only if operator overrides. |
+
+## `search_content` anomaly (process gap)
+
+1. Landed on **fork main** as `d0bcac38e` ("Retarget of heavygee/hapi#172 onto fork main") — soup/overseer work promoted into the sync branch.
+2. Later soup compose also carries it; never opened on `tiann/hapi`.
+3. Same family as #2021's `re-thin … onto origin/main`: **fork-main / soup landings that skip the upstream PR step**, then every sync treats the symbols as conflict fodder.
+
+**Process fix (carry into umbrella):** any new MCP tool that touches `startHappyServer.ts` needs an upstream PR (or an explicit documented fork-only decision) **before** it is allowed to claim a soup required-surface / fork-main slot. Required-surface gate catches drops; it does not catch "landed only on our side."
+
+## Structural seams (do these before more tool PRs)
+
+### A. Optional citation steer fields (`shared/src/sessionCitation.ts`)
+
+- Upstream `buildSessionCitationSteerInstruction({ inspectTool })` — inspect only.
+- Fork/driver richer helper **requires** `pingTool` today (optional: list/search/spawn/content). Measured on driver tip 2026-12-02: `pingTool` still required — Meta's "made optional locally today" is absorb WIP / not on tip; verify before lodging.
+- Upstream callers (`agy/utils/systemPrompt.ts`, `pi/hapiExtension.ts`) pass `{ inspectTool }` alone and would not compile against the fork shape.
+- **PR shape:** make `pingTool` (and other fork extras) optional; keep inspect-only path byte-compatible with upstream callers. Turns our richer prompt into a pure addition.
+
+### B. Tool-registration table in `startHappyServer.ts`
+
+- Both sides add tools on the same lines — single worst recurring sync conflict.
+- **PR shape:** data-driven register list (name → schema/handler/flags); adding a tool = one entry. Genuine extension seam; pairs with Attention's "reduce conflict surface" instinct.
+- **Friction / kill:** if review says "too abstract for N tools," abandon registry and fall back to strict sequential rebases + citation-optional only. Do not dig in.
+
+## Proposed waves (Attention pattern — after Meta OK)
+
+Hold until Meta reviews this plan. Then:
+
+| Wave | Work | Peer style |
+|------|------|------------|
+| 0 | Structural A (citation optional) ± B (registry) | 1–2 peers; small PRs; lodge first |
+| 1 | Re-cut #2010 search_peers; supersede #2021 archive clean | Parallel peers; chip each PR |
+| 1b | Rebase #1564 display_links | Peer; may trail 1 if registry lands first |
+| 2 | New: search_content MCP/CLI; New: link_issue hub+CLI | Peers after Wave 0 seams |
+| HOLD | set_voice_mode | Explicit fork-only until operator overrides |
+| Sweep | Daily `hapi-pr-status` / merge-gate on open set | Job + wake-on-terminal like attention-daily-sweep |
+
+**Hard rules unchanged:** branches from `upstream/main` only; no `docs/operator|plans` / `CLAUDE.md` in upstream diffs; prepare-only on `tiann/hapi`; `hapi link-pr` same turn; `bun run test` never bare `bun test`.
+
+## Umbrella tracking (optional, Attention-like)
+
+If Meta wants public framing: one upstream Discussion + umbrella issue titled around **removing sync conflict set**, not "please take our fork tools." Link each child PR. Skip if operator prefers quiet sequential PRs.
+
+## Status
+
+- [x] Triage three open PRs
+- [x] Scope three missing tools
+- [x] Explain search_content anomaly
+- [x] Structural seam assessment
+- [ ] Meta review of this plan (blocking before any new/re-cut PR)
+- [ ] Wave 0+ execution
