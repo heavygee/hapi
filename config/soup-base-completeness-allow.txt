@@ -65,3 +65,45 @@ web/src/hooks/useFixedSessionOrder.test.ts
 # list's Sort preference in the grouped view.
 web/src/lib/sessionOrder.ts
 web/src/lib/sessionOrder.test.ts
+
+# ---------------------------------------------------------------------------
+# 0.37.0 web grouping — deferred by c0c1a3a95, this file created 2026-12-02.
+#
+# Upstream 0.37.0 ships session grouping as a STRUCTURAL change to the session
+# list: it rewrites the data flow (topLevelSessions, groupMembersByLeader,
+# bucketRunningGroups replacing bucketRunningSessions, members rendering under
+# leaders). The fork restructured those same functions for blocked sections,
+# global-pin partitioning, search-relevance ordering and pin-in-progress
+# buckets. Taking upstream means re-expressing every fork behaviour over
+# group-aware data — feature work on the most-used surface in the product, with
+# no test coverage protecting it.
+#
+# These files are not merely unwanted: they do not COMPILE against a fork-shaped
+# web. They import symbols the fork's components do not export (e.g.
+# DissolveGroupButton expects isArchi* from ProjectGroupRow). Keeping them while
+# web/src is fork-shaped breaks the build; that was measured, not assumed.
+#
+# EXIT CONDITION: delete this whole block the moment upstream grouping is
+# adopted against the fork's SessionList. These files are not abandoned — they
+# are upstream and will arrive again on every sync until adopted. If this block
+# is still here after grouping lands, someone forgot to remove it and the gate is
+# silently permitting a real loss.
+#
+# Cross-reference: the same deferral blocks honest :3006 dogfood of
+# upstream-shaped web PRs (tiann/hapi#2520); venue waiver escalated to the
+# operator separately.
+web/src/components/DissolveGroupButton.tsx
+web/src/components/SessionChat.config-visibility.test.tsx
+web/src/components/SessionChat.shortcuts.test.tsx
+web/src/components/SessionFilesPanel.tsx
+web/src/components/SessionList.groups.test.tsx
+web/src/components/SessionStatusPanel.test.tsx
+web/src/components/ToolCard/codexPatch.test.tsx
+web/src/components/ToolCard/codexPatch.ts
+web/src/components/assistant-ui/markdown-emphasis.test.tsx
+web/src/hooks/useChatShortcuts.ts
+web/src/hooks/useSidebarResize.test.ts
+web/src/lib/chatShortcuts.ts
+web/src/lib/sessionGroups.test.ts
+web/src/lib/sessionGroups.ts
+web/src/routes/settings/shortcuts.tsx
