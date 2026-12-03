@@ -1216,4 +1216,84 @@ describe('SyncEngine fleet upgrade', () => {
             resetFleetUpgradePolicyForTests()
         }
     })
+
+    /**
+     * #358 support: gate the fleet-policy enforcement that keepalive upgrades
+     * depend on, so a remat cannot drop it silently.
+     *
+     * NOT a coverage hole — 'does not auto-fire when policy is not auto
+     * (alert/silent)' above already covers the alert case through this same
+     * path, and carries its own positive control (the deliberate push still
+     * fires). Two things it does NOT do, which these add:
+     *
+     *   1. It sets ONLY 'alert' despite its title claiming alert/silent, so
+     *      'silent' was never actually exercised. Either extend that test's
+     *      name or keep this one.
+     *   2. Its positive control is the deliberate push, not keepalive. So
+     *      nothing proved keepalive REACHES getUpgradeOffer on 'auto' — without
+     *      that, a "not called" assertion can pass for the wrong reason (the
+     *      machine never reaching the offer call at all) and the gate it is
+     *      meant to protect could be removed unnoticed.
+     *
+     * Verified by negative control: deleting
+     * `if (getEffectiveFleetUpgradePolicy(machineId) !== 'auto') return` from
+     * maybeFleetUpgradeMachine fails these, not just the older test.
+     */
+    const keepaliveWithPolicy = async (policy: 'auto' | 'silent') => {
+        resetFleetUpgradePolicyForTests()
+        await setFleetUpgradePolicy(policy)
+        const offer: HubUpgradeOffer = {
+            channel: 'npm',
+            targetVersion: '99.0.0',
+            targetCapabilities: [],
+            npmPackage: '@twsxtd/hapi',
+        }
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const getUpgradeOffer = mock(() => offer)
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer },
+        )
+        engine.getOrCreateMachine(
+            'policy-probe',
+            {
+                host: 'proxmox',
+                platform: 'linux',
+                happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+            },
+            null,
+            'default',
+        )
+        registerLiveSelfUpgrade(registry, 'policy-probe')
+        engine.handleMachineAlive({ machineId: 'policy-probe', time: Date.now() })
+        // maybeFleetUpgradeMachine is void-called from handleMachineAlive.
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return { engine, getUpgradeOffer }
+    }
+
+    it('keepalive REACHES the upgrade offer on auto — positive control for the policy gate (#358)', async () => {
+        const { engine, getUpgradeOffer } = await keepaliveWithPolicy('auto')
+        try {
+            expect(getUpgradeOffer).toHaveBeenCalled()
+        } finally {
+            engine.stop()
+            resetFleetUpgradePolicyForTests()
+        }
+    })
+
+    it('keepalive does NOT upgrade a machine on silent policy (#358)', async () => {
+        const { engine, getUpgradeOffer } = await keepaliveWithPolicy('silent')
+        try {
+            expect(getUpgradeOffer).not.toHaveBeenCalled()
+        } finally {
+            engine.stop()
+            resetFleetUpgradePolicyForTests()
+        }
+    })
+
 })

@@ -181,3 +181,29 @@ required:
       a consumer without its producer still renders a control that lies, and a
       producer with no consumer is dead weight; the pair is what proves the
       feature is wired end to end
+  - symbol: getEffectiveFleetUpgradePolicy
+    path: hub/src/upgrade/fleetUpgradePolicy.ts
+    why: >-
+      the fleet-upgrade policy producer. heavygee/hapi#358 builds its Layer A
+      seal wiring directly on this; declared so a base merge cannot reduce the
+      file to upstream's — upstream has no fleet policy at all, so "take
+      upstream" deletes the whole feature rather than conflicting with it
+  - symbol: getEffectiveFleetUpgradePolicy
+    path: hub/src/sync/syncEngine.ts
+    why: >-
+      the ENFORCEMENT site, registered as a pair with the producer above for the
+      same reason makeBoardId was. maybeFleetUpgradeMachine returns early when
+      the effective policy is not 'auto'; drop that call and the producer still
+      exists, still exports, still typechecks, and the hub silently resumes
+      pushing upgrades to machines whose operator set alert/silent — the
+      lockhouse/Ian complaint #358 exists to fix. Behaviour (not just presence)
+      is asserted in hub/src/sync/fleetUpgrade.test.ts; the symbol is declared
+      here because a required-surface miss rolls the live tip back, whereas a
+      test only fails once the suite runs.
+      SCOPE, stated so nobody over-trusts it: this is a fixed-string symbol
+      match, so it fires when the file is reduced to upstream's copy — verified,
+      upstream's syncEngine.ts has ZERO references and fleetUpgradePolicy.ts does
+      not exist upstream at all, which is precisely the base-merge-takes-upstream
+      failure #358 is blocked on. It does NOT catch the enforcement line alone
+      being dropped while the import survives; that is the test's job, and the
+      test was negative-controlled against exactly that edit
