@@ -173,6 +173,8 @@ Until then: leaves idle; **no** fresh SHA; **no** CRC. Meta will not ask for ano
 
 **Codex `startup_failure` playbook (0 jobs, cannot retry):** absence of a tip verdict ≠ queued — check run conclusion. `codex-pr-review.yml` triggers include `edited`. Prefer a **substantive PR body edit** (note startup_failure + what the tip fixed) over a new commit; fires a fresh review on the same head. Do **not** body-edit while holding a clean tip-matched verdict you want to keep (`cancel-in-progress`). Thread resolution does **not** trigger review. Confirmed Meta PR watcher 2026-12-03 on #2739 `d1c6e0c04` (and same failure on #2740/#2741 tips).
 
+**2026-12-03 ~00:17Z onward — estate-wide startup_failure:** every recent Codex PR Review run (Wave 1 tips **and** unrelated branches) concludes `startup_failure` with 0 jobs. Last success ~2026-12-02T20:30Z. Body-edit/synchronize also die at startup until the workflow can schedule jobs again — escalate; do not tip-thrash.
+
 Wave 1 code state at pause: #2740 addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 Nit fixed on `b90fda49e`; head now `af7c3354a` with no suites. #2737 CLEAN awaiting Lane B. #2741 Majors/Minors cleared in threads; awaiting tip-matched after recovery.
 
 ## Status
