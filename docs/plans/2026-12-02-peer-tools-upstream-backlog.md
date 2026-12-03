@@ -171,6 +171,8 @@ Until then: leaves idle; **no** fresh SHA; **no** CRC. Meta will not ask for ano
 
 **On Actions recovery (queue drain):** expect a burst of verdicts including stale OIDs, empty-tip/ghost reviews, and zero-finding “greens” that never read code. Leaves must **not act** until bot `commit_id` equals **current** `headRefOid` **and** Requirement/Approach/Code dimension lines are read. Thread count / chip / PR summary alone are not enough. Take latest by `submitted_at` when multiple land for one SHA. (Meta PR watcher 2026-12-02: webhooks recovered, Actions still major_outage, PRs newly degraded.)
 
+**Codex `startup_failure` playbook (0 jobs, cannot retry):** absence of a tip verdict ≠ queued — check run conclusion. `codex-pr-review.yml` triggers include `edited`. Prefer a **substantive PR body edit** (note startup_failure + what the tip fixed) over a new commit; fires a fresh review on the same head. Do **not** body-edit while holding a clean tip-matched verdict you want to keep (`cancel-in-progress`). Thread resolution does **not** trigger review. Confirmed Meta PR watcher 2026-12-03 on #2739 `d1c6e0c04` (and same failure on #2740/#2741 tips).
+
 Wave 1 code state at pause: #2740 addresses prior Approach (STATUS-`<pid>:<session>` + active-anywhere; terminal no-Runner path) but tip-matched never landed on those tips; terminal skip-probe still has known Approach risk until a bot pass. #2739 Nit fixed on `b90fda49e`; head now `af7c3354a` with no suites. #2737 CLEAN awaiting Lane B. #2741 Majors/Minors cleared in threads; awaiting tip-matched after recovery.
 
 ## Status
