@@ -1,8 +1,11 @@
 /**
  * Live deps + helper entry for Layer B hub self-apply (#359).
  *
- * The hub process puts the binary in place, then spawns hubLayerBHelper
- * detached so restart+health+rollback survive the hub dying mid-restart.
+ * The hub process puts the binary in place, then launches
+ * `hapi layer-b-finalize` via `systemd-run` as a oneshot **outside** the hub
+ * service cgroup so KillMode=control-group stop cannot kill verify+rollback
+ * (Codex P1 on heavygee/hapi#360). The CLI subcommand is the compiled-binary
+ * entry point — never `bun hubLayerBHelper.ts` via process.execPath.
  *
  * ## ExecStart vs staged bin (resolved, #359)
  *
@@ -28,19 +31,25 @@ import {
 } from './hubSelfApply'
 import { findSoupBinary, readPublishedSoupTip } from './soupArtifact'
 import { emitFleetUpgradeAlert } from './fleetUpgradeNotify'
+import {
+    fleetUpgradeHubLocalMachineId,
+} from './fleetUpgradeCurrency'
+import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
 
-async function runCommand(argv: string[], timeoutMs: number): Promise<{ code: number; stderr: string }> {
+async function runCommand(argv: string[], timeoutMs: number): Promise<{ code: number; stderr: string; stdout: string }> {
     return await new Promise((resolve) => {
-        const child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'ignore', 'pipe'] })
+        const child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
         let stderr = ''
+        let stdout = ''
         const timer = setTimeout(() => {
             child.kill('SIGKILL')
-            resolve({ code: 124, stderr: stderr || 'timeout' })
+            resolve({ code: 124, stderr: stderr || 'timeout', stdout })
         }, timeoutMs)
         child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+        child.stdout?.on('data', (chunk) => { stdout += String(chunk) })
         child.on('close', (code) => {
             clearTimeout(timer)
-            resolve({ code: code ?? 1, stderr })
+            resolve({ code: code ?? 1, stderr, stdout })
         })
     })
 }
@@ -73,6 +82,25 @@ function fileSha256(path: string): string | null {
 
 export function resolveDefaultHubInstallBin(): string {
     return process.env.HAPI_HUB_BIN?.trim() || join(homedir(), '.local', 'bin', 'hapi')
+}
+
+export function hubInstallTrailsStagedTip(): {
+    trailing: boolean
+    tipKey: string
+    installBin: string
+    stagedBin: string | null
+} {
+    const tip = readPublishedSoupTip()
+    const tipKey = tip?.tag ?? 'no-tip'
+    const installBin = resolveDefaultHubInstallBin()
+    const stagedBin = resolveStagedTipBinary()
+    if (!stagedBin || !existsSync(installBin)) {
+        return { trailing: false, tipKey, installBin, stagedBin }
+    }
+    const installSha = fileSha256(installBin)
+    const stagedSha = fileSha256(stagedBin)
+    const trailing = Boolean(installSha && stagedSha && installSha !== stagedSha)
+    return { trailing, tipKey, installBin, stagedBin }
 }
 
 export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
@@ -108,8 +136,51 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
 }
 
 /**
- * Hub-process arm: put binary in place, spawn detached helper for
- * restart+verify+rollback. Returns immediately so the hub can die cleanly.
+ * Launch `hapi layer-b-finalize` via systemd-run oneshot outside the hub cgroup.
+ * Fail closed if systemd-run is unavailable — detached child is killed on stop.
+ */
+export async function launchLayerBFinalizeOutsideCgroup(options: {
+    hapiBin: string
+    env: NodeJS.ProcessEnv
+    userScope: boolean
+    runCommandImpl?: typeof runCommand
+}): Promise<{ ok: boolean; reason: string }> {
+    const run = options.runCommandImpl ?? runCommand
+    const unit = `hapi-layer-b-finalize-${Date.now()}`
+    const argv = [
+        'systemd-run',
+        ...(options.userScope ? ['--user'] : []),
+        '--collect',
+        `--unit=${unit}`,
+        '--property=Type=oneshot',
+        '--property=RemainAfterExit=no',
+        `--setenv=HAPI_LAYER_B_MODE=finalize`,
+        `--setenv=HAPI_HUB_BIN=${options.env.HAPI_HUB_BIN ?? options.hapiBin}`,
+        `--setenv=HAPI_LAYER_B_STAGE_DIR=${options.env.HAPI_LAYER_B_STAGE_DIR ?? ''}`,
+        `--setenv=HAPI_LAYER_B_HEALTH_URL=${options.env.HAPI_LAYER_B_HEALTH_URL ?? ''}`,
+        ...(options.env.HAPI_LAYER_B_SYSTEMCTL
+            ? [`--setenv=HAPI_LAYER_B_SYSTEMCTL=${options.env.HAPI_LAYER_B_SYSTEMCTL}`]
+            : []),
+        options.hapiBin,
+        'layer-b-finalize',
+    ]
+    const result = await run(argv, 30_000)
+    if (result.code !== 0) {
+        return {
+            ok: false,
+            reason:
+                `systemd-run failed (rc ${result.code}): ${(result.stderr || result.stdout).slice(0, 400)}. `
+                + 'Refuse to use a detached child — it dies with the hub cgroup on stop.',
+        }
+    }
+    return {
+        ok: true,
+        reason: `systemd-run oneshot ${unit} started for ${options.hapiBin} layer-b-finalize`,
+    }
+}
+
+/**
+ * Hub-process arm: put binary in place, systemd-run finalize outside cgroup.
  */
 export async function armHubLayerBApply(): Promise<
     { status: 'skipped' | 'already-current' | 'armed' | 'failed'; reason: string }
@@ -144,10 +215,10 @@ export async function armHubLayerBApply(): Promise<
         }
     }
 
-    const helper = join(import.meta.dir, 'hubLayerBHelper.ts')
-    const child = spawn(process.execPath, [helper], {
-        detached: true,
-        stdio: 'ignore',
+    const userScope = process.env.HAPI_LAYER_B_SYSTEMCTL !== 'system'
+    const launched = await launchLayerBFinalizeOutsideCgroup({
+        hapiBin: installBin,
+        userScope,
         env: {
             ...process.env,
             HAPI_HUB_BIN: installBin,
@@ -156,21 +227,20 @@ export async function armHubLayerBApply(): Promise<
             HAPI_LAYER_B_MODE: 'finalize',
         },
     })
-    child.unref()
-    if (child.pid == null) {
-        return { status: 'failed', reason: 'failed to spawn Layer B helper' }
+    if (!launched.ok) {
+        return { status: 'failed', reason: launched.reason }
     }
-    await emitFleetUpgradeAlert({
+    void emitFleetUpgradeAlert({
         kind: 'upgrade-scheduled',
-        reason: `Layer B armed: binary replaced at ${installBin}; helper pid ${child.pid} will restart+verify`,
+        reason: `Layer B armed: binary replaced at ${installBin}; ${launched.reason}`,
         policy: 'auto',
         at: new Date().toISOString(),
         phase: 'applying',
-        machineId: '__hub__',
+        machineId: fleetUpgradeHubLocalMachineId(),
     })
     return {
         status: 'armed',
-        reason: `Layer B helper pid ${child.pid}; supervisor restart imminent`,
+        reason: launched.reason,
     }
 }
 
@@ -185,7 +255,7 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
             policy: 'auto',
             at: new Date().toISOString(),
             phase: 'cooldown',
-            machineId: '__hub__',
+            machineId: fleetUpgradeHubLocalMachineId(),
         })
     } else if (result.status === 'applied') {
         await emitFleetUpgradeAlert({
@@ -194,8 +264,31 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
             policy: 'auto',
             at: new Date().toISOString(),
             phase: 'force',
-            machineId: '__hub__',
+            machineId: fleetUpgradeHubLocalMachineId(),
         })
     }
     return result
+}
+
+/**
+ * Independent hub-local A6.5 schedule tick (#360 P1).
+ * Does not require a trailing runner — Layer B currency is its own clock.
+ */
+export async function tickHubLocalLayerBSchedule(nowMs = Date.now()): Promise<void> {
+    const { trailing, tipKey } = hubInstallTrailsStagedTip()
+    await runFleetUpgradeScheduleTick({
+        machineId: fleetUpgradeHubLocalMachineId(),
+        tipKey,
+        trailing,
+        nowMs,
+        isWorking: false, // hub process itself; session WORKING gated on runner path
+        apply: async ({ reason }) => {
+            const layerB = await armHubLayerBApply()
+            console.warn('[fleet-upgrade] hub-local Layer B', { layerB, reason })
+            return {
+                ok: layerB.status === 'armed' || layerB.status === 'already-current',
+                message: layerB.reason,
+            }
+        },
+    })
 }

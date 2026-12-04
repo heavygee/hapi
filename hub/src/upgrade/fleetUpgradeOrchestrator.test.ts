@@ -7,7 +7,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initFleetUpgradeCurrency, resetFleetUpgradeCurrencyForTests, getFleetUpgradeCurrency } from './fleetUpgradeCurrency'
-import { resetFleetUpgradeDrainForTests, isFleetUpgradeDrainArmed } from './fleetUpgradeDrain'
+import { resetFleetUpgradeDrainForTests, isFleetUpgradeDrainArmed, getFleetUpgradeDrainState } from './fleetUpgradeDrain'
 import { clearFleetUpgradeAlertNotifiersForTests, registerFleetUpgradeAlertNotifier } from './fleetUpgradeNotify'
 import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
 
@@ -109,7 +109,36 @@ describe('runFleetUpgradeScheduleTick', () => {
         })
         expect(decision.action).toBe('apply')
         expect(apply).toHaveBeenCalled()
-        expect(events).toContain('upgrade-forced')
+        // upgrade-forced is fire-and-forget so apply is not blocked by a hung webhook
         expect(events).toContain('upgrade-applied')
+        await Bun.sleep(20)
+        expect(events).toContain('upgrade-forced')
+    })
+
+    it('NEGATIVE: current machine keepalive must not clear another machine drain', async () => {
+        const nowMs = 1_700_000_000_000
+        const since = nowMs - (10 * DAY - 12 * 3_600_000)
+        await runFleetUpgradeScheduleTick({
+            machineId: 'busy', tipKey: 'tip-a', trailing: true,
+            nowMs: since, isWorking: true,
+            knobs: { deadlineDays: 10, idleContinuousMs: 10 * MIN, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        await runFleetUpgradeScheduleTick({
+            machineId: 'busy', tipKey: 'tip-a', trailing: true,
+            nowMs, isWorking: true,
+            knobs: { deadlineDays: 10, idleContinuousMs: 10 * MIN, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        expect(isFleetUpgradeDrainArmed()).toBe(true)
+        await runFleetUpgradeScheduleTick({
+            machineId: 'current', tipKey: 'tip-a', trailing: false,
+            nowMs, isWorking: false,
+            knobs: { deadlineDays: 10, idleContinuousMs: 10 * MIN, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        expect(isFleetUpgradeDrainArmed()).toBe(true)
+        expect(getFleetUpgradeDrainState().machineIds).toContain('busy')
+        expect(getFleetUpgradeDrainState().machineIds).not.toContain('current')
     })
 })

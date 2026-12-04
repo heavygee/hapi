@@ -24,13 +24,17 @@ import {
 } from '../../upgrade/fleetUpgradePolicy'
 import {
     buildFleetUpgradeCurrencyView,
+    continuousIdleMsFromCurrency,
     listFleetUpgradeCurrency,
 } from '../../upgrade/fleetUpgradeCurrency'
 import { cancelFleetUpgradeNotice } from '../../upgrade/fleetUpgradeOrchestrator'
 import {
     getFleetUpgradeDrainState,
 } from '../../upgrade/fleetUpgradeDrain'
-import { resolveFleetUpgradeScheduleKnobs } from '../../upgrade/fleetUpgradeSchedule'
+import {
+    evaluateFleetUpgradeSchedule,
+    resolveFleetUpgradeScheduleKnobs,
+} from '../../upgrade/fleetUpgradeSchedule'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -176,15 +180,31 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
         const nowMs = Date.now()
         const knobs = resolveFleetUpgradeScheduleKnobs()
         const drain = getFleetUpgradeDrainState()
-        const rows = listFleetUpgradeCurrency().map((row) => buildFleetUpgradeCurrencyView({
-            machineId: row.machineId,
-            trailing: true,
-            tipKey: row.tipKey,
-            nowMs,
-            isWorking: false,
-            phase: row.noticeArmedAtMs ? 'notice' : 'soft',
-            knobs,
-        }))
+        const engine = getSyncEngine()
+        const namespace = c.get('namespace')
+        const rows = listFleetUpgradeCurrency().map((row) => {
+            const workingIds = engine?.listWorkingSessionIdsOnMachine(row.machineId, namespace) ?? []
+            const isWorking = workingIds.length > 0
+            const decision = evaluateFleetUpgradeSchedule({
+                nowMs,
+                newerAvailableSinceMs: row.newerAvailableSinceMs,
+                continuousIdleMs: continuousIdleMsFromCurrency(row, nowMs, isWorking),
+                isWorking,
+                noticeArmedAtMs: row.noticeArmedAtMs,
+                cooldownUntilMs: row.cooldownUntilMs,
+                noticeCancelled: false,
+                knobs,
+            })
+            return buildFleetUpgradeCurrencyView({
+                machineId: row.machineId,
+                trailing: true,
+                tipKey: row.tipKey,
+                nowMs,
+                isWorking,
+                phase: decision.phase,
+                knobs,
+            })
+        })
         return c.json({
             at: new Date(nowMs).toISOString(),
             deadlineDays: knobs.deadlineDays,

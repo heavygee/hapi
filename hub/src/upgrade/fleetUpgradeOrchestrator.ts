@@ -18,7 +18,6 @@ import {
 import {
     armFleetUpgradeDrain,
     clearFleetUpgradeDrain,
-    isFleetUpgradeDrainArmed,
 } from './fleetUpgradeDrain'
 import { emitFleetUpgradeAlert } from './fleetUpgradeNotify'
 
@@ -49,9 +48,8 @@ export async function runFleetUpgradeScheduleTick(options: {
             nowMs: options.nowMs,
             isWorking: options.isWorking,
         })
-        if (isFleetUpgradeDrainArmed()) {
-            clearFleetUpgradeDrain()
-        }
+        // Only clear THIS machine's drain — never another machine's pressure window.
+        clearFleetUpgradeDrain(options.machineId)
         return { action: 'noop', phase: 'current', reason: 'no newer seal/offer' }
     }
 
@@ -80,7 +78,7 @@ export async function runFleetUpgradeScheduleTick(options: {
             return decision
 
         case 'arm-pressure-drain': {
-            armFleetUpgradeDrain(decision.reason, options.nowMs)
+            armFleetUpgradeDrain(decision.reason, options.nowMs, options.machineId)
             return decision
         }
 
@@ -115,8 +113,9 @@ export async function runFleetUpgradeScheduleTick(options: {
         }
 
         case 'apply': {
+            // Notify must not block A6.5 force (or soft) apply — fire and continue.
             if (decision.phase === 'force') {
-                await emitFleetUpgradeAlert({
+                void emitFleetUpgradeAlert({
                     kind: 'upgrade-forced',
                     machineId: options.machineId,
                     tag: options.tipKey,
@@ -140,7 +139,7 @@ export async function runFleetUpgradeScheduleTick(options: {
                     nowMs: options.nowMs,
                     isWorking: false,
                 })
-                clearFleetUpgradeDrain()
+                clearFleetUpgradeDrain(options.machineId)
                 await emitFleetUpgradeAlert({
                     kind: 'upgrade-applied',
                     machineId: options.machineId,

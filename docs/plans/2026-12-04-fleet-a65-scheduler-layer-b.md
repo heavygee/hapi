@@ -28,6 +28,14 @@ Soup-primary / foundry hosts (`hapi-runner-from-active`,
 `HAPI_DISABLE_VERSION_HANDOFF=1` without `HAPI_LAYER_B_FORCE=1`) skip Layer B —
 remat owns those.
 
+## Layer B launch (Codex #360 P1)
+
+- Entry: compiled CLI `hapi layer-b-finalize` (not `bun *.ts` via `process.execPath`).
+- Supervision: `systemd-run --user|--system --collect` oneshot **outside** the hub
+  cgroup so `KillMode=control-group` stop cannot kill verify+rollback.
+- Hub-local A6.5 tick (`tickHubLocalLayerBSchedule`) runs independently of runner
+  trailing (seal onResult + periodic interval).
+
 ## Rollback vs schema-forward
 
 If `/health` fails after restart, restore `hapi.previous` and restart again.

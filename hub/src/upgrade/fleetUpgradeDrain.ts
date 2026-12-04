@@ -6,52 +6,78 @@
  * A shared flag that made soup remat refuse turns would be a 3am footgun.
  * Storage key and API are upgrade-scoped on purpose.
  *
- * Scope landed: hub refuses NEW turn-starting sends while armed.
+ * Drain ownership is **per machineId**. A current machine's keepalive must not
+ * clear another machine's pressure-window drain (Codex P2 on #360).
+ *
+ * Scope landed: hub refuses NEW turn-starting sends while any machine is armed.
  * NOT claimed: web composer banner, runner spawn block, script file watch
  * (those remain #84 Phase 1 follow-on).
  *
  * FORK-ONLY soup.
  */
 
-let upgradeDrainArmed = false
-let upgradeDrainReason: string | null = null
-let upgradeDrainArmedAtMs: number | null = null
+type DrainEntry = {
+    reason: string
+    armedAtMs: number
+}
+
+const drainByMachine = new Map<string, DrainEntry>()
 
 export type FleetUpgradeDrainState = {
     armed: boolean
     reason: string | null
     armedAtMs: number | null
+    /** Machines currently holding upgrade-drain. */
+    machineIds: string[]
 }
 
 export function getFleetUpgradeDrainState(): FleetUpgradeDrainState {
+    if (drainByMachine.size === 0) {
+        return { armed: false, reason: null, armedAtMs: null, machineIds: [] }
+    }
+    let earliest: DrainEntry | null = null
+    for (const entry of drainByMachine.values()) {
+        if (!earliest || entry.armedAtMs < earliest.armedAtMs) {
+            earliest = entry
+        }
+    }
     return {
-        armed: upgradeDrainArmed,
-        reason: upgradeDrainReason,
-        armedAtMs: upgradeDrainArmedAtMs,
+        armed: true,
+        reason: earliest?.reason ?? null,
+        armedAtMs: earliest?.armedAtMs ?? null,
+        machineIds: [...drainByMachine.keys()],
     }
 }
 
 export function isFleetUpgradeDrainArmed(): boolean {
-    return upgradeDrainArmed
+    return drainByMachine.size > 0
 }
 
-/** Arm upgrade-drain (pressure phase). Idempotent. */
-export function armFleetUpgradeDrain(reason: string, nowMs = Date.now()): void {
-    if (!upgradeDrainArmed) {
-        upgradeDrainArmedAtMs = nowMs
+/** Arm upgrade-drain for one machine (pressure phase). Idempotent per id. */
+export function armFleetUpgradeDrain(
+    reason: string,
+    nowMs = Date.now(),
+    machineId = '__global__',
+): void {
+    const id = machineId.trim() || '__global__'
+    const existing = drainByMachine.get(id)
+    drainByMachine.set(id, {
+        reason,
+        armedAtMs: existing?.armedAtMs ?? nowMs,
+    })
+}
+
+/** Clear drain for one machine. If `machineId` omitted, clear all (tests / apply success). */
+export function clearFleetUpgradeDrain(machineId?: string): void {
+    if (machineId === undefined) {
+        drainByMachine.clear()
+        return
     }
-    upgradeDrainArmed = true
-    upgradeDrainReason = reason
-}
-
-export function clearFleetUpgradeDrain(): void {
-    upgradeDrainArmed = false
-    upgradeDrainReason = null
-    upgradeDrainArmedAtMs = null
+    drainByMachine.delete(machineId.trim())
 }
 
 export function resetFleetUpgradeDrainForTests(): void {
-    clearFleetUpgradeDrain()
+    drainByMachine.clear()
 }
 
 /**
@@ -61,9 +87,12 @@ export function resetFleetUpgradeDrainForTests(): void {
 export const FLEET_UPGRADE_DRAIN_REFUSED_CODE = 'fleet_upgrade_drain' as const
 
 export function fleetUpgradeDrainRefuseMessage(): string {
+    const ids = [...drainByMachine.keys()].slice(0, 3).join(', ')
+    const more = drainByMachine.size > 3 ? ` (+${drainByMachine.size - 3} more)` : ''
     return (
-        'Fleet upgrade drain is active (A6.5 pressure window): new turns are paused '
-        + 'so WORKING can reach zero before the forced upgrade deadline. '
-        + 'This is NOT a hub remat / hapi-restart-hub patient drain.'
+        'Fleet upgrade drain is active (A6.5 pressure window'
+        + (ids ? `; machines: ${ids}${more}` : '')
+        + '): new turns are paused so WORKING can reach zero before the forced '
+        + 'upgrade deadline. This is NOT a hub remat / hapi-restart-hub patient drain.'
     )
 }

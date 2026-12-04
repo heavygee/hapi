@@ -63,29 +63,46 @@ export function clearFleetUpgradeAlertNotifiersForTests(): void {
     notifiers.length = 0
 }
 
+/** Bound so a stalled Teams/webhook sink cannot hold up A6.5 apply (#360 P2). */
+export const FLEET_UPGRADE_NOTIFY_TIMEOUT_MS = 5_000
+
 export async function emitFleetUpgradeAlert(
     event: FleetUpgradeAlertEvent,
 ): Promise<void> {
     const snapshot = notifiers.slice()
-    for (const notify of snapshot) {
-        try {
-            await notify(event)
-        } catch (err) {
-            console.warn(
-                '[fleet-upgrade-notify] notifier failed:',
-                err instanceof Error ? err.message : err,
-            )
-        }
-    }
+    await Promise.allSettled(
+        snapshot.map(async (notify) => {
+            try {
+                await Promise.race([
+                    Promise.resolve(notify(event)),
+                    new Promise<never>((_, reject) => {
+                        setTimeout(
+                            () => reject(new Error(
+                                `fleet upgrade notify timed out after ${FLEET_UPGRADE_NOTIFY_TIMEOUT_MS}ms`,
+                            )),
+                            FLEET_UPGRADE_NOTIFY_TIMEOUT_MS,
+                        )
+                    }),
+                ])
+            } catch (err) {
+                console.warn(
+                    '[fleet-upgrade-notify] notifier failed:',
+                    err instanceof Error ? err.message : err,
+                )
+            }
+        }),
+    )
 }
 
 /**
  * Generic JSON webhook POST. Failures throw so callers/tests can assert;
  * `emitFleetUpgradeAlert` already isolates per-notifier errors.
+ * Fetch is hard-bounded so a hung sink cannot stall the hub forever.
  */
 export function createWebhookFleetUpgradeAlertNotifier(
     url: string,
     fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = FLEET_UPGRADE_NOTIFY_TIMEOUT_MS,
 ): FleetUpgradeAlertNotifier {
     const trimmed = url.trim()
     if (!trimmed) {
@@ -99,6 +116,7 @@ export function createWebhookFleetUpgradeAlertNotifier(
                 accept: 'application/json',
             },
             body: JSON.stringify(event),
+            signal: AbortSignal.timeout(timeoutMs),
         })
         if (!res.ok) {
             throw new Error(
