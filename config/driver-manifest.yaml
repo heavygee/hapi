@@ -1708,3 +1708,14 @@ layers:
   - branch: feat/open-loops-detector
     sentinel: queryWorkGraphOpenLoops
     sentinel_path: hub/src/store/workGraphOpenLoops.ts
+
+  # Tip 767217073: driver/359-fleet-a65-scheduler (heavygee/hapi#359, PR #360).
+  # Native fleet upgrade: A6.5 deadline over an idle preference window, the
+  # notice/cancel path through fleetUpgradeNotify, an upgrade-drain-only #84
+  # slice, and Layer B hub self-apply with health-verify + binary rollback.
+  # Supersedes ansible's bespoke hapi_update.py for ROUTINE upgrades; first-boot
+  # provisioning stays ansible's. Built by /sessions/23bf4abc.
+  # Worktree: /home/heavygee/coding/hapi/worktrees/359-fleet-a65
+  - branch: driver/359-fleet-a65-scheduler
+    sentinel: evaluateFleetUpgradeSchedule
+    sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
