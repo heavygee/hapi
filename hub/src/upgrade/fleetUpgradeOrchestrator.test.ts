@@ -1,0 +1,115 @@
+/**
+ * Orchestrator side effects for schedule decisions (#359).
+ * Run: cd hub && bun test src/upgrade/fleetUpgradeOrchestrator.test.ts
+ */
+import { describe, expect, it, beforeEach, mock } from 'bun:test'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { initFleetUpgradeCurrency, resetFleetUpgradeCurrencyForTests, getFleetUpgradeCurrency } from './fleetUpgradeCurrency'
+import { resetFleetUpgradeDrainForTests, isFleetUpgradeDrainArmed } from './fleetUpgradeDrain'
+import { clearFleetUpgradeAlertNotifiersForTests, registerFleetUpgradeAlertNotifier } from './fleetUpgradeNotify'
+import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
+
+const MIN = 60_000
+const DAY = 86_400_000
+
+describe('runFleetUpgradeScheduleTick', () => {
+    beforeEach(() => {
+        resetFleetUpgradeCurrencyForTests()
+        resetFleetUpgradeDrainForTests()
+        clearFleetUpgradeAlertNotifiersForTests()
+        initFleetUpgradeCurrency({ dataDir: mkdtempSync(join(tmpdir(), 'orch-')) })
+    })
+
+    it('arms notice and emits upgrade-scheduled (req 3)', async () => {
+        const events: string[] = []
+        registerFleetUpgradeAlertNotifier((e) => { events.push(e.kind) })
+        const nowMs = 1_700_000_000_000
+        // Seed idle long enough by observing working→idle in the past via knobs
+        // with idleContinuousMs 0 so first idle tick emits notice.
+        const decision = await runFleetUpgradeScheduleTick({
+            machineId: 'm1',
+            tipKey: 'tip-a',
+            trailing: true,
+            nowMs,
+            isWorking: false,
+            knobs: {
+                deadlineDays: 10,
+                idleContinuousMs: 0,
+                noticeWindowMs: 5 * MIN,
+                abortCooldownMs: 60 * MIN,
+                pressureWindowMs: DAY,
+            },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        expect(decision.action).toBe('emit-notice')
+        expect(events).toContain('upgrade-scheduled')
+        expect(getFleetUpgradeCurrency('m1')?.noticeArmedAtMs).toBe(nowMs)
+    })
+
+    it('pressure path arms upgrade-drain (thin #84 slice)', async () => {
+        const nowMs = 1_700_000_000_000
+        const since = nowMs - (10 * DAY - 12 * 3_600_000) // 12h left
+        // Pre-seed currency clock
+        await runFleetUpgradeScheduleTick({
+            machineId: 'm1',
+            tipKey: 'tip-a',
+            trailing: true,
+            nowMs: since,
+            isWorking: true,
+            knobs: {
+                deadlineDays: 10,
+                idleContinuousMs: 10 * MIN,
+                noticeWindowMs: 5 * MIN,
+                abortCooldownMs: 60 * MIN,
+                pressureWindowMs: DAY,
+            },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        const decision = await runFleetUpgradeScheduleTick({
+            machineId: 'm1',
+            tipKey: 'tip-a',
+            trailing: true,
+            nowMs,
+            isWorking: true,
+            knobs: {
+                deadlineDays: 10,
+                idleContinuousMs: 10 * MIN,
+                noticeWindowMs: 5 * MIN,
+                abortCooldownMs: 60 * MIN,
+                pressureWindowMs: DAY,
+            },
+            apply: mock(async () => ({ ok: true, message: 'ok' })),
+        })
+        expect(decision.action).toBe('arm-pressure-drain')
+        expect(isFleetUpgradeDrainArmed()).toBe(true)
+    })
+
+    it('force path calls apply with bypassIdleGate and emits upgrade-forced', async () => {
+        const events: string[] = []
+        registerFleetUpgradeAlertNotifier((e) => { events.push(e.kind) })
+        const apply = mock(async (opts: { bypassIdleGate: boolean }) => {
+            expect(opts.bypassIdleGate).toBe(true)
+            return { ok: true, message: 'forced' }
+        })
+        const nowMs = 1_700_000_000_000
+        const since = nowMs - 10 * DAY
+        await runFleetUpgradeScheduleTick({
+            machineId: 'm1', tipKey: 'tip-a', trailing: true,
+            nowMs: since, isWorking: true,
+            knobs: { deadlineDays: 10, idleContinuousMs: 10 * MIN, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: true, message: 'seed' })),
+        })
+        const decision = await runFleetUpgradeScheduleTick({
+            machineId: 'm1', tipKey: 'tip-a', trailing: true,
+            nowMs, isWorking: true,
+            knobs: { deadlineDays: 10, idleContinuousMs: 10 * MIN, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply,
+        })
+        expect(decision.action).toBe('apply')
+        expect(apply).toHaveBeenCalled()
+        expect(events).toContain('upgrade-forced')
+        expect(events).toContain('upgrade-applied')
+    })
+})

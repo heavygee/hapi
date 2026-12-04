@@ -43,6 +43,7 @@ import {
 import { readSettings } from './config/settings'
 import { getFleetUpgradePolicy, initFleetUpgradePolicy } from './upgrade/fleetUpgradePolicy'
 import { registerEnvFleetUpgradeAlertWebhook } from './upgrade/fleetUpgradeNotify'
+import { initFleetUpgradeCurrency } from './upgrade/fleetUpgradeCurrency'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -256,6 +257,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         persisted: persistedSettings?.fleetUpgradePolicy,
         persistedMachinePolicies: persistedSettings?.fleetUpgradeMachinePolicies,
     })
+    initFleetUpgradeCurrency({ dataDir: config.dataDir })
     const baseCorsOrigins = normalizeOrigins(config.corsOrigins)
     const relayCorsOrigin = normalizeOrigin(officialWebUrl)
     const corsOrigins = relayFlag.enabled

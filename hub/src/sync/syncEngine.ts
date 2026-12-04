@@ -26,6 +26,13 @@ import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope, extract
 import type { Server } from 'socket.io'
 import { randomUUID, createHash } from 'node:crypto'
 import { getEffectiveFleetUpgradePolicy } from '../upgrade/fleetUpgradePolicy'
+import { runFleetUpgradeScheduleTick } from '../upgrade/fleetUpgradeOrchestrator'
+import {
+    FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    fleetUpgradeDrainRefuseMessage,
+    isFleetUpgradeDrainArmed,
+} from '../upgrade/fleetUpgradeDrain'
+import { armHubLayerBApply } from '../upgrade/hubLayerBRuntime'
 import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
@@ -2251,48 +2258,85 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             return
         }
         this.clearFleetUpgradeCooldownIfTargetMoved(offer)
-        if (!machineTrailsUpgradeOffer(
+        const trailing = machineTrailsUpgradeOffer(
             offer,
             machine.metadata.happyCliVersion,
             machine.metadata.capabilities,
             machine.metadata.cliArtifactGeneration,
-        )) {
-            return
-        }
-        if (!options?.bypassCooldown) {
-            const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
-            if (Date.now() - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS) {
-                return
-            }
-        }
+        )
+        const tipKey = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        const nowMs = Date.now()
+        const workingIds = this.listWorkingSessionIdsOnMachine(machineId, machine.namespace)
+        const isWorking = workingIds.length > 0
         const host = machine.metadata.host ?? machine.metadata.displayName ?? machineId
+
+        // A6.5 schedule (#359): auto keepalive is no longer instant-on-idle.
+        // Soft path requires continuous idle + notice; force at deadline may
+        // bypass the #270 idle-gate. Deliberate push still uses upgradeMachineRunner
+        // directly (idle-gate only, no dwell).
         try {
-            const result = await this.upgradeMachineRunner(machineId, machine.namespace)
-            console.warn('[fleet-upgrade] auto attempt', {
+            const decision = await runFleetUpgradeScheduleTick({
                 machineId,
-                host,
-                channel: offer.channel,
-                source: options?.source ?? 'machine-alive',
-                result,
+                tipKey,
+                trailing,
+                nowMs,
+                isWorking,
+                apply: async ({ bypassIdleGate, phase, reason }) => {
+                    if (!options?.bypassCooldown) {
+                        const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
+                        if (nowMs - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS && phase !== 'force') {
+                            return { ok: false, message: 'legacy attempt cooldown' }
+                        }
+                    }
+                    const result = await this.upgradeMachineRunner(machineId, machine.namespace, {
+                        bypassIdleGate,
+                    })
+                    console.warn('[fleet-upgrade] scheduled auto attempt', {
+                        machineId,
+                        host,
+                        channel: offer.channel,
+                        source: options?.source ?? 'machine-alive',
+                        phase,
+                        reason,
+                        bypassIdleGate,
+                        result,
+                    })
+                    if (result.type === 'success' || (result.type === 'error' && result.code === 'upgrade_failed')) {
+                        this.fleetUpgradeAttemptAt.set(machineId, Date.now())
+                    }
+                    if (result.type === 'error' && result.code === 'upgrade_failed') {
+                        this.eventPublisher.sendToast(
+                            machine.namespace,
+                            'Runner upgrade failed',
+                            `${host}: ${result.message}`,
+                        )
+                    }
+                    // Layer B: after a successful scheduled runner apply, arm hub
+                    // process self-apply (systemd restart + health + rollback).
+                    // Skips soup-primary/foundry. Helper outlives this process.
+                    if (result.type === 'success') {
+                        try {
+                            const layerB = await armHubLayerBApply()
+                            console.warn('[fleet-upgrade] Layer B arm', { machineId, layerB })
+                        } catch (layerBErr) {
+                            console.warn('[fleet-upgrade] Layer B arm failed', {
+                                machineId,
+                                message: layerBErr instanceof Error ? layerBErr.message : String(layerBErr),
+                            })
+                        }
+                    }
+                    return {
+                        ok: result.type === 'success',
+                        message: result.type === 'success' ? result.message : result.message,
+                    }
+                },
             })
-            // Cooldown only after a real attempt outcome that should not hammer.
-            // upgrade_unavailable / deferred: RPC not live or soup mid-build — retry next keepalive.
-            if (result.type === 'success' || (result.type === 'error' && result.code === 'upgrade_failed')) {
-                this.fleetUpgradeAttemptAt.set(machineId, Date.now())
-            }
-            if (result.type === 'error' && result.code === 'upgrade_failed') {
-                this.eventPublisher.sendToast(
-                    machine.namespace,
-                    'Runner upgrade failed',
-                    `${host}: ${result.message}`,
-                )
+            if (decision.action !== 'noop' && decision.action !== 'wait') {
+                console.warn('[fleet-upgrade] schedule', { machineId, host, decision })
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            console.warn('[fleet-upgrade] auto attempt failed', {
-                machineId,
-                message,
-            })
+            console.warn('[fleet-upgrade] schedule tick failed', { machineId, message })
             this.fleetUpgradeAttemptAt.set(machineId, Date.now())
             this.eventPublisher.sendToast(
                 machine.namespace,
@@ -2456,7 +2500,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      * Ask a remote runner to upgrade to the hub's offered generation.
      * Concurrent callers for the same machine share one in-flight attempt.
      */
-    async upgradeMachineRunner(machineId: string, namespace: string): Promise<
+    async upgradeMachineRunner(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
         | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
         | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
     > {
@@ -2464,7 +2512,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (existing) {
             return await existing
         }
-        const task = this.upgradeMachineRunnerUnlocked(machineId, namespace)
+        const task = this.upgradeMachineRunnerUnlocked(machineId, namespace, options)
         this.fleetUpgradeInFlight.set(machineId, task)
         try {
             return await task
@@ -2475,7 +2523,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
     }
 
-    private async upgradeMachineRunnerUnlocked(machineId: string, namespace: string): Promise<
+    private async upgradeMachineRunnerUnlocked(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
         | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
         | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
     > {
@@ -2497,8 +2549,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // on this machine is mid-turn (`thinking` = WORKING). Idle sessions do
         // not block: the supervised restart terminates them. Under pull that is
         // the box's own choice to take the seal (see fleet-seal-contract).
+        // #359 A6.5 force path may set bypassIdleGate after the deadline.
         const workingSessionIds = this.listWorkingSessionIdsOnMachine(machineId, namespace)
-        if (workingSessionIds.length > 0) {
+        if (workingSessionIds.length > 0 && !options?.bypassIdleGate) {
             const sample = workingSessionIds.slice(0, 3).join(', ')
             const more = workingSessionIds.length > 3 ? ` (+${workingSessionIds.length - 3} more)` : ''
             return {
@@ -3030,7 +3083,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        if (!this.sessionCache.getSession(sessionId)?.thinking) {
+        // #359 thin #84 slice: upgrade-drain refuses NEW turn-starting sends.
+        // Mid-turn (already thinking) may finish — including steers into it.
+        // Distinct from hapi-restart-hub patient drain (do not share that signal).
+        const existingSession = this.sessionCache.getSession(sessionId)
+        if (isFleetUpgradeDrainArmed() && !existingSession?.thinking) {
+            const err = new Error(fleetUpgradeDrainRefuseMessage()) as Error & { code?: string }
+            err.code = FLEET_UPGRADE_DRAIN_REFUSED_CODE
+            throw err
+        }
+        if (!existingSession?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)

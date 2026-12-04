@@ -1,0 +1,150 @@
+/**
+ * SyncEngine wiring for A6.5 schedule + upgrade-drain (#359).
+ * Run: cd hub && bun test src/sync/fleetUpgradeSchedule.engine.test.ts
+ */
+import { describe, expect, it, beforeEach, afterEach, mock } from 'bun:test'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
+import { SyncEngine } from './syncEngine'
+import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+import {
+    resetFleetUpgradePolicyForTests,
+    setFleetUpgradePolicy,
+} from '../upgrade/fleetUpgradePolicy'
+import {
+    initFleetUpgradeCurrency,
+    resetFleetUpgradeCurrencyForTests,
+} from '../upgrade/fleetUpgradeCurrency'
+import {
+    armFleetUpgradeDrain,
+    FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    resetFleetUpgradeDrainForTests,
+} from '../upgrade/fleetUpgradeDrain'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+    registry.register(
+        { id: `sock-${machineId}` } as never,
+        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
+    )
+}
+
+const offer: HubUpgradeOffer = {
+    channel: 'npm',
+    targetVersion: '0.24.0',
+    targetCapabilities: ['cursor-chat-store-status'],
+    npmPackage: '@twsxtd/hapi',
+}
+
+describe('SyncEngine A6.5 schedule wiring', () => {
+    beforeEach(() => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeCurrencyForTests()
+        resetFleetUpgradeDrainForTests()
+        initFleetUpgradeCurrency({ dataDir: mkdtempSync(join(tmpdir(), 'eng-')) })
+    })
+    afterEach(() => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeDrainForTests()
+        resetFleetUpgradeCurrencyForTests()
+    })
+
+    it('upgradeMachineRunner bypassIdleGate forces through WORKING (req 4)', async () => {
+        await setFleetUpgradePolicy('alert')
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            const runnerSelfUpgrade = mock(async () => ({
+                status: 'started', message: 'ok', channel: 'npm',
+            }))
+            ;(engine as any).rpcGateway.runnerSelfUpgrade = runnerSelfUpgrade
+            engine.getOrCreateMachine('busy', {
+                host: 'box', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'busy')
+            engine.handleMachineAlive({ machineId: 'busy', time: Date.now() })
+            const session = engine.getOrCreateSession('s1', {
+                path: '/tmp', host: 'box', flavor: 'cursor', machineId: 'busy',
+            }, null, 'default')
+            ;(engine as any).sessionCache.getSession(session.id).thinking = true
+
+            const deferred = await engine.upgradeMachineRunner('busy', 'default')
+            expect(deferred.type).toBe('error')
+            if (deferred.type === 'error') expect(deferred.code).toBe('upgrade_deferred')
+
+            const forced = await engine.upgradeMachineRunner('busy', 'default', { bypassIdleGate: true })
+            expect(forced.type).toBe('success')
+            expect(runnerSelfUpgrade).toHaveBeenCalled()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('sendMessage refuses new turns while upgrade-drain armed (thin #84)', async () => {
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            const session = engine.getOrCreateSession('idle-s', {
+                path: '/tmp', host: 'box', flavor: 'cursor',
+            }, null, 'default')
+            armFleetUpgradeDrain('test pressure')
+            let caught: Error & { code?: string } | null = null
+            try {
+                await engine.sendMessage(session.id, { text: 'hello' })
+            } catch (err) {
+                caught = err as Error & { code?: string }
+            }
+            expect(caught).not.toBeNull()
+            expect(caught?.code).toBe(FLEET_UPGRADE_DRAIN_REFUSED_CODE)
+            expect(caught?.message).toMatch(/NOT a hub remat/)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('sendMessage allows mid-turn (thinking) while upgrade-drain armed', async () => {
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            const session = engine.getOrCreateSession('hot-s', {
+                path: '/tmp', host: 'box', flavor: 'cursor',
+            }, null, 'default')
+            ;(engine as any).sessionCache.getSession(session.id).thinking = true
+            armFleetUpgradeDrain('test pressure')
+            // May still throw for other reasons (messageService stub); only assert drain code absent.
+            try {
+                await engine.sendMessage(session.id, { text: 'steer me', localId: 'l1', deliveryMode: 'steer' })
+            } catch (err) {
+                const e = err as Error & { code?: string }
+                expect(e.code).not.toBe(FLEET_UPGRADE_DRAIN_REFUSED_CODE)
+            }
+        } finally {
+            engine.stop()
+        }
+    })
+})

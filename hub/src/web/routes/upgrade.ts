@@ -22,6 +22,15 @@ import {
     setFleetUpgradeMachinePolicy,
     setFleetUpgradePolicy,
 } from '../../upgrade/fleetUpgradePolicy'
+import {
+    buildFleetUpgradeCurrencyView,
+    listFleetUpgradeCurrency,
+} from '../../upgrade/fleetUpgradeCurrency'
+import { cancelFleetUpgradeNotice } from '../../upgrade/fleetUpgradeOrchestrator'
+import {
+    getFleetUpgradeDrainState,
+} from '../../upgrade/fleetUpgradeDrain'
+import { resolveFleetUpgradeScheduleKnobs } from '../../upgrade/fleetUpgradeSchedule'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -153,6 +162,48 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
     const pushBody = z.object({
         machineIds: z.array(z.string().min(1)).min(1),
         forceAlert: z.boolean().optional(),
+    })
+
+    /**
+     * A6.5 currency surface (#359 req 6). Auditors assert gap without
+     * reimplementing the clock. `currencyUnknown: true` while trailing means
+     * the clock is missing — never treat as current.
+     */
+    app.get('/upgrade/currency', (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: 'Fleet upgrade currency is only available in the default namespace' }, 403)
+        }
+        const nowMs = Date.now()
+        const knobs = resolveFleetUpgradeScheduleKnobs()
+        const drain = getFleetUpgradeDrainState()
+        const rows = listFleetUpgradeCurrency().map((row) => buildFleetUpgradeCurrencyView({
+            machineId: row.machineId,
+            trailing: true,
+            tipKey: row.tipKey,
+            nowMs,
+            isWorking: false,
+            phase: row.noticeArmedAtMs ? 'notice' : 'soft',
+            knobs,
+        }))
+        return c.json({
+            at: new Date(nowMs).toISOString(),
+            deadlineDays: knobs.deadlineDays,
+            hardCeilingDays: 14,
+            upgradeDrain: drain,
+            machines: rows,
+        })
+    })
+
+    app.post('/upgrade/currency/:machineId/cancel-notice', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: 'Fleet upgrade currency is only available in the default namespace' }, 403)
+        }
+        const machineId = c.req.param('machineId')
+        const cancelled = cancelFleetUpgradeNotice(machineId, Date.now())
+        if (!cancelled) {
+            return c.json({ error: 'No notice window armed for this machine' }, 404)
+        }
+        return c.json({ cancelled: true, machineId })
     })
 
     /** Operator-initiated fan-out. Does not run on keepalive. */

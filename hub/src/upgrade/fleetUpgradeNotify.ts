@@ -1,25 +1,42 @@
 /**
- * Pluggable external notification for fleet-upgrade **alert** policy.
+ * Pluggable external notification for fleet-upgrade events.
  *
  * FORK-ONLY soup. Generic on purpose: Teams / Mattermost / email / custom
  * scripts are **consumers** of this hook, not shapes baked into the hub.
  * Ian's ansible `hapi_update.py` Teams path should post through a consumer of
  * this hook instead of reimplementing seal poll + idle-gate from scratch
- * (heavygee/hapi#358).
+ * (heavygee/hapi#358 / #359).
  *
  * Built-in consumer: `HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL` POSTs the event JSON
  * as `application/json`. Not Teams Adaptive Card shaped — wrap externally if
  * the sink needs a card.
+ *
+ * `kind` is forward-compatible: consumers must ignore unknown kinds.
  */
 
+import type { FleetUpgradePolicy } from '@hapi/protocol/upgradeChannel'
+
+export type FleetUpgradeAlertKind =
+    | 'upstream-seal-new'
+    | 'upgrade-scheduled'
+    | 'upgrade-cancelled'
+    | 'upgrade-aborted'
+    | 'upgrade-forced'
+    | 'upgrade-applied'
+    | 'upgrade-rollback'
+
 export type FleetUpgradeAlertEvent = {
-    kind: 'upstream-seal-new'
-    tag: string
+    kind: FleetUpgradeAlertKind
+    tag?: string
+    machineId?: string
     remoteSha256?: string
-    manifestUrl: string
+    manifestUrl?: string
     reason: string
-    policy: 'alert'
+    policy: FleetUpgradePolicy
     at: string
+    forceAt?: string
+    phase?: string
+    cancelHint?: string
 }
 
 export type FleetUpgradeAlertNotifier = (
