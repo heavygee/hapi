@@ -145,7 +145,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-        // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
+        // Defaults include peer + session_job + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
             'change_title',
             'display_image',
@@ -154,6 +154,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'session_job',
             'session_waiting',
             'spawn_peer',
@@ -308,15 +309,17 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         try {
             await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-            // session_job / session_waiting are own-session — kept when peer tools are stripped.
+            // session_job / session_waiting / search_content are own-session —
+            // kept when peer tools are stripped. Order matches registration
+            // (session_* before search_content).
             expect([...harness.tools.keys()]).toEqual([
                 'change_title',
                 'display_image',
                 'display_video',
                 'display_media',
                 'session_job',
-                'search_content',
                 'session_waiting',
+                'search_content',
             ])
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS

@@ -197,6 +197,16 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
+                        // Disarm the resume-mismatch guard too. It is still armed
+                        // with the id we asked Claude to resume, and a /clear
+                        // legitimately rotates to a new transcript — so
+                        // decideClaudeSessionFound saw requested=A, reported=B,
+                        // no fork, and REJECTED, leaving onSessionFound to skip
+                        // the id commit entirely. The hub then kept
+                        // claudeSessionId pointing at the transcript the user had
+                        // just discarded. The guard must not fire on the user's
+                        // own /clear.
+                        currentSession.armResumeGuard(null);
                     }
                     currentSession.onSessionFound(sessionId);
                 } else {

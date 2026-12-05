@@ -2739,15 +2739,16 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[0]).toEqual([{ type: 'text', text: 'finish the task' }]);
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         // Successful auto-continue must not stamp Blocked / "not retried" give-up.
+        // A prior absorb grafted an ACP-rejection assertion here whose summary
+        // ("invalid session") this fixture never produces — promptErrors has
+        // one RetriableError and Continue succeeds. Restored the fork tail.
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: expect.stringContaining('invalid session')
+            message: expect.stringContaining('not retried')
         }));
-        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
-            message: expect.stringMatching(
-                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"ACP backend rejected the request: invalid session".*\}/
-            )
+            message: expect.stringMatching(/AGENT_NOTIFY_SUMMARY \{.*"status":"blocked"/)
         }));
     });
 
@@ -2793,10 +2794,9 @@ describe('cursorAcpRemoteLauncher', () => {
                 /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"Cursor Agent failed after 3 retries\."\}/
             )
         }));
-        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-            type: 'message',
-            message: expect.stringMatching(/AGENT_NOTIFY_SUMMARY \{.*"status":"blocked"/)
-        }));
+        // Do not follow with `.not.toHaveBeenCalledWith(... /"status":"blocked"/)`:
+        // that regex is a strict superset of the positive assertion above and
+        // makes the test unsatisfiable (upstream copy at f288d8511).
     });
 
     it('stamps Blocked when auto-continue after tool activity also fails', async () => {
