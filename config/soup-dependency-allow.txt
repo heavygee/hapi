@@ -1,0 +1,19 @@
+# Dependency declarations that may legitimately be absent from the composed
+# soup tip even though fork main declares them.
+#
+# Format: <path-to-package.json> <section>:<name>
+#   e.g.  web/package.json dependencies:@elevenlabs/client
+#
+# Checked by scripts/tooling/hapi-soup-dependency-parity-check.mjs, which runs
+# before promote in hapi-driver-rebuild.sh.
+#
+# EVERY entry needs a reason and an exit condition. "The gate was in the way"
+# is not a reason — if a dependency is genuinely gone, the import that needs it
+# is gone too, and this file should stay empty.
+#
+# Dependencies the base gained AFTER the tip was cut do NOT belong here; the
+# check is merge-base-gated and already ignores those.
+
+# (empty — the three drops open on 2026-12-05 are real and are being fixed on
+# the tip, not waived here: shared mdast-util-gfm, shared
+# micromark-extension-gfm, web @elevenlabs/client)
