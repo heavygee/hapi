@@ -14,6 +14,12 @@
 # Case 2 is the one that matters. Case 1 exists so a trivially-always-red
 # implementation cannot pass this file — the first harness for this bug posted
 # nothing at all in BOTH directions and briefly looked like a confirmation.
+#
+# This drives process_sha, NOT run_sha, on purpose. The fix needs the subshell's
+# `set -e` AND a capture that is not `||` — errexit suppression on the left of
+# `||` overrides the inner `set -e`. Testing run_sha alone would pass while the
+# call site was silently blind. Verified by mutating the capture style on a copy:
+# case 2 then reports `posted success`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

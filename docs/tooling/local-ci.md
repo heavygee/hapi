@@ -85,21 +85,31 @@ and it is the fork's only pre-merge signal, so that green was load-bearing.
 of capturing a status disables errexit for that call, and **a subshell inherits
 the disabled state**. Measured, all three shapes:
 
-| shape | early failure | posted |
-|---|---|---|
-| `set +e; run_sha; rc=$?` | keeps running | **rc of the LAST command** |
-| `rc=0; run_sha \|\| rc=$?` | keeps running | **rc of the LAST command** |
-| `( set -e; … )` inside `run_sha` | aborts at the failure | rc of the failing suite |
+**It takes BOTH halves to be safe**: `set -e` inside the subshell *and* a
+capture that is not `||`. Either alone is blind. The full matrix, measured:
+
+| inner `set -e` | capture at the call site | post-failure suite | rc |
+|---|---|---|---|
+| no | `set +e; run_sha; rc=$?` | **ran** | **0** ← the original defect |
+| no | `run_sha \|\| rc=$?` | **ran** | **0** ← reads cleaner, equally blind |
+| **yes** | `run_sha \|\| rc=$?` | **ran** | **0** ← inner `set -e` DEFEATED by `\|\|` |
+| yes | `set +e; run_sha; rc=$?` | did not run | 1 ← current, correct |
 
 So the suites ran in sequence with no errexit, and the subshell's status was
 just `test:cli:integration`'s. A failing `bun typecheck`, `test:e2e` or
 `bun run test` was masked. Four PRs (#353, #346, #309, #300) merged with a
 green `oos-linux/test` that only ever attested to the final suite.
 
-Note the second row: dropping `set +e` in favour of `|| rc=$?` reads cleaner
-and **does not fix this** — a command on the left of `||` has errexit
-suppressed too. The only fix is `set -e` *inside* the subshell, which is why
-that line is there with a comment telling you not to remove it.
+Row 3 is the trap, because it defeats the obvious reading of row 4. The inner
+`set -e` does **not** make the capture style cosmetic: errexit suppression on
+the left of `||` overrides an explicit `set -e` inside the subshell. Swapping
+`set +e; run_sha; rc=$?` for the tidier `run_sha || rc=$?` silently restores
+the whole defect even with the guard line still sitting there.
+
+You do not have to take that on trust. `hapi-local-ci.test.sh` drives
+`process_sha` end to end rather than `run_sha` in isolation, so it fails on
+that exact mutation — verified by making the change on a copy and watching
+case 2 report `posted success`.
 
 A `set +e` wrapping a subshell is only safe when the subshell's commands are
 `&&`-joined, since the failure then short-circuits into the subshell's status —

@@ -211,6 +211,11 @@ process_sha() {
         return 0
     fi
 
+    # Do NOT "tidy" this into `run_sha "$sha" || rc=$?`. errexit suppression on
+    # the left of `||` OVERRIDES the `set -e` inside run_sha's subshell, so that
+    # shape silently restores the masked-failure bug with the guard line still
+    # in place. Measured; see docs/tooling/local-ci.md § errexit, row 3.
+    # hapi-local-ci.test.sh fails on that mutation.
     local rc=0
     set +e
     run_sha "$sha"
