@@ -271,11 +271,20 @@ wait_health() {
     return 1
 }
 
+# Absolute path — /usr/local/sbin/systemctl is the operator guard that BLOCKS
+# hub restarts even as root. Layer B finalize is an authorized root path and
+# must talk to real systemd (#360 P1).
+SYSTEMCTL_BIN=/bin/systemctl
+
 supervisor_restart() {
     local -a units=("$HUB_UNIT")
     [[ "$RUNNER_UNIT" != none ]] && units+=("$RUNNER_UNIT")
-    systemctl reset-failed "${units[@]}" >/dev/null 2>&1 || true
-    systemctl restart "${units[@]}"
+    if [[ ! -x "$SYSTEMCTL_BIN" ]]; then
+        echo "ERROR: $SYSTEMCTL_BIN missing" >&2
+        return 1
+    fi
+    "$SYSTEMCTL_BIN" reset-failed "${units[@]}" >/dev/null 2>&1 || true
+    "$SYSTEMCTL_BIN" restart "${units[@]}"
 }
 
 # Root-only staging beside /opt/hapi (same FS as INSTALL_BIN). Must NOT live

@@ -3148,6 +3148,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        // Hub-side queued prompt sets thinking=true before CLI keepalive — reset
+        // A6.5 continuous-idle here too, not only on the rising-edge alive (#360 P2).
+        const queuedSession = this.sessionCache.getSession(actualSessionId)
+        touchFleetUpgradeWorkingState(
+            queuedSession?.metadata?.machineId ?? null,
+            true,
+            Date.now(),
+        )
     }
 
     /**

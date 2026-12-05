@@ -132,6 +132,20 @@ else
     echo "not ok - runner-success routes Layer B through hub scheduler"
     fail=1
 fi
+if grep -q 'SYSTEMCTL_BIN=/bin/systemctl' "$LAUNCHER" \
+    && grep -q '"\$SYSTEMCTL_BIN" restart' "$LAUNCHER"; then
+    echo "ok - finalize uses /bin/systemctl not PATH wrapper"
+else
+    echo "not ok - finalize uses /bin/systemctl not PATH wrapper"
+    fail=1
+fi
+if grep -q 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" \
+    && grep -A5 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" | grep -q 'touchFleetUpgradeWorkingState'; then
+    echo "ok - queued prompt resets upgrade idle clocks"
+else
+    echo "not ok - queued prompt resets upgrade idle clocks"
+    fail=1
+fi
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
