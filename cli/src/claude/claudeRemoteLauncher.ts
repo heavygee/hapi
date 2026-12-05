@@ -2,10 +2,10 @@ import { Session } from "./session";
 import { claudeRemote, type ClaudeSteerTarget, type CompactSummaryPayload } from "./claudeRemote";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
-import { convertAgentMessage } from "@/agent/messageConverter";
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { hashObject } from "@/utils/deterministicJson";
+import { convertAgentMessage } from "@/agent/messageConverter";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
@@ -24,6 +24,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from "@/modules/common/remote/RemoteLauncherBase";
+import { isUnrecoverableClaudeResumeError } from "./utils/claudeResumeError";
 
 interface PermissionsField {
     date: number;
@@ -163,9 +164,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         const permissionHandler = new PermissionHandler(session);
         this.permissionHandler = permissionHandler;
 
-        const toolResultImages = new ClaudeToolResultImages();
         const messageQueue = new OutgoingMessageQueue(
-            (logMessage) => toolResultImages.send(session.client, logMessage)
+            (logMessage) => session.client.sendClaudeSessionMessage(logMessage)
         );
 
         permissionHandler.setOnPermissionRequest((toolCallId: string) => {
@@ -514,6 +514,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 this.abortFuture = new Future<void>();
                 let modeHash: string | null = null;
                 let mode: EnhancedMode | null = null;
+                // Assigned by setEffortApplier below and read by the effort-only
+                // fast path in nextMessage(); the declaration was missing, so the
+                // assignment wrote to an undeclared name and no live effort change
+                // could ever be applied.
                 let applyEffort: ((effort: string | null) => Promise<boolean>) | null = null;
                 // True once onReady() has fired at least once during this
                 // attempt. Used to distinguish an immediate/deterministic
@@ -777,8 +781,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
                             return null;
                         },
-                        onSessionFound: (sessionId) => {
-                            session.onSessionFound(sessionId);
+                        onSessionFound: (sessionId, extras) => {
+                            session.onSessionFound(sessionId, extras);
                             // The one-time --resume/--fork-session flags must only
                             // be dropped once the launched session materialized on
                             // disk. If claudeRemote() exits before the transcript
@@ -798,19 +802,14 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),
                         onAccountIdentity: (identity) => sdkToLogConverter.updateAccountIdentity?.(identity),
                         onFirstResult: (initialMessage) => {
-                            // SDK streams omit Claude Code's native ai-title; it is only in the transcript.
-                            const sessionId = session.sessionId;
-                            void (sessionId ? readNativeSessionTitle(session.path, sessionId) : Promise.resolve(null))
-                                .then((nativeTitle) => applySessionTitleFallback(
-                                    session.client,
-                                    nativeTitle ?? stripAttachmentReferences(initialMessage)
-                                ));
+                            applySessionTitleFallback(session.client, initialMessage);
                         },
                         onResultAccepted: (keepClearHookPending = false) => {
-                            // The input has completed at the SDK boundary even
-                            // if ready is deferred (compact summary lookup, or
-                            // a steer follow-up turn). A later stream failure
-                            // must not replay it.
+                            // The input has completed at the SDK boundary even if
+                            // ready is deferred (compact summary lookup, or a steer
+                            // follow-up turn). A later stream failure must recover
+                            // only the outstanding steer, not replay the prompt
+                            // that already ran.
                             reachedReadyThisAttempt = true;
                             inFlightMessage = null;
                             clearHookSessionId = undefined;
@@ -893,6 +892,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         signal: controller.signal,
                     });
 
+                    // consumeOneTimeFlags stays in onSessionFound (main): only drop
+                    // --resume once Claude actually captured a session id.
+
                     if (!this.exitReason && controller.signal.aborted) {
                         if (this.restartRequested) {
                             this.restartRequested = false;
@@ -969,6 +971,20 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
                     if (!this.exitReason) {
                         const detail = e instanceof Error ? e.message : String(e);
+
+                        // Unrecoverable resume failures (e.g. live agent holding
+                        // the session) cannot be fixed by identical relaunches.
+                        const unrecoverable = isUnrecoverableClaudeResumeError(e);
+                        if (unrecoverable) {
+                            // nextMessage() already dequeued into inFlightMessage;
+                            // restore so a failed live-agent probe does not eat the prompt.
+                            restoreInFlightMessage();
+                            const reason = `Cannot resume session: ${detail}`;
+                            logger.debug(`[remote]: launch unrecoverable; stopping`);
+                            session.client.sendSessionEvent({ type: 'message', message: reason });
+                            this.exitReason = 'exit';
+                            break;
+                        }
 
                         if (reachedReadyThisAttempt) {
                             immediateFailureCount = 0;

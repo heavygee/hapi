@@ -8,10 +8,10 @@ import {
     consumeComposerSendIntent,
     type ComposerSendIntent,
 } from '@/lib/messageDelivery'
-import { isObject, safeStringify } from '@hapi/protocol'
+import { safeStringify, isObject } from '@hapi/protocol'
+import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { renderEventLabel } from '@/chat/presentation'
-import type { ChatBlock, CliOutputBlock, CodexReview, RoundSummary, UsageData } from '@/chat/types'
-import type { AgentEvent, ToolCallBlock } from '@/chat/types'
+import type { ChatBlock, CliOutputBlock, CodexReview, DisplayLinksBlock, RoundSummary, UsageData, AgentEvent, ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock, VisibleChatBlock } from '@/chat/toolGroups'
 import { visibleBlockRole } from '@/chat/toolGroups'
 import type { AttachmentMetadata, MessageStatus as HappyMessageStatus, Session } from '@/types/api'
@@ -53,6 +53,12 @@ export type HappyChatMessageMetadata = {
     model?: string | null
     roundSummary?: RoundSummary
     review?: CodexReview
+    /** Soft peer nametag from hub message meta (#1203). */
+    sentFrom?: string
+    peer?: {
+        sourceSessionId?: string
+        sourceName?: string
+    }
     /**
      * Distinct turn count when this block carries an aggregated response
      * group footer. Single-turn blocks omit this field so the existing
@@ -324,7 +330,7 @@ export function aggregateResponseGroups(
 
         const roundSummary = block.kind === 'tool-group'
             ? block.roundSummary
-            : block.kind === 'user-text' || block.kind === 'agent-event'
+            : block.kind === 'user-text' || block.kind === 'agent-event' || block.kind === 'display-links'
                 ? undefined
                 : block.roundSummary
         groupRoundSummary ??= roundSummary
@@ -437,43 +443,37 @@ function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
     return []
 }
 
+function getSourceMessageIdForBlock(block: VisibleChatBlock): string | undefined {
+    return getSourceMessageIdsForBlock(block)[0]
+}
+
 type SourceAwareTextMessagePart = {
     type: 'text'
     text: string
     sourceMessageId?: string
-    sourceMessageIds?: string[]
 }
 
 type SourceAwareReasoningMessagePart = {
     type: 'reasoning'
     text: string
     sourceMessageId?: string
-    sourceMessageIds?: string[]
 }
 
-// A block that kept both its live and terminal rows carries several source
-// ids. Exposing only the first leaves a search hit on any later id to fall
-// back to the group-wide marker, which then matches the first occurrence
-// anywhere in the joined reply (tiann/hapi#1598 review).
 function createTextMessagePart(block: VisibleChatBlock, text: string): SourceAwareTextMessagePart {
-    const sourceMessageIds = getSourceMessageIdsForBlock(block)
-    const sourceMessageId = sourceMessageIds[0]
+    const sourceMessageId = getSourceMessageIdForBlock(block)
     return {
         type: 'text',
         text,
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-        ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
+        ...(sourceMessageId ? { sourceMessageId } : {})
     }
 }
 
 function createReasoningMessagePart(block: VisibleChatBlock, text: string): SourceAwareReasoningMessagePart {
-    const sourceMessageIds = getSourceMessageIdsForBlock(block)
-    const sourceMessageId = sourceMessageIds[0]
+    const sourceMessageId = getSourceMessageIdForBlock(block)
     return {
         type: 'reasoning',
         text,
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-        ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
+        ...(sourceMessageId ? { sourceMessageId } : {})
     }
 }
 
@@ -618,12 +618,14 @@ function isSystemNoteMeta(meta: unknown): boolean {
     return (meta as { sentFrom?: unknown }).sentFrom === 'hapi-system'
 }
 
-function toThreadMessageLike(
+export function toThreadMessageLike(
     block: VisibleChatBlock,
     threadMessageId: string,
-    timestamp: number
+    timestamp: number,
+    showAgentContract = false
 ): ThreadMessageLike {
     if (block.kind === 'user-text') {
+        const peerMeta = peerProvenanceFromMeta(block.meta)
         return {
             role: 'user',
             id: threadMessageId,
@@ -640,6 +642,7 @@ function toThreadMessageLike(
                     attachments: block.attachments,
                     invokedAt: block.invokedAt,
                     steered: block.steered,
+                    ...peerMeta,
                     ...(isObject(block.meta) && typeof block.meta.translatedFrom === 'string'
                         ? { translatedFrom: block.meta.translatedFrom }
                         : {}),
@@ -657,7 +660,7 @@ function toThreadMessageLike(
             role: 'assistant',
             id: threadMessageId,
             createdAt: new Date(timestamp),
-            content: [createTextMessagePart(block, block.text)],
+            content: [createTextMessagePart(block, textForHumanRender(block.text, showAgentContract))],
             metadata: {
                 custom: {
                     kind: 'assistant',
@@ -807,6 +810,29 @@ function toThreadMessageLike(
         }
     }
 
+    if (block.kind === 'display-links') {
+        const linksBlock: DisplayLinksBlock = block
+        return {
+            role: 'assistant',
+            id: threadMessageId,
+            createdAt: new Date(timestamp),
+            content: [{
+                type: 'tool-call',
+                toolCallId: linksBlock.id,
+                toolName: 'DisplayLinks',
+                argsText: '',
+                artifact: linksBlock
+            }],
+            metadata: {
+                custom: {
+                    kind: 'tool',
+                    toolCallId: linksBlock.id,
+                    invokedAt: linksBlock.invokedAt ?? null
+                } satisfies HappyChatMessageMetadata
+            }
+        }
+    }
+
     const toolBlock: ToolCallBlock = block
     const inputText = safeStringify(toolBlock.tool.input)
 
@@ -833,6 +859,31 @@ function toThreadMessageLike(
                 model: toolBlock.model
             } satisfies HappyChatMessageMetadata
         }
+    }
+}
+
+export function textForHumanRender(raw: string, showAgentContract: boolean): string {
+    if (showAgentContract) return raw
+    return stripNotifySummaryFooter(raw)
+}
+
+function peerProvenanceFromMeta(meta: unknown): Pick<HappyChatMessageMetadata, 'sentFrom' | 'peer'> {
+    if (!meta || typeof meta !== 'object') return {}
+    const record = meta as Record<string, unknown>
+    const sentFrom = typeof record.sentFrom === 'string' ? record.sentFrom : undefined
+    const peerRaw = record.peer
+    if (!peerRaw || typeof peerRaw !== 'object') {
+        return sentFrom ? { sentFrom } : {}
+    }
+    const peer = peerRaw as Record<string, unknown>
+    const sourceSessionId = typeof peer.sourceSessionId === 'string' ? peer.sourceSessionId : undefined
+    const sourceName = typeof peer.sourceName === 'string' ? peer.sourceName : undefined
+    const peerOut = sourceSessionId || sourceName
+        ? { sourceSessionId, sourceName }
+        : undefined
+    return {
+        ...(sentFrom ? { sentFrom } : {}),
+        ...(peerOut ? { peer: peerOut } : {}),
     }
 }
 

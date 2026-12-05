@@ -123,21 +123,6 @@ Dated tip releases `hapi-soup-v*` remain immutable archives. The channel is a
 (`--latest=false`) + `gh release upload --clobber`. Never delete-then-recreate
 (async tag GC can orphan drafts → public asset 404s).
 
-**Release notes (fleet-first):** fork GH releases exist for the fleet. On every
-seal, `hapi-fleet` GitHub release body **and** the `NOTES.md` asset must carry
-the official changelog, plus a short seal/poll footer. Pointer-only stubs are
-forbidden. Dated tip release bodies are secondary archives; Layer A / pets
-materialize notes from `…/releases/download/hapi-fleet/NOTES.md`.
-
-**No truncation:** commit lists are complete (UI scrolls). Never emit
-`truncated at N` in NOTES / channel body. Count must match `--no-merges` log
-lines (the old `rev-list` vs `--no-merges` mismatch invented fake truncations).
-
-**Catch-up baseline:** `soup-artifacts/fleet-notes-baseline-tag.txt` records the
-last tip whose notes actually landed on the channel. Next seal ranges
-**baseline → sealed tip** (full git subjects) so a missed NOTES upload is not
-lost forever. Successful channel upsert advances the baseline to the sealed tip.
-
 **Do not** poll `releases/latest` or pin forever on
 `HAPI_UPSTREAM_SEAL_TAG=hapi-soup-v…` (proof-only / break-glass).
 
@@ -204,9 +189,33 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 ## Apply sequence (standalone hub - Layer A)
 
-1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/`.
-2. Point local offer tip pointer → that tip.
-3. Existing #247/#251 path: offer moves → machine-policy runner apply.
+1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/` **only when hub
+   `fleetUpgradePolicy` is `auto`** (heavygee/hapi#358). Digest-new under
+   `alert`/`silent` does **not** materialize.
+2. Point local offer tip pointer → that tip (when materialized).
+3. Existing #247/#251 path: offer moves → **per-machine** effective policy
+   keepalive / push applies runners (`auto` only).
+
+### Materialize vs runner apply (do not conflate)
+
+| Gate | What it controls | Source of truth |
+|------|------------------|-----------------|
+| Layer A `config.apply` | Download/stage tip into local `soup-artifacts` | Hub-default `fleetUpgradePolicy` + env kill-switch (#358) |
+| Keepalive / push | Runner self-upgrade RPC | `getEffectiveFleetUpgradePolicy(machineId)` |
+
+### `HAPI_UPSTREAM_SEAL_APPLY` precedence (#358)
+
+Deliberate break from the pre-#358 default (`APPLY` unset → always materialize):
+
+1. `HAPI_UPSTREAM_SEAL_APPLY=0|false|off|no` → **never** materialize (ops freeze).
+2. Else hub policy `auto` → materialize.
+3. Else `alert` / `silent` → do not materialize.
+4. `alert` + digest-new → fire pluggable external notify
+   (`registerFleetUpgradeAlertNotifier` / `HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL`).
+   Generic JSON POST — Teams Adaptive Cards are a **consumer**, not the hub shape.
+
+Unset `HAPI_UPSTREAM_SEAL_APPLY` no longer means apply-on. Settings policy is the
+steady-state control; the env var is the emergency brake only.
 
 ## Operator seal action
 

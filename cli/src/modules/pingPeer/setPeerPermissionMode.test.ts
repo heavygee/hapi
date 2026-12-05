@@ -60,12 +60,12 @@ describe('setPeerPermissionMode', () => {
 
         expect(error).toBeInstanceOf(PingPeerError)
         expect((error as PingPeerError).code).toBe('bad_args')
-        expect((error as PingPeerError).message).toContain('allowed: default, read-only, autoReview, yolo')
+        expect((error as PingPeerError).message).toContain('allowed: default, read-only, safe-yolo, autoReview, yolo')
         expect(http.post).toHaveBeenCalledTimes(1)
     })
 
-    it('rejects Safe Yolo for Codex without calling the hub', async () => {
-        const http = createHttpMock({ flavor: 'codex', active: false })
+    it('rejects Safe Yolo for a shared session without calling the hub', async () => {
+        const http = createHttpMock({ flavor: 'codex', active: false, shared: true })
 
         await expect(setPeerPermissionMode({ ...base, sessionIdPrefix: sessionId, mode: 'safe-yolo', http: http as never }))
             .rejects.toMatchObject({ code: 'bad_args', message: "invalid mode 'safe-yolo' for codex; allowed: default, read-only, autoReview, yolo" })

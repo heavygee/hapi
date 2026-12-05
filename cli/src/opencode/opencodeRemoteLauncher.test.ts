@@ -4021,7 +4021,14 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         expect(JSON.stringify(harness.promptContents[1])).not.toContain('skill_lookup');
     });
 
-    it.each(['v1', 'v2'] as const)('leaves media delivery to tool discovery on opencode %s', async (version) => {
+    // RESTATED (absorb 9a4822484) — was 'leaves media delivery to tool discovery
+    // on opencode %s'. Same single decision as
+    // claude/utils/systemPrompt.peerTools.test.ts and
+    // opencode/utils/systemPrompt.test.ts: upstream deleted
+    // modules/common/displayImagePrompt.ts and moved the contract into tool
+    // descriptions; this tree keeps the prompt injection. Reasoning and the
+    // revert recipe live on the peerTools test; ledger row A14.
+    it.each(['v1', 'v2'] as const)('injects media delivery guidance on opencode %s (fork contract)', async (version) => {
         harness.detectedVersion = version;
         const { session } = createSessionStub([
             { message: 'first', mode: createMode() },
@@ -4030,12 +4037,14 @@ describe('opencodeRemoteLauncher inline model switch', () => {
 
         await opencodeRemoteLauncher(session as never);
 
-        for (const prompt of harness.promptContents) {
-            expect(JSON.stringify(prompt)).not.toContain('display_image');
-            expect(JSON.stringify(prompt)).not.toContain('display_video');
-            expect(JSON.stringify(prompt)).not.toContain('display_media');
-        }
-        expect(JSON.stringify(harness.promptContents[0])).toContain('hapi_change_title');
+        // Only the FIRST prompt carries the injection, same as hapi_change_title
+        // below — later turns are the bare user text. Upstream's version looped
+        // over every prompt, which it could because it asserted absence.
+        const first = JSON.stringify(harness.promptContents[0]);
+        expect(first).toContain('display_image');
+        expect(first).toContain('display_video');
+        expect(first).toContain('display_media');
+        expect(first).toContain('hapi_change_title');
     });
 
     it('spawns the ACP backend with an explicit --port/--hostname from allocateFreePort', async () => {

@@ -25,6 +25,8 @@ import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
 
+// Mirrors cli/src/modules/pingPeer/pingPeer.ts — hub must not import from cli.
+
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
 
@@ -311,7 +313,9 @@ export class MessageService {
 
     getQueuedState(sessionId: string, localIds: string[]): QueuedStateResponse {
         const states = this.store.messages.getLocalMessageStates(sessionId, localIds)
-        const dispatchingLocalIds = states.filter(state => state.invokedAt === null && state.deliveryState === 'dispatching').map(state => state.localId)
+        const dispatchingLocalIds = states
+            .filter((state) => state.invokedAt === null && state.deliveryState === 'dispatching')
+            .map((state) => state.localId)
         return {
             ...(dispatchingLocalIds.length ? { dispatchingLocalIds } : {}),
             queuedLocalIds: states
@@ -579,6 +583,81 @@ export class MessageService {
         }
     }
 
+    /**
+     * Bounded window centered on a hub message id — used by Session Log jump
+     * so long sessions snap to context instead of walking every older page.
+     */
+    getMessagesAround(
+        sessionId: string,
+        aroundId: string,
+        options: { limit: number } = { limit: 50 }
+    ): MessagesResponse | null {
+        const target = this.store.messages.getMessageByIdForSession(sessionId, aroundId)
+        if (!target) {
+            return null
+        }
+
+        const safeLimit = Math.max(5, Math.min(200, options.limit))
+        const beforeHalf = Math.max(1, Math.floor((safeLimit - 1) * 0.6))
+        const afterHalf = Math.max(1, safeLimit - 1 - beforeHalf)
+        const position = {
+            at: target.invokedAt ?? target.createdAt,
+            seq: target.seq
+        }
+        const epoch = this.store.messages.getMessageEpoch(sessionId)
+        const snapshotHead = this.store.messages.getNewestMessagePosition(sessionId)
+
+        const older = this.store.messages.getMessagesByPosition(sessionId, beforeHalf, position)
+        const newer = this.store.messages.getMessagesAfterPosition(sessionId, afterHalf, position)
+        const byId = new Map<string, typeof target>()
+        for (const row of older) byId.set(row.id, row)
+        byId.set(target.id, target)
+        for (const row of newer) byId.set(row.id, row)
+
+        const stored = [...byId.values()].sort((a, b) => {
+            const at = (a.invokedAt ?? a.createdAt) - (b.invokedAt ?? b.createdAt)
+            return at !== 0 ? at : a.seq - b.seq
+        })
+        const messages = toVisibleDecryptedMessages(stored)
+
+        const oldest = stored[0] ?? null
+        const oldestSeq = oldest?.seq ?? null
+        const oldestPositionAt = oldest ? oldest.invokedAt ?? oldest.createdAt : null
+        const hasMore = oldestSeq !== null && oldestPositionAt !== null
+            && this.store.messages.getMessagesByPosition(
+                sessionId,
+                1,
+                { at: oldestPositionAt, seq: oldestSeq }
+            ).length > 0
+
+        const newest = stored[stored.length - 1] ?? null
+        const hasMoreNewer = newest != null
+            && this.store.messages.getMessagesAfterPosition(
+                sessionId,
+                1,
+                { at: newest.invokedAt ?? newest.createdAt, seq: newest.seq }
+            ).length > 0
+
+        return {
+            messages,
+            page: {
+                direction: 'before',
+                limit: safeLimit,
+                epoch,
+                reset: true,
+                nextBeforeSeq: oldestSeq,
+                nextBeforeAt: oldestPositionAt,
+                nextAfterSeq: null,
+                nextAfterAt: null,
+                snapshotHeadSeq: snapshotHead?.seq ?? null,
+                snapshotHeadAt: snapshotHead?.at ?? null,
+                hasMore,
+                hasMoreNewer,
+                aroundId
+            }
+        }
+    }
+
     /** CLI reconnect backfill — excludes future-scheduled rows so the runner does
      *  not consume them ahead of their scheduled_at.  See messages.ts:getDeliverableMessagesAfter. */
     getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
@@ -596,8 +675,7 @@ export class MessageService {
             createdAt: message.createdAt,
             invokedAt: message.invokedAt,
             scheduledAt: message.scheduledAt,
-            ...(message.deliveryState ? { deliveryState: message.deliveryState } : {}),
-            ...(message.deliveryPending ? { deliveryPending: true as const } : {})
+            ...(message.deliveryState ? { deliveryState: message.deliveryState } : {})
         }))
     }
 
@@ -972,7 +1050,11 @@ export class MessageService {
             text: string
             localId?: string | null
             attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            sentFrom?: 'telegram-bot' | 'webapp' | 'peer' | 'hapi-system'
+            peer?: {
+                sourceSessionId?: string
+                sourceName?: string
+            }
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
@@ -1036,7 +1118,16 @@ export class MessageService {
             text: string
             localId?: string | null
             attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            // 'peer' and the peer block are fork-only (ledger A17) and are read
+            // below to persist meta.peer. Upstream's signature for this private
+            // helper has neither, and the merge took it while the public
+            // sendMessage above kept both — so the values arrived and the
+            // compiler rejected reading them.
+            sentFrom?: 'telegram-bot' | 'webapp' | 'peer' | 'hapi-system'
+            peer?: {
+                sourceSessionId?: string
+                sourceName?: string
+            }
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         },
@@ -1060,6 +1151,16 @@ export class MessageService {
             payload.deliveryMode,
             payload.scheduledAt
         )
+        // Omit empty peer:{} — only persist when a sourceSessionId was resolved.
+        const peer = sentFrom === 'peer'
+            && payload.peer?.sourceSessionId
+            ? {
+                sourceSessionId: payload.peer.sourceSessionId,
+                ...(payload.peer.sourceName
+                    ? { sourceName: payload.peer.sourceName }
+                    : {})
+            }
+            : undefined
 
         const content = {
             role: 'user',
@@ -1071,6 +1172,7 @@ export class MessageService {
             meta: {
                 sentFrom,
                 deliveryMode,
+                ...(peer ? { peer } : {}),
                 // `translatedFrom`: what the user typed; `content.text` holds the English
                 // sent to the agent. `translationFailed`: the provider failed, so the
                 // original text was sent as-is.

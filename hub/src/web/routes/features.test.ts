@@ -125,4 +125,23 @@ describe('features routes', () => {
             error: 'Feature settings are only available to the hub owner'
         })
     })
+
+    it('returns githubPrAwareness default off', async () => {
+        const app = createApp({
+            getGithubPrAwareness: () => ({ enabled: false, source: 'default' }),
+            setGithubPrAwareness: async () => {
+                throw new Error('should not write')
+            }
+        })
+
+        const response = await app.request('/api/features')
+        expect(response.status).toBe(200)
+        // toMatchObject, not toEqual: this fork-only test was written when
+        // /api/features returned githubPrAwareness alone, and upstream's
+        // endpoint now also carries prChipDisplay. Its subject is the default,
+        // not the full payload shape, which features.test.ts already covers.
+        expect(await response.json()).toMatchObject({
+            githubPrAwareness: { enabled: false, source: 'default' }
+        })
+    })
 })

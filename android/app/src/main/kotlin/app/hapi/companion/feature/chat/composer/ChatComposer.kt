@@ -68,9 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -106,8 +104,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ChatComposer(
     state: ComposerUiState,
-    /** User edit (text + live selection start/end) from the field's TextFieldValue, as one atomic report. */
-    onTextChange: (String, Int, Int) -> Unit,
+    onTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onSendSteer: () -> Unit,
     onAbort: () -> Unit,
@@ -948,12 +945,12 @@ private fun ChatComposerPreview() {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChatComposer(
                     state = ComposerUiState(text = "", isSending = false, canSteer = false),
-                    onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                    onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                     dictation = DictationState.Idle,
                 )
                 ChatComposer(
                     state = ComposerUiState(text = "", isSending = false, canSteer = true),
-                    onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                    onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                     onAddAttachment = {},
                     dictation = DictationState.Idle,
                 )
@@ -963,12 +960,12 @@ private fun ChatComposerPreview() {
                         isSending = false,
                         canSteer = true,
                     ),
-                    onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                    onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                     dictation = DictationState.Idle,
                 )
                 ChatComposer(
                     state = ComposerUiState(text = "Sending…", isSending = true, canSteer = false),
-                    onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                    onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                     onAddAttachment = {},
                     attachments = listOf(
                         ComposerAttachmentUi(
@@ -993,7 +990,7 @@ private fun AttachmentChipsComposerPreview() {
         Surface {
             ChatComposer(
                 state = ComposerUiState(text = "", isSending = false, canSteer = true),
-                onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                 onAddAttachment = {},
                 attachments = listOf(
                     ComposerAttachmentUi(
@@ -1033,7 +1030,7 @@ private fun RecordingComposerPreview() {
         Surface {
             ChatComposer(
                 state = ComposerUiState(text = "", isSending = false, canSteer = false),
-                onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                 dictation = DictationState.Recording(startedAtMs = System.currentTimeMillis() - 42_000),
             )
         }
@@ -1047,7 +1044,7 @@ private fun SlashDropdownComposerPreview() {
         Surface {
             ChatComposer(
                 state = ComposerUiState(text = "/co", isSending = false, canSteer = false),
-                onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                onTextChange = {}, onSend = {}, onSendSteer = {}, onAbort = {},
                 dictation = DictationState.Idle,
                 slashSuggestions = listOf(
                     SlashCommand(
@@ -1062,57 +1059,6 @@ private fun SlashDropdownComposerPreview() {
                     ),
                     SlashCommand(name = "code-review", description = null, source = "project"),
                 ),
-            )
-        }
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun MentionDropdownComposerPreview() {
-    HapiTheme {
-        Surface {
-            ChatComposer(
-                state = ComposerUiState(text = "@ref", isSending = false, canSteer = false),
-                onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
-                dictation = DictationState.Idle,
-                mentionSuggestions = listOf(
-                    MentionSuggestion.SessionMention(
-                        id = "3f9d2c1b8e7a4d60",
-                        title = "Refactor auth flow",
-                        key = "session:3f9d2c1b8e7a4d60",
-                        label = "@Refactor auth flow",
-                        description = "Session · 3f9d2c1b",
-                        insertText = "See session \"Refactor auth flow\" (/sessions/3f9d2c1b8e7a4d60) for context.",
-                    ),
-                    MentionSuggestion.FileMention(
-                        key = "@docs/auth.md",
-                        label = "@auth.md",
-                        description = "docs/auth.md",
-                        insertText = "@docs/auth.md",
-                    ),
-                ),
-            )
-        }
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun ScheduledComposerPreview() {
-    HapiTheme {
-        Surface {
-            ChatComposer(
-                state = ComposerUiState(
-                    text = "Wrap up the release notes and ping me",
-                    isSending = false,
-                    canSteer = false,
-                ),
-                onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
-                pendingSchedule = PendingSchedule.Preset("+30m"),
-                onScheduleSelected = {},
-                onClearSchedule = {},
-                dictation = DictationState.Idle,
             )
         }
     }

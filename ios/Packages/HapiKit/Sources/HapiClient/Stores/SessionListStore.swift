@@ -8,7 +8,8 @@ import Observation
 /// `SessionListStore`).
 @MainActor
 public protocol SessionListStoring: AnyObject {
-    /// Sorted with `sortSessionSummaries` (manual pins, then user-input recency).
+    /// Sorted with `sortSessionSummaries` (globalPinned > pinned > active >
+    /// pending > recency).
     var sessions: [SessionSummary] { get }
 
     /// `GET /api/sessions` — replaces the list wholesale. Throws on failure.
@@ -30,18 +31,6 @@ public protocol SessionListStoring: AnyObject {
 
     /// `POST /sessions/:id/archive`, optimistic removal.
     func archiveSession(sessionId: String) async throws
-
-    /// `PATCH /sessions/:id` rename, optimistic `metadata.name`; rolls
-    /// forward to server truth on failure.
-    func renameSession(sessionId: String, name: String) async throws
-
-    /// `DELETE /sessions/:id`, optimistic removal; 409 while active
-    /// (restore + rethrow).
-    func deleteSession(sessionId: String) async throws
-
-    /// `POST /sessions/:id/reopen` — the returned id may differ (superseding
-    /// spawn); 422 when required metadata is gone.
-    func reopenSession(sessionId: String) async throws -> ReopenSessionResponse
 }
 
 /// Session list + detail cache for one hub, fed by the global SSE pipe
@@ -96,7 +85,7 @@ public final class SessionListStore: SessionListStoring {
     @ObservationIgnored public var onScratchlistInvalidation: (@MainActor (String) -> Void)?
 
     /// Authoritative removal only: SSE from either pipe, or a successful
-    /// archive/delete. Optimistic list removal/rollback, filters and failed refreshes
+    /// archive. Optimistic list removal/rollback, filters and failed refreshes
     /// must not dismiss a client's currently selected session.
     @ObservationIgnored public var onSessionRemoved: (@MainActor (String) -> Void)?
 
@@ -133,9 +122,7 @@ public final class SessionListStore: SessionListStoring {
     /// `GET /api/sessions/:id` into the detail cache (chat open / resync).
     @discardableResult
     public func loadSessionDetail(_ sessionId: String) async throws -> Session {
-        var session = try await api.session(id: sessionId)
-        session.contentRevision = [details[sessionId]?.contentRevision, session.contentRevision].compactMap { $0 }.max()
-        session.readState = SessionReadState.merge(details[sessionId]?.readState, session.readState)
+        let session = try await api.session(id: sessionId)
         details[sessionId] = session
         return session
     }
@@ -170,18 +157,7 @@ public final class SessionListStore: SessionListStoring {
         // A later-started refresh already applied fresher server truth.
         guard generation > lastAppliedRefresh else { return }
         lastAppliedRefresh = generation
-        // A user-input SSE patch can overtake an in-flight REST snapshot.
-        let cachedRows = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-        let reconciled = list.map { row in
-            var next = row
-            next.contentRevision = [cachedRows[row.id]?.contentRevision, row.contentRevision].compactMap { $0 }.max()
-            next.readState = SessionReadState.merge(cachedRows[row.id]?.readState, row.readState)
-            if let cached = cachedRows[row.id]?.lastUserMessageAt, cached > (row.lastUserMessageAt ?? Int.min) {
-                next.lastUserMessageAt = cached
-            }
-            return next
-        }
-        setSessions(sortSessionSummaries(reconciled))
+        setSessions(sortSessionSummaries(list))
     }
 
     public func scheduleRefresh() {
@@ -360,11 +336,8 @@ public final class SessionListStore: SessionListStoring {
         // already encodes the session-vs-strict-patch discrimination.
         switch data {
         case .session(let full) where full.id == sessionId:
-            var merged = full
-            merged.contentRevision = [details[full.id]?.contentRevision, full.contentRevision].compactMap { $0 }.max()
-            merged.readState = SessionReadState.merge(details[full.id]?.readState, full.readState)
-            details[full.id] = merged
-            upsertSummary(merged)
+            details[full.id] = full
+            upsertSummary(full)
         case .patch(let patch) where patch != SessionPatch():
             patchDetail(sessionId: sessionId, patch: patch)
             if !patchSummary(sessionId: sessionId, patch: patch) {

@@ -22,7 +22,6 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
     public var isInspectionPresented: Bool
     public var onViewport: (TranscriptViewport) -> Void
     public var onLayout: (Int, Bool) -> Void
-    public var onTailDisplayed: () -> Void
     public var spacingBefore: (Item?, Item) -> CGFloat
     public var reuseIdentifier: (Item) -> String
     public var content: (Item) -> AnyView
@@ -32,7 +31,6 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
                 isInspectionPresented: Bool = false,
                 onViewport: @escaping (TranscriptViewport) -> Void,
                 onLayout: @escaping (Int, Bool) -> Void,
-                onTailDisplayed: @escaping () -> Void = {},
                 spacingBefore: @escaping (Item?, Item) -> CGFloat = { _, _ in 12 },
                 reuseIdentifier: @escaping (Item) -> String = { _ in "message" },
                 content: @escaping (Item) -> AnyView) {
@@ -43,7 +41,6 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
         self.isInspectionPresented = isInspectionPresented
         self.onViewport = onViewport
         self.onLayout = onLayout
-        self.onTailDisplayed = onTailDisplayed
         self.spacingBefore = spacingBefore
         self.reuseIdentifier = reuseIdentifier
         self.content = content
@@ -56,19 +53,6 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
     public func updateUIViewController(_ controller: TranscriptCollectionController<Item>, context: Context) {
         var next = self
         next.environment = context.environment
-        // SwiftUI re-runs this update only when an environment value read here
-        // changes (strictly so on iOS 27; even `@Environment(\.self)` is tracked
-        // per key). Hosted rows render from the copied snapshot in their own
-        // hosting roots, so read every value they follow at runtime.
-        _ = context.environment.dynamicTypeSize
-        _ = context.environment.legibilityWeight
-        _ = context.environment.hapiTypography
-        _ = context.environment.locale
-        _ = context.environment.layoutDirection
-        _ = context.environment.colorScheme
-        _ = context.environment.hapiTheme
-        _ = context.environment.hapiOpenURL
-        _ = context.environment.isEnabled
         controller.update(next)
     }
 }
@@ -734,10 +718,6 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
             isAtBottom: bottomDistance <= 1,
             isAwayFromBottom: bottomProximity.isAwayFromBottom
         )
-        if viewport.isAtBottom && viewport.followsTail && configuration?.isInspectionPresented != true
-            && !collection.isDragging && !collection.isDecelerating {
-            configuration?.onTailDisplayed()
-        }
         guard viewport != lastViewport else { return }
         lastViewport = viewport
         configuration?.onViewport(viewport)

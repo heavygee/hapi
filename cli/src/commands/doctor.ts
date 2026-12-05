@@ -1,6 +1,7 @@
 import { killRunawayHappyProcesses } from '@/runner/doctor'
 import { runDoctorCommand } from '@/ui/doctor'
 import { runDoctorInlineMedia } from '@/ui/doctorInlineMedia'
+import { runDoctorProvenance } from '@/ui/doctorProvenance'
 import type { CommandDefinition } from './types'
 
 export const doctorCommand: CommandDefinition = {
@@ -19,6 +20,11 @@ export const doctorCommand: CommandDefinition = {
             const code = await runDoctorInlineMedia()
             process.exit(code)
         }
-        await runDoctorCommand()
+        if (commandArgs[0] === 'provenance') {
+            const code = await runDoctorProvenance(commandArgs.slice(1))
+            process.exit(code)
+        }
+        const code = await runDoctorCommand()
+        process.exit(code)
     }
 }

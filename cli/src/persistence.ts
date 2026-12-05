@@ -4,17 +4,24 @@
  * Handles settings, encryption key, and runner state storage in ~/.hapi/ (or HAPI_HOME override)
  */
 
-import { FileHandle } from 'node:fs/promises'
-import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs/promises'
+import { FileHandle, readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
 import { isProcessAlive } from '@/utils/process';
+import type { DirectoryAuthProfile } from '@/runner/spawnAuth'
 
-interface Settings {
+export interface Settings {
   // This ID is used as the actual database ID on the server
   // All machine operations use this ID
   machineId?: string
+  /**
+   * Create-time secret for machine-scoped /cli auth + RPC registration (#1203).
+   * Analogous to session tag — namespace token + machineId alone is not binding.
+   */
+  machineTag?: string
+  /** Prior machine ids after legacy re-enroll (#1473) — keep local resume working. */
+  previousMachineIds?: string[]
   machineIdConfirmedByServer?: boolean
   runnerAutoStartWhenRunningHappy?: boolean
   cliApiToken?: string
@@ -24,6 +31,11 @@ interface Settings {
   extraHeaders?: unknown
   // Legacy field name (for migration, read-only)
   serverUrl?: string
+  /** Operator opt-out: runner must not self-restart on mtime/version drift (systemd-owned). */
+  runnerDisableVersionHandoff?: boolean
+  // Directory-scoped Claude credentials for sessions spawned by this runner.
+  // Absent by default; see DirectoryAuthProfile.
+  directoryAuthProfiles?: DirectoryAuthProfile[]
 }
 
 const defaultSettings: Settings = {}
@@ -65,6 +77,14 @@ export interface RunnerLocallyPersistedState {
    * mid-rebuild stop. Persisting this fixes that.
    */
   startedWithVersionHandoffDisabled?: boolean;
+  /**
+   * Set after machine registration + RPC handlers + socket connect.
+   * Parent handoff waits require this so a child that dies between
+   * writeRunnerState and hub readiness cannot become the durable target.
+   */
+  hubReadyAt?: number;
+  /** Unix socket for peercred terminal local-resume grants (#1473). */
+  localResumeSocket?: string;
 }
 
 export async function readSettings(): Promise<Settings> {

@@ -243,6 +243,8 @@ export class AcpSdkBackend implements AgentBackend {
         command: string;
         args?: string[];
         env?: Record<string, string>;
+        /** ACP child process cwd (Cursor MCP resolves project mcp.json from PWD). */
+        cwd?: string;
         /** Working directory passed to the spawned process (v2 `opencode acp` ignores `--cwd`). */
         spawnCwd?: string;
         /** v2 model switching: use `session/set_config_option('model')` instead of `session/set_model` (removed in v2). */
@@ -310,7 +312,7 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            cwd: this.options.spawnCwd
+            cwd: this.options.spawnCwd ?? this.options.cwd
         });
         const transport = await this.transportOpening;
 

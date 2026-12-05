@@ -34,7 +34,6 @@ import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 
 import { decodeMessageContent } from '../src/store/contentCodec'
-import { removeMessageContentSearchForSessions } from '../src/store/messageContentSearch'
 
 // Format timestamp as human-readable date
 function formatDate(timestamp: number): string {
@@ -304,19 +303,15 @@ async function confirm(message: string): Promise<boolean> {
 }
 
 // Delete sessions by IDs
+// Exported for cleanup-sessions.test.ts, which upstream added alongside
+// this export; without it the whole suite failed to load as an "Unhandled
+// error between tests" rather than a test failure.
 export function deleteSessions(db: Database, ids: string[]): number {
     if (ids.length === 0) return 0
 
-    return db.transaction(() => {
-        const placeholders = ids.map(() => '?').join(', ')
-        // This script intentionally deletes in bulk instead of going through
-        // the Store wrapper. Keep derived message-content rows and canonical
-        // session deletion in one transaction so a failed delete cannot leave
-        // searchable content out of sync.
-        removeMessageContentSearchForSessions(db, ids)
-        db.run(`DELETE FROM sessions WHERE id IN (${placeholders})`, ids)
-        return ids.length
-    })()
+    const placeholders = ids.map(() => '?').join(', ')
+    db.run(`DELETE FROM sessions WHERE id IN (${placeholders})`, ids)
+    return ids.length
 }
 
 // Main function
@@ -418,6 +413,11 @@ Examples:
     }
 }
 
+// Guarded like upstream. cleanup-sessions.test.ts imports this module, and an
+// unguarded top-level main() runs the whole script on import: it opens the
+// configured database and exits the process. That only became visible once
+// exporting deleteSessions let the suite load at all, and it then aborted the
+// entire hub test run before any other file.
 if (import.meta.main) {
     main().catch(err => {
         console.error('Error:', err.message)

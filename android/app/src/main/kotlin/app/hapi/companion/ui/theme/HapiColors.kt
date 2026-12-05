@@ -12,12 +12,6 @@ import androidx.compose.ui.graphics.Color
  * code, and diff surfaces. Values mirror the web client's CSS custom
  * properties (`web/src/index.css`) for its light / dark / OLED themes so both
  * clients read the same.
- *
- * [HapiExtendedColors.warning] extends the set with the amber caution accent
- * the web renders via Tailwind's `text-amber-500`; here it splits per theme
- * so small text keeps WCAG-AA contrast (amber-700 on light, amber-400 on
- * dark/OLED). Being outside the M3 scheme also keeps it stable under dynamic
- * color, where `tertiary` follows the wallpaper.
  */
 @Immutable
 data class HapiExtendedColors(

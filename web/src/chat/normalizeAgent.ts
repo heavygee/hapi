@@ -1,6 +1,6 @@
 import type { AgentEvent, CodexReview, CodexReviewFinding, NormalizedAgentContent, NormalizedMessage, RoundModelUsage, RoundSummary, ToolResultPermission, UsageData } from '@/chat/types'
 import { inlineMediaSourceFromWire } from '@/chat/inlineMediaSource'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, asNumber, asString, isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, asNumber, asString, isObject, safeParseDisplayLinksInput, safeParseDisplayTextsInput } from '@hapi/protocol'
 import { getAgyTaskLogId, isClaudeChatVisibleMessage, stripAgyEchoedTaskResult } from '@hapi/protocol/messages'
 export { stripAgyEchoedTaskResult } from '@hapi/protocol/messages'
 import { parseAgentTimestampMs } from '@/chat/agentTimestamp'
@@ -1116,6 +1116,28 @@ export function normalizeAgentRecord(
             }
         }
 
+        if (data.type === 'display-links') {
+            const urls = safeParseDisplayLinksInput(data.urls)
+            const texts = safeParseDisplayTextsInput(data.texts)
+            if (urls.length === 0 && texts.length === 0) return null
+            const uuid = asString(data.id) ?? messageId
+            return {
+                id: messageId,
+                localId,
+                createdAt,
+                role: 'agent',
+                isSidechain: false,
+                content: [{
+                    type: 'display-links',
+                    urls,
+                    texts,
+                    uuid,
+                    parentUUID: null,
+                }],
+                meta
+            }
+        }
+
         if (data.type === 'round-summary') {
             const summary = isObject(data.summary) && data.summary.provider === 'agy'
                 ? normalizeAgyRoundSummary(data.summary)
@@ -1239,7 +1261,8 @@ export function normalizeAgentRecord(
         // Defensive parity with context_compacted above: a compact-summary
         // arriving in the codex envelope (e.g. from an older import path or a
         // future producer) must not be silently dropped by the codex-content
-        // filter — preserve its facts for the common compaction presentation.
+        // filter — map it to the same agent-event the live pi wrapper emits
+        // so it renders as the dedicated chat block.
         if (data.type === 'compact-summary' && typeof data.summary === 'string') {
             return {
                 id: messageId,

@@ -16,7 +16,7 @@ export type IosPushNotificationPayload = {
     url?: string
     title: string
     body: string
-    severity?: 'info' | 'warning' | 'error'
+    severity?: 'info' | 'success' | 'warning' | 'error'
     contractVersion: string
     requestId?: string
     notifySummary?: string

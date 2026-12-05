@@ -1,4 +1,5 @@
 import { EnhancedMode, PermissionMode } from "./loop";
+import { getLiveAgentKind } from "./utils/getLiveAgentKind";
 import { query, type QueryOptions as Options, type SDKAssistantMessage, type SDKMessage, type SDKResultMessage, type SDKSystemMessage, AbortError, SDKUserMessage } from '@/claude/sdk'
 import { claudeCheckSession } from "./utils/claudeCheckSession";
 import { join } from 'node:path';
@@ -176,9 +177,19 @@ export async function claudeRemote(opts: {
     }
 
     // Message-level Fork current passes `--fork-session` via claudeArgs from the runner.
-    const forkSession = Boolean(opts.claudeArgs?.includes('--fork-session'));
+    // Also auto-fork when resuming a session still held by a live background/interactive
+    // agent (plain `--resume` is rejected with "currently running as a background agent").
+    // `getLiveAgentKind` is fork-only and degrades to null (treat as dead -> plain resume)
+    // when the daemon roster is unavailable, so this never blocks the resume path.
+    let forkSession = Boolean(opts.claudeArgs?.includes('--fork-session'));
     if (forkSession) {
         logger.debug(`[claudeRemote] --fork-session requested via claudeArgs`);
+    } else if (startFrom) {
+        const liveKind = getLiveAgentKind(startFrom);
+        if (liveKind) {
+            forkSession = true;
+            logger.debug(`[claudeRemote] Session ${startFrom} is live as ${liveKind} agent; resuming with --fork-session`);
+        }
     }
     const forkedFrom = forkSession ? startFrom : null;
 

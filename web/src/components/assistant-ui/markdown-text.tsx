@@ -35,21 +35,12 @@ import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
 import { resolveImageMimeType } from '@/lib/file-markdown-preview'
+import { MAX_MARKDOWN_IMAGE_BYTES } from '@/lib/markdown-file-assets'
+import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
-import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
-import {
-    classifyScheme,
-    denyOnlyTransform,
-    hasScheme,
-    isDeniedScheme,
-    isExternalHttpHref,
-    normalizedScheme,
-} from '@/lib/markdown-uri-policy'
-
-export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/markdown-uri-policy'
 
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
@@ -161,8 +152,28 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
     },
 } satisfies NonNullable<MarkdownTextPrimitiveProps['componentsByLanguage']>
 
-// URI classification and deny-only URL transformation live in
-// `markdown-uri-policy.ts` so file assets and chat Markdown share one policy.
+// ── URI scheme policy (inlined from url-scheme-policy.ts) ───────────────────
+//
+// IANA-registered safe schemes — mirrors react-markdown defaultUrlTransform exactly.
+// Source: node_modules/react-markdown/lib/index.js:124  /^(https?|ircs?|mailto|xmpp)$/i
+const IANA_SAFE_SCHEMES: ReadonlySet<string> = new Set([
+    'http',
+    'https',
+    'irc',
+    'ircs',
+    'mailto',
+    'xmpp',
+])
+
+// Schemes that must always be blocked regardless of user preference.
+// Includes file: because Chromium denies navigation from http(s) origins.
+const DENY_SCHEMES: ReadonlySet<string> = new Set([
+    'javascript',
+    'data',
+    'vbscript',
+    'file',
+])
+
 /**
  * Extract the normalised scheme from a URL string.
  *
@@ -178,6 +189,25 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
  *
  * Returns null when no valid scheme separator is found.
  */
+function normalizedScheme(url: string): string | null {
+    let value = url.trimStart()
+    for (let i = 0; i < 2; i++) {
+        try {
+            const next = decodeURIComponent(value)
+            if (next === value) break
+            value = next
+        } catch {
+            break
+        }
+    }
+    const colonIndex = value.indexOf(':')
+    if (colonIndex <= 0) return null
+    // Strip ASCII control chars (U+0000–U+001F, DEL U+007F) and all whitespace
+    // from the scheme name. Browsers strip exactly these characters during
+    // navigation, so `java\nscript` navigates as `javascript`.
+    return value.slice(0, colonIndex).replace(/[\x00-\x1F\x7F\s]/g, '').toLowerCase()
+}
+
 /**
  * Classify a URL string by its scheme.
  *
@@ -187,6 +217,14 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
  *
  * @returns 'iana' | 'deny' | 'custom'
  */
+export function classifyScheme(url: string): 'iana' | 'deny' | 'custom' {
+    const scheme = normalizedScheme(url)
+    if (scheme === null) return 'deny'
+    if (DENY_SCHEMES.has(scheme)) return 'deny'
+    if (IANA_SAFE_SCHEMES.has(scheme)) return 'iana'
+    return 'custom'
+}
+
 /**
  * Returns true when href contains a URL scheme (i.e. a "scheme:" prefix that
  * appears before any path/query/fragment delimiter).
@@ -202,6 +240,13 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
  * as 'iana' so the browser/router can handle them normally (fixing the regression
  * where relative markdown links were silently blocked by the onClick deny guard).
  */
+function hasScheme(href: string): boolean {
+    const colonIdx = href.indexOf(':')
+    if (colonIdx <= 0) return false
+    const boundaryIdx = href.search(/[/?#]/)
+    return boundaryIdx < 0 || colonIdx < boundaryIdx
+}
+
 /**
  * True when href is a genuine external http(s) link — as opposed to a
  * relative/SPA href (no scheme, e.g. `/settings`) or another scheme
@@ -212,6 +257,13 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
  * a relative href would open the whole app in a second tab instead of
  * navigating in-app, so this must stay scoped to real http(s) URLs.
  */
+export function isExternalHttpHref(href: string | null | undefined): boolean {
+    if (!href || !hasScheme(href)) return false
+    const colonIdx = href.indexOf(':')
+    const scheme = href.slice(0, colonIdx).toLowerCase()
+    return scheme === 'http' || scheme === 'https'
+}
+
 // ── URL sanitize transform (deny-only) ──────────────────────────────────────
 // Passed as urlTransform to MarkdownTextPrimitive. Only deny-listed schemes
 // are stripped; every other scheme (IANA + custom) passes through so the
@@ -228,6 +280,17 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
 // <img src> is also stripped because DENY_SCHEMES includes 'data'. However,
 // react-markdown's own defaultUrlTransform strips all data: URLs identically,
 // so this is not a regression introduced by this PR.
+export function denyOnlyTransform(url: string): string {
+    if (!url) return url
+    const trimmed = url.trimStart()
+    const colonIdx = trimmed.indexOf(':')
+    const slashIdx = trimmed.search(/[/?#]/)
+    if (colonIdx < 0 || (slashIdx >= 0 && slashIdx < colonIdx)) {
+        return url
+    }
+    return classifyScheme(url) === 'deny' ? '' : url
+}
+
 // ── Allowed-schemes state (inlined from useAllowedSchemes.ts) ───────────────
 
 const STORAGE_KEY = 'hapi-allowed-schemes'
@@ -256,7 +319,7 @@ function readAllowedFromStorage(): Set<string> {
         return new Set(
             parsed
                 .filter((s): s is string => typeof s === 'string')
-                .filter((s) => !isDeniedScheme(s))
+                .filter((s) => !DENY_SCHEMES.has(s))
         )
     } catch {
         return new Set()
@@ -301,7 +364,7 @@ function useAllowedSchemes() {
     }, [])
 
     const allow = useCallback((scheme: string) => {
-        if (isDeniedScheme(scheme)) return
+        if (DENY_SCHEMES.has(scheme)) return
         setAllowed((prev) => {
             if (prev.has(scheme)) return prev
             const next = new Set(prev)
@@ -313,7 +376,7 @@ function useAllowedSchemes() {
 
     const isAllowed = useCallback(
         (scheme: string): boolean => {
-            if (isDeniedScheme(scheme)) return false
+            if (DENY_SCHEMES.has(scheme)) return false
             return allowed.has(scheme)
         },
         [allowed]
@@ -405,7 +468,7 @@ function CodeHeader(props: CodeHeaderProps) {
     const language = props.language && props.language !== 'unknown' ? props.language : 'text'
 
     return (
-        <div data-hapi-code-header="true" className="aui-code-shell-header flex items-center justify-between gap-3 rounded-t-xl bg-[var(--app-code-header-bg)] pl-[22px] pr-[10px] py-2 text-[11px] uppercase tracking-[0.08em] text-[var(--app-code-header-fg)]">
+        <div data-hapi-code-header="true" className="aui-code-shell-header flex items-center justify-between gap-3 rounded-t-xl bg-[var(--app-code-header-bg)] px-3 py-2 text-[11px] uppercase tracking-[0.08em] text-[var(--app-code-header-fg)]">
             <div className="min-w-0 flex-1 truncate font-mono">
                 {language}
             </div>
@@ -520,7 +583,10 @@ function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
         void navigate({
             to: '/sessions/$sessionId/file',
             params: { sessionId },
-            search: fileRouteSearch,
+            search: {
+                path: encodeBase64(filePath),
+                origin: 'chat',
+            },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }
@@ -537,14 +603,13 @@ function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
 }
 
 function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessionId: string }) {
-    const { targetSessionId, ...anchorProps } = props
     const navigate = useNavigate()
-    const rel = anchorProps.target === '_blank' ? (anchorProps.rel ?? 'noreferrer') : anchorProps.rel
+    const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
     // Preserve Vite BASE_URL for copy / open-in-new-tab (SPA click uses navigate).
     const href = buildSessionReferencePath(props.targetSessionId)
 
     const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-        anchorProps.onClick?.(event)
+        props.onClick?.(event)
         if (event.defaultPrevented) return
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
 
@@ -558,7 +623,7 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
 
     return (
         <a
-            {...anchorProps}
+            {...props}
             href={href}
             rel={rel}
             onClick={handleClick}
@@ -963,40 +1028,43 @@ function Td(props: ComponentPropsWithoutRef<'td'>) {
 }
 
 function H1(props: ComponentPropsWithoutRef<'h1'>) {
-    return <h1 {...props} className={cn('aui-md-h1 mt-4 text-[1.4em] font-bold tracking-[-0.01em] first:mt-0', props.className)} />
+    return <h1 {...props} className={cn('aui-md-h1 mt-4 text-[1.05rem] font-semibold tracking-[-0.01em] first:mt-0', props.className)} />
 }
 
 function H2(props: ComponentPropsWithoutRef<'h2'>) {
-    return <h2 {...props} className={cn('aui-md-h2 mt-4 text-[1.2em] font-bold tracking-[-0.01em] first:mt-0', props.className)} />
+    return <h2 {...props} className={cn('aui-md-h2 mt-4 text-base font-semibold tracking-[-0.01em] first:mt-0', props.className)} />
 }
 
 function H3(props: ComponentPropsWithoutRef<'h3'>) {
-    return <h3 {...props} className={cn('aui-md-h3 mt-3 text-[1.1em] font-bold first:mt-0', props.className)} />
+    return <h3 {...props} className={cn('aui-md-h3 mt-3 text-[0.95rem] font-semibold first:mt-0', props.className)} />
 }
 
 function H4(props: ComponentPropsWithoutRef<'h4'>) {
-    return <h4 {...props} className={cn('aui-md-h4 mt-3 text-[1.06em] font-bold first:mt-0', props.className)} />
+    return <h4 {...props} className={cn('aui-md-h4 mt-3 text-[0.92rem] font-semibold first:mt-0', props.className)} />
 }
 
 function H5(props: ComponentPropsWithoutRef<'h5'>) {
-    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 text-[1.04em] font-bold first:mt-0', props.className)} />
+    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 text-[0.9rem] font-semibold first:mt-0', props.className)} />
 }
 
 function H6(props: ComponentPropsWithoutRef<'h6'>) {
-    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 text-[1.02em] font-bold first:mt-0', props.className)} />
+    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 text-[0.88rem] font-semibold first:mt-0', props.className)} />
 }
 
 function Strong(props: ComponentPropsWithoutRef<'strong'>) {
-    return <strong {...props} className={cn('aui-md-strong font-bold text-[var(--app-fg)]', props.className)} />
+    return <strong {...props} className={cn('aui-md-strong font-semibold text-[var(--app-fg)]', props.className)} />
 }
 
 function Em(props: ComponentPropsWithoutRef<'em'>) {
     return <em {...props} className={cn('aui-md-em italic', props.className)} />
 }
 
-// Previews read referenced images automatically; stay well below the hub's RPC payload limit.
-const MAX_MARKDOWN_IMAGE_BYTES = 10 * 1024 * 1024
-
+// Reads a workspace-relative image out of the session and inlines it. The
+// fork's Image below was a plain <img>, which silently rendered a broken
+// relative src: nothing fetched the file, so `![Chart](images/chart.png)` in a
+// conversation resolved against the web origin. MAX_MARKDOWN_IMAGE_BYTES is
+// imported from @/lib/markdown-file-assets rather than redeclared locally as
+// upstream does — the test asserts against that module's value, so one source.
 function SessionFileImage(props: ComponentPropsWithoutRef<'img'> & { sessionId: string; path: string }) {
     const { sessionId, path, ...imgProps } = props
     const { api } = useAppContext()

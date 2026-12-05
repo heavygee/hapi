@@ -1,28 +1,30 @@
-import { mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
-import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import { mergeClaudeSessionIdHistory, SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, mergeReadState } from '@hapi/protocol'
+import { MAX_EXTERNAL_REFS, mergeExternalRefs, upsertExternalRef, toValidExternalRefs, ExternalRefsSchema, type ExternalRef, AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
+import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
+
+// A turn the hub closed when it restarted is picked up again if the agent
+// carries on with it this soon after the restart, instead of starting a new one.
+const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
-import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 
 export { InvalidExternalRefsError } from './externalRefErrors'
 
+import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
+
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
-// A turn the hub closed when it restarted is picked up again if the agent
-// carries on with it this soon after the restart, instead of starting a new one.
-const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
 // restoreSessionArchiveMetadata) retry on version-mismatch with a fresh cache
 // snapshot. Cap retries so genuine concurrent contention still surfaces to the
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
-type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
+type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId' | 'kimiSessionId'
 
 /**
  * A DSH row is eligible for dedup only when the CLI attested the same native
@@ -56,9 +58,12 @@ export function matchesConfirmedDshIdentity(
 
 /**
  * Metadata merge used when consolidating an old session row into a replacement
- * (resume/reopen). Carry forward display/contribution fields the new row omitted.
- * Explicit keys on `newMetadata` always win — including empty `externalRefs: []`.
- * tiann/hapi#1160 / PR #1161.
+ * (resume/reopen / mergeSessions). Carry forward display/contribution fields the
+ * new row omitted. For externalRefs (hapi#238): union old into new so issue/PR
+ * links on the deleted row are not lost; on identity collision the new row wins.
+ * Explicit `externalRefs: []` does NOT clear via this helper — PUT /external-refs
+ * remains the clear path (driver-soup: socket omit-empty).
+ * tiann/hapi#1160 / PR #1161 + heavygee/hapi#238.
  */
 export function mergeSessionMetadataForSessionMerge(
     oldMetadata: unknown | null,
@@ -133,12 +138,38 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
-    // Preserve structured PR links when the replacement row never set them.
-    if (Array.isArray(oldObj.externalRefs) && !Object.prototype.hasOwnProperty.call(newObj, 'externalRefs')) {
-        merged.externalRefs = oldObj.externalRefs
-        changed = true
+    // hapi#238: union externalRefs so mergeSessions does not drop issue/PR links
+    // that only lived on the deleted old row (Boards tip b615b6155).
+    //
+    // toValidExternalRefs, not a bare Array.isArray cast (Codex review,
+    // hapi#238): mergeExternalRefs below calls `.repo.toLowerCase()` on every
+    // element, which throws on a malformed one a cast alone would wave through.
+    const oldRefs = toValidExternalRefs(oldObj.externalRefs)
+    const newRefs = toValidExternalRefs(newObj.externalRefs)
+    if (oldRefs.length > 0) {
+        let combinedRefs = mergeExternalRefs(newRefs, oldRefs)
+        // Two valid sessions can each independently sit near
+        // MAX_EXTERNAL_REFS; their union has no upper bound of its own.
+        // Persisting an over-limit array risks failing MetadataSchema
+        // validation on the *next* read, nulling out the survivor's entire
+        // metadata (name, path, flavor, resume ids, every ref) after the old
+        // row has already been deleted. Falling back to the survivor's own
+        // pre-merge refs loses only the old row's links beyond the cap,
+        // which is recoverable (re-link); losing the whole metadata object
+        // is not.
+        if (combinedRefs.length > MAX_EXTERNAL_REFS) {
+            combinedRefs = newRefs
+        }
+        if (combinedRefs.length !== newRefs.length) {
+            merged.externalRefs = combinedRefs
+            changed = true
+        }
     }
 
+    // Ported from upstream's inline reimplementation of this same merge
+    // (#2147 finding): the fork externalised this helper, so upstream's
+    // claudeSessionIdHistory addition landed only in their copy. Everything
+    // else they added since base was already here -- this was the one gap.
     const claudeHistory = mergeClaudeSessionIdHistory(oldObj, newObj)
     if (claudeHistory) {
         merged.claudeSessionIdHistory = claudeHistory
@@ -216,6 +247,7 @@ export class SessionCache {
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
+    private readonly attachedJobEmitVersionBySessionId: Map<string, number> = new Map()
     /**
      * Last time the hub saw real agent progress per session (tiann/hapi#1820).
      * Deliberately NOT bumped by `session-alive`: keepalives are exactly the
@@ -240,22 +272,13 @@ export class SessionCache {
              *  the single notification point; owners keyed on the removed id
              *  (e.g. the hub's enumeration cache) release their entries here. */
             onSessionMergedAway?: (oldSessionId: string, newSessionId: string) => void
+            /** Fires after any successful externalRefs write that did not ask to
+             *  skip it. Defaults to the GitHub PR chip-status enrichment; the
+             *  seam exists so tests can observe the call without execFile-ing
+             *  Meta's batch script. */
+            onExternalRefsWritten?: (sessionId: string) => void
         } = {}
     ) {
-    }
-
-    /**
-     * Closes turns the previous hub process left open; `thinking` starts out
-     * false here, so nothing else would. Call once at startup.
-     */
-    closeTurnsLeftOpen(now: number = Date.now()): void {
-        try {
-            for (const sessionId of this.store.turns.closeDangling(now, TURN_RECOVERY_WINDOW_MS)) {
-                this.interruptedTurnSessionIds.add(sessionId)
-            }
-        } catch (error) {
-            console.warn('[SessionCache] Failed to close turns left open', { error })
-        }
     }
 
     getSessions(): Session[] {
@@ -468,7 +491,6 @@ export class SessionCache {
             updatedAt: stored.updatedAt,
             contentRevision: stored.contentRevision,
             readState: stored.readState,
-            lastUserMessageAt: stored.lastUserMessageAt,
             pinned: stored.pinned,
             globalPinned: stored.globalPinned,
             active: existing?.active ?? stored.active,
@@ -485,7 +507,6 @@ export class SessionCache {
             agentStateVersion: stored.agentStateVersion,
             thinking: existing?.thinking ?? false,
             thinkingAt: existing?.thinkingAt ?? 0,
-            activeTurnStartedAt: existing?.activeTurnStartedAt ?? null,
             backgroundTaskCount: existing?.backgroundTaskCount ?? 0,
             backgroundTasks: existing?.backgroundTasks ?? [],
             // Transient derived flag: survive a cache refresh, never persist.
@@ -494,6 +515,16 @@ export class SessionCache {
             teamState,
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
             teamStateUpdatedAt: stored.teamStateUpdatedAt ?? 0,
+            blockedAck: stored.blockedAckAt !== null
+                ? { at: stored.blockedAckAt, reason: stored.blockedAckReason ?? '' }
+                : null,
+            lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
+                ? {
+                    status: stored.lastNotifyStatus,
+                    at: stored.lastNotifyAt,
+                    note: stored.lastNotifyNote
+                }
+                : null,
             model: stored.model,
             modelReasoningEffort: stored.modelReasoningEffort,
             effort: stored.effort,
@@ -533,6 +564,86 @@ export class SessionCache {
         if (!session) throw new Error('Session not found')
         this.store.sessions.setSessionPinMode(sessionId, mode, session.namespace)
         this.refreshSession(sessionId)
+    }
+
+    /**
+     * Record the agent's latest `AGENT_NOTIFY_SUMMARY` footer (#1717).
+     * Refreshes so SSE carries the new `lastNotify` to session lists.
+     */
+    setSessionLastNotify(
+        sessionId: string,
+        signal: { status: string; at: number; note: string | null }
+    ): void {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) return
+        // Unchanged status for the same turn: skip the write + SSE fan-out.
+        // The list only renders status/note, so a repeated footer is a no-op.
+        if (session.lastNotify
+            && session.lastNotify.status === signal.status
+            && session.lastNotify.note === signal.note
+            && session.lastNotify.at >= signal.at
+        ) {
+            return
+        }
+        if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
+            this.applyLastNotifyToCache(session, signal)
+        }
+    }
+
+    /**
+     * Record the operator's manual unblock (#1717). Returns the stored ack so
+     * the caller can put the same values in the ledger event.
+     */
+    setSessionBlockedAck(sessionId: string, reason: string, at: number = Date.now()): {
+        at: number
+        reason: string
+    } | null {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) return null
+        const ack = { at, reason }
+        if (!this.store.sessions.setSessionBlockedAck(sessionId, ack, session.namespace)) {
+            return null
+        }
+        // In place + full-session emit, for the same reason as the notify
+        // writes: refreshSession would discard in-memory runtime state.
+        session.blockedAck = ack
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        return ack
+    }
+
+    /**
+     * Forget the stored footer — a new turn started, so the agent's last
+     * self-report no longer describes the present.
+     */
+    clearSessionLastNotify(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        // Guard on the cached value so the common (nothing stored) case costs
+        // no SQL: this runs on every thinking transition.
+        if (!session?.lastNotify) return
+        if (this.store.sessions.clearSessionLastNotify(sessionId, session.namespace)) {
+            this.applyLastNotifyToCache(session, null)
+        }
+    }
+
+    /**
+     * Update `lastNotify` in place and broadcast the whole Session.
+     *
+     * Deliberately NOT `refreshSession`: that rebuilds from SQLite and would
+     * discard in-memory runtime state, most damagingly the `updatedAt` bump
+     * `markMessageQueued` / `applySessionPatch` just made in memory — the clear
+     * runs on exactly those paths, so refreshing there broadcast a stale clock
+     * and moved the session back down the list.
+     *
+     * A full Session rather than a SessionPatch because `SessionPatch` has no
+     * `lastNotify` field; the web's full-session branch rebuilds the summary
+     * via `toSessionSummary`, which does carry it.
+     */
+    private applyLastNotifyToCache(
+        session: Session,
+        signal: { status: string; at: number; note: string | null } | null
+    ): void {
+        session.lastNotify = signal
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
 
     markSessionActive(sessionId: string, time: number = Date.now()): void {
@@ -614,9 +725,6 @@ export class SessionCache {
         if (patch.contentRevision !== undefined) session.contentRevision = Math.max(session.contentRevision ?? 0, patch.contentRevision)
         if (patch.readState) session.readState = mergeReadState(session.readState, patch.readState)
         if (patch.updatedAt !== undefined) session.updatedAt = Math.max(session.updatedAt, patch.updatedAt)
-        if (patch.lastUserMessageAt !== undefined) {
-            session.lastUserMessageAt = Math.max(session.lastUserMessageAt ?? 0, patch.lastUserMessageAt)
-        }
         if (patch.model !== undefined) session.model = patch.model
         if (patch.modelReasoningEffort !== undefined) session.modelReasoningEffort = patch.modelReasoningEffort
         if (patch.effort !== undefined) session.effort = patch.effort
@@ -645,8 +753,14 @@ export class SessionCache {
             session.agentState = patch.agentState.value
             session.agentStateVersion = patch.agentState.version
         }
-        if (patch.thinking === false) this.forgetInterruptedTurn(session.id)
-        this.recordTurn(session, wasThinking, Date.now(), 'patch', 'idle')
+            if (patch.thinking === false) this.forgetInterruptedTurn(session.id)
+            this.recordTurn(session, wasThinking, Date.now(), 'patch', 'idle')
+
+        // #1717: last, because clearing re-seats the cached Session object and
+        // would strand the in-place mutations above.
+        if (!wasThinking && session.thinking) {
+            this.clearSessionLastNotify(session.id)
+        }
 
         return true
     }
@@ -672,7 +786,6 @@ export class SessionCache {
 
         const wasActive = session.active
         const wasThinking = session.thinking
-        const previousActiveTurnStartedAt = session.activeTurnStartedAt
         const previousPermissionMode = session.permissionMode
         const previousModel = session.model
         const previousModelReasoningEffort = session.modelReasoningEffort
@@ -684,17 +797,16 @@ export class SessionCache {
         const requestedThinking = Boolean(payload.thinking)
         const hubNow = Date.now()
         const preserveQueuedThinking = !requestedThinking && pendingThinkingUntil > hubNow
-        const hasUnconsumedPrompt = preserveQueuedThinking
-            && this.store.messages.getImmediateQueuedLocalMessages(session.id).length > 0
+        const previousActiveTurnStartedAt = session.activeTurnStartedAt
 
         session.active = true
         session.activeAt = Math.max(session.activeAt, hubNow)
         session.thinking = requestedThinking || preserveQueuedThinking
         session.thinkingAt = t
-        if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
+        if (preserveQueuedThinking && t < (session.activeTurnStartedAt ?? 0)) {
+            // Client heartbeat time can lag the hub clock; keep the queued-turn
+            // boundary on hub time so grace expiry and UI stay coherent.
             session.activeTurnStartedAt = hubNow
-        } else if (wasThinking && !session.thinking) {
-            session.activeTurnStartedAt = null
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
@@ -755,10 +867,9 @@ export class SessionCache {
             || previousServiceTier !== session.serviceTier
             || previousCollaborationMode !== session.collaborationMode
             || previousCopilotAgentMode !== session.copilotAgentMode
-        const turnBoundaryChanged = previousActiveTurnStartedAt !== session.activeTurnStartedAt
         const shouldBroadcast = (!wasActive && session.active)
             || (wasThinking !== session.thinking)
-            || turnBoundaryChanged
+            || (previousActiveTurnStartedAt !== session.activeTurnStartedAt)
             || modeChanged
             || (now - lastBroadcastAt > 60_000)
 
@@ -781,6 +892,14 @@ export class SessionCache {
                     copilotAgentMode: session.copilotAgentMode
                 } satisfies SessionPatch
             })
+        }
+
+        // #1717: a new turn invalidates the agent's last self-report — whatever
+        // it said it was blocked on, it is now working. Done last because
+        // `clearSessionLastNotify` re-seats the cached Session object, which
+        // would strand the in-place mutations above.
+        if (!wasThinking && session.thinking) {
+            this.clearSessionLastNotify(session.id)
         }
     }
 
@@ -833,47 +952,12 @@ export class SessionCache {
                 } satisfies SessionPatch
             })
         }
-    }
 
-    /**
-     * Persists a change of `thinking` as the start or end of a turn, so how
-     * long agents worked survives a hub restart. Never throws: losing a turn
-     * row must not break the keepalive path.
-     */
-    private recordTurn(
-        session: Session,
-        wasThinking: boolean,
-        at: number,
-        trigger: SessionTurnTrigger,
-        reason: SessionTurnEndReason
-    ): void {
-        if (wasThinking === session.thinking) return
-        try {
-            if (session.thinking) {
-                // Only the agent itself carrying on continues an interrupted
-                // turn; a new prompt starts a new one.
-                const resumed = trigger === 'agent'
-                    && this.interruptedTurnSessionIds.has(session.id)
-                    && this.store.turns.resumeInterrupted(session.id, at)
-                this.forgetInterruptedTurn(session.id)
-                if (!resumed) {
-                    this.store.turns.open(session.id, session.namespace, at, trigger)
-                }
-            } else {
-                this.store.turns.close(session.id, at, reason)
-            }
-        } catch (error) {
-            console.warn('[SessionCache] Failed to record turn', { sessionId: session.id, error })
-        }
-    }
-
-    /** The turn a restart interrupted can no longer continue. */
-    private forgetInterruptedTurn(sessionId: string): void {
-        if (!this.interruptedTurnSessionIds.delete(sessionId)) return
-        try {
-            this.store.turns.abandonRecovery(sessionId)
-        } catch (error) {
-            console.warn('[SessionCache] Failed to drop turn recovery', { sessionId, error })
+        // #1717: this is the operator-answered-a-blocked-agent path, and it
+        // sets `thinking` before any CLI keep-alive lands — so the rising edge
+        // in `handleSessionAlive` would never see one.
+        if (!wasThinking) {
+            this.clearSessionLastNotify(session.id)
         }
     }
 
@@ -919,6 +1003,155 @@ export class SessionCache {
         })
     }
 
+    /**
+     * Turn bookkeeping for the automatic title suggester. Its metadata field
+     * (titleSuggestionTurn) was carried in HUB_OWNED_METADATA_KEYS all along;
+     * only the writer was gone.
+     */
+    updateAutomaticTitleTurn(sessionId: string, turn: { first: boolean; completed: boolean }): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return false
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...(session.metadata ?? { path: '', host: '' }), titleSuggestionTurn: turn },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return true
+            }
+            this.refreshSession(sessionId)
+        }
+        return false
+    }
+
+    /**
+     * One automatic attempt per session: claiming stamps
+     * titleSuggestionAutoAttemptedAt, so a failure does not retry forever.
+     */
+    claimAutomaticTitleAttempt(sessionId: string, attemptedAt: number = Date.now()): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return false
+
+            const metadata = session.metadata
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
+                return false
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...(metadata ?? { path: '', host: '' }), titleSuggestionAutoAttemptedAt: attemptedAt },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return true
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        return false
+    }
+
+    /**
+     * Persist a generated title as the session summary while the session is
+     * untitled. Consumed by automaticTitleSuggestion.ts, which the fork had
+     * lost entirely even though the merge-base carried it.
+     */
+    async updateAutomaticSessionSummary(sessionId: string, text: string): Promise<boolean> {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return false
+
+            const metadata = session.metadata
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim()) {
+                return false
+            }
+
+            const nextMetadata = { ...(metadata ?? { path: '', host: '' }) }
+            if (typeof nextMetadata.name === 'string' && !nextMetadata.name.trim()) {
+                delete nextMetadata.name
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...nextMetadata, summary: { text, updatedAt: Date.now() } },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return true
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        return false
+    }
+
+    /**
+     * First-prompt display title. The module (promptTitle.ts) and the
+     * metadata carry-forward were both present; this writer and its
+     * syncEngine caller were gone, so promptTitle was never set by anything.
+     */
+    updatePromptTitle(sessionId: string, text: string): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session?.metadata) return false
+
+            const metadata = session.metadata
+            if (metadata.name?.trim() || metadata.summary?.text?.trim() || metadata.promptTitle) {
+                return false
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...metadata, promptTitle: text },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                const parsed = MetadataSchema.safeParse(result.value)
+                if (!parsed.success) {
+                    this.refreshSession(sessionId)
+                    return true
+                }
+                // A metadata-only patch: this runs while a prompt is being
+                // accepted, so a full snapshot would race the thinking patch.
+                session.metadata = parsed.data
+                session.metadataVersion = result.version
+                this.publisher.emit({
+                    type: 'session-updated',
+                    sessionId,
+                    namespace: session.namespace,
+                    data: { metadata: { version: result.version, value: parsed.data } } satisfies SessionPatch
+                })
+                return true
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        return false
+    }
+
     refreshLastUserMessageAt(sessionId: string): void {
         const stored = this.store.sessions.getSession(sessionId)
         if (stored?.lastUserMessageAt === undefined) return
@@ -949,7 +1182,7 @@ export class SessionCache {
             data: { contentRevision: session.contentRevision, readState: session.readState } })
     }
 
-    recordSessionActivity(sessionId: string, updatedAt: number): void {
+recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (!Number.isFinite(updatedAt)) {
             return
         }
@@ -1158,6 +1391,7 @@ export class SessionCache {
 
         const session = this.sessions.get(payload.sid) ?? this.refreshSession(payload.sid)
         if (!session) return
+
         this.forgetInterruptedTurn(session.id)
 
         if (!session.active && !session.thinking) {
@@ -1197,11 +1431,10 @@ export class SessionCache {
 
     expireInactive(now: number = Date.now()): string[] {
         const sessionTimeoutMs = 30_000
-        // Thinking sessions get a longer offline grace: turns routinely outlive brief
-        // transport blackouts on the runner host (outbound messages are buffered and
-        // flushed on reconnect), so expiring them on the plain keepalive timeout flips
-        // sessions offline mid-turn only for them to come back the moment the socket
-        // reconnects. Bounded so a genuinely dead process still expires.
+        // Keepalives are coalesced while a turn runs (the runner flushes them on
+        // reconnect), so expiring on the plain timeout flips sessions offline
+        // mid-turn only for them to come back when the socket reconnects.
+        // Bounded so a genuinely dead process still expires.
         const thinkingSessionTimeoutMs = 300_000
         const expired: string[] = []
 
@@ -1504,8 +1737,12 @@ export class SessionCache {
         throw new Error('Session was modified concurrently. Please try again.')
     }
 
-    async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
-        await this.mutateSessionExternalRefs(sessionId, () => externalRefs)
+    async setSessionExternalRefs(
+        sessionId: string,
+        externalRefs: ExternalRef[],
+        options?: { skipStatusEnrichment?: boolean }
+    ): Promise<void> {
+        await this.mutateSessionExternalRefs(sessionId, () => externalRefs, options)
     }
 
     /**
@@ -1515,7 +1752,8 @@ export class SessionCache {
      */
     async mutateSessionExternalRefs(
         sessionId: string,
-        mutate: (current: ExternalRef[]) => ExternalRef[]
+        mutate: (current: ExternalRef[]) => ExternalRef[],
+        options?: { skipStatusEnrichment?: boolean }
     ): Promise<ExternalRef[]> {
         // tiann/hapi#1162: same metadata-version retry contract as renameSession.
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
@@ -1538,9 +1776,7 @@ export class SessionCache {
                 throw new Error('Cannot update external refs while session metadata is invalid')
             }
             const currentMetadata = storedMetadata as Record<string, unknown>
-            const currentRefs = Array.isArray(currentMetadata.externalRefs)
-                ? currentMetadata.externalRefs as ExternalRef[]
-                : []
+            const currentRefs = toValidExternalRefs(currentMetadata.externalRefs)
             const parsedRefs = ExternalRefsSchema.safeParse(mutate(currentRefs))
             if (!parsedRefs.success) {
                 throw new InvalidExternalRefsError(
@@ -1555,9 +1791,14 @@ export class SessionCache {
                 newMetadata,
                 stored.metadataVersion,
                 session.namespace,
+                // mutate() already produced the full authoritative array from
+                // a freshly-read current state — bypass the sparse-write
+                // reconcile so upsert/remove-primary actually persist
+                // (hapi#238, confirmed live: a role-only change or an
+                // explicit removal was a silent no-op without this).
                 // Hub-authored PR attach must not release the machine-spawn stub
-                // tag; adoptPreallocatedSession still needs it after the write.
-                { touchUpdatedAt: false, preservePreallocation: true }
+                // tag either; adoptPreallocatedSession still needs it after the write.
+                { touchUpdatedAt: false, replaceExternalRefs: true, preservePreallocation: true }
             )
 
             if (result.result === 'error') {
@@ -1566,6 +1807,25 @@ export class SessionCache {
 
             if (result.result === 'success') {
                 this.refreshSession(sessionId)
+                if (!options?.skipStatusEnrichment) {
+                    // First-attach / dialog identity-only writes: fill chip status
+                    // async via Meta batch (does not block the PUT response).
+                    // Hooked here rather than in setSessionExternalRefs (where the
+                    // fork had it) because the POST upsert and remove-primary routes
+                    // call mutate directly — hooking only the replace path left the
+                    // enrichment dead for the CLI link_pr attach, which is the main
+                    // producer of identity-only refs. The enrichment's own write-back
+                    // passes skipStatusEnrichment so this cannot recurse.
+                    if (this.hooks.onExternalRefsWritten) {
+                        this.hooks.onExternalRefsWritten(sessionId)
+                    } else {
+                        void import('@/github/enrichExternalRefsStatus')
+                            .then(({ enrichSessionExternalRefsStatus }) => (
+                                enrichSessionExternalRefsStatus(this, sessionId)
+                            ))
+                            .catch(() => undefined)
+                    }
+                }
                 return externalRefs
             }
 
@@ -1617,147 +1877,45 @@ export class SessionCache {
         throw new Error('Session was modified concurrently. Please try again.')
     }
 
-    /** Preserve the observed turn identity across a Hub restart. */
-    updateAutomaticTitleTurn(sessionId: string, turn: { first: boolean; completed: boolean }): boolean {
+    /**
+     * Attach a structured external reference to a session (hapi#235/#238).
+     * Upserts by `repo`+`number` — re-linking the same issue refreshes
+     * `linkedAt` in place rather than appending a duplicate chip.
+     */
+    async linkIssue(sessionId: string, ref: ExternalRef): Promise<void> {
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-            if (!session) return false
+            if (!session) {
+                throw new Error('Session not found')
+            }
+
+            const currentMetadata = session.metadata ?? { path: '', host: '' }
+            const newMetadata = {
+                ...currentMetadata,
+                externalRefs: upsertExternalRef(currentMetadata.externalRefs ?? [], ref)
+            }
+
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
-                { ...(session.metadata ?? { path: '', host: '' }), titleSuggestionTurn: turn },
+                newMetadata,
                 session.metadataVersion,
                 session.namespace,
                 { touchUpdatedAt: false }
             )
-            if (result.result === 'error') return false
+
+            if (result.result === 'error') {
+                throw new Error('Failed to update session metadata')
+            }
+
             if (result.result === 'success') {
                 this.refreshSession(sessionId)
-                return true
-            }
-            this.refreshSession(sessionId)
-        }
-        return false
-    }
-
-    /**
-     * Atomically reserve the one automatic first-turn title attempt.
-     * The Hub-owned marker survives sparse CLI updates and provider failure.
-     */
-    claimAutomaticTitleAttempt(sessionId: string, attemptedAt: number = Date.now()): boolean {
-        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
-            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-            if (!session) return false
-
-            const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
-                return false
-            }
-
-            const result = this.store.sessions.updateSessionMetadata(
-                sessionId,
-                { ...(metadata ?? { path: '', host: '' }), titleSuggestionAutoAttemptedAt: attemptedAt },
-                session.metadataVersion,
-                session.namespace,
-                { touchUpdatedAt: false }
-            )
-
-            if (result.result === 'error') return false
-            if (result.result === 'success') {
-                this.refreshSession(sessionId)
-                return true
+                return
             }
 
             this.refreshSession(sessionId)
         }
 
-        return false
-    }
-
-    /**
-     * Persist an automatic title only while the session is still untitled.
-     * A manual/native title that arrives while the provider is in flight wins.
-     */
-    async updateAutomaticSessionSummary(sessionId: string, text: string): Promise<boolean> {
-        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
-            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-            if (!session) return false
-
-            const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim()) {
-                return false
-            }
-
-            const nextMetadata = { ...(metadata ?? { path: '', host: '' }) }
-            if (typeof nextMetadata.name === 'string' && !nextMetadata.name.trim()) {
-                delete nextMetadata.name
-            }
-
-            const result = this.store.sessions.updateSessionMetadata(
-                sessionId,
-                { ...nextMetadata, summary: { text, updatedAt: Date.now() } },
-                session.metadataVersion,
-                session.namespace,
-                { touchUpdatedAt: false }
-            )
-
-            if (result.result === 'error') return false
-            if (result.result === 'success') {
-                this.refreshSession(sessionId)
-                return true
-            }
-
-            this.refreshSession(sessionId)
-        }
-
-        return false
-    }
-
-    /**
-     * Persist the first prompt as a display-only title while the session is
-     * untitled. It lives outside `summary`, so later title sources still apply.
-     */
-    updatePromptTitle(sessionId: string, text: string): boolean {
-        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
-            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
-            if (!session?.metadata) return false
-
-            const metadata = session.metadata
-            if (metadata.name?.trim() || metadata.summary?.text?.trim() || metadata.promptTitle) {
-                return false
-            }
-
-            const result = this.store.sessions.updateSessionMetadata(
-                sessionId,
-                { ...metadata, promptTitle: text },
-                session.metadataVersion,
-                session.namespace,
-                { touchUpdatedAt: false }
-            )
-
-            if (result.result === 'error') return false
-            if (result.result === 'success') {
-                const parsed = MetadataSchema.safeParse(result.value)
-                if (!parsed.success) {
-                    this.refreshSession(sessionId)
-                    return true
-                }
-                // A metadata-only patch: this runs while a prompt is being
-                // accepted, so a full snapshot would race the thinking patch.
-                session.metadata = parsed.data
-                session.metadataVersion = result.version
-                this.publisher.emit({
-                    type: 'session-updated',
-                    sessionId,
-                    namespace: session.namespace,
-                    data: { metadata: { version: result.version, value: parsed.data } } satisfies SessionPatch
-                })
-                return true
-            }
-
-            this.refreshSession(sessionId)
-        }
-
-        return false
+        throw new Error('Session was modified concurrently. Please try again.')
     }
 
     async markModelErrorBridged(sessionId: string, eventId: string): Promise<void> {
@@ -2097,6 +2255,43 @@ export class SessionCache {
         this.publisher.emit({ type: 'session-removed', sessionId, namespace: session.namespace })
     }
 
+    async deleteArchivedSessions(sessionIds: string[], namespace: string): Promise<void> {
+        const ids = [...new Set(sessionIds)]
+        if (ids.length === 0) return
+        const sessions = ids.map((id) => this.getSessionByNamespace(id, namespace))
+        if (sessions.some((session): session is undefined => !session)) {
+            throw new Error('Session access denied')
+        }
+        const scratchlistAttachments = new Map(
+            sessions.map((session) => [
+                session!.id,
+                this.store.scratchlist.list(session!.id).flatMap((entry) => entry.attachments)
+            ])
+        )
+        const deleted = this.store.sessions.deleteArchivedSessions(ids, namespace)
+        if (!deleted) {
+            throw new Error('Sessions are no longer archived')
+        }
+
+        for (const session of sessions) {
+            this.sessions.delete(session!.id)
+            this.lastBroadcastAtBySessionId.delete(session!.id)
+            this.todoBackfillAttemptedSessionIds.delete(session!.id)
+            this.pendingThinkingUntilBySessionId.delete(session!.id)
+            const attachments = scratchlistAttachments.get(session!.id) ?? []
+            void import('../scratchlistAttachments/storage').then(async ({
+                deleteScratchlistAttachmentFiles,
+                deleteScratchlistSessionAttachmentDir,
+                getHapiHomeDir,
+            }) => {
+                const hapiHome = getHapiHomeDir()
+                await deleteScratchlistAttachmentFiles(hapiHome, attachments)
+                await deleteScratchlistSessionAttachmentDir(hapiHome, namespace, session!.id)
+            })
+            this.publisher.emit({ type: 'session-removed', sessionId: session!.id, namespace })
+        }
+    }
+
     /**
      * Move outliving jobs + install owner/key redirects without deleting either
      * session. Used by Codex duplicate consolidation before a hard delete.
@@ -2176,6 +2371,15 @@ export class SessionCache {
 
         // A resume/dedup may replace the row. Transfer title ownership before
         // moving data, preserving fresh source/destination metadata on retries.
+        //
+        // Both sides are re-read every attempt, which is the whole point: a
+        // version-mismatch means something else wrote the target, and replaying
+        // a pre-read snapshot would overwrite it. And the merge REFUSES rather
+        // than continuing — a source whose metadata could not be preserved must
+        // not then be deleted, or its externalRefs/links are gone for good.
+        // METADATA_RETRY_ATTEMPTS was already defined in this file and used by
+        // two other writers; only this one hand-rolled 2 attempts off a stale
+        // snapshot and proceeded regardless.
         let metadataTransferred = false
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const source = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
@@ -2443,6 +2647,8 @@ export class SessionCache {
         }
 
         if (options.deleteOldSession) {
+            this.store.events.repointSession(oldSessionId, newSessionId)
+            this.store.inbox.repointSession(oldSessionId, newSessionId)
             // Deleting the row cascades to its turns; they're the new row's history now.
             this.store.turns.transferSession(oldSessionId, newSessionId)
             // Write the redirect before the row disappears so a concurrent
@@ -3035,8 +3241,61 @@ export class SessionCache {
         return { ...oldObj, ...newObj, requests, completedRequests }
     }
 
+    /**
+     * Closes turns the previous hub process left open; `thinking` starts out
+     * false here, so nothing else would. Call once at startup.
+     */
+    closeTurnsLeftOpen(now: number = Date.now()): void {
+        try {
+            for (const sessionId of this.store.turns.closeDangling(now, TURN_RECOVERY_WINDOW_MS)) {
+                this.interruptedTurnSessionIds.add(sessionId)
+            }
+        } catch (error) {
+            console.warn('[SessionCache] Failed to close turns left open', { error })
+        }
+    }
+
+    private recordTurn(
+        session: Session,
+        wasThinking: boolean,
+        at: number,
+        trigger: SessionTurnTrigger,
+        reason: SessionTurnEndReason
+    ): void {
+        if (wasThinking === session.thinking) return
+        try {
+            if (session.thinking) {
+                // Only the agent itself carrying on continues an interrupted
+                // turn; a new prompt starts a new one.
+                const resumed = trigger === 'agent'
+                    && this.interruptedTurnSessionIds.has(session.id)
+                    && this.store.turns.resumeInterrupted(session.id, at)
+                this.forgetInterruptedTurn(session.id)
+                if (!resumed) {
+                    this.store.turns.open(session.id, session.namespace, at, trigger)
+                }
+            } else {
+                this.store.turns.close(session.id, at, reason)
+            }
+        } catch (error) {
+            console.warn('[SessionCache] Failed to record turn', { sessionId: session.id, error })
+        }
+    }
+
+    private forgetInterruptedTurn(sessionId: string): void {
+        if (!this.interruptedTurnSessionIds.delete(sessionId)) return
+        try {
+            this.store.turns.abandonRecovery(sessionId)
+        } catch (error) {
+            console.warn('[SessionCache] Failed to drop turn recovery', { sessionId, error })
+        }
+    }
+
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
+            // pi and opencode session ids are only unique per machine, so the
+            // dedupe key has to carry the machine or two machines' sessions
+            // collapse into one another.
     ): { field: AgentSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
         const scoped = (field: AgentSessionIdField, value: string) => {
             const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
@@ -3066,8 +3325,9 @@ export class SessionCache {
         if (metadata.grokSessionId) return scoped('grokSessionId', metadata.grokSessionId)
         if (metadata.cursorSessionId) return scoped('cursorSessionId', metadata.cursorSessionId)
         if (metadata.piSessionId) return scoped('piSessionId', metadata.piSessionId)
-        if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
         if (metadata.copilotSessionId) return scoped('copilotSessionId', metadata.copilotSessionId)
+        if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
+        if (metadata.kimiSessionId) return scoped('kimiSessionId', metadata.kimiSessionId)
         return null
     }
 
@@ -3092,6 +3352,9 @@ export class SessionCache {
             this.deduplicatePending.set(agentId.dedupeKey, pending)
             return
         }
+        // Must use dedupeKey for both add and delete — agentId.value alone
+        // never matches the has(dedupeKey) guard, so overlapping triggers race
+        // opposing merges and can delete both session records (#360 P1).
         this.deduplicateInProgress.add(agentId.dedupeKey)
 
         let passSessionId = sessionId

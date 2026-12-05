@@ -104,10 +104,9 @@ final class SettingsModel {
     }
 }
 
-/// Settings home (A-M4e), presented as a sheet off the home toolbar: Hubs
-/// (switch / add / sign out), Appearance (theme mode), Language (persist-only
-/// until M5), the owner-only Usage/Storage entries, and About (app/protocol
-/// versions + hub health).
+/// Settings home (A-M4e), presented as a sheet off the home toolbar menu:
+/// Appearance (theme mode), Language (persist-only until M5), the owner-only
+/// Usage/Storage entries, and About (app/protocol versions + hub health).
 struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var languagePrefs: LanguagePrefs
@@ -130,7 +129,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                hubsSection
                 appearanceSection
                 languageSection
                 notificationsSection

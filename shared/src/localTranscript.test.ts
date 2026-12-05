@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'bun:test'
 import type {
     ClaudeLocalSessionWithMessages,
-    CodexLocalSessionWithMessages,
     OpencodeLocalSessionWithMessages,
     PiLocalSessionWithMessages
 } from './apiTypes'
+// Upstream defect rather than fork divergence (ledger C5 class): this
+// upstream-only test imports all four of these from './apiTypes', but only
+// three are exported there. CodexLocalSessionWithMessages is declared in
+// './localTranscript' (line 106) in upstream and here alike, and neither tree
+// re-exports it from apiTypes — so upstream's own copy of this test cannot
+// typecheck. Imported from its real home rather than adding a re-export, which
+// would make apiTypes claim a type it does not define.
+import type { CodexLocalSessionWithMessages } from './localTranscript'
 import {
     ListLocalSessionsRpcResponseSchema,
     LocalTranscriptSchema,

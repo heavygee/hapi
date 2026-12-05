@@ -27,6 +27,12 @@ const shareAction = shareTargetPathnameFromBase(base)
 const hubTarget = process.env.VITE_HUB_PROXY || 'http://127.0.0.1:3006'
 const appVersion = readAppVersion()
 
+const iwerStub = resolve(__dirname, 'src/vendor-stubs/iwer-stub.ts')
+const stubIwer = process.env.NODE_ENV === 'production'
+const iwerAliases = stubIwer
+    ? { '@iwer/sem': iwerStub, '@iwer/devui': iwerStub, iwer: iwerStub }
+    : {}
+
 function readAppVersion(): string {
     const buildInfoPath = resolve(__dirname, '../shared/src/buildInfo.ts')
     const buildInfo = readFileSync(buildInfoPath, 'utf8')
@@ -61,6 +67,13 @@ function getVendorChunkName(id: string): string | undefined {
 
     if (id.includes('/node_modules/@elevenlabs/react/')) {
         return 'vendor-voice'
+    }
+
+    if (
+        id.includes('/node_modules/three/')
+        || id.includes('/node_modules/@react-three/')
+    ) {
+        return 'vendor-three'
     }
 
     return undefined
@@ -134,30 +147,6 @@ export default defineConfig({
                 scope: base,
                 start_url: base,
                 icons: [
-                    {
-                        src: 'pwa-16x16.png',
-                        sizes: '16x16',
-                        type: 'image/png',
-                        purpose: 'any'
-                    },
-                    {
-                        src: 'pwa-24x24.png',
-                        sizes: '24x24',
-                        type: 'image/png',
-                        purpose: 'any'
-                    },
-                    {
-                        src: 'pwa-32x32.png',
-                        sizes: '32x32',
-                        type: 'image/png',
-                        purpose: 'any'
-                    },
-                    {
-                        src: 'pwa-48x48.png',
-                        sizes: '48x48',
-                        type: 'image/png',
-                        purpose: 'any'
-                    },
                     {
                         src: 'pwa-64x64.png',
                         sizes: '64x64',
@@ -263,7 +252,8 @@ export default defineConfig({
         // 组件在渲染时抛 "Invalid hook call"，并连累整棵 React 树卸载。
         dedupe: ['react', 'react-dom'],
         alias: {
-            '@': resolve(__dirname, 'src')
+            '@': resolve(__dirname, 'src'),
+            ...iwerAliases,
         }
     },
     build: {

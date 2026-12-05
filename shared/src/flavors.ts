@@ -201,7 +201,12 @@ const codex = defineFlavor({
     ],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
-    permissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
+    // 'safe-yolo' is fork-only (ledger A1): selectable on an EXISTING codex
+    // session and filtered out for NEW ones by
+    // getLaunchPermissionModesForFlavor. Upstream has no such mode here, so
+    // taking its traits table wholesale dropped it; 'autoReview' is upstream's
+    // addition and is kept.
+    permissionModes: ['default', 'read-only', 'safe-yolo', 'autoReview', 'yolo'],
     launchPermissionModes: null,
     decisionToolNamePrefix: 'Codex',
     ownPermissionFormState: false,

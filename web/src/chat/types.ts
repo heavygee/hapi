@@ -1,5 +1,4 @@
-import type { AttachmentMetadata, MessageStatus } from '@/types/api'
-import type { ThreadGoal } from '@/types/api'
+import type { AttachmentMetadata, MessageStatus, ThreadGoal } from '@/types/api'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 
 export type UsageData = {
@@ -52,7 +51,7 @@ export type AgentEvent =
     | { type: 'token-count'; info: unknown; provider?: 'codex'; turnId?: string; model?: string | null }
     | { type: 'microcompact'; trigger: string; preTokens: number; tokensSaved: number }
     | { type: 'compact'; trigger: string; preTokens: number }
-    // Structured compaction outcome with optional native identity and token facts.
+    // Structured result of Pi's compact RPC; rendered as a dedicated chat block.
     | { type: 'compact-summary'; summary: string; compactionId?: string; tokensBefore?: number; tokensAfter?: number; estimatedTokensAfter?: number }
     // Claude Code's automatic away-summary recap (TUI window blur 5min+, then focus).
     | { type: 'recap'; text: string }
@@ -103,6 +102,24 @@ export type GeneratedImageContent = {
     source?: InlineMediaSource
 }
 
+export type DisplayLinkItem = {
+    href: string
+    title?: string
+}
+
+export type DisplayTextItem = {
+    value: string
+    title?: string
+}
+
+export type DisplayLinksContent = {
+    type: 'display-links'
+    urls: DisplayLinkItem[]
+    texts: DisplayTextItem[]
+    uuid: string
+    parentUUID: string | null
+}
+
 export type CodexReviewFinding = {
     title: string
     body: string
@@ -138,6 +155,7 @@ export type NormalizedAgentContent =
     | ToolUse
     | ToolResult
     | GeneratedImageContent
+    | DisplayLinksContent
     | {
         type: 'codex-review'
         review: CodexReview
@@ -206,9 +224,15 @@ export type ChatToolCall = {
     createdAt: number
     startedAt: number | null
     completedAt: number | null
+    /**
+     * A result-only command has no observed invocation timestamp (upstream).
+     * NOTE: only the *consumer* is absorbed here (ToolCard reads it). The
+     * producers — reducerTimeline's result-only branch and reconcile's
+     * equality check — are NOT in this tree, so the field is never set and
+     * behaviour is unchanged. Absorb those before relying on it.
+     */
     /** Native command duration, independent of message delivery timing. */
     executionDurationMs?: number
-    /** A result-only command has no observed invocation timestamp. */
     startUnavailable?: boolean
     /**
      * Execution-machine timestamps (from `NormalizedMessage.agentTimestamp`)
@@ -319,6 +343,18 @@ export type GeneratedImageBlock = {
     meta?: unknown
 }
 
+export type DisplayLinksBlock = {
+    kind: 'display-links'
+    id: string
+    localId: string | null
+    createdAt: number
+    invokedAt?: number | null
+    urls: DisplayLinkItem[]
+    texts?: DisplayTextItem[]
+    roundSummary?: RoundSummary
+    meta?: unknown
+}
+
 export type AgentEventBlock = {
     kind: 'agent-event'
     id: string
@@ -344,4 +380,4 @@ export type ToolCallBlock = {
     meta?: unknown
 }
 
-export type ChatBlock = UserTextBlock | AgentTextBlock | AgentReasoningBlock | CodexReviewBlock | CliOutputBlock | ToolCallBlock | GeneratedImageBlock | AgentEventBlock
+export type ChatBlock = UserTextBlock | AgentTextBlock | AgentReasoningBlock | CodexReviewBlock | CliOutputBlock | ToolCallBlock | GeneratedImageBlock | DisplayLinksBlock | AgentEventBlock

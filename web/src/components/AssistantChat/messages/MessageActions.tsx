@@ -1,13 +1,16 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useState } from 'react'
 import { useAuiState } from '@assistant-ui/react'
-import { CheckIcon, CopyIcon, ForkIcon, InfoIcon, RewindIcon } from '@/components/icons'
+import { CheckIcon, CopyIcon, ForkIcon, InfoIcon, PinIcon, RewindIcon } from '@/components/icons'
+import { useOptionalHappyChatContext, useHappyChatContext } from '@/components/AssistantChat/context'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
+import { hubMessageIdFromThreadMessageId, useSessionPins } from '@/hooks/useSessionPins'
 import { useTranslation } from '@/lib/use-translation'
 import { MessageMetadata, buildMessageMetadataLabels, type MessageMetadataProps } from './MessageMetadata'
 import { MessageTimestamp } from './MessageTimestamp'
 import { cn } from '@/lib/utils'
 import { ShareTurnButton } from './ShareTurnButton'
+import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { MessageActionButton } from './MessageActionButton'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -30,6 +33,8 @@ export type MessageHistoryAction = {
 type MessageActionsProps = {
     align: 'start' | 'end'
     copyText?: string
+    /** assistant-ui thread message id (`agent-text:<hubId>:0`, …). */
+    messageId?: string
     metadata?: Omit<MessageMetadataProps, 'className'>
     messageElementId?: string
     onBranch?: () => void
@@ -45,15 +50,27 @@ type MessageActionsAuiState = {
     message: { id: string }
     thread?: {
         isRunning?: boolean
+        extras?: unknown
     } | null
 }
 
 /**
- * Primitive selector for `useAuiState` / `useSyncExternalStore`.
- * Must return an Object.is-stable value rather than a fresh object.
+ * Primitive selectors for `useAuiState` / `useSyncExternalStore`.
+ * Must return booleans (or other Object.is-stable values) — never a fresh
+ * object — or React hits max update depth (#185). See issue #1380 / #1306.
  *
  * @internal Exported for unit testing.
  */
+export function selectHideShareButton(state: MessageActionsAuiState): boolean {
+    const extras = state.thread?.extras as (HappyRuntimeExtras & { shareHiddenByMessageId?: Set<string> }) | undefined
+    const isRunning = state.thread?.isRunning ?? false
+    if (extras?.shareHiddenByMessageId) {
+        return extras.shareHiddenByMessageId.has(state.message.id)
+    }
+    return isRunning
+}
+
+/** @internal Exported for unit testing. */
 export function selectThreadIsRunning(state: MessageActionsAuiState): boolean {
     return state.thread?.isRunning ?? false
 }
@@ -61,6 +78,7 @@ export function selectThreadIsRunning(state: MessageActionsAuiState): boolean {
 export function MessageActions({
     align,
     copyText,
+    messageId,
     metadata,
     messageElementId,
     onBranch,
@@ -73,12 +91,15 @@ export function MessageActions({
 }: MessageActionsProps) {
     const { copied, copy } = useCopyToClipboard()
     const { t } = useTranslation()
+    const chat = useOptionalHappyChatContext()
+    const hideShareButton = useAuiState((state) => selectHideShareButton(state))
     const threadIsRunning = useAuiState((state) => selectThreadIsRunning(state))
     const canCopy = Boolean(copyText)
     const hasMetadata = metadata ? buildMessageMetadataLabels(metadata).length > 0 : false
+    const showPin = Boolean(chat && messageId)
     const actionsLocked = historyActionPending
 
-    const shareButton = messageElementId ? (
+    const shareButton = messageElementId && !hideShareButton ? (
         <ShareTurnButton
             messageElementId={messageElementId}
             fallbackText={copyText}
@@ -105,7 +126,7 @@ export function MessageActions({
                 <MessageActionButton
                     label={t('message.fork')}
                     data-testid="message-fork"
-onClick={() => { void onFork() }}
+                    onClick={() => { void onFork() }}
                 >
                     <ForkIcon className="h-3.5 w-3.5" />
                 </MessageActionButton>
@@ -122,6 +143,10 @@ onClick={() => { void onFork() }}
         </MessageActionButton>
     ) : null
 
+    const pinButton = showPin && messageId ? (
+        <MessagePinButton messageId={messageId} copyText={copyText} />
+    ) : null
+
     return (
         <>
             <div
@@ -134,14 +159,64 @@ onClick={() => { void onFork() }}
                 {align === 'end' && hasMetadata && metadata ? <MessageInfoPopover metadata={metadata} /> : null}
                 {align === 'end' ? shareButton : null}
                 {align === 'end' ? historyButtons : null}
+                {align === 'end' ? pinButton : null}
                 {align === 'end' ? copyButton : null}
                 {align === 'start' ? copyButton : null}
+                {align === 'start' ? pinButton : null}
                 {align === 'start' ? historyButtons : null}
                 {align === 'start' ? shareButton : null}
                 {align === 'start' && hasMetadata && metadata ? <MessageInfoPopover metadata={metadata} /> : null}
                 {align === 'start' ? <DesktopTimestamp /> : null}
             </div>
+
+
         </>
+    )
+}
+
+function MessagePinButton(props: { messageId: string; copyText?: string }) {
+    const { t } = useTranslation()
+    const chat = useHappyChatContext()
+    const pins = useSessionPins(chat.api, chat.sessionId)
+    const [pinBusy, setPinBusy] = useState(false)
+    const [pinError, setPinError] = useState<string | null>(null)
+    const hubMessageId = hubMessageIdFromThreadMessageId(props.messageId)
+    if (!hubMessageId) return null
+
+    const pinned = pins.isPinned(hubMessageId)
+
+    const handleTogglePin = async () => {
+        if (pinBusy) return
+        setPinBusy(true)
+        setPinError(null)
+        try {
+            if (pinned) {
+                await pins.unpin(hubMessageId)
+            } else {
+                await pins.pin({
+                    messageId: hubMessageId,
+                    summary: (props.copyText?.trim() || 'Pinned message').slice(0, 500),
+                    targetMessageId: props.messageId
+                })
+            }
+        } catch (err) {
+            setPinError(err instanceof Error ? err.message : String(err))
+        } finally {
+            setPinBusy(false)
+        }
+    }
+
+    return (
+        <MessageActionButton
+            label={pinError ?? (pinned ? t('message.unpin') : t('message.pin'))}
+            aria-pressed={pinned}
+            disabled={pinBusy}
+            onClick={() => {
+                void handleTogglePin()
+            }}
+        >
+            <PinIcon className="h-3.5 w-3.5" filled={pinned} />
+        </MessageActionButton>
     )
 }
 

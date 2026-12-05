@@ -1,8 +1,8 @@
 export type SessionHeaderSecondaryMetadataKey =
-    | 'project'
     | 'model'
     | 'reasoning'
     | 'machine'
+    | 'project'
     | 'lastActive'
     | 'updatedAt'
     | 'createdAt'
@@ -10,8 +10,8 @@ export type SessionHeaderSecondaryMetadataKey =
     | 'fastMode'
 
 const MOBILE_SECONDARY_PRIORITY: ReadonlyArray<SessionHeaderSecondaryMetadataKey> = [
-    'project',
     'machine',
+    'project',
     'lastActive',
     'model',
     'reasoning',

@@ -139,3 +139,16 @@ export type SteeringCapability = {
     activeTurnState: 'thinking' | 'steeringActive'
     supportsSession?: (metadata: SteeringSessionMetadata) => boolean
 }
+
+/**
+ * Fork-only (ledger A10), carried onto upstream's flavor-traits architecture
+ * rather than kept as a parallel source of truth: upstream moved per-flavor
+ * permission data into `Flavors`/`getPermissionModesForFlavor`, and that API is
+ * load-bearing for ~50 files of the commits being absorbed, so the fork's own
+ * per-flavor constants could not stay as a second definition of the same data.
+ *
+ * New Codex sessions use the native shared runtime, without HAPI Safe Yolo.
+ */
+export function getLaunchPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    return getPermissionModesForFlavor(flavor).filter(mode => flavor !== 'codex' || mode !== 'safe-yolo')
+}

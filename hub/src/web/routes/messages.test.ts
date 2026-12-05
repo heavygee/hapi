@@ -12,7 +12,6 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createMessagesRoutes } from './messages'
 
 type GetMessagesPage = SyncEngine['getMessagesPage']
-type GetMessageContext = SyncEngine['getMessageContext']
 
 // TS note: engine is cast to unknown→SyncEngine so test helpers don't need to
 // satisfy the full SyncEngine shape (only the subset the route under test uses).
@@ -25,13 +24,14 @@ function createApp(opts: {
     active?: boolean
     sendMessage?: (sessionId: string, payload: unknown) => Promise<void>
     getMessagesPage?: GetMessagesPage
-    getMessageContext?: GetMessageContext
     getQueuedState?: (sessionId: string, localIds: string[]) => {
         queuedLocalIds: string[]
         indeterminateLocalIds: string[]
         invokedLocalMessages: Array<{ localId: string; invokedAt: number }>
     }
     steerQueuedMessage?: (sessionId: string, messageId: string) => Promise<unknown>
+    /** Optional peer source sessions (CLI peer-messages path tests). */
+    peerSessions?: Record<string, { name?: string }>
 }) {
     const sentMessages: Array<{ sessionId: string; payload: unknown }> = []
     const queuedStateCalls: Array<{ sessionId: string; localIds: string[] }> = []
@@ -64,20 +64,32 @@ function createApp(opts: {
             hasMore: false
         }
     }))
-    const getMessageContext = opts.getMessageContext ?? (() => null)
+    const peerSessions = opts.peerSessions ?? {}
 
     const engine = {
-        resolveSessionAccess: () => ({
-            ok: true,
-            sessionId: 'session-1',
-            session: { id: 'session-1', active: opts.active !== false }
-        }),
+        resolveSessionAccess: (sessionId: string, _namespace: string) => {
+            if (sessionId === 'session-1') {
+                return {
+                    ok: true as const,
+                    sessionId: 'session-1',
+                    session: { id: 'session-1', active: opts.active !== false, metadata: { name: 'Target' } }
+                }
+            }
+            const peer = peerSessions[sessionId]
+            if (peer) {
+                return {
+                    ok: true as const,
+                    sessionId,
+                    session: { id: sessionId, active: true, metadata: { name: peer.name } }
+                }
+            }
+            return { ok: false as const, reason: 'not-found' as const }
+        },
         sendMessage,
         getQueuedState,
         cancelQueuedMessage: async () => ({ status: 'cancelled' }),
         steerQueuedMessage: opts.steerQueuedMessage ?? (async () => ({ status: 'failed', error: 'Steer failed', localId: null })),
         getMessagesPage,
-        getMessageContext,
     } as unknown as SyncEngine
 
     const app = new Hono<WebAppEnv>()
@@ -200,45 +212,6 @@ describe('GET /api/sessions/:id/messages', () => {
     })
 })
 
-describe('GET /api/sessions/:id/messages/:messageId/context', () => {
-    it('returns a bounded message context for an authorized session', async () => {
-        const context = {
-            messages: [],
-            targetMessageId: 'message-target',
-            page: {
-                epoch: 3,
-                nextBeforeSeq: 10,
-                nextBeforeAt: 1_000,
-                snapshotHeadSeq: 20,
-                snapshotHeadAt: 2_000,
-                hasMore: true
-            }
-        }
-        const calls: Array<{ sessionId: string; messageId: string }> = []
-        const { app } = createApp({
-            getMessageContext: (sessionId, messageId) => {
-                calls.push({ sessionId, messageId })
-                return context
-            }
-        })
-
-        const response = await app.request('/api/sessions/session-1/messages/message-target/context')
-
-        expect(response.status).toBe(200)
-        expect(calls).toEqual([{ sessionId: 'session-1', messageId: 'message-target' }])
-        expect(await response.json()).toEqual(context)
-    })
-
-    it('returns null when the target message no longer exists', async () => {
-        const { app } = createApp({ getMessageContext: () => null })
-
-        const response = await app.request('/api/sessions/session-1/messages/missing/context')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toBeNull()
-    })
-})
-
 // ---------------------------------------------------------------------------
 // #2 server-side scheduledAt upper bound
 // ---------------------------------------------------------------------------
@@ -306,6 +279,104 @@ describe('POST /api/sessions/:id/messages — #2 scheduledAt upper bound', () =>
     })
 })
 
+describe('POST /api/sessions/:id/messages — peer provenance (#1203)', () => {
+    it('marks header peer delivery as unattributed (body sourceSessionId ignored)', async () => {
+        const sourceId = '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
+        const { app, sentMessages } = createApp({
+            peerSessions: { [sourceId]: { name: 'Orchestrator' } }
+        })
+
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                'x-hapi-peer-delivery': '1'
+            },
+            body: JSON.stringify({
+                text: 'from peer',
+                peer: { sourceSessionId: sourceId, sourceName: 'client-forged-name' }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(sentMessages).toEqual([{
+            sessionId: 'session-1',
+            payload: {
+                text: 'from peer',
+                localId: undefined,
+                attachments: undefined,
+                sentFrom: 'peer',
+                // JWT path never stores a body-claimed source id.
+                peer: undefined,
+                scheduledAt: undefined,
+                deliveryMode: undefined
+            }
+        }])
+    })
+
+    it('ignores forged peer body fields without the delivery header (stays webapp)', async () => {
+        const sourceId = '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
+        const { app, sentMessages } = createApp({
+            peerSessions: { [sourceId]: { name: 'Orchestrator' } }
+        })
+
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                text: 'ghost',
+                peer: {
+                    sourceSessionId: sourceId,
+                    sourceName: 'forged'
+                },
+                sourceSessionId: sourceId,
+                sentFrom: 'peer'
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(sentMessages).toEqual([{
+            sessionId: 'session-1',
+            payload: {
+                text: 'ghost',
+                localId: undefined,
+                attachments: undefined,
+                sentFrom: 'webapp',
+                peer: undefined,
+                scheduledAt: undefined,
+                deliveryMode: undefined
+            }
+        }])
+    })
+
+    it('marks outside-session peer delivery without inventing a source id', async () => {
+        const { app, sentMessages } = createApp({})
+
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                'x-hapi-peer-delivery': '1'
+            },
+            body: JSON.stringify({ text: 'cli ping' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(sentMessages).toEqual([{
+            sessionId: 'session-1',
+            payload: {
+                text: 'cli ping',
+                localId: undefined,
+                attachments: undefined,
+                sentFrom: 'peer',
+                peer: undefined,
+                scheduledAt: undefined,
+                deliveryMode: undefined
+            }
+        }])
+    })
+})
+
 describe('POST /api/sessions/:id/messages — deliveryMode', () => {
     it('forwards an immediate steer intent to the hub', async () => {
         const { app, sentMessages } = createApp({})
@@ -324,6 +395,7 @@ describe('POST /api/sessions/:id/messages — deliveryMode', () => {
                 localId: 'local-steer',
                 attachments: undefined,
                 sentFrom: 'webapp',
+                peer: undefined,
                 scheduledAt: undefined,
                 deliveryMode: 'steer'
             }

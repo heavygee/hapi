@@ -1,4 +1,4 @@
-import { describe, expect, it, mock, test, afterEach } from 'bun:test'
+import { describe, expect, it, mock, spyOn, test, afterEach } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,6 +163,44 @@ describe('voice transcription routes', () => {
         else process.env.OPENAI_API_KEY = previousKey
     })
 
+    test('logs the upstream provider error body on a failed transcription request', async () => {
+        // The response body previously only reached the client as a generic
+        // "HTTP 400" message with the provider's actual reason (e.g. OpenAI's
+        // invalid_request_error detail) discarded entirely, uncaptured
+        // anywhere — making it impossible to tell "audio too short" apart
+        // from any other rejection after the fact.
+        const app = createApp()
+        const headers = await authHeaders()
+        const previousKey = process.env.OPENAI_API_KEY
+        process.env.OPENAI_API_KEY = 'server-only-key'
+        const originalFetch = global.fetch
+        // @ts-expect-error test override
+        global.fetch = (async () => new Response(
+            JSON.stringify({ error: { message: 'Audio file is too short', type: 'invalid_request_error' } }),
+            { status: 400 }
+        )) as typeof fetch
+        const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+
+        const form = new FormData()
+        form.set('provider', 'openai')
+        form.set('mode', 'standard')
+        form.set('file', new File(['audio bytes'], 'speech.webm', { type: 'audio/webm' }))
+        const res = await app.request('/api/voice/transcription', { method: 'POST', headers, body: form })
+
+        expect(res.status).toBe(502)
+        expect(await res.json()).toEqual({ error: 'openai transcription failed (HTTP 400)' })
+        expect(warnSpy).toHaveBeenCalledWith('[Voice][Transcription] Upstream request failed', {
+            provider: 'openai',
+            status: 400,
+            body: expect.stringContaining('Audio file is too short')
+        })
+
+        warnSpy.mockRestore()
+        global.fetch = originalFetch
+        if (previousKey === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previousKey
+    })
+
     test('preserves the selected locale for OpenAI-compatible transcription', async () => {
         const app = createApp()
         const headers = await authHeaders()
@@ -264,6 +302,66 @@ describe('voice transcription routes', () => {
 
         expect(res.status).toBe(413)
         expect(await res.json()).toEqual({ error: 'Audio file too large' })
+    })
+
+    test('POST /api/stt is JWT executive transcribe (audio_b64), not a gate-secret route', async () => {
+        const app = createApp()
+        const unauth = await app.request('/api/stt', {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                'X-Hapi-Inline-Secret': 'gate-secret'
+            },
+            body: JSON.stringify({ audio_b64: Buffer.from('abc').toString('base64'), mime: 'audio/webm' })
+        })
+        expect(unauth.status).toBe(401)
+
+        const previous = {
+            openai: process.env.OPENAI_API_KEY,
+            groq: process.env.GROQ_API_KEY,
+            elevenlabs: process.env.ELEVENLABS_API_KEY,
+            deepgram: process.env.DEEPGRAM_API_KEY,
+            baseUrl: process.env.TRANSCRIPTION_BASE_URL,
+            model: process.env.TRANSCRIPTION_MODEL,
+            apiKey: process.env.TRANSCRIPTION_API_KEY
+        }
+        delete process.env.OPENAI_API_KEY
+        delete process.env.GROQ_API_KEY
+        delete process.env.ELEVENLABS_API_KEY
+        delete process.env.DEEPGRAM_API_KEY
+        process.env.TRANSCRIPTION_BASE_URL = 'http://127.0.0.1:8000/v1'
+        process.env.TRANSCRIPTION_MODEL = 'local-whisper'
+        process.env.TRANSCRIPTION_API_KEY = 'server-only-key'
+        const originalFetch = global.fetch
+        const seen = { auth: null as string | null }
+        // @ts-expect-error test override
+        global.fetch = async (_url: string, init?: RequestInit) => {
+            seen.auth = new Headers(init?.headers).get('authorization')
+            return new Response(JSON.stringify({ text: 'from dictate path' }), { status: 200 })
+        }
+        const res = await app.request('/api/stt', {
+            method: 'POST',
+            headers: { ...(await authHeaders()), 'content-type': 'application/json' },
+            body: JSON.stringify({ audio_b64: Buffer.from('abc').toString('base64'), mime: 'audio/webm' })
+        })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true, text: 'from dictate path' })
+        expect(seen.auth).toBe('Bearer server-only-key')
+        global.fetch = originalFetch
+        if (previous.openai === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous.openai
+        if (previous.groq === undefined) delete process.env.GROQ_API_KEY
+        else process.env.GROQ_API_KEY = previous.groq
+        if (previous.elevenlabs === undefined) delete process.env.ELEVENLABS_API_KEY
+        else process.env.ELEVENLABS_API_KEY = previous.elevenlabs
+        if (previous.deepgram === undefined) delete process.env.DEEPGRAM_API_KEY
+        else process.env.DEEPGRAM_API_KEY = previous.deepgram
+        if (previous.baseUrl === undefined) delete process.env.TRANSCRIPTION_BASE_URL
+        else process.env.TRANSCRIPTION_BASE_URL = previous.baseUrl
+        if (previous.model === undefined) delete process.env.TRANSCRIPTION_MODEL
+        else process.env.TRANSCRIPTION_MODEL = previous.model
+        if (previous.apiKey === undefined) delete process.env.TRANSCRIPTION_API_KEY
+        else process.env.TRANSCRIPTION_API_KEY = previous.apiKey
     })
 
     test('mints provider-specific short-lived realtime credentials without exposing API keys', async () => {

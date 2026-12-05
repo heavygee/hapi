@@ -1,10 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@/types/api'
-import type { Session } from '@/types/api'
-import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
+import type { SessionSummary, Session } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import {
     applySessionDetailPatch,
@@ -12,21 +11,8 @@ import {
     isNewerVersionedPatch,
     isRenderIrrelevantPatch,
     isRenderIrrelevantSessionPatch,
-    sameSessionSummaryMetadata,
     shouldInvalidateSessionListForEvent,
-    useSSE
-} from './useSSE'
-
-describe('session summary metadata equality', () => {
-    it('detects capability changes that control list actions', () => {
-        const base = { path: '/p', host: 'h' }
-        expect(sameSessionSummaryMetadata(base, { ...base, conversationHistory: { forkCurrent: true } })).toBe(false)
-        expect(sameSessionSummaryMetadata(
-            { ...base, conversationHistory: { forkCurrent: true } },
-            { ...base, conversationHistory: { forkCurrent: true } },
-        )).toBe(true)
-    })
-})
+    useSSE, sameSessionSummaryMetadata } from './useSSE'
 
 class FakeEventSource {
     static instances: FakeEventSource[] = []
@@ -339,6 +325,18 @@ describe('isRenderIrrelevantPatch', () => {
         })
         expect(isRenderIrrelevantPatch(current, next)).toBe(false)
     })
+
+    it('reports metadata-only changes as relevant', () => {
+        const current = makeSummary({
+            metadata: { name: 'old', path: '/tmp/a', host: 'h', flavor: 'codex' } as SessionSummary['metadata']
+        })
+        const next = makeSummary({
+            metadata: { name: 'renamed', path: '/tmp/a', host: 'h', flavor: 'codex' } as SessionSummary['metadata'],
+            activeAt: 11_000
+        })
+
+        expect(isRenderIrrelevantPatch(current, next)).toBe(false)
+    })
 })
 
 describe('isRenderIrrelevantSessionPatch', () => {
@@ -447,13 +445,188 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
     })
 })
 
-describe('useSSE user-activity ordering', () => {
+describe('useSSE fixed session order (固定会话顺序)', () => {
     beforeEach(() => {
         FakeEventSource.instances = []
         vi.stubGlobal('EventSource', FakeEventSource)
     })
-    afterEach(() => vi.unstubAllGlobals())
 
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
+    function seedSessions(queryClient: QueryClient, sessions: SessionSummary[]) {
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [...sessions] })
+    }
+
+    function readSessionOrder(queryClient: QueryClient): string[] {
+        const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
+        return data?.sessions.map((session) => session.id) ?? []
+    }
+
+    // Three unpinned sessions whose createdAt order is deliberately OPPOSITE
+    // their initial updatedAt order, so whichever key wins is observable.
+    function makeFixedOrderFixtures(): SessionSummary[] {
+        return [
+            makeSummary({ id: 'old-created-newest-activity', createdAt: 1_000, updatedAt: 9_000 }),
+            makeSummary({ id: 'mid-created-mid-activity', createdAt: 2_000, updatedAt: 5_000 }),
+            makeSummary({ id: 'new-created-oldest-activity', createdAt: 3_000, updatedAt: 1_000 })
+        ]
+    }
+
+    // RESTATED (absorb redo, upstream 01dabad20). This anchored the OPPOSITE
+    // contract: that an `updatedAt` bump re-sorts the cache, which is what the
+    // fork's activity sort did when `fixedSessionOrder` was off. Upstream
+    // deleted both the switch and the activity sort, making user-intent order
+    // unconditional, so the anchor now asserts the inverse: agent activity must
+    // NOT reorder the list, and only a user message does. Deleting it outright
+    // would have dropped the only cache-layer guard on this at all.
+    it('does not re-sort on activity, only on new user input (regression anchor)', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        // The fixtures are seeded in ACTIVITY order; none sets
+        // lastUserMessageAt, so the ordering key falls back to createdAt and
+        // the first patch settles the cache into creation order.
+        seedSessions(queryClient, makeFixedOrderFixtures())
+        const stable = [
+            'new-created-oldest-activity',
+            'mid-created-mid-activity',
+            'old-created-newest-activity'
+        ]
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        // Fresh activity on the least-recently-updated session: under the old
+        // activity sort this jumped to the top. It must not move now.
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'new-created-oldest-activity',
+                data: { updatedAt: 10_000, active: true, thinking: true }
+            })
+        })
+        expect(readSessionOrder(queryClient)).toEqual(stable)
+
+        // A user message on the same session does promote it.
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'new-created-oldest-activity',
+                data: { lastUserMessageAt: 500_000 }
+            })
+        })
+        expect(readSessionOrder(queryClient)[0]).toBe('new-created-oldest-activity')
+
+        unmount()
+    })
+
+    // Absorb adjudication (upstream 01dabad20): these three cases were written
+    // against the fork's `fixedSessionOrder` switch and rendered the hook with
+    // the flag on. Upstream — which authored that switch as #2033 — removed it
+    // across web/iOS/Android and made user-intent ordering unconditional
+    // (`compareSessionSummaries`: pins, then lastUserMessageAt ?? createdAt).
+    // Our copy was a keep-tip revert artifact, so the flag is gone. None of
+    // these assertions change: no fixture here sets lastUserMessageAt, so the
+    // surviving key reduces to createdAt and the expectations hold as written.
+    it('keeps creation order with no user-message timestamps', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        // Seed in activity order (old first); the ordering applied on the first
+        // patch below must flip it to creation order.
+        seedSessions(queryClient, [
+            makeSummary({ id: 'old-created-newest-activity', createdAt: 1_000, updatedAt: 9_000 }),
+            makeSummary({ id: 'mid-created-mid-activity', createdAt: 2_000, updatedAt: 5_000 }),
+            makeSummary({ id: 'new-created-oldest-activity', createdAt: 3_000, updatedAt: 1_000 })
+        ])
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'old-created-newest-activity',
+                data: { updatedAt: 99_000, active: true, thinking: true }
+            })
+        })
+
+        // The session just became the most active AND went thinking — under
+        // activity sort it would sit first. Fixed order keeps it LAST because
+        // it is the oldest-created.
+        expect(readSessionOrder(queryClient)).toEqual([
+            'new-created-oldest-activity',
+            'mid-created-mid-activity',
+            'old-created-newest-activity'
+        ])
+
+        unmount()
+    })
+
+    it('places a newly added session first', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        seedSessions(queryClient, makeFixedOrderFixtures())
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-added',
+                sessionId: 'brand-new',
+                data: {
+                    id: 'brand-new',
+                    namespace: 'default',
+                    seq: 1,
+                    createdAt: 4_000,
+                    updatedAt: 4_000,
+                    active: false,
+                    activeAt: null,
+                    metadata: null,
+                    metadataVersion: 0,
+                    agentState: null,
+                    agentStateVersion: 0,
+                    thinking: false,
+                    thinkingAt: 0
+                }
+            })
+        })
+
+        expect(readSessionOrder(queryClient)[0]).toBe('brand-new')
+        expect(readSessionOrder(queryClient)).toHaveLength(4)
+
+        unmount()
+    })
+
+    // Retitled with the flag: without createdAt the sort key is 0 for both
+    // rows, so they tie and settle on the comparator's id tiebreak. The old
+    // title claimed an updatedAt fallback, which was the deleted web-local
+    // key's behaviour, not this one — the assertion below is unchanged because
+    // the id order and the activity order coincide for these two fixtures.
+    it('orders summaries without createdAt deterministically (older hub)', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        seedSessions(queryClient, [
+            makeSummary({ id: 'b-no-created', createdAt: undefined, updatedAt: 8_000 }),
+            makeSummary({ id: 'a-no-created', createdAt: undefined, updatedAt: 1_000 })
+        ])
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'a-no-created',
+                data: { updatedAt: 20_000 }
+            })
+        })
+
+        expect(readSessionOrder(queryClient)).toEqual(['a-no-created', 'b-no-created'])
+
+        unmount()
+    })
+    it('detects capability changes that control list actions', () => {
+        const base = { path: '/p', host: 'h' }
+        expect(sameSessionSummaryMetadata(base, { ...base, conversationHistory: { forkCurrent: true } })).toBe(false)
+        expect(sameSessionSummaryMetadata(
+            { ...base, conversationHistory: { forkCurrent: true } },
+            { ...base, conversationHistory: { forkCurrent: true } },
+        )).toBe(true)
+    })
+
+    // Upstream's case, kept as upstream wrote it. It is the regression guard on
+    // the monotonic lastUserMessageAt merge: without it the 4_000 replay below
+    // rewinds the list clock and the order flips back.
     it('ignores agent/status updates, promotes new input, and rejects stale replay', () => {
         const { queryClient, unmount } = renderUseSSE()
         const sessions = [
@@ -505,4 +678,5 @@ describe('useSSE user-activity ordering', () => {
         expect(data?.sessions[0]?.lastUserMessageAt).toBe(9_000)
         unmount()
     })
+
 })

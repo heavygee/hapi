@@ -1,4 +1,6 @@
 import chalk from 'chalk'
+import { hubCommand } from './hub'
+import { helpCommand } from './help'
 import type { CommandContext, CommandDefinition } from './types'
 
 // Gemini CLI was sunset (Google stopped serving the consumer Gemini CLI on
@@ -37,6 +39,9 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['mcp-proxy', async () => (await import('./mcpProxy')).mcpProxyCommand],
     ['hub', async () => (await import('./hub')).hubCommand],
     ['server', async () => ({ ...(await import('./hub')).hubCommand, name: 'server' })],
+    // Fork-only Layer B finalize (#359): compiled-binary entry for systemd-run
+    // oneshot outside the hub cgroup (Codex P1 on heavygee/hapi#360).
+    ['layer-b-finalize', async () => (await import('./layerBFinalize')).layerBFinalizeCommand],
     ['hook-forwarder', async () => (await import('./hookForwarder')).hookForwarderCommand],
     ['doctor', async () => (await import('./doctor')).doctorCommand],
     ['resume', async () => (await import('./resume')).resumeCommand],
@@ -51,7 +56,19 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
     ['job', async () => (await import('./job')).jobCommand],
-    ['usage', async () => (await import('./usage')).usageCommand]
+    ['usage', async () => (await import('./usage')).usageCommand],
+    // Fork-only commands. Upstream's lazy-map rewrite has no entries for these,
+    // and resolveCommand only consults commandMap, so omitting them silently
+    // unregisters served CLI commands while still typechecking. `version` is
+    // needed as a bare word: runCli handles -v/--version before resolveCommand
+    // but not `hapi version`, which the fork's own help documents (semver,
+    // artifact generation, hub target, skew). `help` is already covered there.
+    ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
+    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
+    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
+    ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
+    ['help', async () => helpCommand],
+    ['version', async () => (await import('./version')).versionCommand],
 ])
 
 export async function resolveCommand(args: string[]): Promise<{ command: CommandDefinition; context: CommandContext } | null> {
@@ -65,7 +82,7 @@ export async function resolveCommand(args: string[]): Promise<{ command: Command
         context: {
             args,
             subcommand,
-            commandArgs: args.slice(1)
-        }
+            commandArgs: args.slice(1),
+        },
     }
 }

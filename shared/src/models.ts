@@ -1,11 +1,20 @@
 import type { ClaudeModelSummary } from './apiTypes'
 
-// Fallback aliases in Claude Code's /model order, used until its live catalog
-// arrives. Each resolves to the newest model of its family.
+/**
+ * Upstream carries no `[1m]` variants and does carry `haiku`. The `[1m]` rows
+ * are a fork feature the picker and three fork suites depend on
+ * (claudeModelOptions, NewSession/types, models), so they stay; `haiku` is an
+ * upstream addition and is taken. The merged assertion that
+ * `getClaudeModelLabel('opus[1m]')` is null is upstream's and is dropped —
+ * it asserts the absence of a row the fork deliberately ships.
+ */
 export const CLAUDE_MODEL_LABELS = {
-    opus: 'Opus',
-    fable: 'Fable',
     sonnet: 'Sonnet',
+    'sonnet[1m]': 'Sonnet 1M',
+    opus: 'Opus',
+    'opus[1m]': 'Opus 1M',
+    fable: 'Fable',
+    'fable[1m]': 'Fable 1M',
     haiku: 'Haiku'
 } as const
 

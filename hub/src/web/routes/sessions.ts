@@ -18,6 +18,7 @@ import {
     getPermissionModesForFlavor,
     isLiveLifecycleState,
     isPermissionModeAllowedForFlavor,
+    LinkIssueRequestSchema,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
@@ -39,18 +40,20 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    SetSessionBlockedAckRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
     UPLOAD_CHUNK_MAX_BYTES,
     UploadFileRequestSchema
 } from '@hapi/protocol'
-import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
+import { RPC_METHODS, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
+import { parseIssueUrl, DeleteArchivedSessionsRequestSchema } from '@hapi/protocol/schemas'
 import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
+import { SessionArchiveUncontrollableError, type SyncEngine, type Session } from '../../sync/syncEngine'
 import { bodyLimit } from 'hono/body-limit'
-import type { SyncEngine, Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
@@ -63,6 +66,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -228,6 +232,8 @@ export function createSessionsRoutes(
             return engine
         }
 
+        const getPendingCount = (s: Session) => s.agentState?.requests ? Object.keys(s.agentState.requests).length : 0
+
         const namespace = c.get('namespace')
         const limitRaw = c.req.query('limit')
         const parsedLimit = limitRaw === undefined ? null : Number(limitRaw)
@@ -245,6 +251,13 @@ export function createSessionsRoutes(
                 if (order === 'updatedAt') {
                     return b.updatedAt - a.updatedAt
                 }
+                // shared/src/sessionOrder.ts is the one ordering rule, and it was
+                // already in this tree with its own passing tests — the route
+                // just never called it, so this list and every other consumer
+                // disagreed. The inlined comparator here was the fork's older
+                // active-first/pending-count rule; upstream's orders by the
+                // session order key (lastUserMessageAt), which is what the
+                // sessionOrder tests and the GET /sessions test both assert.
                 return compareSessionSummaries(a, b)
             })
         if (limit !== null) {
@@ -347,6 +360,8 @@ export function createSessionsRoutes(
                         seq: match.seq,
                         createdAt: match.createdAt,
                         snippet: match.snippet,
+                        // Surfaces that the matched message itself was cut, so a
+                        // snippet with no visible ellipsis is not read as complete.
                         truncated: match.truncated
                     }
                 }]
@@ -354,6 +369,21 @@ export function createSessionsRoutes(
 
         return c.json({ results, hasPotentiallyIncompleteResults })
     }
+
+    app.put('/sessions/:id/read-state', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        // A revision belongs to one session ID. Never apply an old ID's
+        // pending operation to a replacement session via alias resolution.
+        if (access.sessionId !== c.req.param('id')) return c.json({ error: 'Session replaced' }, 409)
+        const body = SessionReadStateRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!body.success) return c.json({ error: 'Invalid read state' }, 400)
+        const result = engine.updateReadState(access.sessionId, c.get('namespace'), body.data)
+        if (!result) return c.json({ error: 'Session not found' }, 404)
+        return c.json(result, result.status === 'invalid' ? 400 : result.status === 'conflict' ? 409 : 200)
+    })
 
     app.get('/sessions/content-search', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -469,19 +499,57 @@ export function createSessionsRoutes(
         })
     })
 
-    app.put('/sessions/:id/read-state', async (c) => {
+    // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
+    // Must be registered before /sessions/:id so "search" is not treated as an id.
+    app.get('/sessions/search', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const access = requireSessionFromParam(c, engine)
-        if (access instanceof Response) return access
-        // A revision belongs to one session ID. Never apply an old ID's
-        // pending operation to a replacement session via alias resolution.
-        if (access.sessionId !== c.req.param('id')) return c.json({ error: 'Session replaced' }, 409)
-        const body = SessionReadStateRequestSchema.safeParse(await c.req.json().catch(() => null))
-        if (!body.success) return c.json({ error: 'Invalid read state' }, 400)
-        const result = engine.updateReadState(access.sessionId, c.get('namespace'), body.data)
-        if (!result) return c.json({ error: 'Session not found' }, 404)
-        return c.json(result, result.status === 'invalid' ? 400 : result.status === 'conflict' ? 409 : 200)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const qRaw = c.req.query('q') ?? ''
+        const normalizedQuery = normalizeSessionSearchQuery(qRaw)
+        if (!normalizedQuery) {
+            return c.json({ error: 'query parameter q is required', code: 'bad_args' }, 400)
+        }
+
+        const limitRaw = c.req.query('limit')
+        const parsedLimit = limitRaw === undefined ? 30 : Number(limitRaw)
+        // Cap matches GET /sessions (500). MCP/CLI public page stays ≤100; clients
+        // request peerListFetchLimit (= page + caller/overflow pad, e.g. 102) so
+        // hasMore stays honest after excluding the caller.
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.min(500, Math.max(1, Math.floor(parsedLimit)))
+            : 30
+
+        const namespace = c.get('namespace')
+        const ranked = engine.getSessionsByNamespace(namespace)
+            .map((session) => ({
+                session,
+                score: scoreSessionSearchMatch(session, normalizedQuery)
+            }))
+            .filter((row) => row.score > 0)
+            .sort((a, b) => {
+                if (b.score !== a.score) {
+                    return b.score - a.score
+                }
+                return b.session.updatedAt - a.session.updatedAt
+            })
+            .slice(0, limit)
+            .map((row) => row.session)
+
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(ranked.map((session) => session.id))
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(ranked.map((session) => session.id))
+        const sessions = ranked.map((session) => {
+            const summary = toSessionSummary(session)
+            return {
+                ...summary,
+                futureScheduledMessageCount: scheduledCounts.get(session.id) ?? 0,
+                nextScheduledAt: nextScheduledAt.get(session.id) ?? null
+            }
+        })
+
+        return c.json({ sessions, q: normalizedQuery })
     })
 
     app.get('/sessions/:id/export', (c) => {
@@ -1028,6 +1096,14 @@ export function createSessionsRoutes(
             return engine
         }
 
+        // No requireActive. The fork added that guard (neither the merge-base
+        // nor upstream has it) before upstream built archived forking, and it
+        // now contradicts a capability this engine HAS: an archived source has
+        // no active CLI by definition, so the guard made
+        // forkArchivedCodexSession unreachable over the API and turned every
+        // archived fork into a 409. The engine does its own liveness
+        // adjudication — archivedForkPending, the resume fence, and the
+        // ownership checks in forkConversation.
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
@@ -1144,8 +1220,11 @@ export function createSessionsRoutes(
         }
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
+        // A runner-owned row is exempt from both short-circuits below. Its
+        // archive may have recorded the metadata while the Runner child outlived
+        // it, so a retry has to re-run cleanup instead of answering
+        // alreadyArchived from the metadata it already wrote (tiann/hapi#916).
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
-            || sessionResult.session.metadata?.startedFromRunner === true
         if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
             return c.json({ ok: true, alreadyArchived: true })
         }
@@ -1160,13 +1239,25 @@ export function createSessionsRoutes(
 
         try {
             await engine.archiveSession(sessionResult.sessionId)
+            return c.json({ ok: true })
         } catch (error) {
+            if (error instanceof SessionArchiveUncontrollableError) {
+                return c.json({
+                    error: error.message,
+                    code: 'session_uncontrollable'
+                }, 409)
+            }
             if (error instanceof ArchiveCleanupError) {
                 return c.json({ error: error.message, code: error.code }, error.status)
             }
+            const message = error instanceof Error ? error.message : String(error)
+            // #1910 / #2020: WORKING peers still refuse stop confirmation —
+            // surface as 409 so archive_peer / CLI map cleanly (not opaque 500).
+            if (message.includes('still running and could not be stopped')) {
+                return c.json({ error: message, code: 'session_uncontrollable' }, 409)
+            }
             throw error
         }
-        return c.json({ ok: true })
     })
 
     app.post('/sessions/:id/model-error/acknowledge', async (c) => {
@@ -1422,6 +1513,9 @@ export function createSessionsRoutes(
         if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
+        if (mode === 'safe-yolo' && sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            return c.json({ error: 'Safe Yolo is not available for shared sessions' }, 400)
+        }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             return c.json({ error: 'OpenCode plan mode is only supported for remote sessions' }, 409)
         }
@@ -1564,6 +1658,30 @@ export function createSessionsRoutes(
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply model'
+            return c.json({ error: message }, 409)
+        }
+    })
+
+    app.post('/sessions/:id/cursor-credentials/refresh', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        if (sessionResult.session.metadata?.flavor !== 'cursor') {
+            return c.json({ error: 'Cursor credential refresh is only supported for Cursor sessions' }, 400)
+        }
+
+        try {
+            const { refreshAt } = await engine.requestCursorCredentialRefresh(sessionResult.sessionId)
+            return c.json({ ok: true, refreshAt })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to request credential refresh'
             return c.json({ error: message }, 409)
         }
     })
@@ -1774,6 +1892,49 @@ export function createSessionsRoutes(
         }
     })
 
+    app.patch('/sessions/:id/link-issue', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = LinkIssueRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: url is required' }, 400)
+        }
+
+        const target = parseIssueUrl(parsed.data.url)
+        if (!target) {
+            return c.json({ error: 'Could not parse a GitHub issue URL (expected e.g. https://github.com/<owner>/<repo>/issues/<n> or [host:]<owner>/<repo>#<n>)' }, 400)
+        }
+
+        try {
+            await engine.linkIssue(sessionResult.sessionId, {
+                kind: 'github_issue',
+                url: target.url,
+                repo: target.repo,
+                number: target.number,
+                linkedAt: Date.now()
+            })
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to link issue'
+            if (message.includes('concurrently') || message.includes('version')) {
+                return c.json({ error: message }, 409)
+            }
+            if (message.includes('not found')) {
+                return c.json({ error: message }, 404)
+            }
+            return c.json({ error: message }, 500)
+        }
+    })
+
     app.put('/sessions/:id/pin', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
@@ -1791,6 +1952,52 @@ export function createSessionsRoutes(
         return c.json({ ok: true })
     })
 
+    // #1717: manual unblock. Reason is required by the schema — a dismissal
+    // with no rationale is exactly what this endpoint exists to prevent.
+    app.put('/sessions/:id/blocked-ack', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) return sessionResult
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SetSessionBlockedAckRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: reason is required' }, 400)
+        }
+
+        const ack = engine.acknowledgeSessionBlocked(sessionResult.sessionId, parsed.data.reason)
+        if (!ack) {
+            return c.json({ error: 'Failed to acknowledge' }, 500)
+        }
+        return c.json({ ok: true, blockedAck: ack })
+    })
+
+    app.post('/sessions/delete-archived', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = DeleteArchivedSessionsRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        try {
+            await engine.deleteArchivedSessions(parsed.data.sessionIds, c.get('namespace'))
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to delete archived sessions'
+            if (message === 'Sessions are no longer archived') {
+                return c.json({ error: message }, 409)
+            }
+            return c.json({ error: message }, 500)
+        }
+    })
+
     app.delete('/sessions/:id', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1804,6 +2011,16 @@ export function createSessionsRoutes(
 
         if (sessionResult.session.active) {
             return c.json({ code: 'session_active', error: 'Cannot delete active session. Archive it first.' }, 409)
+        }
+
+        // Bulk group-delete guard (#881): the web UI only enables "Delete
+        // Group" when every session in the group is archived, but the server
+        // re-checks so a stale client or a race cannot delete a session whose
+        // lifecycle state is no longer 'archived' (e.g. completed/imported
+        // stubs that are inactive but never formally archived).
+        if (c.req.query('requireArchived') === '1'
+            && sessionResult.session.metadata?.lifecycleState !== 'archived') {
+            return c.json({ error: 'Session is no longer archived' }, 409)
         }
 
         // Attached jobs outlive active=false; CASCADE would erase the live meter and

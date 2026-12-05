@@ -496,11 +496,10 @@ describe('MessageService message pagination', () => {
 
         const context = makeService(store).getMessageContext(session.id, target.id)
 
-        expect(context?.messages.map((message) => message.id)).toEqual(expect.arrayContaining([
-            immediate.id,
-            scheduled.id,
-            target.id
-        ]))
+        const ids = context?.messages.map((message) => message.id) ?? []
+        expect(ids).toContain(immediate.id)
+        expect(ids).toContain(scheduled.id)
+        expect(ids).toContain(target.id)
         expect(context?.page).toMatchObject({
             nextBeforeAt: 35_000,
             nextBeforeSeq: messages[34]!.seq
@@ -631,6 +630,26 @@ describe('MessageService message pagination', () => {
         expect(response.page.reset).toBe(true)
         expect(response.page.epoch).toBe(1)
         expect(response.messages.map((message) => message.id)).toEqual([first.id])
+    })
+
+    it('seeks a bounded window around a message id without walking the full history', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-around')
+        const ids: string[] = []
+        for (let i = 0; i < 20; i++) {
+            const row = store.messages.addMessage(session.id, `m-${i}`, `local-${i}`)
+            store.messages.markMessagesInvoked(session.id, [`local-${i}`], 1_000 + i)
+            ids.push(row.id)
+        }
+        const targetId = ids[10]!
+        const around = makeService(store).getMessagesAround(session.id, targetId, { limit: 7 })
+        expect(around).not.toBeNull()
+        expect(around!.page.aroundId).toBe(targetId)
+        expect(around!.messages.some((message) => message.id === targetId)).toBe(true)
+        expect(around!.messages.length).toBeLessThanOrEqual(7)
+        expect(around!.page.hasMore).toBe(true)
+        expect(around!.page.hasMoreNewer).toBe(true)
+        expect(makeService(store).getMessagesAround(session.id, 'missing', { limit: 7 })).toBeNull()
     })
 })
 
@@ -1343,6 +1362,107 @@ describe('MessageService.sendMessage with scheduledAt', () => {
 
         const msgs = store.messages.getUninvokedLocalMessages(session.id)
         expect(msgs).toHaveLength(1)
+    })
+})
+
+describe('MessageService.sendMessage peer provenance', () => {
+    it('persists sentFrom peer and optional source session meta', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'peer-provenance',
+            { path: '/tmp/peer-provenance', host: 'localhost', flavor: 'cursor' },
+            null,
+            'default'
+        )
+        const service = new MessageService(store, {
+            of: () => ({
+                to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server, makePublisher() as any)
+
+        await service.sendMessage(session.id, {
+            text: 'peer nudge',
+            localId: 'peer-local',
+            sentFrom: 'peer',
+            peer: {
+                sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4',
+                sourceName: 'Orchestrator'
+            }
+        })
+
+        const stored = store.messages.getUninvokedLocalMessages(session.id)
+        expect(stored).toHaveLength(1)
+        expect(stored[0]?.content).toMatchObject({
+            role: 'user',
+            meta: {
+                sentFrom: 'peer',
+                peer: {
+                    sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4',
+                    sourceName: 'Orchestrator'
+                }
+            }
+        })
+    })
+
+    it('omits empty peer objects from stored meta', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'peer-empty-meta',
+            { path: '/tmp/peer-empty-meta', host: 'localhost', flavor: 'cursor' },
+            null,
+            'default'
+        )
+        const service = new MessageService(store, {
+            of: () => ({
+                to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server, makePublisher() as any)
+
+        await service.sendMessage(session.id, {
+            text: 'unattributed peer',
+            localId: 'peer-empty',
+            sentFrom: 'peer',
+            peer: {}
+        })
+
+        const stored = store.messages.getUninvokedLocalMessages(session.id)
+        expect(stored[0]?.content).toMatchObject({
+            meta: { sentFrom: 'peer' }
+        })
+        expect((stored[0]?.content as { meta?: { peer?: unknown } }).meta?.peer).toBeUndefined()
+    })
+
+    it('never stores peer meta when sentFrom is webapp', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'peer-forge-guard',
+            { path: '/tmp/peer-forge-guard', host: 'localhost', flavor: 'cursor' },
+            null,
+            'default'
+        )
+        const service = new MessageService(store, {
+            of: () => ({
+                to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server, makePublisher() as any)
+
+        await service.sendMessage(session.id, {
+            text: 'web typed',
+            localId: 'web-local',
+            sentFrom: 'webapp',
+            peer: {
+                sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
+            }
+        })
+
+        const stored = store.messages.getUninvokedLocalMessages(session.id)
+        expect(stored[0]?.content).toMatchObject({
+            meta: { sentFrom: 'webapp' }
+        })
+        expect((stored[0]?.content as { meta?: { peer?: unknown } }).meta?.peer).toBeUndefined()
     })
 })
 

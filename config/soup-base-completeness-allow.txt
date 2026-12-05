@@ -93,6 +93,16 @@ web/src/lib/sessionOrder.test.ts
 # upstream-shaped web PRs (tiann/hapi#2520); venue waiver escalated to the
 # operator separately.
 web/src/components/DissolveGroupButton.tsx
+# Added 2026-12-05 with the 52-commit absorb. NOT the same file as the Button
+# above — upstream grew a separate Dialog in this window. It imports
+# @/lib/sessionGroups, which is itself deferred three lines down, so keeping it
+# breaks the web build rather than merely sitting unused. Same exit condition as
+# the block: it returns the moment grouping is adopted.
+web/src/components/DissolveGroupDialog.tsx
+# Upstream test asserting upstream's SessionChat props (sendSettlement). The
+# fork's SessionChat was kept this cycle, so the test cannot compile against it.
+# Delete this line when the fork adopts upstream's SessionChat prop shape.
+web/src/components/SessionChat.model-effort-controls.test.tsx
 web/src/components/SessionChat.config-visibility.test.tsx
 web/src/components/SessionChat.shortcuts.test.tsx
 web/src/components/SessionFilesPanel.tsx

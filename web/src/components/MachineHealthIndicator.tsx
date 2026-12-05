@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { HoverTooltip } from '@/components/HoverTooltip'
 import {
     MACHINE_HEALTH_BAR_FILL_CLASS,
-    formatStorageBytes,
     type MachineHealthMetricPresentation,
     type MachineHealthPresentation
 } from '@/lib/machineHealth'
@@ -10,16 +9,15 @@ import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
 
 function TooltipMetricStat(props: {
-    metric: Pick<MachineHealthMetricPresentation, 'percent' | 'tone'>
+    metric: MachineHealthMetricPresentation
     label: string
 }) {
     return (
-        // `contents`: the cells join the tooltip's shared grid (see MachineHealthTooltipBody).
-        <span className="contents">
-            <span className="whitespace-nowrap text-[var(--app-hint)]">{props.label}</span>
+        <span className="grid grid-cols-[3.75rem_2.25rem_minmax(3.5rem,1fr)] items-center gap-x-1 whitespace-nowrap">
+            <span className="text-[var(--app-hint)]">{props.label}</span>
             <span
                 className={cn(
-                    'whitespace-nowrap font-semibold tabular-nums',
+                    'font-semibold tabular-nums',
                     props.metric.tone !== 'ok' ? 'text-[var(--app-fg)]' : 'text-[var(--app-fg)]/90'
                 )}
             >
@@ -112,8 +110,7 @@ export function MachineHealthTooltipBody(props: {
                 </span>
                 <span className="text-right text-[var(--app-fg)]">{t(statusKey)}</span>
             </span>
-            {/* One grid for every row: the label column fits the widest label (e.g. "负载 (1 分钟)"). */}
-            <span className="grid grid-cols-[max-content_2.75rem_minmax(4rem,1fr)] items-center gap-x-2 gap-y-1">
+            <span className="block space-y-1">
                 {presentation.metrics.map((metric) => (
                     <TooltipMetricStat
                         key={metric.id}
@@ -121,45 +118,21 @@ export function MachineHealthTooltipBody(props: {
                         label={t(`machine.health.metric.${metric.id}`, { n: metric.percent })}
                     />
                 ))}
-                {presentation.disk ? (
-                    <span className="contents" data-testid="machine-health-disk">
-                        <TooltipMetricStat
-                            metric={presentation.disk}
-                            label={t('machine.health.metric.disk')}
-                        />
-                        <span className="col-span-2 col-start-2 -mt-0.5 text-[11px] tabular-nums text-[var(--app-hint)]">
-                            {t('machine.health.tooltip.diskDetail', {
-                                used: formatStorageBytes(presentation.disk.usedBytes),
-                                total: formatStorageBytes(presentation.disk.totalBytes),
-                                available: formatStorageBytes(presentation.disk.availableBytes),
-                            })}
+                {presentation.loadDetail ? (
+                    <span className="grid grid-cols-[3.75rem_1fr] items-center gap-x-1 whitespace-nowrap text-[var(--app-hint)]">
+                        <span>{t('machine.health.tooltip.loadShort')}</span>
+                        <span className="font-semibold tabular-nums text-[var(--app-fg)]">
+                            {presentation.loadDetail}
                         </span>
                     </span>
                 ) : null}
-                {presentation.loadAverage ? (
-                    <>
-                        <span className="whitespace-nowrap text-[var(--app-hint)]">
-                            {t('machine.health.tooltip.loadShort')}
-                        </span>
-                        <span className="col-span-2 whitespace-nowrap font-semibold tabular-nums text-[var(--app-fg)]">
-                            {presentation.cpuCount
-                                ? t('machine.health.tooltip.loadValue', {
-                                    load: presentation.loadAverage,
-                                    cores: presentation.cpuCount
-                                })
-                                : presentation.loadAverage}
-                        </span>
-                    </>
-                ) : null}
                 {presentation.uptimeDetail ? (
-                    <>
-                        <span className="whitespace-nowrap text-[var(--app-hint)]">
-                            {t('machine.health.tooltip.uptimeShort')}
-                        </span>
-                        <span className="col-span-2 whitespace-nowrap font-semibold tabular-nums text-[var(--app-fg)]">
+                    <span className="grid grid-cols-[3.75rem_1fr] items-center gap-x-1 whitespace-nowrap text-[var(--app-hint)]">
+                        <span>{t('machine.health.tooltip.uptimeShort')}</span>
+                        <span className="font-semibold tabular-nums text-[var(--app-fg)]">
                             {presentation.uptimeDetail}
                         </span>
-                    </>
+                    </span>
                 ) : null}
             </span>
         </span>

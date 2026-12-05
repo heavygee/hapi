@@ -18,14 +18,6 @@ struct PairingFlowView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var showScanner = false
-
-    private static var introText: LocalizedStringKey {
-        #if targetEnvironment(macCatalyst)
-        "HAPI is self-hosted: your agent sessions run on your own machine, served by a hub you operate. Start the hub, then enter its URL and access token, or paste the pairing link it prints."
-        #else
-        "HAPI is self-hosted: your agent sessions run on your own machine, served by a hub you operate. Start the hub on your computer, then pair this app with the QR code it prints — or enter the hub URL and access token by hand."
-        #endif
-    }
     @State private var showManualEntry = false
     @State private var passkeyAttempt = PairingAttempt()
     @State private var showPasskeyManualEntry = false
@@ -51,7 +43,7 @@ struct PairingFlowView: View {
                             ? String(localized: "Pair with your hub")
                             : String(localized: "Add another hub"))
                             .font(.title.bold())
-                        Text(Self.introText)
+                        Text("HAPI is self-hosted: your agent sessions run on your own machine, served by a hub you operate. Start the hub on your computer, then pair this app with the QR code it prints — or enter the hub URL and access token by hand.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -120,11 +112,9 @@ struct PairingFlowView: View {
             }
             .sheet(isPresented: $showScanner) {
                 QRScannerView()
-                    .macSheetSizing()
             }
             .sheet(isPresented: $showManualEntry) {
                 ManualEntryView()
-                    .macSheetSizing()
             }
             .sheet(isPresented: $showPasskeyManualEntry) {
                 ManualEntryView(mode: .passkey, initialFailure: passkeyManualReason)

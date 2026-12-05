@@ -24,10 +24,12 @@ object NewSessionCatalogs {
     /** `'auto'` sentinel rows use the web's "Default" label. */
     val CLAUDE_MODELS: List<OptionItem> = listOf(
         OptionItem("auto", "Default"),
-        OptionItem("opus", "Opus"),
-        OptionItem("fable", "Fable"),
         OptionItem("sonnet", "Sonnet"),
-        OptionItem("haiku", "Haiku"),
+        OptionItem("sonnet[1m]", "Sonnet 1M"),
+        OptionItem("opus", "Opus"),
+        OptionItem("opus[1m]", "Opus 1M"),
+        OptionItem("fable", "Fable"),
+        OptionItem("fable[1m]", "Fable 1M"),
     )
 
     val CLAUDE_EFFORTS: List<OptionItem> = listOf(

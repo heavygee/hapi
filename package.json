@@ -10,7 +10,7 @@
         "docs",
         "relay"
     ],
-    "packageManager": "bun@1.4.4",
+    "packageManager": "bun@1.4.0",
     "scripts": {
         "build:passkey-site": "bun web/scripts/build-passkey-site.ts",
         "build:site": "bun run --cwd website build && bun run --cwd docs docs:build && cp -r docs/.vitepress/dist website/dist/public/docs && bun website/scripts/generate-llms.ts && bun run build:passkey-site",
@@ -43,7 +43,6 @@
         "test:e2e:ui": "playwright test --ui",
         "test:mermaid-lightbox:playwright": "timeout 600 node scripts/dev/mermaid-lightbox-playwright.mjs",
         "test:mermaid-lightbox:live": "timeout 900 env HAPI_LIVE=1 playwright test -c web/playwright.live.config.ts",
-        "test:session-content-search:live": "timeout 900 env HAPI_LIVE=1 playwright test -c web/playwright.content-search.live.config.ts",
         "seed:mermaid-lightbox:session": "bun run scripts/dev/mermaid-lightbox-seed-session-db.ts",
         "test:e2e:peer": "node scripts/dev/run-e2e-on-peer-stack.mjs",
         "gen:fixtures": "cd web && bun scripts/generate-fixtures.ts",

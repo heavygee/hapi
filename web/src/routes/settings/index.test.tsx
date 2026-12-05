@@ -2,19 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
-import { CHAT_SHORTCUTS_STORAGE_KEY } from '@/lib/chatShortcuts'
 import SettingsHubPage from './index'
 import SettingsGeneralPage from './general'
 import SettingsDisplayPage from './display'
 import SettingsChatPage from './chat'
-import SettingsShortcutsPage from './shortcuts'
 import SettingsAboutPage from './about'
 import SettingsVoicePage from './voice'
 import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
+import SettingsRunnerManagementPage from './runner-management'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setFleetPolicy, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -24,6 +23,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setComposerEnterBehavior: vi.fn(),
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
+    setFleetPolicy: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
 
@@ -31,6 +31,7 @@ const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
     autoBridgeTransientModelErrors: false,
+    agentTitlePolicy: 'allow_rename' as const,
     peerSpawnDefaults: {
         agent: 'claude' as const,
         permissionMode: 'bypassPermissions' as const,
@@ -116,11 +117,256 @@ vi.mock('@/hooks/useColorTheme', () => ({
 
 vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => navigate,
+    // FORK FEATURE: runner-management redirects a tenant namespace away with
+    // <Navigate>, because PUT /api/upgrade/policy is default-namespace only.
+    // Upstream's page has no redirect at all, so upstream's mock (which this
+    // file inherited) never needed the export — the suite died with
+    // "No Navigate export is defined" rather than on the redirect behaviour.
+    Navigate: ({ to }: { to: string }) => <div data-testid="navigate" data-to={to} />,
 }))
 
 vi.mock('@hapi/protocol', async (importOriginal) => ({
     ...await importOriginal<typeof import('@hapi/protocol')>(),
     PROTOCOL_VERSION: 1,
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useUpgradeInfo', () => ({
+    useUpgradeInfo: () => ({ info: null, isLoading: false }),
+    useSetFleetUpgradePolicy: () => ({ mutate: setFleetPolicy }),
 }))
 
 vi.mock('@/hooks/useTheme', () => ({
@@ -155,6 +401,10 @@ vi.mock('@/hooks/useSessionListStatusMode', () => ({
         { value: 'standard', labelKey: 'settings.display.sessionListStatus.standard' },
         { value: 'detailed', labelKey: 'settings.display.sessionListStatus.detailed' },
     ],
+}))
+
+vi.mock('@/hooks/useShowActiveSessionsOnly', () => ({
+    useShowActiveSessionsOnly: () => ({ showActiveSessionsOnly: false, setShowActiveSessionsOnly: vi.fn() }),
 }))
 
 vi.mock('@/hooks/usePinInProgressSessions', () => ({
@@ -340,78 +590,7 @@ describe('responsive settings pages', () => {
         expect(screen.getByText('General')).toBeInTheDocument()
         expect(screen.getAllByText('Display').length).toBeGreaterThan(0)
         expect(screen.getByText('Voice, language, and behavior')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Keyboard shortcuts' })).toBeInTheDocument()
         expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
-    })
-
-    it('checks conflicts, saves shortcuts across mounts, and restores defaults', () => {
-        const view = renderPage(<SettingsShortcutsPage />)
-        const effort = screen.getByRole('button', { name: 'Cycle reasoning effort · Unassigned' })
-        const plan = screen.getByRole('button', { name: 'Toggle plan mode · Unassigned' })
-        const shiftTab = { key: 'Tab', shiftKey: true }
-
-        fireEvent.click(effort)
-        fireEvent.keyDown(effort, shiftTab)
-        expect(screen.getByRole('alert')).toHaveTextContent('Already assigned to Cycle permission mode.')
-        fireEvent.keyDown(effort, { key: 'Escape' })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Clear · Cycle permission mode' }))
-        fireEvent.click(effort)
-        fireEvent.keyDown(effort, shiftTab)
-        fireEvent.click(plan)
-        fireEvent.keyDown(plan, { key: 'p', altKey: true })
-        view.unmount()
-
-        renderPage(<SettingsShortcutsPage />)
-        expect(screen.getByRole('button', { name: 'Cycle reasoning effort · Shift + Tab' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Cycle permission mode · Unassigned' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Toggle plan mode · Alt + P' })).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
-        expect(screen.getByRole('button', { name: 'Cycle permission mode · Shift + Tab' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Cycle reasoning effort · Unassigned' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Toggle plan mode · Unassigned' })).toBeInTheDocument()
-    })
-
-    it('records Shift with arrow keys and restores the bindings on remount', () => {
-        const view = renderPage(<SettingsShortcutsPage />)
-        const increase = screen.getByRole('button', { name: 'Increase reasoning effort · Unassigned' })
-        const decrease = screen.getByRole('button', { name: 'Decrease reasoning effort · Unassigned' })
-
-        fireEvent.click(increase)
-        fireEvent.keyDown(increase, { key: 'ArrowUp' })
-        expect(screen.getByRole('alert')).toBeInTheDocument()
-        fireEvent.keyDown(increase, { key: 'ArrowUp', shiftKey: true })
-        fireEvent.click(decrease)
-        fireEvent.keyDown(decrease, { key: 'ArrowUp', shiftKey: true })
-        expect(screen.getByRole('alert')).toHaveTextContent('Already assigned to Increase reasoning effort.')
-        fireEvent.keyDown(decrease, { key: 'ArrowDown', shiftKey: true })
-        view.unmount()
-
-        renderPage(<SettingsShortcutsPage />)
-        expect(screen.getByRole('button', { name: 'Increase reasoning effort · Shift + ↑' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Decrease reasoning effort · Shift + ↓' })).toBeInTheDocument()
-        expect(screen.getAllByText(/Works only while the chat input is focused\./)).toHaveLength(3)
-    })
-
-    it.each([
-        ['Ctrl', { ctrlKey: true }],
-        ['Cmd', { metaKey: true }],
-    ] as const)('reserves %s+Shift+Y for composer redo when recording', (_modifier, modifiers) => {
-        renderPage(<SettingsShortcutsPage />)
-        const send = screen.getByRole('button', { name: 'Send message · Alt + S' })
-        fireEvent.click(send)
-        fireEvent.keyDown(send, { key: 'Y', shiftKey: true, ...modifiers })
-
-        expect(screen.getByRole('alert')).toBeInTheDocument()
-        expect(localStorage.getItem(CHAT_SHORTCUTS_STORAGE_KEY)).toBeNull()
-    })
-
-    it('ignores a previously saved composer redo shortcut when loading the settings', () => {
-        localStorage.setItem(CHAT_SHORTCUTS_STORAGE_KEY, JSON.stringify({ send: 'mod+shift+y', model: 'alt+m' }))
-        renderPage(<SettingsShortcutsPage />)
-
-        expect(screen.getByRole('button', { name: 'Send message · Alt + S' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Cycle model · Alt + M' })).toBeInTheDocument()
     })
 
     it('navigates from the hub to a category route', () => {
@@ -479,13 +658,26 @@ describe('responsive settings pages', () => {
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
+            // FORK LABEL: the fork renamed settings.display.sessionHeader.reasoning
+            // from upstream's 'Effort' to 'Reasoning effort'. Base and upstream
+            // both say 'Effort'; the fork changed it and this tree ships that.
+        expect(screen.getByRole('checkbox', { name: 'Reasoning effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
         // Fixed session order removed — SessionListView owns list order (#2263).
+        //
+        // CORRECTION (absorb redo): the inverted assertion that used to sit here
+        // reasoned that "this fork never had upstream's version —
+        // useFixedSessionOrder is fork-only (absent from the merge-base AND
+        // upstream)". Absent from both parents is right; fork-only is not. The
+        // control is upstream's (#2033, commit 8121d0df6, an ancestor of the
+        // merge-base) and upstream deleted it in 01dabad20 across web, iOS and
+        // Android. Our copy survived on keep-tip remats alone, so it was
+        // superseded rather than un-upstreamed, and upstream's assertion is the
+        // correct one.
         expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
         expect(screen.getByRole('radio', { name: 'Long-running jobs' })).toBeInTheDocument()
     })
@@ -560,7 +752,14 @@ describe('responsive settings pages', () => {
         const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
         expect(toggle).toBeChecked()
         expect(toggle).toBeDisabled()
-        expect(screen.getByText('Collapse Codex read and search activity; click to view details.')).toBeInTheDocument()
+        // Description kept from the fork (absorb 9a4822484). Upstream's reads
+        // 'Collapse Codex read and search activity; click to view details.' —
+        // this tree ships upstream's short LABEL (see the sibling test) but the
+        // fork's description, because the shortened label no longer says this is
+        // only the initial state and the fork's wording does. The two sides'
+        // label+description were written as pairs; this is the one mix that keeps
+        // both facts on screen.
+        expect(screen.getByText('Keep Codex read and search activity collapsed until you open it.')).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
         expect(toggle).toBeEnabled()
@@ -588,6 +787,8 @@ describe('responsive settings pages', () => {
         expect(screen.getByText(String(__APP_VERSION__))).toBeInTheDocument()
         expect(screen.getByText('Protocol Version')).toBeInTheDocument()
         expect(screen.getByRole('link', { name: 'hapi.run' })).toHaveAttribute('rel', 'noopener noreferrer')
+        // OverseerChatDebugControls is stubbed null in this suite; deep-link to
+        // /overseer was removed in favor of the embedded About panel.
     })
 
     it('reports an invalid settings import file and keeps current settings', async () => {
@@ -653,5 +854,102 @@ describe('responsive settings pages', () => {
 
         expect(await screen.findByText('Refresh quota timeout')).toBeInTheDocument()
         expect(screen.getByText('dev@example.com')).toBeInTheDocument()
+    })
+
+    it('shows an owner-only operator dock switch when /hapi/config is enabled', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+            hapiInline: { enabled: true }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        renderPage(<SettingsGeneralPage />)
+        expect(await screen.findByRole('checkbox', { name: 'Show operator tools' })).toBeInTheDocument()
+    })
+
+    it('hides the operator dock switch from tenant namespaces', async () => {
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+            hapiInline: { enabled: true }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        renderPage(<SettingsGeneralPage />)
+        expect(await screen.findByText('Companion pairing')).toBeInTheDocument()
+        expect(screen.queryByRole('checkbox', { name: 'Show operator tools' })).not.toBeInTheDocument()
+    })
+
+    it('persists operator dock enable via in-page gate field (no window.prompt)', async () => {
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+            const url = String(input)
+            if (url.includes('/hapi/config')) {
+                return new Response(JSON.stringify({ hapiInline: { enabled: true } }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }
+            if (url.includes('/hapi/operator/sessions')) {
+                return new Response(JSON.stringify({ sessions: [] }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }
+            return new Response('unexpected', { status: 500 })
+        })
+        const promptSpy = vi.spyOn(window, 'prompt')
+        renderPage(<SettingsGeneralPage />)
+        const toggle = await screen.findByRole('checkbox', { name: 'Show operator tools' })
+        fireEvent.click(toggle)
+        const field = await screen.findByLabelText('Operator gate secret')
+        fireEvent.change(field, { target: { value: 'gate-secret' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+        await vi.waitFor(() => {
+            expect(localStorage.getItem('hapi-operator-dock')).toBe('true')
+            expect(localStorage.getItem('hapiInlineSecret')).toBe('gate-secret')
+        })
+        expect(promptSpy).not.toHaveBeenCalled()
+    })
+
+    it('buries runner management behind a link row on General (not a front-and-center switch)', () => {
+        renderPage(<SettingsGeneralPage />)
+        // The 3-pole switch must NOT be present on the General page itself.
+        expect(screen.queryByRole('radio', { name: /Auto-upgrade/ })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /Runner management/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/general/runners' })
+    })
+
+    it('hides runner management from tenant namespaces on General', () => {
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        renderPage(<SettingsGeneralPage />)
+        expect(screen.queryByRole('button', { name: /Runner management/ })).not.toBeInTheDocument()
+    })
+
+    it('renders the 3-pole policy switch on the runner management sub-page', () => {
+        renderPage(<SettingsRunnerManagementPage />)
+        expect(screen.getByRole('radio', { name: /^No alert/ })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: /^Alert/ })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('radio', { name: /^Auto-upgrade/ }))
+        expect(setFleetPolicy).toHaveBeenCalledWith('auto')
+    })
+
+    it('redirects tenant namespaces away from the runner management route', () => {
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        renderPage(<SettingsRunnerManagementPage />)
+        // The fork redirects DECLARATIVELY with <Navigate to=… replace />, not
+        // by calling useNavigate(). Asserting the hook call tested a mechanism
+        // this component does not use, so it failed while the redirect itself
+        // worked. Assert the rendered redirect instead.
+        expect(screen.getByTestId('navigate')).toHaveAttribute('data-to', '/settings/general')
+        expect(screen.queryByRole('radio', { name: /^Auto-upgrade/ })).not.toBeInTheDocument()
+    })
+
+    // Label updated (absorb 9a4822484): this tree held BOTH sides' copy for the
+    // same control — this fork test wanted 'Collapse explored tool groups by
+    // default', while upstream's 'only enables the Codex exploration collapse
+    // switch outside grouped mode' wanted the shorter 'Collapse explored tool
+    // groups'. Only one label can ship. Upstream's won because this tree already
+    // uses upstream's 'Combined' terminology for the display mode beside it, and
+    // the 'by default' nuance is carried by the description.
+    it('renders the default-collapse switch for Codex exploration groups', () => {
+        renderPage(<SettingsChatPage />)
+        const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
+        expect(toggle).toBeChecked()
+        fireEvent.click(toggle)
+        expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
     })
 })

@@ -24,6 +24,11 @@ export type StoredSession = {
     todosUpdatedAt: number | null
     teamState: unknown | null
     teamStateUpdatedAt: number | null
+    lastNotifyStatus: string | null
+    lastNotifyAt: number | null
+    lastNotifyNote: string | null
+    blockedAckAt: number | null
+    blockedAckReason: string | null
     active: boolean
     activeAt: number | null
     seq: number
@@ -32,6 +37,13 @@ export type StoredSession = {
 export type StoredMachine = {
     id: string
     namespace: string
+    /** Create-time secret for machine-scoped socket/RPC auth (#1203). */
+    tag: string | null
+    /**
+     * sha256(runnerProof) bound at HTTP register. Socket auth may prove this
+     * generation but must not first-claim a new one (#1473 Blocker).
+     */
+    runnerProofHash: string | null
     createdAt: number
     updatedAt: number
     metadata: unknown | null

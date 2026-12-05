@@ -37,10 +37,16 @@ export function isSessionSummaryContractEnabled(
 
 /**
  * Canonical trailing-line contract. Matches the FCM / native-companion parser
- * in `@hapi/protocol` (`extractNotifySummary`).
+ * in `@hapi/protocol` (`extractNotifySummary`) and the Cursor rule overlay
+ * (`AGENT_NOTIFY_CONTRACT_INLINE_PREFIX` in shared overseerEvents).
+ *
+ * Do **not** put literal `<agent-id>` / `<project>` tokens in the generic
+ * flavor prompt: the hub treats `notify.project` as authoritative and those
+ * placeholders would poison project-scoped queries. Cursor's overlay fills
+ * real tokens per cwd; other flavors omit the fields.
  */
 export const SESSION_SUMMARY_CONTRACT_LINE =
-    'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"<agent-id>","project":"<project>","status":"done|blocked|needs_review|needs_decision|failed|stalled","action":"<=12 words","summary":"one-line triage"}'
+    'AGENT_NOTIFY_SUMMARY {"version":1,"status":"done|blocked|needs_review|needs_decision|failed|stalled","action":"<=12 words","summary":"spoken answer or outcome"}'
 
 /**
  * Body appended to flavor system / developer instructions when enabled.
@@ -56,8 +62,12 @@ export function buildSessionSummaryInstruction(): string {
         SESSION_SUMMARY_CONTRACT_LINE,
         'Use the language used by the user in the current conversation for the',
         'human-readable "action" and "summary" values.',
-        'Use status "blocked" if unsure. Keep action to 12 words or fewer when status',
-        'is "done" and follow-up remains.',
+        'Use status "blocked" if unsure. When status is "done" and follow-up remains,',
+        'keep action to 12 words or fewer. Omit the action key when nothing remains;',
+        'never emit "action":"" (breaks JSON parsers).',
+        'Summary is one spoken sentence for phone/voice: if the operator asked a',
+        'question this turn, answer it — do not worklog your steps. Process language',
+        'only when there was no question. Omit agent and project fields.',
         // Cross-turn close (#2267): status "done" ends the spoken unit. Redundant
         // background task-complete / "briefly inform" system pings must be silent
         // until new user intent — do not open another user-visible reply.

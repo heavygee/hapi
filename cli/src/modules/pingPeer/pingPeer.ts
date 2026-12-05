@@ -1,12 +1,15 @@
 /**
- * Opt-in resume (wake) + wait-active + POST /api/sessions/:id/messages,
- * plus read-only inspectPeer (GET session + messages, never resume)
- * and setPeerPermissionMode (POST /api/sessions/:id/permission-mode).
+ * Opt-in resume (wake) + peer delivery, plus read-only inspectPeer and
+ * setPeerPermissionMode.
  *
- * Shared by `hapi ping-peer` / `hapi inspect-peer` / `hapi set-mode` and MCP
- * `ping_peer` / `inspect_peer`. Uses the same hub JWT flow as the web app
- * (`POST /api/auth` with CLI_API_TOKEN), scoped to the token's namespace.
- * Callers must not invent parallel auth or arbitrary hosts.
+ * Attributed (preferred): when `authenticatedSourceSessionId` is set (MCP /
+ * `HAPI_SESSION_ID`), POST `/cli/sessions/:source/peer-messages` so the hub
+ * stamps `meta.sentFrom=peer` + `meta.peer.sourceSessionId` and the recipient
+ * CLI prepends `From: /sessions/<id>` (#1203). Bare CLI omits the source →
+ * unattributed peer header on `/api/sessions/:id/messages` (never `webapp`).
+ *
+ * Shared by `hapi ping-peer` / MCP `ping_peer`. Same namespace-token trust as
+ * other `/cli/sessions/:id/*` routes — soft nametag, not a crypto proof.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -14,6 +17,8 @@ import axios, { type AxiosInstance } from 'axios'
 import {
     extractAssistantPlainText,
     getPermissionModesForFlavor,
+    HAPI_PEER_DELIVERY_HEADER,
+    HAPI_PEER_DELIVERY_HEADER_VALUE,
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
@@ -106,6 +111,13 @@ export type PingPeerOptions = {
     http?: AxiosInstance
     sleep?: (ms: number) => Promise<void>
     now?: () => number
+    /**
+     * Calling session id (MCP client / `HAPI_SESSION_ID`). When set, uses
+     * `POST /cli/sessions/:source/peer-messages` for a soft nametag chip +
+     * agent `From:` line (#1203). Bare `hapi ping-peer` outside a session
+     * omits this → unattributed peer rows (still `sentFrom: peer`, never webapp).
+     */
+    authenticatedSourceSessionId?: string
     onProgress?: (message: string) => void
 }
 
@@ -438,6 +450,7 @@ function unconfirmedSendError(localId: string, detail: string): PingPeerError {
 async function sendMessage(
     apiUrl: string,
     jwt: string,
+    cliToken: string,
     sessionId: string,
     message: string,
     localId: string,
@@ -445,18 +458,39 @@ async function sendMessage(
     /** `default` lets the Hub apply its follow-up default; an older Hub rejects it. */
     deliveryMode: MessageDeliveryMode | 'default',
     autoSteerFallback = false,
-    onProgress?: (message: string) => void
+    onProgress?: (message: string) => void,
+    authenticatedSourceSessionId?: string
 ): Promise<{ delivery: PingPeerResult['delivery']; steerNote?: string }> {
     // The existing queued-message steer action accepts localId as well as id.
     // Both modes retain the peer identity so only runtime ACKs prove delivery.
-    const response = await http.post(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-        deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
-        {
-            headers: authHeaders(jwt),
-            timeout: 30_000,
-            validateStatus: () => true
-        }
+    const sourceId = authenticatedSourceSessionId?.trim() ?? ''
+    const response = await (sourceId
+        ? http.post(
+            // Soft nametag: hub stamps meta.peer from path :source (not body).
+            `${apiUrl}/cli/sessions/${encodeURIComponent(sourceId)}/peer-messages`,
+            { targetSessionId: sessionId, text: message, localId },
+            {
+                headers: buildHubRequestHeaders({
+                    Authorization: `Bearer ${cliToken}`,
+                    'Content-Type': 'application/json'
+                }),
+                timeout: 30_000,
+                validateStatus: () => true
+            }
+        )
+        : http.post(
+            // Outside a session: still mark as peer, never operator webapp.
+            `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+            deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
+            {
+                headers: {
+                    ...authHeaders(jwt),
+                    [HAPI_PEER_DELIVERY_HEADER]: HAPI_PEER_DELIVERY_HEADER_VALUE
+                },
+                timeout: 30_000,
+                validateStatus: () => true
+            }
+        )
     ).catch((error: unknown) => {
         // A transport error (timeout, reset) cannot rule out hub acceptance, in any mode.
         const detail = error instanceof Error ? error.message : String(error)
@@ -465,7 +499,10 @@ async function sendMessage(
     if (response.status >= 200 && response.status < 300 && response.data?.ok === true) {
         // HTTP success means hub-accepted, not proof the row is still queued:
         // the recipient runtime's consumption ACK may race this response.
-        if (deliveryMode !== 'steer') return { delivery: 'accepted' }
+        // 'default' hands the choice to the Hub's followUpDefault, so the CLI must
+        // not also try to steer. NOT upstream's `!== 'steer'`: the fork's 'auto'
+        // deliberately attempts a steer and falls back (autoSteerFallback).
+        if (deliveryMode === 'queue' || deliveryMode === 'default') return { delivery: 'accepted' }
         let hubRejection: string | null = null
         try {
             const steer = await http.post(
@@ -600,6 +637,11 @@ export type FormatPeerSessionsListOptions = {
      * an exact omitted count from the sample.
      */
     hasMore?: boolean
+    /** Keep hub rank order (search_peers) instead of sorting by updatedAt. */
+    preserveOrder?: boolean
+    /** Compact one-line rows for MCP context. */
+    dense?: boolean
+    emptyMessage?: string
 }
 
 const MAX_PEER_LABEL_CHARS = 255
@@ -638,9 +680,64 @@ const PEER_LIST_FOOTER =
     'Directory, not a recipient list: message only peers tied to your task; ' +
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'
 
+export type SearchPeerSessionsOptions = {
+    query: string
+    apiUrl?: string
+    accessToken?: string
+    http?: AxiosInstance
+    /** Max matches to return (default 30, hub max 100). */
+    limit?: number
+}
+
+/**
+ * Keyword inventory via GET /api/sessions/search — not recency-bounded like list_peers.
+ */
+export async function searchPeerSessions(
+    options: SearchPeerSessionsOptions
+): Promise<PingPeerSessionSummary[]> {
+    const query = options.query.trim()
+    if (!query) {
+        throw new PingPeerError('bad_args', 'search query is required')
+    }
+    const apiUrl = resolveApiUrl(options.apiUrl)
+    const accessToken = resolveAccessToken(options.accessToken)
+    const http = options.http ?? axios
+    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+
+    const limit = options.limit ?? 30
+    const response = await http.get(
+        `${apiUrl}/api/sessions/search`,
+        {
+            headers: authHeaders(jwt),
+            params: { q: query, limit },
+            timeout: 15_000,
+            validateStatus: () => true
+        }
+    )
+    if (response.status < 200 || response.status >= 300) {
+        const detail = typeof response.data?.error === 'string'
+            ? response.data.error
+            : `HTTP ${response.status}`
+        throw new PingPeerError(
+            'auth_failed',
+            `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+        )
+    }
+    const body = response.data
+    const sessions = Array.isArray(body?.sessions)
+        ? body.sessions
+        : Array.isArray(body)
+            ? body
+            : null
+    if (!sessions) {
+        throw new PingPeerError('auth_failed', 'failed to search sessions (unexpected response)')
+    }
+    return sessions as PingPeerSessionSummary[]
+}
+
 /**
  * Human/agent-readable shortlist for MCP `list_peers` and `hapi ping-peer --list`.
- * Newest `updatedAt` first. Same hub/namespace as the caller credentials.
+ * Newest `updatedAt` first (unless preserveOrder). Same hub/namespace as caller credentials.
  */
 export function formatPeerSessionsList(
     sessions: PeerSessionListEntry[],
@@ -653,13 +750,16 @@ export function formatPeerSessionsList(
         ? sessions.filter((session) => session.id !== excludeId)
         : sessions
     if (filtered.length === 0) {
+        if (options.emptyMessage) return options.emptyMessage
         return options.includeInactive
             ? 'No peer sessions found on this hub/namespace.'
             : 'No active peer sessions found on this hub/namespace.'
     }
     const callerMachineId = caller?.metadata?.machineId ?? null
     const callerPath = caller?.metadata?.path ?? null
-    const sorted = [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const sorted = options.preserveOrder
+        ? filtered
+        : [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     const rows = sorted.slice(0, Math.max(1, maxRows)).map((session) => {
         const meta = session.metadata
         const flavor = meta?.flavor ?? '?'
@@ -669,9 +769,24 @@ export function formatPeerSessionsList(
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
+        if (options.dense) {
+            const flag = session.active ? 'a' : 'i'
+            return `${session.id} ${flag} ${flavor} ${name}`
+        }
         return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
+    if (options.dense) {
+        const legend = 'id a|i flavor title'
+        const omitted = sorted.length - rows.length
+        const tail: string[] = []
+        if (options.hasMore || omitted > 0) {
+            tail.push(options.hasMore
+                ? '… more matches (narrow with inspect_peer / ping_peer by id)'
+                : `… ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
+        }
+        return [legend, ...rows, ...tail].join('\n')
+    }
     const omitted = sorted.length - rows.length
     if (options.hasMore) {
         rows.push('  … more sessions available (narrow with inspect_peer / ping_peer by id)')
@@ -811,7 +926,19 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     onProgress?.(`sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''})...`)
     const localId = createPeerMessageLocalId()
-    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress)
+    const sent = await sendMessage(
+        apiUrl,
+        jwt,
+        accessToken,
+        matched.id,
+        message,
+        localId,
+        http,
+        deliveryMode,
+        requestedDeliveryMode === 'auto',
+        onProgress,
+        options.authenticatedSourceSessionId
+    )
     // Auto queued without trying: say why, so a caller can tell it from a steer that failed.
     const steerNote = sent.steerNote ?? (requestedDeliveryMode === 'auto' && deliveryMode === 'queue'
         ? `steer not attempted: ${resumed ? 'target was just resumed' : !matched.active ? 'target was not active' : ineligibility ? AUTO_NOT_ATTEMPTED[ineligibility] : 'steering unavailable'}`
@@ -1245,7 +1372,9 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     const live = await getSession(apiUrl, jwt, matched.id, http)
     // Hub treats a missing flavor as claude; mirror it so the allowed list matches.
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
-    const allowed: readonly string[] = getPermissionModesForFlavor(flavor)
+    // Shared (concurrentClients) sessions cannot launch with Safe Yolo; same filter as the web picker.
+    const shared = Boolean(live.metadata?.capabilities?.concurrentClients)
+    const allowed: readonly string[] = getPermissionModesForFlavor(flavor).filter((m) => !shared || m !== 'safe-yolo')
     if (allowed.length === 0) {
         throw new PingPeerError('bad_args', `${flavor} sessions do not support permission modes`)
     }
@@ -1438,9 +1567,11 @@ export async function forwardPeerReply(options: ForwardPeerReplyOptions): Promis
     for (let attempt = 1; ; attempt++) {
         try {
             const jwt = await exchangeJwt(apiUrl, accessToken, http)
-            // A busy caller gets the reply the way the Hub delivers the user's own follow-ups.
-            // A retry queues: it also covers a Hub that predates `default`.
-            await sendMessage(apiUrl, jwt, options.callerSessionId, text, localId, http, attempt === 1 ? 'default' : 'queue')
+            // fork sendMessage takes the CLI token as its third argument; upstream's
+            // forwardPeerReply was written against the narrower upstream signature.
+            // A busy caller gets the reply the way the Hub delivers the user's own
+            // follow-ups. A retry queues: it also covers a Hub that predates `default`.
+            await sendMessage(apiUrl, jwt, accessToken, options.callerSessionId, text, localId, http, attempt === 1 ? 'default' : 'queue')
             return
         } catch (error) {
             if (attempt >= SEND_ATTEMPTS) throw error

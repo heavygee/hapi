@@ -4,9 +4,9 @@ description: "Install the HAPI CLI (Homebrew, npm, npx, binary or source), start
 
 # Installation
 
-Install the HAPI CLI and set up the hub. To install the paid phone apps and
-pair them, see [Native apps (iOS / Android)](./native-apps.md); for the free
-browser client, see [PWA](./pwa.md).
+Install the HAPI CLI and set up the hub. For phone client builds and pairing,
+see [Native apps (iOS / Android)](./native-apps.md); for browser installation,
+see [PWA](./pwa.md).
 
 ## Prerequisites
 
@@ -58,31 +58,6 @@ Or with Homebrew:
 brew install tiann/tap/hapi
 ```
 
-### Upgrades that still run an older version
-
-The `@twsxtd/hapi` package is a launcher. Its platform binary (for example,
-`@twsxtd/hapi-darwin-arm64`) is an optional dependency pinned to the same version.
-If a mirror has the new launcher but not the matching platform package, the
-package manager can finish upgrading the launcher while skipping the binary.
-A previous binary may remain installed. Older launchers can silently run it;
-launchers with version validation instead report a version mismatch.
-
-Retry against the official registry using your existing package manager. For Bun:
-
-```bash
-bun remove -g @twsxtd/hapi && bun add -g @twsxtd/hapi@latest --registry=https://registry.npmjs.org
-hapi --version
-```
-
-Removing the launcher first clears its dependency resolution; `--force` alone
-can leave a previously skipped platform package out of Bun's lockfile. This does
-not remove your HAPI settings or sessions. To stay on a specific release, replace
-`latest` with that version. For npm, use
-`npm install -g @twsxtd/hapi@latest --registry=https://registry.npmjs.org`.
-If the command still reports an old version, check for another HAPI installation
-earlier on `PATH`. Restart an already-running hub or runner after upgrading;
-installing a new binary does not replace running processes.
-
 ## Other install options
 
 <details>
@@ -108,7 +83,7 @@ sudo mv ./hapi /usr/local/bin/
 <details>
 <summary>Build from source</summary>
 
-Requires Bun 1.4.4.
+Requires Bun 1.4.0.
 
 ```bash
 git clone https://github.com/tiann/hapi.git
@@ -208,6 +183,12 @@ See the [Configuration reference](./configuration.md) for every variable,
 including notifications, voice, generated titles, upload limits and agent
 paths.
 
+The session rename dialog's **Generate** action is unavailable until all three
+`HAPI_TITLE_PROVIDER_*` variables are configured on the Hub. The provider is
+called only on demand; the existing manual rename flow does not require these
+variables. Each request sends recent visible user/assistant conversation text
+(up to 200 stored messages and a bounded prompt) to that configured provider.
+
 <details>
 <summary>settings.json example</summary>
 
@@ -290,7 +271,7 @@ With the runner running:
 
 #### Split hub + remote runner (peer discovery)
 
-When the hub runs on one host and the runner on another, agents inside runner-spawned sessions should discover peers via MCP **`list_peers`** (same hub credentials as the session CLI). Prefer that over shelling `hapi ping-peer --list`.
+When the hub runs on one host and the runner on another, agents inside runner-spawned sessions should discover peers via MCP **`list_peers`** / **`search_peers`** (same hub credentials as the session CLI). Prefer that over shelling `hapi ping-peer --list` / `hapi search-peers`.
 
 ```
 [Hub host]  hapi hub          ← sessions DB + /api/sessions
@@ -300,7 +281,7 @@ When the hub runs on one host and the runner on another, agents inside runner-sp
 [Runner host]  hapi runner start  → spawns session CLIs
                      │
                      ▼
-              agent session  → MCP list_peers / inspect_peer / ping_peer / spawn_peer
+              agent session  → MCP list_peers / search_peers / inspect_peer / ping_peer / spawn_peer
 ```
 
 On the runner host, configure the **same** hub URL and token the hub uses:
@@ -312,11 +293,11 @@ export CLI_API_TOKEN="your-token-here"
 hapi runner start
 ```
 
-Session CLI may export an **explicit** non-default `HAPI_API_URL` (from env or settings) into child env so shell helpers hit the same remote hub. It does **not** mirror `CLI_API_TOKEN` into wrapped agents (settings/prompt-backed secrets stay out of agent env; a fresh `hapi` re-reads `~/.hapi/settings.json`, and systemd/env tokens already inherit). Prefer MCP `list_peers` inside a session. Web terminal PTYs still strip hub secrets. If `--list` fails with an auth/URL error, the message points at `hapi auth login` and the configured hub URL.
+Session CLI may export an **explicit** non-default `HAPI_API_URL` (from env or settings) into child env so shell helpers hit the same remote hub. It does **not** mirror `CLI_API_TOKEN` into wrapped agents (settings/prompt-backed secrets stay out of agent env; a fresh `hapi` re-reads `~/.hapi/settings.json`, and systemd/env tokens already inherit). Prefer MCP `list_peers` / `search_peers` inside a session. Web terminal PTYs still strip hub secrets. If `--list` / `search-peers` fails with an auth/URL error, the message points at `hapi auth login` and the configured hub URL.
 
 ##### Disabling peer tools on a runner
 
-Set `HAPI_DISABLE_PEER_TOOLS=1` (also `true`/`yes`) in the runner environment to stop wrapped agents from browsing, messaging, or spawning other HAPI sessions — for example when one agent digging through the session list and pinging peers pollutes other sessions' contexts. The switch is not advertised-then-refused: the `list_peers` / `inspect_peer` / `ping_peer` / `spawn_peer` MCP tools are not registered on the session MCP server and not passed to `--allowedTools` / `--tools`, the peer steer block is dropped from agent system prompts (a pasted `/sessions/<id>` citation only reminds the agent it is a hub path, not a local file), and the peer core refuses with an explicit `disabled` error as defense in depth — so `hapi ping-peer` / `hapi inspect-peer` / `hapi spawn-peer` from inside a wrapped agent shell fails loudly too. Scope the env to the runner (systemd unit, launchd plist, or runner guard script); operators who leave it unset in their interactive terminal keep full `hapi ping-peer` CLI access.
+Set `HAPI_DISABLE_PEER_TOOLS=1` (also `true`/`yes`) in the runner environment to stop wrapped agents from browsing or messaging other HAPI sessions — for example when one agent digging through the session list and pinging peers pollutes other sessions' contexts. The switch is not advertised-then-refused: the `list_peers` / `inspect_peer` / `ping_peer` MCP tools are not registered on the session MCP server and not passed to `--allowedTools` / `--tools`, the peer steer block is dropped from agent system prompts (a pasted `/sessions/<id>` citation only reminds the agent it is a hub path, not a local file), and the peer core refuses with an explicit `disabled` error as defense in depth — so `hapi ping-peer` / `hapi inspect-peer` from inside a wrapped agent shell fails loudly too. Scope the env to the runner (systemd unit, launchd plist, or runner guard script); operators who leave it unset in their interactive terminal keep full `hapi ping-peer` CLI access.
 
 Additional runner commands:
 
@@ -337,6 +318,10 @@ at the home directory and can navigate above it. Configuring roots restricts
 both browsing and spawning to those roots, including symlink targets.
 
 For running the hub and runner as persistent background services (pm2, launchd, systemd), see [Deployment](./deployment.md). Supervised installs should set `HAPI_RUNNER_SUPERVISED=1` on the runner process (systemd `Environment=` / pm2 `--env`) so the web **Restart** control can safely stop-runner knowing the supervisor will cold-start it.
+
+### Multi-machine hubs
+
+You can run **one hub** and **runners on many machines** (each machine installs its own CLI). When you upgrade the hub, upgrade the HAPI CLI on every machine that parents sessions. After the CLI binary on disk changes, that machine’s runner normally **self-restarts** via version handoff (unless `HAPI_DISABLE_VERSION_HANDOFF=1`). Until a runner reports the capabilities the hub requires, the web UI shows a **Runner out of date** banner (minimizable / snoozeable) with the host name and upgrade steps. The banner’s per-host **Restart** is only an escape hatch when handoff is stuck or disabled — the hub never downloads or installs packages on remotes.
 
 ### Multi-machine hubs
 

@@ -5,8 +5,7 @@ import { logger } from '@/ui/logger';
 import { AgentSessionBase } from '@/agent/sessionBase';
 import { appendClaudeSessionIdHistory } from '@hapi/protocol';
 import type { Metadata, SessionEffort, SessionModel } from '@/api/types';
-import type { EnhancedMode } from './loop';
-import type { PermissionMode } from './loop';
+import type { EnhancedMode, PermissionMode } from './loop'
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
 import { decideClaudeSessionFound, resolveClaudeResumeGuardId } from './utils/claudeResumeGuard';
 
@@ -93,7 +92,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             mode: opts.mode,
             sessionLabel: 'Session',
             sessionIdLabel: 'Claude Code',
-            applySessionIdToMetadata: (metadata, sessionId) => {
+            applySessionIdToMetadata: (metadata, sessionId, extras) => {
                 // Keep rotated-away ids so a later resume by an older Claude id
                 // still finds this HAPI session (hub resume-target-by-agent).
                 const history = appendClaudeSessionIdHistory(
@@ -103,6 +102,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
                 );
                 return {
                     ...metadata,
+                    ...extras,
                     claudeSessionId: sessionId,
                     ...(history.length > 0 ? { claudeSessionIdHistory: history } : {})
                 };

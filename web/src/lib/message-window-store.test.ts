@@ -15,23 +15,25 @@ import {
     appendOptimisticMessage,
     clearMessageWindow,
     fetchOlderMessages,
-    OLDER_LOAD_WINDOW_SIZE,
     getMessageWindowState,
     getQueuedReconcileCandidateLocalIds,
     ingestIncomingMessages,
     invalidateMessageWindow,
-    fetchNewerMessages,
+    OLDER_LOAD_WINDOW_SIZE,
     loadMessageContext,
+    fetchNewerMessages,
     markMessagesConsumed,
     reconcileQueuedLocalIds,
     removeOptimisticMessage,
+    returnToLatestMessages,
     rewindMessageWindow,
-    setMessageWindowTargetLock,
+    seekToMessage,
     setMessageViewMode,
     subscribeMessageWindow,
     syncTailMessages,
-    recoverWindowAfterGapResume,
     updateMessageStatus,
+    recoverWindowAfterGapResume,
+    setMessageWindowTargetLock
 } from '@/lib/message-window-store'
 
 const touchedSessions = new Set<string>()
@@ -80,8 +82,8 @@ function makeAgentMessage(props: {
         content: {
             role: 'agent',
             content: {
-                type: 'text',
-                text: props.id
+                type: 'codex',
+                data: { type: 'message', message: props.id }
             }
         },
         createdAt: props.at,
@@ -284,7 +286,6 @@ function deferred<T>() {
 
 afterEach(() => {
     for (const id of touchedSessions) {
-        setMessageWindowTargetLock(id, false)
         clearMessageWindow(id)
     }
     touchedSessions.clear()
@@ -316,42 +317,7 @@ function makeToolMessages(count: number, firstSeq: number): DecryptedMessage[] {
 }
 
 describe('message tail synchronization', () => {
-
-    it('lets a historical target cancel and block background tail synchronization', async () => {
-        const id = sessionId('target-lock')
-        const response = deferred<MessagesResponse>()
-        const getMessages = vi.fn(async () => await response.promise)
-        const syncing = syncTailMessages(createApi(getMessages), id)
-
-        setMessageWindowTargetLock(id, true)
-        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
-        await syncTailMessages(createApi(vi.fn(async () => latestResponse([]))), id)
-        expect(getMessages).toHaveBeenCalledTimes(1)
-
-        response.resolve(latestResponse([
-            makeAgentMessage({ id: 'stale-tail', seq: 1, at: 1_000 })
-        ]))
-        await syncing
-        expect(getMessageWindowState(id).messages).toEqual([])
-
-        setMessageWindowTargetLock(id, false)
-    })
-
-    it('does not reactivate a retained historical window into tail mode while locked', () => {
-        const id = sessionId('target-lock-preserves-history')
-        ingestIncomingMessages(id, [
-            makeAgentMessage({ id: 'historical', seq: 1, at: 1_000 })
-        ])
-        setMessageViewMode(id, 'history')
-        setMessageWindowTargetLock(id, true)
-
-        activateMessageWindow(id)
-
-        expect(getMessageWindowState(id).viewMode).toBe('history')
-        setMessageWindowTargetLock(id, false)
-    })
-
-it('fetches one older context page before first paint when the cold page is tool-only', async () => {
+    it('fetches one older context page before first paint when the cold page is tool-only', async () => {
         const id = sessionId('cold-tool-only-context')
         const tools = makeToolMessages(INITIAL_PAGE_SIZE, 10)
         const context = makeAgentMessage({ id: 'context', seq: 9, at: 9_000 })
@@ -441,7 +407,9 @@ it('fetches one older context page before first paint when the cold page is tool
             oldestPositionSeq: 5,
             newestPositionAt: 5_000,
             newestPositionSeq: 5,
-            epoch: 1
+            epoch: 1,
+            // Modern v2 persists this bit; omit → legacy provisional → PAGE_SIZE 200.
+            requiresLatestReset: false
         }))
         activateMessageWindow(id)
         const getMessages = vi.fn().mockResolvedValueOnce(latestResponse(makeToolMessages(INITIAL_PAGE_SIZE, 10), {
@@ -474,7 +442,6 @@ it('fetches one older context page before first paint when the cold page is tool
 
         expect(getMessages).toHaveBeenCalledTimes(1)
         expect(getMessageWindowState(id).messages).toHaveLength(INITIAL_PAGE_SIZE)
-
     })
 
     it('uses a small cold latest page while keeping older loads at full page size', async () => {
@@ -539,61 +506,6 @@ it('fetches one older context page before first paint when the cold page is tool
 
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['prefix'])
         expect(getMessageWindowState(id).isSyncingTail).toBe(true)
-    })
-
-    it('lets an authoritative rewind refresh through a historical target lock', async () => {
-        const id = sessionId('rewind-target-lock')
-        const prefix = makeAgentMessage({ id: 'prefix', seq: 1, at: 1_000 })
-        const target = makeUserMessage({
-            id: 'target',
-            seq: 2,
-            localId: 'rewind-target-lock-local-id',
-            createdAt: 2_000,
-            invokedAt: 2_000
-        })
-        const suffix = makeAgentMessage({ id: 'suffix', seq: 3, at: 3_000 })
-        const getMessages = vi.fn()
-            .mockResolvedValueOnce(latestResponse([prefix, target, suffix], { epoch: 1 }))
-            .mockResolvedValueOnce(latestResponse([prefix], { epoch: 2 }))
-        const api = createApi(getMessages)
-
-        await syncTailMessages(api, id)
-        setMessageWindowTargetLock(id, true)
-        rewindMessageWindow(id, 'rewind-target-lock-local-id')
-        await syncTailMessages(api, id)
-
-        expect(getMessages).toHaveBeenCalledTimes(2)
-        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['prefix'])
-        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
-    })
-
-    it('lets an epoch-change refresh through a historical target lock', async () => {
-        const id = sessionId('epoch-target-lock')
-        const current = makeAgentMessage({ id: 'current', seq: 10, at: 10_000 })
-        const fresh = makeAgentMessage({ id: 'fresh', seq: 20, at: 20_000 })
-        const getMessages = vi.fn()
-            .mockResolvedValueOnce(latestResponse([current], {
-                epoch: 1,
-                hasMore: true,
-                nextBeforeAt: 10_000,
-                nextBeforeSeq: 10
-            }))
-            .mockResolvedValueOnce(beforeResponse([], {
-                epoch: 2,
-                hasMore: false,
-                nextBeforeAt: null,
-                nextBeforeSeq: null
-            }))
-            .mockResolvedValueOnce(latestResponse([fresh], { epoch: 2 }))
-        const api = createApi(getMessages)
-
-        await syncTailMessages(api, id)
-        setMessageWindowTargetLock(id, true)
-        await fetchOlderMessages(api, id)
-
-        expect(getMessages).toHaveBeenCalledTimes(3)
-        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['fresh'])
-        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
     })
 
     it('clears the window when the rewind boundary is outside the loaded page', async () => {
@@ -688,7 +600,7 @@ it('fetches one older context page before first paint when the cold page is tool
         const getMessages = vi.fn(async () => await response.promise)
         const syncing = syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['cached'])
         expect(getMessageWindowState(id).isSyncingTail).toBe(true)
         // Cached re-entry exposes the in-flight catch-up window so the view
@@ -765,7 +677,7 @@ it('fetches one older context page before first paint when the cold page is tool
             createdAt: 40_000 + index, content: { role: 'agent', content: { type: 'codex', data: { ...data, turn_id: 'round' } } } }))
         sessionStorage.setItem(`hapi:message-window:v2:${id}`, JSON.stringify({
             messages: tail, hasMore: true, oldestPositionAt: 40_000, oldestPositionSeq: 40,
-            newestPositionAt: 40_002, newestPositionSeq: 42, epoch: 3
+            newestPositionAt: 40_002, newestPositionSeq: 42, epoch: 3, requiresLatestReset: false
         }))
         const assertDuration = () => {
             const messages = getMessageWindowState(id).messages
@@ -804,7 +716,8 @@ it('fetches one older context page before first paint when the cold page is tool
             oldestPositionSeq: 40,
             newestPositionAt: 4_000,
             newestPositionSeq: 40,
-            epoch: 3
+            epoch: 3,
+            requiresLatestReset: false
         }))
 
         activateMessageWindow(id)
@@ -833,7 +746,8 @@ it('fetches one older context page before first paint when the cold page is tool
             oldestPositionSeq: 40,
             newestPositionAt: 40_000,
             newestPositionSeq: 40,
-            epoch: 3
+            epoch: 3,
+            requiresLatestReset: false
         }))
 
         activateMessageWindow(id)
@@ -844,7 +758,7 @@ it('fetches one older context page before first paint when the cold page is tool
         const older = makeAgentMessage({ id: 'older', seq: 2_038, at: 2_038_000 })
         const getMessages = vi.fn()
             .mockResolvedValueOnce(latestResponse(latest, {
-                limit: INITIAL_PAGE_SIZE,
+                limit: 20,
                 epoch: 3,
                 hasMore: true,
                 nextBeforeAt: 2_039_000,
@@ -861,7 +775,7 @@ it('fetches one older context page before first paint when the cold page is tool
         await syncTailMessages(api, id)
         await fetchOlderMessages(api, id)
 
-        expect(getMessages.mock.calls[0]?.[1]).toEqual({ limit: INITIAL_PAGE_SIZE })
+        expect(getMessages.mock.calls[0]?.[1]).toEqual({ limit: 20 })
         expect(getMessages.mock.calls[1]?.[1]).toEqual({
             beforeAt: 2_039_000,
             beforeSeq: 2_039,
@@ -884,7 +798,8 @@ it('fetches one older context page before first paint when the cold page is tool
             oldestPositionSeq: 40,
             newestPositionAt: 40_000,
             newestPositionSeq: 40,
-            epoch: 3
+            epoch: 3,
+            requiresLatestReset: false
         }))
 
         activateMessageWindow(id)
@@ -894,7 +809,7 @@ it('fetches one older context page before first paint when the cold page is tool
 
         await syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 })
         expect(getMessageWindowState(id)).toMatchObject({
             messages: [cached],
             isSyncingTail: false,
@@ -912,14 +827,15 @@ it('fetches one older context page before first paint when the cold page is tool
             oldestPositionSeq: 40,
             newestPositionAt: 40_000,
             newestPositionSeq: 40,
-            epoch: 3
+            epoch: 3,
+            requiresLatestReset: false
         }))
 
         activateMessageWindow(id)
         const response = deferred<MessagesResponse>()
         const getMessages = vi.fn(async () => await response.promise)
         const syncing = syncTailMessages(createApi(getMessages), id)
-        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }))
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 }))
 
         const optimistic = makeUserMessage({
             id: 'local-1',
@@ -934,7 +850,7 @@ it('fetches one older context page before first paint when the cold page is tool
 
         response.resolve(latestResponse([
             makeAgentMessage({ id: 'latest', seq: 2_040, at: 2_040_000 })
-        ], { limit: INITIAL_PAGE_SIZE, epoch: 3 }))
+        ], { limit: 20, epoch: 3 }))
         await syncing
 
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
@@ -1441,22 +1357,6 @@ it('fetches one older context page before first paint when the cold page is tool
         expect(getMessageWindowState(id).warning).toBeNull()
     })
 
-    it('releases a historical target lock when the window is cleared', async () => {
-        const id = sessionId('clear-target-lock')
-        const getMessages = vi.fn(async () => latestResponse([
-            makeAgentMessage({ id: 'fresh-after-clear', seq: 1, at: 1_000 })
-        ]))
-        const api = createApi(getMessages)
-
-        setMessageWindowTargetLock(id, true)
-        clearMessageWindow(id)
-        await syncTailMessages(api, id)
-
-        expect(getMessages).toHaveBeenCalledTimes(1)
-        expect(getMessageWindowState(id).messages.map((message) => message.id))
-            .toEqual(['fresh-after-clear'])
-    })
-
     it('does not backfill older pages during the latest-tail request', async () => {
         const id = sessionId('no-cold-backfill')
         const traceRows = Array.from({ length: 200 }, (_, index) =>
@@ -1860,6 +1760,38 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).epoch).toBe(2)
     })
 
+    it('releases a search-target lock when an older page discovers a new epoch', async () => {
+        const id = sessionId('older-epoch-releases-target-lock')
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'initial', seq: 10, at: 10_000 })
+            ], {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10
+            }))
+            .mockResolvedValueOnce(beforeResponse([], {
+                epoch: 2,
+                hasMore: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null
+            }))
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'fresh', seq: 20, at: 20_000 })
+            ], { epoch: 2 }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageWindowTargetLock(id, true)
+
+        const loadedOlderPage = await fetchOlderMessages(api, id)
+
+        expect(loadedOlderPage).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['fresh'])
+        // Tail sync after epoch reset must not stay blocked by the search lock.
+        expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
     it('protects regular conversation rows from an agent-run flood', () => {
         const id = sessionId('agent-run-budget')
         const root = makeUserMessage({ id: 'root', seq: 1, invokedAt: 1, createdAt: 1 })
@@ -1872,61 +1804,382 @@ describe('history view and older pagination', () => {
 
         expect(getMessageWindowState(id).messages.some((message) => message.id === 'root')).toBe(true)
     })
+})
 
-    it('keeps the Agent tool call whose sidechain rows survive the trim', async () => {
-        const id = sessionId('subagent-parent')
-        const claudeOutput = (msgId: string, seq: number, data: Record<string, unknown>) => ({
-            id: msgId,
-            seq,
-            localId: null,
-            content: { role: 'agent', content: { type: 'output', data } },
-            createdAt: seq,
-            invokedAt: seq
-        } as DecryptedMessage)
-        const parent = claudeOutput('agent-call', 1, {
-            type: 'assistant',
-            uuid: 'agent-call',
-            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'work' } }] }
-        })
-        const sidechain = Array.from({ length: VISIBLE_WINDOW_SIZE + 5 }, (_, index) => claudeOutput(`side-${index}`, index + 2, {
-            type: 'assistant',
-            uuid: `side-${index}`,
-            isSidechain: true,
-            parentToolUseId: 'toolu_agent',
-            message: { role: 'assistant', content: [{ type: 'text', text: `step ${index}` }] }
+describe('optimistic and queued-message operations', () => {
+    it('replaces an optimistic row by localId and updates status in the canonical collection', () => {
+        const id = sessionId('optimistic-replace')
+        appendOptimisticMessage(id, makeUserMessage({
+            id: 'local-1',
+            localId: 'local-1',
+            invokedAt: null,
+            status: 'sending'
         }))
-        ingestIncomingMessages(id, [parent, ...sidechain])
+        ingestIncomingMessages(id, [makeUserMessage({
+            id: 'server-1',
+            seq: 1,
+            localId: 'local-1',
+            invokedAt: null
+        })])
+        updateMessageStatus(id, 'local-1', 'sent')
+
+        expect(getMessageWindowState(id).messages).toHaveLength(1)
+        expect(getMessageWindowState(id).messages[0]).toMatchObject({
+            id: 'server-1',
+            status: 'sent'
+        })
+    })
+
+    it('marks queued rows consumed and reorders them by invoked position', () => {
+        const id = sessionId('consumed')
+        ingestIncomingMessages(id, [
+            makeUserMessage({
+                id: 'queued',
+                seq: 1,
+                localId: 'local-1',
+                createdAt: 1_000,
+                invokedAt: null,
+                status: 'queued'
+            }),
+            makeAgentMessage({ id: 'agent', seq: 2, at: 2_000 })
+        ])
+
+        const beforeConsumed = getMessageWindowState(id).tailRevision
+        markMessagesConsumed(id, ['local-1'], 3_000)
+
+        expect(getMessageWindowState(id).messages.at(-1)).toMatchObject({
+            id: 'queued',
+            status: 'sent',
+            invokedAt: 3_000
+        })
+        expect(getMessageWindowState(id).tailRevision).toBe(beforeConsumed + 1)
+    })
+
+    it('reconciles queued candidates without a secondary pending collection', () => {
+        const id = sessionId('queued-reconcile')
+        ingestIncomingMessages(id, [
+            makeUserMessage({ id: 'stale', seq: 1, localId: 'local-stale', invokedAt: null }),
+            makeUserMessage({ id: 'queued', seq: 2, localId: 'local-queued', invokedAt: null }),
+            makeUserMessage({
+                id: 'local-optimistic',
+                localId: 'local-optimistic',
+                invokedAt: null,
+                status: 'sending'
+            })
+        ])
+        updateMessageStatus(id, 'local-optimistic', 'queued')
+
+        expect(new Set(getQueuedReconcileCandidateLocalIds(id))).toEqual(new Set([
+            'local-stale',
+            'local-queued',
+            'local-optimistic'
+        ]))
+        reconcileQueuedLocalIds(
+            id,
+            ['local-stale', 'local-queued', 'local-optimistic'],
+            ['local-queued']
+        )
+
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['queued'])
+    })
+
+    it('removes a queued or optimistic row by localId idempotently', () => {
+        const id = sessionId('remove')
+        appendOptimisticMessage(id, makeUserMessage({
+            id: 'local-1',
+            localId: 'local-1',
+            invokedAt: null,
+            status: 'queued'
+        }))
+
+        removeOptimisticMessage(id, 'local-1')
+        removeOptimisticMessage(id, 'local-1')
+
+        expect(getMessageWindowState(id).messages).toEqual([])
+    })
+})
+
+describe('V2 persistence boundary', () => {
+    it('ignores the V1 pending-buffer state entirely', () => {
+        const id = sessionId('ignore-v1')
+        sessionStorage.setItem(`hapi:message-window:v1:${id}`, JSON.stringify({
+            messages: [makeAgentMessage({ id: 'legacy', seq: 1, at: 1 })],
+            pending: []
+        }))
+
+        expect(getMessageWindowState(id).messages).toEqual([])
+    })
+
+    it('hydrates V2 sending rows as queued reconciliation candidates', () => {
+        const id = sessionId('hydrate-sending')
+        sessionStorage.setItem(`hapi:message-window:v2:${id}`, JSON.stringify({
+            messages: [makeUserMessage({
+                id: 'local-1',
+                localId: 'local-1',
+                invokedAt: null,
+                status: 'sending'
+            })],
+            hasMore: false,
+            oldestPositionAt: null,
+            oldestPositionSeq: null,
+            newestPositionAt: null,
+            newestPositionSeq: null,
+            epoch: null
+        }))
+
+        expect(getMessageWindowState(id).messages[0]?.status).toBe('queued')
+        expect(getQueuedReconcileCandidateLocalIds(id)).toEqual(['local-1'])
+    })
+})
+
+
+describe('reasoning snapshot compaction', () => {
+    it('keeps only the newest snapshot of each stream', () => {
+        const id = sessionId('reasoning-compaction')
+        const snapshots = Array.from({ length: 5 }, (_, index) =>
+            makeReasoningMessage(`snap-${index}`, 'stream-1', index + 1, index + 1)
+        )
+        const others = [
+            makeUserMessage({ id: 'user-1', seq: 10, invokedAt: 10, createdAt: 10 }),
+            makeUserMessage({ id: 'user-2', seq: 11, invokedAt: 11, createdAt: 11 })
+        ]
+        ingestIncomingMessages(id, [...snapshots, ...others])
+
+        expect(getMessageWindowState(id).messages.map((message) => message.id))
+            .toEqual(['snap-4', 'user-1', 'user-2'])
+    })
+
+    it('keeps the newest snapshot of every stream independently', () => {
+        const id = sessionId('reasoning-multi-stream')
+        ingestIncomingMessages(id, [
+            makeReasoningMessage('a-1', 'stream-a', 1, 1),
+            makeReasoningMessage('a-2', 'stream-a', 2, 2),
+            makeReasoningMessage('b-1', 'stream-b', 3, 3),
+            makeReasoningMessage('b-2', 'stream-b', 4, 4)
+        ])
+
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['a-2', 'b-2'])
+    })
+
+    it('leaves messages without a reasoning stream untouched', () => {
+        const id = sessionId('reasoning-unrelated')
+        const messages = [
+            makeUserMessage({ id: 'user-1', seq: 1, invokedAt: 1, createdAt: 1 }),
+            makeAgentRunMessage('run-1', 2, 2),
+            makeAgentRunMessage('run-2', 3, 3)
+        ]
+        ingestIncomingMessages(id, messages)
+
+        expect(getMessageWindowState(id).messages).toHaveLength(3)
+    })
+
+    it('spends the window budget on conversation rather than duplicate snapshots', () => {
+        const id = sessionId('reasoning-window-budget')
+        // A session already carrying a flood of stored snapshots: without
+        // compaction they consume the whole window and the conversation that
+        // surrounds them falls out of it.
+        const flood = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) =>
+            makeReasoningMessage(`flood-${index}`, 'stream-1', index + 1, index + 1)
+        )
+        const conversation = Array.from({ length: 50 }, (_, index) =>
+            makeUserMessage({
+                id: `talk-${index}`,
+                seq: VISIBLE_WINDOW_SIZE + index + 1,
+                invokedAt: VISIBLE_WINDOW_SIZE + index + 1,
+                createdAt: VISIBLE_WINDOW_SIZE + index + 1
+            })
+        )
+        ingestIncomingMessages(id, [...flood, ...conversation])
+
+        const kept = getMessageWindowState(id).messages
+        for (const message of conversation) {
+            expect(kept.some((candidate) => candidate.id === message.id)).toBe(true)
+        }
+        expect(kept.filter((message) => message.id.startsWith('flood-'))).toHaveLength(1)
+    })
+
+    // The seq bounds are a view over what the window currently holds; the
+    // cursor that drives older-page requests is the server's own
+    // `nextBefore*`, which compaction never touches. Pinning the bounds keeps
+    // that distinction honest if the two are ever conflated.
+    it('derives its seq bounds from the surviving rows', () => {
+        const id = sessionId('reasoning-bounds')
+        ingestIncomingMessages(id, [
+            makeReasoningMessage('snap-1', 'stream-1', 1, 1),
+            makeReasoningMessage('snap-2', 'stream-1', 2, 2),
+            makeUserMessage({ id: 'user-1', seq: 3, invokedAt: 3, createdAt: 3 })
+        ])
 
         const state = getMessageWindowState(id)
-        expect(state.messages[0]?.id).toBe('agent-call')
-        expect(state.messages).toHaveLength(VISIBLE_WINDOW_SIZE + 1)
+        expect(state.oldestSeq).toBe(2)
+        expect(state.newestSeq).toBe(3)
+    })
+})
 
-        // Paging older resumes at the window edge, not at the pinned parent.
-        setMessageViewMode(id, 'history')
-        const getMessages = vi.fn().mockResolvedValue(beforeResponse(
-            [parent, ...sidechain.slice(0, 5)],
-            { nextBeforeAt: null, nextBeforeSeq: null }
-        ))
-        await fetchOlderMessages(createApi(getMessages), id)
-        expect(getMessages.mock.calls[0]?.[1]).toMatchObject({ beforeSeq: 7 })
-        expect(getMessageWindowState(id).messages).toHaveLength(VISIBLE_WINDOW_SIZE + 6)
+describe('seekToMessage', () => {
+    it('replaces the window with the around-page and marks historySeekActive', async () => {
+        const id = sessionId('seek-around')
+        ingestIncomingMessages(id, [
+            makeAgentMessage({ id: 'tip-a', seq: 100, at: 1_700_000_100_000 }),
+            makeAgentMessage({ id: 'tip-b', seq: 101, at: 1_700_000_101_000 }),
+        ])
 
-        // Compacting back to the tail and trimming again keeps both invariants.
-        setMessageViewMode(id, 'tail')
-        ingestIncomingMessages(id, [claudeOutput('side-next', VISIBLE_WINDOW_SIZE + 7, {
-            type: 'assistant',
-            uuid: 'side-next',
-            isSidechain: true,
-            parentToolUseId: 'toolu_agent',
-            message: { role: 'assistant', content: [{ type: 'text', text: 'next step' }] }
-        })])
-        const compacted = getMessageWindowState(id)
-        expect(compacted.messages[0]?.id).toBe('agent-call')
-        expect(compacted.messages[1]?.seq).toBe(8)
-        expect(compacted.messages).toHaveLength(VISIBLE_WINDOW_SIZE + 1)
+        const aroundMessages = [
+            makeAgentMessage({ id: 'old-1', seq: 10, at: 1_700_000_010_000 }),
+            makeAgentMessage({ id: 'pin-target', seq: 11, at: 1_700_000_011_000 }),
+            makeAgentMessage({ id: 'old-2', seq: 12, at: 1_700_000_012_000 }),
+        ]
+        const api = {
+            getMessages: vi.fn(async (_sessionId: string, options: { aroundId?: string } = {}) => {
+                expect(options.aroundId).toBe('pin-target')
+                return {
+                    messages: aroundMessages,
+                    page: {
+                        direction: 'before',
+                        limit: 50,
+                        epoch: 1,
+                        reset: true,
+                        nextBeforeSeq: 10,
+                        nextBeforeAt: 1_700_000_010_000,
+                        nextAfterAt: null,
+                        nextAfterSeq: null,
+                        // Tip is ahead of the around window — forward paging must arm.
+                        snapshotHeadAt: 1_700_000_100_000,
+                        snapshotHeadSeq: 100,
+                        hasMore: true,
+                        hasMoreNewer: true,
+                    },
+                }
+            }),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
 
-        await fetchOlderMessages(createApi(getMessages), id)
-        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeSeq: 8 })
+        const ok = await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        expect(ok).toBe(true)
+
+        const state = getMessageWindowState(id)
+        expect(state.historySeekActive).toBe(true)
+        expect(state.viewMode).toBe('history')
+        expect(state.messages.map((message) => message.id)).toEqual(['old-1', 'pin-target', 'old-2'])
+        expect(state.hasMore).toBe(true)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.contextNewestAt).toBe(1_700_000_012_000)
+        expect(state.contextNewestSeq).toBe(12)
+        expect(state.newestPositionAt).toBe(1_700_000_100_000)
+        expect(api.getMessages).toHaveBeenCalledTimes(1)
+    })
+
+    it('seekToMessage honors page.hasMoreNewer when the around window is below the tip', async () => {
+        const id = sessionId('seek-has-more-newer')
+        const aroundMessages = [
+            makeAgentMessage({ id: 'old-1', seq: 10, at: 10_000 }),
+            makeAgentMessage({ id: 'pin-target', seq: 11, at: 11_000 }),
+            makeAgentMessage({ id: 'old-2', seq: 12, at: 12_000 }),
+        ]
+        const api = {
+            getMessages: vi.fn(async () => ({
+                messages: aroundMessages,
+                page: {
+                    direction: 'before',
+                    limit: 50,
+                    epoch: 1,
+                    reset: true,
+                    nextBeforeSeq: 10,
+                    nextBeforeAt: 10_000,
+                    nextAfterAt: null,
+                    nextAfterSeq: null,
+                    snapshotHeadAt: 100_000,
+                    snapshotHeadSeq: 100,
+                    hasMore: true,
+                    hasMoreNewer: true,
+                },
+            })),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        const state = getMessageWindowState(id)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.contextNewestAt).toBe(12_000)
+        expect(state.newestPositionAt).toBe(100_000)
+    })
+
+    it('returnToLatestMessages clears seek and reloads the tip', async () => {
+        const id = sessionId('seek-return')
+        const api = {
+            getMessages: vi.fn(async (_sessionId: string, options: { aroundId?: string } = {}) => {
+                if (options.aroundId) {
+                    return {
+                        messages: [
+                            makeAgentMessage({ id: 'pin-target', seq: 11, at: 1_700_000_011_000 }),
+                        ],
+                        page: {
+                            direction: 'latest',
+                            limit: 50,
+                            epoch: 1,
+                            reset: false,
+                            nextBeforeSeq: null,
+                            nextBeforeAt: null,
+                            nextAfterAt: null,
+                            nextAfterSeq: null,
+                            snapshotHeadAt: 1_700_000_011_000,
+                            snapshotHeadSeq: 11,
+                            hasMore: false,
+                        },
+                    }
+                }
+                return latestResponse([
+                    makeAgentMessage({ id: 'tip-latest', seq: 200, at: 1_700_000_200_000 }),
+                ])
+            }),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        expect(getMessageWindowState(id).historySeekActive).toBe(true)
+
+        await returnToLatestMessages(api as unknown as ApiClient, id)
+        const state = getMessageWindowState(id)
+        expect(state.historySeekActive).toBe(false)
+        expect(state.viewMode).toBe('tail')
+        expect(state.messages.map((message) => message.id)).toEqual(['tip-latest'])
+    })
+
+    it('returnToLatestMessages releases a search-target lock so the tip can reload', async () => {
+        const id = sessionId('seek-return-releases-lock')
+        const api = {
+            getMessages: vi.fn(async (_sessionId: string, options: { aroundId?: string } = {}) => {
+                if (options.aroundId) {
+                    return {
+                        messages: [
+                            makeAgentMessage({ id: 'pin-target', seq: 11, at: 11_000 }),
+                        ],
+                        page: {
+                            direction: 'before',
+                            limit: 50,
+                            epoch: 1,
+                            reset: true,
+                            nextBeforeSeq: null,
+                            nextBeforeAt: null,
+                            nextAfterAt: null,
+                            nextAfterSeq: null,
+                            snapshotHeadAt: 11_000,
+                            snapshotHeadSeq: 11,
+                            hasMore: false,
+                            hasMoreNewer: false,
+                        },
+                    }
+                }
+                return latestResponse([
+                    makeAgentMessage({ id: 'tip-latest', seq: 200, at: 200_000 }),
+                ])
+            }),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        setMessageWindowTargetLock(id, true)
+
+        await returnToLatestMessages(api as unknown as ApiClient, id)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['tip-latest'])
+        // Locked seek would have blocked the latest fetch (call count stays 1).
+        expect(api.getMessages).toHaveBeenCalledTimes(2)
     })
 })
 
@@ -2273,117 +2526,60 @@ describe('reading forward from a context window', () => {
                 snapshotHeadSeq: 9_000
             }
         ))
-        await fetchNewerMessages(api, id, { resolvePreserveMessageId: () => 'target' })
+        await fetchNewerMessages(api, id, { preserveMessageId: 'target' })
 
         // Without the guard the oldest rows are trimmed and the reader is
         // dropped somewhere else entirely.
         expect(getMessageWindowState(id).messages.some((m) => m.id === 'target')).toBe(true)
     })
 
-    it('protects the row the reader moved to, not the one they started from', async () => {
-        const id = sessionId('context-forward-anchor-moves')
-        const target = makeAgentMessage({ id: 'target', seq: 1, at: 1_000 })
+    it('resolves preserveMessageId at apply time so a moved anchor survives trim', async () => {
+        const id = sessionId('context-forward-live-anchor')
         const getMessages = vi.fn()
         const api = createApi(getMessages)
-        api.getMessageContext = vi.fn(async () => contextResponse([
-            target,
-            ...Array.from({ length: 599 }, (_, i) => makeAgentMessage({
-                id: `ctx-${i}`, seq: i + 2, at: (i + 2) * 1_000
-            }))
-        ], {
+        const seed = [
+            makeAgentMessage({ id: 'old-a', seq: 1, at: 1_000 }),
+            makeAgentMessage({ id: 'old-b', seq: 2, at: 2_000 }),
+            makeAgentMessage({ id: 'anchor-start', seq: 3, at: 3_000 }),
+        ]
+        api.getMessageContext = vi.fn(async () => contextResponse(seed, {
             epoch: 7,
-            hasMore: true,
+            hasMore: false,
             nextBeforeAt: 1_000,
             nextBeforeSeq: 1,
             snapshotHeadAt: 9_000_000,
             snapshotHeadSeq: 9_000,
-            targetMessageId: 'target'
+            targetMessageId: 'anchor-start'
         }))
-        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        await expect(loadMessageContext(api, id, 'anchor-start')).resolves.toBe(true)
 
-        // The reader starts at the bottom, then scrolls back to the oldest row
-        // while the page is still in flight.
-        let anchored = 'ctx-598'
+        let liveAnchor = 'anchor-start'
         getMessages.mockImplementationOnce(async () => {
-            anchored = 'target'
+            // Reader scrolled into older rows while the request was in flight.
+            liveAnchor = 'old-a'
             return afterResponse(
-                Array.from({ length: 200 }, (_, i) => makeAgentMessage({
-                    id: `fwd-${i}`, seq: 1_000 + i, at: (1_000 + i) * 1_000
+                Array.from({ length: 200 }, (_, index) => makeAgentMessage({
+                    id: `fwd-${index}`,
+                    seq: 10 + index,
+                    at: (10 + index) * 1_000
                 })),
                 {
                     epoch: 7,
                     hasMore: true,
-                    nextAfterAt: 1_199_000,
-                    nextAfterSeq: 1_199,
+                    nextAfterAt: 209_000,
+                    nextAfterSeq: 209,
                     snapshotHeadAt: 9_000_000,
                     snapshotHeadSeq: 9_000
                 }
             )
         })
-        await fetchNewerMessages(api, id, { resolvePreserveMessageId: () => anchored })
 
-        // A value captured at request time would have protected 'ctx-598' and
-        // trimmed 'target' out from under the reader.
-        expect(getMessageWindowState(id).messages.some((m) => m.id === 'target')).toBe(true)
-    })
+        await fetchNewerMessages(api, id, {
+            preserveMessageId: 'anchor-start',
+            resolvePreserveMessageId: () => liveAnchor
+        })
 
-    it('drops the forward cursor when the window returns to the tail', async () => {
-        const id = sessionId('context-forward-tail-return')
-        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
-        const api = createApi(vi.fn(async () => latestResponse([])))
-        api.getMessageContext = vi.fn(async () => contextResponse([target], {
-            epoch: 7,
-            hasMore: true,
-            nextBeforeAt: 40_000,
-            nextBeforeSeq: 40,
-            snapshotHeadAt: 100_000,
-            snapshotHeadSeq: 100,
-            targetMessageId: 'target'
-        }))
-        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
-        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
-
-        setMessageViewMode(id, 'tail')
-
-        // Otherwise a later hit already inside the latest window would page
-        // from the stale historical cursor and splice in disconnected rows.
-        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
-        expect(await fetchNewerMessages(api, id))
-            .toEqual({ kind: 'stopped', reason: 'exhausted' })
-    })
-
-    it('seeds the forward cursor when older paging trims a search-locked window', async () => {
-        const id = sessionId('context-forward-already-loaded')
-        // A hit already inside the rendered window: loadMessageContext is
-        // skipped, so there is no cursor, but the search lock is held.
-        sessionStorage.setItem(`hapi:message-window:v2:${id}`, JSON.stringify({
-            messages: Array.from({ length: 700 }, (_, i) => makeAgentMessage({
-                id: `row-${i}`, seq: i + 100, at: (i + 100) * 1_000
-            })),
-            hasMore: true,
-            oldestPositionAt: 100_000,
-            oldestPositionSeq: 100,
-            newestPositionAt: 799_000,
-            newestPositionSeq: 799,
-            epoch: 7,
-            requiresLatestReset: false
-        }))
-        setMessageViewMode(id, 'history')
-        setMessageWindowTargetLock(id, true)
-        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
-
-        // Older paging prepends enough rows to push the newer end out.
-        const getMessages = vi.fn().mockResolvedValueOnce(beforeResponse(
-            Array.from({ length: 400 }, (_, i) => makeAgentMessage({
-                id: `older-${i}`, seq: i + 1, at: (i + 1) * 100
-            })),
-            { epoch: 7, hasMore: true, nextBeforeAt: 100, nextBeforeSeq: 1 }
-        ))
-        await fetchOlderMessages(createApi(getMessages), id)
-
-        // The trimmed-away newer rows must stay reachable by reading forward.
-        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
-        setMessageWindowTargetLock(id, false)
+        expect(getMessageWindowState(id).messages.some((m) => m.id === 'old-a')).toBe(true)
     })
 
     it('refuses to page forward when there is nothing ahead', async () => {

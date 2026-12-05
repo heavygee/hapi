@@ -24,7 +24,6 @@ import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
 import coil.ImageLoader
-import java.io.File
 
 /**
  * Hub-scoped media plumbing for chat blocks: the authed Coil loader, the
@@ -56,9 +55,7 @@ data class ChatMedia(
     val workspacePath: () -> String? = { null },
 )
 
-val LocalChatMedia = staticCompositionLocalOf {
-    ChatMedia(imageLoader = null, generatedImageUrl = { null })
-}
+val LocalChatMedia = staticCompositionLocalOf { ChatMedia(imageLoader = null) { null } }
 
 /** True when workspace-file markdown images can be fetched for the open session. */
 fun ChatMedia.canReadSessionFiles(): Boolean = sessionFileImageLoader != null && sessionId != null

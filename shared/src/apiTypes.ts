@@ -5,13 +5,14 @@ import {
     CodexCollaborationModeSchema,
     CopilotAgentModeSchema,
     DecryptedMessageSchema,
-    ExternalRefSchema,
     ExternalRefsSchema,
+    GithubPrExternalRefSchema,
     MachineSchema,
     PermissionModeSchema,
     SessionSchema,
     MetadataSchema,
-    OpenCodeRewindSchema
+    OpenCodeRewindSchema,
+    GithubRepoSlugSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
 import {
@@ -28,7 +29,11 @@ import type { SessionSummary } from './sessionSummary'
 export const CreateOrLoadMachineRequestSchema = z.object({
     id: z.string().min(1),
     metadata: z.unknown(),
-    runnerState: z.unknown().nullable().optional()
+    runnerState: z.unknown().nullable().optional(),
+    /** Fork: operator tag for driver-manifest / soup attribution. */
+    tag: z.string().min(1).optional(),
+    /** Fork: runner-issued proof for re-enrolment grants. */
+    runnerProof: z.string().min(1).optional()
 })
 
 export type CreateOrLoadMachineRequest = z.infer<typeof CreateOrLoadMachineRequestSchema>
@@ -72,12 +77,27 @@ export const CliMessagesResponseSchema = z.object({
 
 export type CliMessagesResponse = z.infer<typeof CliMessagesResponseSchema>
 
+/** Hub policy for agent-driven session titles (tiann/hapi#271). */
+export const AgentTitlePolicySchema = z.enum(['allow_rename', 'name_once'])
+export type AgentTitlePolicy = z.infer<typeof AgentTitlePolicySchema>
+
 export const CreateSessionResponseSchema = z.object({
     session: SessionSchema,
     /** Hub opt-in for AGENT_NOTIFY_SUMMARY prompt injection (default off when omitted). */
     sessionSummaryContract: z.boolean().optional(),
     /** Hub opt-in: Cursor auto-bridge after transient model errors (default off). */
-    autoBridgeTransientModelErrors: z.boolean().optional()
+    autoBridgeTransientModelErrors: z.boolean().optional(),
+    /**
+     * Hub agent title policy. Default `allow_rename` when omitted (older hubs).
+     * `name_once` lets agents set a title only while untitled, then locks.
+     */
+    agentTitlePolicy: AgentTitlePolicySchema.optional(),
+    /**
+     * Session-scoped peer-delivery capability (#1203). HMAC over hub JWT secret;
+     * required for attributed `POST /cli/sessions/:id/peer-messages`. Never an
+     * agent/env/tool argument — only the creating ApiSessionClient holds it.
+     */
+    sessionCapability: z.string().min(1).optional()
 })
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
@@ -92,9 +112,17 @@ export const HubSettingsResponseSchema = z.object({
     autoBridgeTransientModelErrors: z.boolean(),
     /** Translate user prompts to English in sessions without an explicit per-session choice. */
     translateInputByDefault: z.boolean(),
+    /** Agent title naming vs renaming policy (default allow_rename). */
+    agentTitlePolicy: AgentTitlePolicySchema,
+    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
+    /**
+     * How long a runner waits for a freshly spawned session to report back
+     * before it kills the child (tiann/hapi#2062). `null` = runner default.
+     * `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS` on the runner host still wins.
+     */
+    sessionStartTimeoutMs: z.number().int().positive().nullable(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
-    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -105,8 +133,17 @@ export const UpdateHubSettingsRequestSchema = z
         sessionSummaryInChat: z.boolean().optional(),
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
+        agentTitlePolicy: AgentTitlePolicySchema.optional(),
+        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional(),
+        /** `null` clears the override and restores the runner default. */
+        sessionStartTimeoutMs: z
+            .number()
+            .int()
+            .min(SESSION_START_TIMEOUT_MS_MIN)
+            .max(SESSION_START_TIMEOUT_MS_MAX)
+            .nullable()
+            .optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
-        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
         (data) =>
@@ -114,8 +151,10 @@ export const UpdateHubSettingsRequestSchema = z
             || data.sessionSummaryInChat !== undefined
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
-            || data.followUpDefault !== undefined
-            || data.peerSpawnDefaults !== undefined,
+            || data.agentTitlePolicy !== undefined
+            || data.peerSpawnDefaults !== undefined
+            || data.sessionStartTimeoutMs !== undefined
+            || data.followUpDefault !== undefined,
         { message: 'At least one hub setting field is required' }
     )
 
@@ -192,6 +231,10 @@ export type MessagesResponse = {
         snapshotHeadSeq: number | null
         snapshotHeadAt: number | null
         hasMore: boolean
+        /** Fork: newer-side paging for aroundId jumps. */
+        hasMoreNewer?: boolean
+        /** Fork: the anchor this page was centred on. */
+        aroundId?: string
         /** Total durable message rows for the session (all pages). */
         totalCount?: number
     }
@@ -420,7 +463,9 @@ export const ClaudeLocalSessionSummarySchema = z.object({
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
     modifiedAt: z.number(),
-    messageCount: z.number().optional()
+    messageCount: z.number().optional(),
+    originator: z.string().nullable().optional(),
+    cliVersion: z.string().nullable().optional()
 })
 
 export const ClaudeLocalSessionWithMessagesSchema = ClaudeLocalSessionSummarySchema.extend({
@@ -598,6 +643,9 @@ export const SCRATCHLIST_MAX_TEXT_LENGTH = 10_000
 export const SCRATCHLIST_MAX_ENTRY_ID_LENGTH = 128
 
 import { ScratchlistAttachmentsArraySchema } from './scratchlistAttachments'
+import { SESSION_START_TIMEOUT_MS_MAX, SESSION_START_TIMEOUT_MS_MIN } from './sessionStartTimeout'
+import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
+import type { IssueTemplate } from './issueTemplates'
 
 export const ScratchlistEntryCreateRequestSchema = z.object({
     /**
@@ -654,12 +702,32 @@ export const SetExternalRefsRequestSchema = z.object({
 
 export type SetExternalRefsRequest = z.infer<typeof SetExternalRefsRequestSchema>
 
-/** Atomic primary/secondary attach — hub merges against the latest metadata version. */
+/**
+ * Atomic primary/secondary attach — hub merges against the latest metadata
+ * version.
+ *
+ * PR-only on purpose. Upstream writes `ref: ExternalRefSchema` here, but in
+ * upstream `ExternalRefSchema` IS `GithubPrExternalRefSchema` (a plain alias;
+ * github_issue does not exist there). The fork made ExternalRefSchema a real
+ * discriminated union, so taking upstream's line verbatim silently widened
+ * this route to accept github_issue refs and hand them to
+ * upsertGithubPrIntoExternalRefs, which requires `role` and builds PR URLs.
+ * Naming the PR schema explicitly keeps upstream's intent and the fork's union
+ * both correct. Issues have their own paths (engine.linkIssue, and the MCP
+ * link_issue tool via the kind-agnostic upsertExternalRef).
+ */
 export const UpsertExternalRefRequestSchema = z.object({
-    ref: ExternalRefSchema
+    ref: GithubPrExternalRefSchema
 })
 
 export type UpsertExternalRefRequest = z.infer<typeof UpsertExternalRefRequestSchema>
+
+/** Body for PATCH /sessions/:id/link-issue (`hapi link-issue` / MCP link_issue). */
+export const LinkIssueRequestSchema = z.object({
+    url: z.string().min(1)
+})
+
+export type LinkIssueRequest = z.infer<typeof LinkIssueRequestSchema>
 
 export const FeaturesPatchRequestSchema = z.object({
     githubPrAwareness: z.boolean().optional()
@@ -780,10 +848,19 @@ export const MessagesQuerySchema = z.object({
     untilSeq: z.coerce.number().int().min(1).optional(),
     untilAt: z.coerce.number().int().min(0).optional(),
     epoch: z.coerce.number().int().min(0).optional(),
+    /** Hub message id — return a bounded window centered on that row (seek/snap). */
+    aroundId: z.string().min(1).max(200).optional(),
 })
     .refine((data) => (data.beforeAt === undefined) === (data.beforeSeq === undefined), {
         message: 'beforeAt and beforeSeq must be provided together',
         path: ['beforeAt'],
+    })
+    .refine((data) => {
+        if (data.aroundId === undefined) return true
+        return data.beforeAt === undefined && data.beforeSeq === undefined
+    }, {
+        message: 'aroundId cannot be combined with beforeAt/beforeSeq',
+        path: ['aroundId'],
     })
     .refine((data) => (data.afterAt === undefined) === (data.afterSeq === undefined), {
         message: 'afterAt and afterSeq must be provided together',
@@ -809,11 +886,34 @@ export const MessagesQuerySchema = z.object({
 export type MessagesQuery = z.infer<typeof MessagesQuerySchema>
 
 
+/**
+ * Soft peer nametag on user-message meta (#1203 / peer soft nametag).
+ *
+ * Not a security / anti-impersonation boundary. Shared `CLI_API_TOKEN` already
+ * lets a holder act as any session in the namespace (same as every other
+ * `/cli/sessions/:id/*` route). The nametag is a UX routing hint for chips and
+ * agent `From:` lines — spoof-within-token is accepted by design.
+ *
+ * Web JWT bodies must not invent `sourceSessionId` (that path is unattributed
+ * peer delivery via {@link HAPI_PEER_DELIVERY_HEADER}). Named-source sends use
+ * {@link CliPeerDeliverRequestSchema} on
+ * `POST /cli/sessions/:sourceSessionId/peer-messages` (path id + session row
+ * lookup for an optional display name snapshot).
+ */
+export const PeerDeliveryMetaSchema = z.object({
+    sourceSessionId: z.string().trim().min(1).max(128).optional(),
+    sourceName: z.string().trim().min(1).max(255).optional()
+})
+
+export type PeerDeliveryMeta = z.infer<typeof PeerDeliveryMetaSchema>
+
 export const SendMessageRequestSchema = z.object({
     text: z.string(),
     localId: z.string().min(1).optional(),
     attachments: z.array(AttachmentMetadataSchema).optional(),
     scheduledAt: z.number().int().positive().nullable().optional(),
+    // Ignored by hub on the web JWT path (soft nametag is CLI path-only).
+    peer: PeerDeliveryMetaSchema.optional(),
     /** `default` follows the hub's `followUpDefault`; omitted means queue. */
     deliveryMode: z.enum([...MessageDeliveryModeSchema.options, 'default']).optional()
 }).refine(
@@ -1624,3 +1724,288 @@ export type AgentActivityResponse = {
     generatedAt: number
     sessions: AgentActivitySession[]
 }
+
+// ---------------------------------------------------------------------------
+// Fork-only definitions carried across the upstream absorb.
+// Appended rather than interleaved so the diff against upstream stays
+// readable and the next absorb can see exactly what is fork-local.
+// ---------------------------------------------------------------------------
+export const ListClaudeSessionsRpcRequestSchema = z.object({
+    cwd: z.string().nullable().optional(),
+    sessionIds: z.array(z.string().min(1)).optional()
+})
+
+export const ListClaudeSessionsRpcResponseSchema = z.union([
+    z.object({
+        success: z.literal(true),
+        sessions: z.array(z.union([ClaudeLocalSessionWithMessagesSchema, ClaudeLocalSessionSummarySchema]))
+    }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+
+export type ListClaudeSessionsRpcRequest = z.infer<typeof ListClaudeSessionsRpcRequestSchema>
+
+export type ListClaudeSessionsRpcResponse = z.infer<typeof ListClaudeSessionsRpcResponseSchema>
+
+export const CursorImportableSessionSummaryRpcSchema = z.object({
+    id: z.string().min(1),
+    title: z.string(),
+    firstUserMessage: z.string().nullable().optional(),
+    workspacePath: z.string().nullable().optional(),
+    storeDbPath: z.string().min(1),
+    sourceFormat: z.enum(['acp', 'legacy']),
+    modifiedAt: z.number(),
+    sizeBytes: z.number(),
+    alreadyImportedHapiSessionId: z.string().nullable().optional()
+})
+
+export const ListCursorImportableSessionsRpcRequestSchema = z.object({
+    candidateWorkspacePaths: z.array(z.string()).optional(),
+    limit: z.number().int().positive().optional()
+})
+
+export const ListCursorImportableSessionsRpcResponseSchema = z.union([
+    z.object({ success: z.literal(true), sessions: z.array(CursorImportableSessionSummaryRpcSchema) }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+
+export type ListCursorImportableSessionsRpcRequest = z.infer<typeof ListCursorImportableSessionsRpcRequestSchema>
+
+export type ListCursorImportableSessionsRpcResponse = z.infer<typeof ListCursorImportableSessionsRpcResponseSchema>
+
+/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
+export const SetSessionBlockedAckRequestSchema = z.object({
+    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS)
+})
+
+export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
+
+
+/** Lower-case header name; HTTP headers are case-insensitive. */
+export const HAPI_PEER_DELIVERY_HEADER = 'x-hapi-peer-delivery'
+
+export const HAPI_PEER_DELIVERY_HEADER_VALUE = '1'
+
+/**
+ * Soft-nametag peer deliver: path `:id` is the claimed source session for the
+ * chip / From line. Same namespace-token trust as other `/cli/sessions/:id`
+ * routes — not HMAC/not a crypto identity proof.
+ */
+export const CliPeerDeliverRequestSchema = z.object({
+    targetSessionId: z.string().trim().min(1).max(128),
+    text: z.string().min(1),
+    localId: z.string().min(1).optional(),
+    // deliveryMode is intentionally absent: peer-messages + /steer ACK need a
+    // normal queue row. Pi native-steers body deliveryMode=steer on emit.
+}).strict()
+
+export type CliPeerDeliverRequest = z.infer<typeof CliPeerDeliverRequestSchema>
+
+/** Hub session ids are UUIDs today; single validator for CLI provenance gates. */
+export function isSessionId(value: string): boolean {
+    return z.string().uuid().safeParse(value).success
+}
+
+export type BoardSummary = {
+    id: string
+    label: string
+}
+
+export type BoardsResponse = {
+    boards: BoardSummary[]
+}
+
+export type BoardItemActor = {
+    login: string
+    avatarUrl: string
+}
+
+export type BoardItemLabel = {
+    name: string
+    color: string
+}
+
+export type BoardItemMilestone = {
+    title: string
+    dueOn: string | null
+}
+
+/**
+ * One of the project's custom fields (anything besides the dedicated Status
+ * field, which gets its own `status`/`statusOrder` treatment) — generic
+ * single-select/text/number/date values, normalized to a display string.
+ * Write support is Status-only for now; these render read-only.
+ */
+export type BoardItemCustomField = {
+    name: string
+    value: string
+}
+
+export type BoardItem = {
+    id: string
+    title: string
+    url: string | null
+    number: number | null
+    repo: string | null
+    state: 'OPEN' | 'CLOSED' | 'MERGED' | null
+    status: string | null
+    updatedAt: string | null
+    body: string | null
+    /** Draft issues (no linked Issue/PR) have neither a url nor write-action support — close/reopen/comment/status-change all require one. */
+    isPullRequest: boolean
+    createdAt: string | null
+    closedAt: string | null
+    author: BoardItemActor | null
+    assignees: BoardItemActor[]
+    labels: BoardItemLabel[]
+    milestone: BoardItemMilestone | null
+    customFields: BoardItemCustomField[]
+}
+
+export type BoardItemsResponse = {
+    board: BoardSummary
+    statusOrder: string[]
+    doneValues: string[]
+    items: BoardItem[]
+}
+
+export const AddBoardRequestSchema = z.object({
+    url: z.string().min(1)
+})
+
+export type AddBoardRequest = z.infer<typeof AddBoardRequestSchema>
+
+// Write actions all identify the target item by its GitHub issue/PR URL
+// (not a HAPI-side id) — the hub validates it belongs to the board being
+// acted on (same host, well-formed issue/pull path) before shelling out to
+// `gh`, closing the same SSRF-class exposure the board-add host allowlist
+// closed for reads. `isPullRequest` is deliberately NOT part of this wire
+// contract — the hub derives it itself from the validated URL path rather
+// than trusting a client-supplied flag, so a client can't send `isPullRequest:
+// true` for an issue URL (or vice versa) and run the wrong `gh` verb.
+export const BoardItemCloseRequestSchema = z.object({
+    url: z.string().min(1),
+    comment: z.string().optional()
+})
+
+export type BoardItemCloseRequest = z.infer<typeof BoardItemCloseRequestSchema>
+
+export const BoardItemReopenRequestSchema = z.object({
+    url: z.string().min(1),
+    comment: z.string().optional()
+})
+
+export type BoardItemReopenRequest = z.infer<typeof BoardItemReopenRequestSchema>
+
+export const BoardItemCommentRequestSchema = z.object({
+    url: z.string().min(1),
+    body: z.string().min(1)
+})
+
+export type BoardItemCommentRequest = z.infer<typeof BoardItemCommentRequestSchema>
+
+// `status: null` clears the field (`gh project item-edit --clear`) — a
+// project can legitimately move a card back to the unassigned/no-status
+// bucket, and the picker previously had no way to express that once an item
+// already had a status (Codex review, hapi#238).
+export const BoardItemStatusRequestSchema = z.object({
+    url: z.string().min(1),
+    status: z.string().min(1).nullable()
+})
+
+export type BoardItemStatusRequest = z.infer<typeof BoardItemStatusRequestSchema>
+
+// At least one of addLogins/removeLogins must be non-empty — enforced by the
+// hub route, not the schema, since "both empty" is a no-op worth a clear
+// error rather than a confusing 200 that changed nothing.
+export const BoardItemAssigneesRequestSchema = z.object({
+    url: z.string().min(1),
+    addLogins: z.array(z.string().min(1)).optional(),
+    removeLogins: z.array(z.string().min(1)).optional()
+})
+
+export type BoardItemAssigneesRequest = z.infer<typeof BoardItemAssigneesRequestSchema>
+
+/** `name` is extra context for the assignee picker (not shown in the existing read-only assignee display, which only ever renders avatar + login). */
+export type BoardAssignableUser = BoardItemActor & { name: string | null }
+
+export type AssignableUsersResponse = {
+    users: BoardAssignableUser[]
+}
+
+export type BoardItemComment = {
+    id: string
+    /** Null for a deleted-account author — GitHub still returns the comment itself. */
+    author: BoardItemActor | null
+    authorAssociation: string
+    body: string
+    createdAt: string
+    /** Deep link to the comment on GitHub itself. */
+    url: string
+    isMinimized: boolean
+    minimizedReason: string | null
+}
+
+export type BoardItemCommentsResponse = {
+    comments: BoardItemComment[]
+}
+
+/**
+ * `templates` reflects an actual, live `.github/ISSUE_TEMPLATE/` fetch —
+ * never persisted, never cached beyond the lifetime of one hub response
+ * (operator decision, hapi#238: a silently-stale form is worse than one
+ * extra `gh api` round-trip per "New card" open).
+ */
+export type GetIssueTemplatesResponse = {
+    templates: IssueTemplate[]
+    blankAllowed: boolean
+    /** GitHub's own issue-chooser for this repo — the escape hatch offered when `blankAllowed` is false and no usable template covers what the user needs. */
+    githubNewIssueUrl: string
+}
+
+/**
+ * `body` is the already-formatted markdown the web client computed via
+ * `formatIssueBody` (shared/src/issueTemplates.ts) and showed the operator
+ * in the review step — hub persists it verbatim rather than re-deriving it
+ * from template/answer data, so there is no second formatting pass that
+ * could ever disagree with what was reviewed before the write.
+ */
+export const CreateBoardItemRequestSchema = z.object({
+    repo: GithubRepoSlugSchema,
+    title: z.string().min(1),
+    body: z.string(),
+    labels: z.array(z.string().min(1)).default([]),
+    assignees: z.array(z.string().min(1)).default([])
+})
+
+export type CreateBoardItemRequest = z.infer<typeof CreateBoardItemRequestSchema>
+
+export type CreateBoardItemResponse = {
+    ok: true
+    url: string
+}
+
+
+// Fork/estate-only: hub-host kitchen hygiene snapshot from
+// scripts/tooling/hapi-kitchen-status.sh --json. Not applicable outside this
+// estate's soup workflow, so the shape mirrors the script's own fields.
+export type KitchenStatusResponse =
+    | {
+        available: true
+        status: string
+        driverHead: string
+        driverLayers: number | string
+        mirror: string
+        mirrorDirty: boolean
+        forkAhead: number
+        forkBehind: number
+        working: string
+        holdActive: boolean
+        holdReason: string
+        lease: string
+        driverBusy: boolean
+        ruleChopped: boolean
+        oneliner: string
+        checkedAt: number
+    }
+    | { available: false }

@@ -1,6 +1,11 @@
 import { Hono } from 'hono'
-import { UpdateHubSettingsRequestSchema, type HubSettingsResponse } from '@hapi/protocol'
+import { UpdateHubSettingsRequestSchema, clampSessionStartTimeoutMs, type HubSettingsResponse } from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
+import {
+    agentTitlePolicyFromSettings,
+    applyAgentTitlePolicyRuntime,
+    normalizeAgentTitlePolicy
+} from '../../config/agentTitlePolicy'
 import {
     getSettingsFile,
     readSettingsOrThrowCached,
@@ -15,13 +20,17 @@ import type { WebAppEnv } from '../middleware/auth'
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
 function toHubSettings(settings: Settings): HubSettingsResponse {
+    const agentTitlePolicy = agentTitlePolicyFromSettings(settings)
+    applyAgentTitlePolicyRuntime(agentTitlePolicy)
     return {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
+        agentTitlePolicy,
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
+        sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs),
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
 }
 
@@ -98,6 +107,9 @@ export function createHubSettingsRoutes(
             if (parsed.data.translateInputByDefault !== undefined) {
                 settings.translateInputByDefault = parsed.data.translateInputByDefault
             }
+            if (parsed.data.agentTitlePolicy !== undefined) {
+                settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
+            }
             if (parsed.data.followUpDefault !== undefined) {
                 settings.followUpDefault = parsed.data.followUpDefault
             }
@@ -106,6 +118,14 @@ export function createHubSettingsRoutes(
                     current,
                     parsed.data.peerSpawnDefaults
                 )
+            }
+            if (parsed.data.sessionStartTimeoutMs !== undefined) {
+                // null clears the override so runners fall back to their default.
+                if (parsed.data.sessionStartTimeoutMs === null) {
+                    delete settings.sessionStartTimeoutMs
+                } else {
+                    settings.sessionStartTimeoutMs = parsed.data.sessionStartTimeoutMs
+                }
             }
             return {
                 settings,

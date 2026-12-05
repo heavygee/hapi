@@ -26,6 +26,7 @@
  */
 
 import { spawn, spawnSync, SpawnOptions, type ChildProcess } from 'child_process';
+import crossSpawn from 'cross-spawn';
 import { join, isAbsolute, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isBunCompiled, projectPath } from '@/projectPath';
@@ -293,10 +294,22 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   if (process.platform === 'win32' && options.detached) {
     finalOptions.windowsHide = true;
   }
+  // Windows npm shims (.cmd/.bat) need CreateProcess via cmd.exe with escaped
+  // argv — never shell:true (metacharacters in model/worktreeName). cross-spawn
+  // handles that; plain spawn does not.
+  const isWindowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(spawnCommand)
+  if (isWindowsShim) {
+    return crossSpawn(spawnCommand, spawnArgs, finalOptions) as ChildProcess
+  }
   // Only Bun-compiled binaries crash at low RLIMIT_NOFILE (plain `bun` runs
   // fine) — dev-mode spawns keep their direct command line.
   // Applied after the env assembly above so HAPI_CLI_EXECUTABLE keeps pointing
   // at the real hapi binary even when the exec line is wrapped.
+  // The Windows-shim branch above returns before this: RLIMIT does not apply
+  // there. A bare `return spawn(spawnCommand, ...)` used to sit here, added
+  // with that branch, which left this bump unreachable on every platform —
+  // present on the fork tip too, so the live driver has been spawning
+  // compiled binaries without it while upstream applied it.
   const bumped = compiledMode ? applyNofileBump(spawnCommand, spawnArgs) : { command: spawnCommand, args: spawnArgs };
   return spawn(bumped.command, bumped.args, finalOptions);
 }

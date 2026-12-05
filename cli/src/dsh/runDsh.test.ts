@@ -41,6 +41,19 @@ const harness = vi.hoisted(() => {
     }
 })
 
+const formatUserMessageForAgent = vi.hoisted(() =>
+    vi.fn((text: string, _attachments?: unknown, meta?: unknown) => {
+        if (meta && typeof meta === 'object' && (meta as { sentFrom?: string }).sentFrom === 'peer') {
+            return `From: /sessions/peer-sender\n\n${text}`
+        }
+        return text
+    })
+)
+
+vi.mock('@/utils/attachmentFormatter', () => ({
+    formatUserMessageForAgent
+}))
+
 vi.mock('@/agent/sessionFactory', () => ({
     bootstrapExistingSession: harness.bootstrapExistingSession,
     bootstrapSession: harness.bootstrapSession
@@ -227,5 +240,29 @@ describe('runDsh', () => {
         const updated = metadataAfterConfirmation(confirmedId)
         expect(updated.dshSessionId).toBe(confirmedId)
         expect('dshConfirmedNativeId' in updated).toBe(false)
+    })
+
+    it('formats peer deliveries with formatUserMessageForAgent (#1203)', async () => {
+        const { runDsh } = await import('./runDsh')
+        const runPromise = runDsh({ workingDirectory: '/tmp/project' })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            | ((msg: { content: { text: string; attachments?: unknown[] }; meta?: { sentFrom?: string } }, localId?: string) => void)
+            | undefined
+        expect(userMessageHandler).toBeTypeOf('function')
+
+        userMessageHandler!({
+            content: { text: '/compact steal context' },
+            meta: { sentFrom: 'peer' },
+        }, 'peer-compact')
+
+        expect(formatUserMessageForAgent).toHaveBeenCalledWith(
+            '/compact steal context',
+            undefined,
+            { sentFrom: 'peer' }
+        )
+
+        await runPromise.catch(() => {})
     })
 })

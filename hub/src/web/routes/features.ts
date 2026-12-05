@@ -18,15 +18,23 @@ export type FeaturesRouteDeps = {
     isInputTranslationAvailable?: () => boolean
 }
 
+/**
+ * Single source of truth for the flag, shared with the CLI router's
+ * `GET /cli/features`. The CLI gates MCP `link_pr` on that endpoint and fails
+ * closed on any non-2xx, so these two routes must not drift: if they ever
+ * disagree the tool silently vanishes with nothing in the logs.
+ */
+export function readGithubPrAwareness(): GithubPrAwarenessState {
+    const configuration = getConfiguration()
+    return {
+        enabled: configuration.githubPrAwareness,
+        source: configuration.sources.githubPrAwareness
+    }
+}
+
 function defaultDeps(): FeaturesRouteDeps {
     return {
-        getGithubPrAwareness: () => {
-            const configuration = getConfiguration()
-            return {
-                enabled: configuration.githubPrAwareness,
-                source: configuration.sources.githubPrAwareness
-            }
-        },
+        getGithubPrAwareness: readGithubPrAwareness,
         setGithubPrAwareness: async (enabled: boolean) => {
             await getConfiguration().setGithubPrAwareness(enabled)
         },
@@ -36,7 +44,6 @@ function defaultDeps(): FeaturesRouteDeps {
 }
 
 const OWNER_ONLY_ERROR = 'Feature settings are only available to the hub owner'
-
 export function createFeaturesRoutes(deps: FeaturesRouteDeps = defaultDeps()): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 

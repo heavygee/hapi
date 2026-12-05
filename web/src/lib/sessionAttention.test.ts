@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@/types/api'
+import { BLOCKED_NOTIFY_STALE_MS } from '@hapi/protocol'
 import {
     classifySessionAttention,
+    getSessionBlockedState,
+    sessionBlockedIsError,
     sessionIsUnread,
 } from './sessionAttention'
 import { followSessionTail } from './sessionLastSeen'
@@ -240,5 +243,270 @@ describe('sessionIsUnread', () => {
             }),
             { lastSeenAt: 1000 }
         )).toBe(true)
+    })
+})
+
+describe('getSessionBlockedState', () => {
+    const now = 5_000_000
+
+    it('flags a blocked footer and carries its note', () => {
+        const state = getSessionBlockedState(
+            makeSummary({ id: 'a', lastNotify: { status: 'blocked', at: now, note: 'needs a token' } }),
+            { now }
+        )
+        expect(state).toEqual({ reason: 'blocked', at: now, note: 'needs a token', stale: false })
+    })
+
+    it('treats a self-reported stall as blocked, matching the hub work_ad fold', () => {
+        const state = getSessionBlockedState(
+            makeSummary({ id: 'a', lastNotify: { status: 'stalled', at: now, note: null } }),
+            { now }
+        )
+        expect(state?.reason).toBe('stalled')
+    })
+
+    it('treats a pending permission request as blocked', () => {
+        // Operator's rule: a session parked on a prompt cannot proceed without
+        // them, so it belongs in the same count and section as a self-reported
+        // blocked footer.
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                pendingRequests: [{ id: 'r1', kind: 'permission', tool: 'Bash', since: now - 1000 }]
+            }),
+            { now }
+        )
+        expect(state).toEqual({ reason: 'permission', at: now - 1000, note: 'Bash', stale: false })
+    })
+
+    it('treats a Cursor plan approval as a question, not a bare permission', () => {
+        // CursorCreatePlan is Cursor's ExitPlanMode; it was misclassified as a
+        // plain permission before, so every Cursor plan review read as "approve
+        // a tool" rather than "answer me".
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['input'],
+                pendingRequests: [{ id: 'r1', kind: 'input', tool: 'CursorCreatePlan', since: now }]
+            }),
+            { now }
+        )
+        expect(state?.reason).toBe('question')
+    })
+
+    it('ranks an unanswered question above a permission on the same session', () => {
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                pendingRequestsCount: 2,
+                pendingRequestKinds: ['permission', 'input'],
+                pendingRequests: [
+                    { id: 'r1', kind: 'permission', tool: 'Bash', since: now - 5000 },
+                    { id: 'r2', kind: 'input', tool: 'AskUserQuestion', since: now }
+                ]
+            }),
+            { now }
+        )
+        expect(state?.reason).toBe('question')
+        expect(state?.note).toBe('AskUserQuestion')
+    })
+
+    it('treats a pending input request as blocked', () => {
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['input'],
+                pendingRequests: [{ id: 'r1', kind: 'input', tool: 'AskUserQuestion', since: now }]
+            }),
+            { now }
+        )
+        expect(state?.reason).toBe('question')
+    })
+
+    it('still counts a pending request whose kinds did not survive the summary', () => {
+        const state = getSessionBlockedState(
+            makeSummary({ id: 'a', pendingRequestsCount: 2, pendingRequestKinds: [] }),
+            { now }
+        )
+        expect(state?.reason).toBe('permission')
+    })
+
+    it('prefers the live prompt over a stored footer', () => {
+        // The prompt is the thing one click clears.
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                lastNotify: { status: 'blocked', at: now, note: 'older reason' },
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                pendingRequests: [{ id: 'r1', kind: 'permission', tool: 'Edit', since: now }]
+            }),
+            { now }
+        )
+        expect(state?.reason).toBe('permission')
+        expect(state?.note).toBe('Edit')
+    })
+
+    it('flags every status class the operator calls a blocker', () => {
+        const cases: Array<[string, string]> = [
+            ['blocked', 'blocked'],
+            ['stalled', 'stalled'],
+            ['needs_decision', 'needs_decision'],
+            ['needs_review', 'needs_review'],
+            ['failed', 'failed'],
+            ['error', 'failed'],
+            // Non-contract but the most-emitted waiting status in the wild.
+            ['pending', 'blocked'],
+            ['waiting', 'blocked'],
+            ['BLOCKED', 'blocked'],
+        ]
+        for (const [status, reason] of cases) {
+            const state = getSessionBlockedState(
+                makeSummary({ id: 'a', lastNotify: { status, at: now, note: null } }),
+                { now }
+            )
+            expect([status, state?.reason]).toEqual([status, reason])
+        }
+    })
+
+    it('leaves finished and running agents alone', () => {
+        // `completed` is non-contract but observed; it must clear, not alarm.
+        for (const status of ['done', 'completed', 'complete', 'in_progress', 'running', 'success']) {
+            expect(getSessionBlockedState(
+                makeSummary({ id: 'a', lastNotify: { status, at: now, note: null } }),
+                { now }
+            )).toBeNull()
+        }
+    })
+
+    it('does not alarm on an unrecognised status', () => {
+        // Default must be quiet — crying wolf costs more than a missed synonym.
+        expect(getSessionBlockedState(
+            makeSummary({ id: 'a', lastNotify: { status: 'refactoring', at: now, note: null } }),
+            { now }
+        )).toBeNull()
+    })
+
+    it('marks only errors as error-styled', () => {
+        const failed = getSessionBlockedState(
+            makeSummary({ id: 'a', lastNotify: { status: 'failed', at: now, note: null } }),
+            { now }
+        )!
+        const blocked = getSessionBlockedState(
+            makeSummary({ id: 'b', lastNotify: { status: 'blocked', at: now, note: null } }),
+            { now }
+        )!
+        expect(sessionBlockedIsError(failed)).toBe(true)
+        expect(sessionBlockedIsError(blocked)).toBe(false)
+    })
+
+    it('suppresses blocked chrome while the agent is thinking again', () => {
+        // The hub clears lastNotify on the same transition; this guards the
+        // window before that patch lands.
+        expect(getSessionBlockedState(
+            makeSummary({ id: 'a', thinking: true, lastNotify: { status: 'blocked', at: now, note: null } }),
+            { now }
+        )).toBeNull()
+        expect(getSessionBlockedState(
+            makeSummary({ id: 'a', thinking: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }),
+            { now }
+        )).toBeNull()
+    })
+
+    it('marks a report older than the loud window stale rather than dropping it', () => {
+        const state = getSessionBlockedState(
+            makeSummary({ id: 'a', lastNotify: { status: 'blocked', at: now - BLOCKED_NOTIFY_STALE_MS - 1, note: null } }),
+            { now }
+        )
+        expect(state?.stale).toBe(true)
+    })
+
+    it('ages a long-unanswered prompt the same way', () => {
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                pendingRequests: [{ id: 'r1', kind: 'permission', tool: 'Bash', since: now - BLOCKED_NOTIFY_STALE_MS - 1 }]
+            }),
+            { now }
+        )
+        expect(state?.stale).toBe(true)
+    })
+
+    it('honours a manual unblock, and lets a NEWER blocker come back', () => {
+        // Watermark, not a flag: dismissing must not mute the session forever.
+        const acked = makeSummary({
+            id: 'a',
+            lastNotify: { status: 'blocked', at: now - 1000, note: 'old' },
+            blockedAck: { at: now, reason: 'handled outside HAPI' }
+        })
+        expect(getSessionBlockedState(acked, { now })).toBeNull()
+
+        const reblocked = makeSummary({
+            ...acked,
+            id: 'a',
+            lastNotify: { status: 'blocked', at: now + 1, note: 'new problem' }
+        })
+        expect(getSessionBlockedState(reblocked, { now })?.reason).toBe('blocked')
+    })
+
+    it('dismisses a stale prompt but not one raised after the acknowledgement', () => {
+        const base = {
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission' as const],
+            blockedAck: { at: now, reason: 'abandoned' }
+        }
+        expect(getSessionBlockedState(makeSummary({
+            id: 'a',
+            ...base,
+            pendingRequests: [{ id: 'r1', kind: 'permission', tool: 'Bash', since: now - 5000 }]
+        }), { now })).toBeNull()
+
+        expect(getSessionBlockedState(makeSummary({
+            id: 'a',
+            ...base,
+            pendingRequests: [{ id: 'r2', kind: 'permission', tool: 'Bash', since: now + 5000 }]
+        }), { now })?.reason).toBe('permission')
+    })
+
+    it('still reports a newer footer when the prompt was acknowledged', () => {
+        // Dismissing a prompt says nothing about a later self-reported blocker
+        // on the same session; returning early there would silently mute it.
+        const state = getSessionBlockedState(makeSummary({
+            id: 'a',
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'r1', kind: 'permission', tool: 'Bash', since: now - 5000 }],
+            lastNotify: { status: 'failed', at: now + 100, note: 'blew up after' },
+            blockedAck: { at: now, reason: 'approved out of band' }
+        }), { now })
+
+        expect(state?.reason).toBe('failed')
+    })
+
+    it('blocks on a new prompt while an older acknowledged one is still open', () => {
+        // Comparing only the oldest request would keep the session suppressed.
+        const state = getSessionBlockedState(makeSummary({
+            id: 'a',
+            pendingRequestsCount: 2,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [
+                { id: 'r1', kind: 'permission', tool: 'Bash', since: now - 5000 },
+                { id: 'r2', kind: 'permission', tool: 'Edit', since: now + 5000 }
+            ],
+            blockedAck: { at: now, reason: 'dismissed the first one' }
+        }), { now })
+
+        expect(state?.reason).toBe('permission')
+        expect(state?.note).toBe('Edit')
+    })
+
+    it('returns null when nothing is blocking', () => {
+        expect(getSessionBlockedState(makeSummary({ id: 'a' }), { now })).toBeNull()
     })
 })

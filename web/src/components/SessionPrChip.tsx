@@ -12,6 +12,7 @@ import {
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
+import { FueDot } from '@/components/Fue'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 
@@ -78,6 +79,26 @@ function toneClass(tone: PrChipTone | undefined): string {
  * Glyph + status body shared by chip tooltip and session action menus.
  * Tooltip uses `formatGithubPrChipTitle`; menus render glyph separately then body.
  */
+/**
+ * Pulse the existing PR chip while an operator hold is latched (deliberately
+ * not a new FUE id).
+ *
+ * Reads BOTH channels. The fork's shell tooling (scripts/tooling/lib/
+ * pr-emoji-core.sh, pr-hold-core.sh) writes the latch as `status:
+ * 'needs_operator'`, which is what every ref on disk carries today; upstream's
+ * chip model carries project-specific vocabulary on the opaque `estateCode`
+ * instead, which is where this is heading. Reading only `estateCode` would
+ * silently stop the pulse until every producer migrated, and reading only
+ * `status` would miss it afterwards.
+ */
+export function isGithubPrHoldPulse(
+    ref: GithubPrExternalRef,
+    display: ResolvedPrChipDisplay
+): boolean {
+    return (ref.estateCode === 'needs_operator' || ref.status === 'needs_operator')
+        && !display.stale
+}
+
 export function formatGithubPrChipDetailParts(
     ref: GithubPrExternalRef,
     display: ResolvedPrChipDisplay,
@@ -137,6 +158,7 @@ export function SessionPrChip(props: SessionPrChipProps) {
         interactive ? 'hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]' : null,
         toneClass(display.tone)
     )
+    const holdPulse = isGithubPrHoldPulse(primary, display)
     const localizedStatus = localizePrStatusLabel(display.label, t)
     const chipLabel = localizedStatus
         ? t('session.item.prChipWithStatus', {
@@ -153,6 +175,7 @@ export function SessionPrChip(props: SessionPrChipProps) {
             data-testid="session-pr-chip"
             data-pr-tone={display.tone ?? 'unset'}
             data-pr-stale={display.stale ? '1' : '0'}
+            data-pr-hold={holdPulse ? '1' : '0'}
             aria-describedby={tooltipId}
             title={detail}
             aria-label={chipLabel}
@@ -162,17 +185,24 @@ export function SessionPrChip(props: SessionPrChipProps) {
             className={chipClassName}
         >
             {glyph}
+            {holdPulse ? (
+                <FueDot pulsing color="bg-rose-500" ariaLabel="operator hold" />
+            ) : null}
         </a>
     ) : (
         <span
             data-testid="session-pr-chip"
             data-pr-tone={display.tone ?? 'unset'}
             data-pr-stale={display.stale ? '1' : '0'}
+            data-pr-hold={holdPulse ? '1' : '0'}
             aria-describedby={tooltipId}
             title={detail}
             className="inline-flex shrink-0"
         >
             <span aria-hidden="true" className={chipClassName}>{glyph}</span>
+            {holdPulse ? (
+                <FueDot pulsing color="bg-rose-500" ariaLabel="operator hold" />
+            ) : null}
             <span className="sr-only">{`${chipLabel}. ${detail}`}</span>
         </span>
     )
