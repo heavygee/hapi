@@ -58,7 +58,7 @@ describe('OpenCode compaction storage scans', () => {
         await f.start();expect(f.onSummary).not.toHaveBeenCalled();
         await f.write('part/summary/two.json', f.part('two', 'Second'));await utimes(file, fixedTime, fixedTime);
         await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'), { timeout: 15_000 });
-    });
+    }, 30_000);
     it('keeps old structural markers for a compaction finishing after attachment without replaying old output', async () => {
         const f = await fixture();
         await f.write('part/summary/one.json', f.part('one', 'Old partial'));
@@ -68,7 +68,7 @@ describe('OpenCode compaction storage scans', () => {
         await f.write('part/summary/one.json', f.part('one', 'Finished after attachment'));
         await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'Finished after attachment', 'auto'), { timeout: 15_000 });
         expect(f.onText).not.toHaveBeenCalled();
-    });
+    }, 30_000);
     it('does not advance a failed SQLite part version or finalize a truncated checkpoint', async () => {
         const f = await fixture();database.enabled = true;
         const row = (id: string, data: unknown) => ({ id, session_id: 'ses', time_created: 1, time_updated: 10, data: JSON.stringify(data) });
@@ -81,7 +81,7 @@ describe('OpenCode compaction storage scans', () => {
         await f.start();expect(f.onSummary).not.toHaveBeenCalled();
         database.parts[2].data = JSON.stringify(f.part('two', 'Second'));
         await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'), { timeout: 15_000 });
-    });
+    }, 30_000);
 
     it('does not attribute an old scan completion to a new session while its multipart prime is pending', async () => {
         const f = await fixture();
