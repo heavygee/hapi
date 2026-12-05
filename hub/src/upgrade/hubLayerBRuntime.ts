@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
     applyHubSelfUpgrade,
@@ -255,7 +255,15 @@ export function hubInstallTrailsStagedTip(): {
     return { trailing, tipKey, installBin, stagedBin }
 }
 
-/** Resolve HAPI_HOME + hapi.db the same way Configuration.create does (#361). */
+/**
+ * Resolve HAPI_HOME + hapi.db for Layer B finalize (#361).
+ *
+ * Mirrors Configuration.create for ~ expansion, then absolutizes a relative
+ * DB_PATH against dataDir. Fleet-binary units set WorkingDirectory=@HAPI_HOME@,
+ * so `DB_PATH=hapi.db` opens under that cwd for the hub process — but the
+ * privileged launcher allowlists absolute paths under CONF_HAPI_HOME, so a
+ * literal relative string would fail every upgrade before finalize.
+ */
 export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
     dataDir: string
     dbPath: string
@@ -265,9 +273,12 @@ export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
         ? env.HAPI_HOME.replace(/^~/, home)
         : join(home, '.hapi')
     // Mirror Configuration.create: expand leading ~ on DB_PATH too.
-    const dbPath = env.DB_PATH?.trim()
+    let dbPath = env.DB_PATH?.trim()
         ? env.DB_PATH.replace(/^~/, home)
         : join(dataDir, 'hapi.db')
+    if (!isAbsolute(dbPath)) {
+        dbPath = resolve(dataDir, dbPath)
+    }
     return { dataDir, dbPath }
 }
 

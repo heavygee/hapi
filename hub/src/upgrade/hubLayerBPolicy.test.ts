@@ -73,6 +73,23 @@ describe('resolveHubDataPaths', () => {
         expect(paths.dataDir).toBe('/var/lib/hapi')
         expect(paths.dbPath).toBe('/var/lib/hapi/hapi.db')
     })
+
+    it('absolutizes relative DB_PATH against dataDir (fleet WorkingDirectory)', () => {
+        // Fleet-binary hub unit: WorkingDirectory=@HAPI_HOME@ + DB_PATH=hapi.db.
+        // Privileged --db-path allowlist requires CONF_HAPI_HOME/* — relative fails closed.
+        const paths = resolveHubDataPaths({
+            HOME: '/home/x',
+            HAPI_HOME: '/var/lib/hapi',
+            DB_PATH: 'hapi.db',
+        })
+        expect(paths.dbPath).toBe('/var/lib/hapi/hapi.db')
+        const nested = resolveHubDataPaths({
+            HOME: '/home/x',
+            HAPI_HOME: '/srv/hapi',
+            DB_PATH: 'data/hapi.db',
+        })
+        expect(nested.dbPath).toBe('/srv/hapi/data/hapi.db')
+    })
 })
 
 describe('sealed fleet tip only for Layer B', () => {

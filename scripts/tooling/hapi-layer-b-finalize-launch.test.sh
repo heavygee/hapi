@@ -206,6 +206,55 @@ if grep -Eq 'DB_PATH_ARG" != /var/lib/hapi/\*' "$LAUNCHER"; then
 else
     echo "ok - --db-path must not hardcode /var/lib/hapi allowlist"
 fi
+# Staged restore tmp must be unlinked when copy/promote fails (ENOSPC debris).
+if grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'promoted = False' \
+    && grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'if not promoted' \
+    && grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'os.unlink(tmp)'; then
+    echo "ok - restore_db cleans staged *.restore-<pid> on failure"
+else
+    echo "not ok - restore_db cleans staged *.restore-<pid> on failure"
+    fail=1
+fi
+
+# Functional NEGATIVE: mid-copy failure must not leave *.restore-<pid> debris.
+restore_sim="$(mktemp -d)"
+if out="$(python3 - "$LAUNCHER" "$restore_sim" <<'PY'
+import pathlib, re, resource, subprocess, sys
+src, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text()
+# Anchor on restore_db_from_snapshot — earlier VACUUM INTO also uses "$db" "$snap".
+fn = text.index("restore_db_from_snapshot()")
+m = re.search(r"<<'PY'\n(.*)\nPY\n", text[fn:], re.S)
+assert m, "restore_db python block missing"
+py = m.group(1)
+assert "promoted = False" in py and "shutil.copyfile" in py, py[:200]
+db = root / "hapi.db"
+snap = root / "snap.db"
+db.write_bytes(b"LIVE-DB")
+snap.write_bytes(b"X" * (2 * 1024 * 1024))  # 2 MiB
+# Soft file-size limit 1 MiB — copyfile should fail mid-write.
+resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+proc = subprocess.run(
+    [sys.executable, "-", str(db), str(snap)],
+    input=py,
+    text=True,
+    capture_output=True,
+)
+debris = list(root.glob("hapi.db.restore-*"))
+assert proc.returncode != 0, f"expected restore copy to fail under RLIMIT_FSIZE; stderr={proc.stderr!r}"
+assert "IndentationError" not in (proc.stderr or ""), proc.stderr
+assert debris == [], f"staged restore debris left behind: {debris}"
+assert db.read_bytes() == b"LIVE-DB", "live DB must stay untouched"
+print("restore-cleanup-ok")
+PY
+)" && [[ "$out" == *restore-cleanup-ok* ]]; then
+    echo "ok - restore_db ENOSPC/size-limit leaves no staged debris"
+else
+    echo "not ok - restore_db ENOSPC/size-limit leaves no staged debris"
+    printf '%s\n' "$out" >&2
+    fail=1
+fi
+rm -rf "$restore_sim"
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
