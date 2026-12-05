@@ -151,7 +151,7 @@ describe('SessionHeader', () => {
         }), api)
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        expect(screen.getByRole('menuitem', { name: /Sync session/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Sync Codex/ })).toBeInTheDocument()
     })
 
     it('hides title generation when the Hub does not advertise the capability', () => {
@@ -216,7 +216,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        fireEvent.click(screen.getByRole('menuitem', { name: /Sync session/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: /Sync Pi history/ }))
 
         await waitFor(() => expect(importPiSessions).toHaveBeenCalledWith({
             sessionIds: ['pi-native-1'],
@@ -249,7 +249,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        expect(screen.queryByRole('menuitem', { name: /Sync session/ })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: /Sync Pi history/ })).toBeNull()
     })
 
     it('renders and toggles the agent terminal control', () => {

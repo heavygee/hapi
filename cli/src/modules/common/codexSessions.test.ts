@@ -914,6 +914,8 @@ describe('Codex transcript import parity', () => {
         expect(sessions[0]?.lastUserMessage).toBe('cjk boundary prompt')
 
         rmSync(root, { recursive: true, force: true })
+    })
+
     describe('fork history (session_meta.history_base)', () => {
         const ROOT = '11111111-1111-4111-8111-111111111111'
         const PARENT = '22222222-2222-4222-8222-222222222222'
@@ -1016,5 +1018,4 @@ describe('Codex transcript import parity', () => {
             expect(imported()).toEqual([CHILD, other])
         })
     })
-})
 })

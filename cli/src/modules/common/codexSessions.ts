@@ -511,8 +511,14 @@ function parseCodexLocalSession(
                 lineageFailed = true
             }
         }
+        // FORK: scope_role stamping needs the parent session id so a foreign
+        // thread_id can be recognised as a child. Upstream's refactor dropped
+        // the fork's hand-rolled scan; findCodexSessionMeta already returns the
+        // session_meta PAYLOAD, so meta.id is the same value, with the original
+        // filename fallback preserved.
+        const parentSessionId = asString(meta?.id) ?? inferSessionIdFromFileName(filePath)
         for (const record of [...inherited, ...records]) {
-            const entry = convertCodexRecordToImportedMessage(record)
+            const entry = convertCodexRecordToImportedMessage(record, parentSessionId)
             if (entry) entries.push(entry)
         }
     }
