@@ -105,6 +105,10 @@ status_for() {
 
 post_status() {
     local sha="$1" state="$2" desc="$3" target="${4:-}"
+    # GitHub caps a commit-status description at 140 chars. Truncate rather
+    # than let the API reject it — a failed post_status under errexit would
+    # kill the daemon loop and leave the SHA permanently pending.
+    desc="${desc:0:140}"
     local args=(-f state="$state" -f context="$CONTEXT" -f description="$desc")
     [[ -n "$target" ]] && args+=(-f target_url="$target")
     gh api -X POST "repos/$REPO/statuses/$sha" "${args[@]}" >/dev/null
@@ -132,6 +136,7 @@ candidates() {
 run_sha() {
     local sha="$1"
     local log="$LOGDIR/${sha}.log"
+    local stepfile="$LOGDIR/${sha}.step"
     local clone_url="https://github.com/${REPO}.git"
 
     echo "[hapi-local-ci] running $sha → $log"
@@ -139,18 +144,39 @@ run_sha() {
 
     rm -rf "$WORKDIR"
     mkdir -p "$WORKDIR"
+    : >"$stepfile"
     # Shallow clone then fetch exact SHA (works for PR heads).
     git clone --filter=blob:none --depth=1 "$clone_url" "$WORKDIR" >>"$log" 2>&1
     (
+        # `set -e` MUST be re-asserted inside this subshell. errexit is NOT in
+        # effect here otherwise: process_sha needs the exit code rather than an
+        # abort, and EVERY way of capturing it (`set +e` around the call, or
+        # `run_sha || rc=$?`) disables errexit for the call — which a subshell
+        # inherits. Both shapes were measured; both left it off.
+        #
+        # Without this line the suites below all keep running after one fails,
+        # and the subshell's status is just the status of its LAST command. So
+        # a typecheck or e2e failure still posted a GREEN oos-linux/test, which
+        # is the fork's only gate. See docs/tooling/local-ci.md § errexit.
+        set -e
         cd "$WORKDIR"
+        # Named so a failure can say WHICH suite failed, not just "failed".
+        # Writes outside the subshell's log redirect so process_sha can read it.
+        step() { echo "$1" >"$stepfile"; echo "[hapi-local-ci] step: $1"; }
+
+        step "git checkout"
         git fetch --depth=1 origin "$sha" >>"$log" 2>&1
         git checkout --detach "$sha" >>"$log" 2>&1
 
+        step "bun install"
         bun install --frozen-lockfile
+        step "typecheck"
         bun typecheck
+        step "pr-review"
         node --test .github/scripts/pr-review.test.cjs
 
         if [[ "${HAPI_LOCAL_CI_SKIP_E2E:-0}" != "1" ]]; then
+            step "e2e"
             bunx playwright install --with-deps chromium
             docker pull mcr.microsoft.com/powershell:latest
             bun run test:e2e -- \
@@ -161,9 +187,13 @@ run_sha() {
                 scrollbar-auto-hide.spec.ts
         fi
 
+        step "unit suites"
         bun run test
+        step "cli codexMcpProxy"
         bun run --cwd cli test -- src/codex/utils/codexMcpProxy.test.ts
+        step "cli integration"
         bun run test:cli:integration
+        step "complete"
     ) >>"$log" 2>&1
 }
 
@@ -192,8 +222,11 @@ process_sha() {
         echo "[hapi-local-ci] PASS $sha"
         echo "$sha $(date -u +%Y-%m-%dT%H:%M:%SZ) success" >>"$STATE/history.log"
     else
-        post_status "$sha" failure "oos-linux local Test failed (see $LOGDIR/${sha}.log)"
-        echo "[hapi-local-ci] FAIL $sha (rc=$rc)"
+        local failed_at
+        failed_at="$(head -n1 "$LOGDIR/${sha}.step" 2>/dev/null || true)"
+        post_status "$sha" failure \
+            "oos-linux local Test failed${failed_at:+ at: $failed_at} (see $LOGDIR/${sha}.log)"
+        echo "[hapi-local-ci] FAIL $sha (rc=$rc${failed_at:+, at: $failed_at})"
         echo "$sha $(date -u +%Y-%m-%dT%H:%M:%SZ) failure" >>"$STATE/history.log"
     fi
     return 0

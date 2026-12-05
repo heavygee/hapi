@@ -76,6 +76,43 @@ skipped on later ticks.
 
 Logs: `/work/hapi-local-ci/logs/<sha>.log`
 
+## errexit: why `run_sha` re-asserts `set -e`
+
+**Fixed 2026-12-05. Before that, this gate could post green for a red tip** —
+and it is the fork's only pre-merge signal, so that green was load-bearing.
+
+`process_sha` wants the suite runner's exit *code*, not an abort. But every way
+of capturing a status disables errexit for that call, and **a subshell inherits
+the disabled state**. Measured, all three shapes:
+
+| shape | early failure | posted |
+|---|---|---|
+| `set +e; run_sha; rc=$?` | keeps running | **rc of the LAST command** |
+| `rc=0; run_sha \|\| rc=$?` | keeps running | **rc of the LAST command** |
+| `( set -e; … )` inside `run_sha` | aborts at the failure | rc of the failing suite |
+
+So the suites ran in sequence with no errexit, and the subshell's status was
+just `test:cli:integration`'s. A failing `bun typecheck`, `test:e2e` or
+`bun run test` was masked. Four PRs (#353, #346, #309, #300) merged with a
+green `oos-linux/test` that only ever attested to the final suite.
+
+Note the second row: dropping `set +e` in favour of `|| rc=$?` reads cleaner
+and **does not fix this** — a command on the left of `||` has errexit
+suppressed too. The only fix is `set -e` *inside* the subshell, which is why
+that line is there with a comment telling you not to remove it.
+
+A `set +e` wrapping a subshell is only safe when the subshell's commands are
+`&&`-joined, since the failure then short-circuits into the subshell's status —
+that is why `flaky-quarantine-gate.sh:54` has the same shape and is fine.
+
+`run_sha` also records the current suite to `<sha>.step`, so a red status reads
+`failed at: typecheck` instead of making you open the log.
+
+Regression test: `scripts/tooling/hapi-local-ci.test.sh` (stubs every external,
+drives the real `process_sha`). It asserts red-on-early-failure *and*
+green-when-all-pass — the second case is not redundant, it stops an
+always-red implementation from passing.
+
 ## Operator unlock checklist (restore real GHA)
 
 1. Open https://github.com/settings/billing → **Budgets and alerts** — raise or
