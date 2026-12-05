@@ -255,10 +255,23 @@ export function hubInstallTrailsStagedTip(): {
     return { trailing, tipKey, installBin, stagedBin }
 }
 
+/** Resolve HAPI_HOME + hapi.db the same way createConfiguration does (#361). */
+export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
+    dataDir: string
+    dbPath: string
+} {
+    const dataDir = env.HAPI_HOME?.trim()
+        ? env.HAPI_HOME.replace(/^~/, env.HOME ?? homedir())
+        : join(homedir(), '.hapi')
+    const dbPath = env.DB_PATH?.trim() || join(dataDir, 'hapi.db')
+    return { dataDir, dbPath }
+}
+
 export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
     const scope = resolveLayerBSystemdScope()
     const systemctl = layerBSystemctlArgv(scope)
     const healthPort = resolveHubListenPortForHealth()
+    const { dataDir, dbPath } = resolveHubDataPaths()
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
         resolveStagedBin: () => resolveStagedTipBinary(),
@@ -278,6 +291,9 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
         runnerUnit: process.env.HAPI_LAYER_B_RUNNER_UNIT === 'none'
             ? null
             : (process.env.HAPI_LAYER_B_RUNNER_UNIT?.trim() || 'hapi-runner.service'),
+        // #361 — production apply always has a DB path; snapshot fail-closed protects it.
+        dbPath,
+        dataDir,
         fetchHealth,
         runCommand,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

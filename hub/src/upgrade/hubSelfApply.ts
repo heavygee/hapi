@@ -1,5 +1,5 @@
 /**
- * Layer B — hub process self-apply (heavygee/hapi#359).
+ * Layer B — hub process self-apply (heavygee/hapi#359 + #361).
  *
  * FORK-ONLY. Minimal: copy staged/materialized tip binary onto the systemd
  * ExecStart path, supervisor-restart, health-verify, automatic rollback.
@@ -22,16 +22,22 @@
  * (`hapi-runner-from-active`, versionHandoffDisabled) are out of scope for
  * this path: Layer B returns `skipped` (seal publisher remats separately).
  *
- * Rollback: if `/health` does not return 200 within the wait budget after
- * restart, restore `hapi.previous` and restart again. Schema-forward risk is
- * documented: if the new hub already migrated the DB, old binary may refuse
- * the snapshot — rollback still attempts; a second health failure emits a
- * critical event and stops retrying (better than crash-looping silently).
+ * ## Pre-migrate DB snapshot (#361)
+ *
+ * Before starting the new binary (the migrating apply), take a WAL-safe
+ * `VACUUM INTO` snapshot of the hub DB. On `/health` failure, rollback order
+ * is: stop → restore DB → restore binary → start → health. Snapshot failure
+ * fails closed (defer the upgrade) rather than proceeding unprotected.
+ * Schema-forward risk without a DB restore is no longer accepted.
  */
 
 import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
+import {
+    restorePreMigrateDbSnapshot,
+    takePreMigrateDbSnapshot,
+} from './preMigrateDbSnapshot'
 
 export type HubSelfApplyDeps = {
     /** Absolute path systemd ExecStart runs (the install binary). */
@@ -53,13 +59,23 @@ export type HubSelfApplyDeps = {
     runCommand: (argv: string[], timeoutMs: number) => Promise<{ code: number; stderr: string }>
     sleep: (ms: number) => Promise<void>
     nowMs: () => number
+    /**
+     * Live hub SQLite path. Required for protected apply — null is a test
+     * seam that skips snapshot (binary-only). Production deps always set this.
+     */
+    dbPath?: string | null
+    /** HAPI_HOME / data dir for upgrade-snapshots/. Paired with dbPath. */
+    dataDir?: string | null
+    /** Test seams for snapshot IO. */
+    takeDbSnapshot?: (dbPath: string, dataDir: string) => { path: string }
+    restoreDbSnapshot?: (dbPath: string, snapshotPath: string) => void
 }
 
 export type HubSelfApplyResult =
     | { status: 'skipped'; reason: string }
     | { status: 'already-current'; reason: string }
-    | { status: 'applied'; previousPath: string; binPath: string }
-    | { status: 'rolled-back'; reason: string; previousPath: string }
+    | { status: 'applied'; previousPath: string; binPath: string; dbSnapshotPath?: string }
+    | { status: 'rolled-back'; reason: string; previousPath: string; dbSnapshotPath?: string }
     | { status: 'failed'; reason: string }
 
 export function defaultHubSelfApplyStageDir(home = process.env.HOME ?? '/tmp'): string {
@@ -142,21 +158,63 @@ async function waitForHealth(deps: HubSelfApplyDeps): Promise<boolean> {
     return false
 }
 
-async function supervisorRestart(deps: HubSelfApplyDeps): Promise<{ code: number; stderr: string }> {
-    // reset-failed is best-effort (ansible does the same — start-limit trips).
+function unitList(deps: HubSelfApplyDeps): string[] {
+    return deps.runnerUnit ? [deps.hubUnit, deps.runnerUnit] : [deps.hubUnit]
+}
+
+async function supervisorResetFailed(deps: HubSelfApplyDeps): Promise<void> {
     await deps.runCommand(
-        [...deps.systemctl, 'reset-failed', deps.hubUnit, ...(deps.runnerUnit ? [deps.runnerUnit] : [])],
+        [...deps.systemctl, 'reset-failed', ...unitList(deps)],
         30_000,
     ).catch(() => ({ code: 0, stderr: '' }))
-    const units = deps.runnerUnit ? [deps.hubUnit, deps.runnerUnit] : [deps.hubUnit]
-    return deps.runCommand([...deps.systemctl, 'restart', ...units], 120_000)
+}
+
+async function supervisorStop(deps: HubSelfApplyDeps): Promise<{ code: number; stderr: string }> {
+    return deps.runCommand([...deps.systemctl, 'stop', ...unitList(deps)], 120_000)
+}
+
+async function supervisorStart(deps: HubSelfApplyDeps): Promise<{ code: number; stderr: string }> {
+    return deps.runCommand([...deps.systemctl, 'start', ...unitList(deps)], 120_000)
+}
+
+function resolveSnapshotHooks(deps: HubSelfApplyDeps): {
+    dbPath: string
+    dataDir: string
+    take: (dbPath: string, dataDir: string) => { path: string }
+    restore: (dbPath: string, snapshotPath: string) => void
+} | null {
+    const dbPath = deps.dbPath?.trim() || null
+    const dataDir = deps.dataDir?.trim() || null
+    if (!dbPath || !dataDir) return null
+    return {
+        dbPath,
+        dataDir,
+        take: deps.takeDbSnapshot ?? ((db, dir) => takePreMigrateDbSnapshot({ dbPath: db, dataDir: dir })),
+        restore: deps.restoreDbSnapshot
+            ?? ((db, snap) => restorePreMigrateDbSnapshot({ dbPath: db, snapshotPath: snap })),
+    }
+}
+
+function rollbackRestoreDbAndBinary(options: {
+    hooks: ReturnType<typeof resolveSnapshotHooks>
+    snapshotPath: string | null
+    installBin: string
+    previousPath: string
+}): void {
+    if (options.hooks && options.snapshotPath) {
+        options.hooks.restore(options.hooks.dbPath, options.snapshotPath)
+    }
+    restoreHubBinaryFromPrevious({
+        installBin: options.installBin,
+        previousPath: options.previousPath,
+    })
 }
 
 /**
  * Perform Layer B apply with health-verify + automatic rollback.
  *
  * `skipPutInPlace`: helper mode after the hub process already replaced the
- * binary — only restart, verify, rollback.
+ * binary — only stop → snapshot → start, verify, rollback.
  */
 export async function applyHubSelfUpgrade(
     deps: HubSelfApplyDeps,
@@ -210,52 +268,135 @@ export async function applyHubSelfUpgrade(
         }
     }
 
-    const restart = await supervisorRestart(deps)
-    if (restart.code !== 0) {
-        // Attempt rollback even if restart failed — must verify recovery (#360).
+    const hooks = resolveSnapshotHooks(deps)
+    let dbSnapshotPath: string | null = null
+
+    // Stop → snapshot → start. Snapshot sits in the window between "old binary
+    // stopped" and "new binary migrates" (#361).
+    await supervisorResetFailed(deps)
+    const stop = await supervisorStop(deps)
+    if (stop.code !== 0) {
+        // Could not stop — attempt binary restore if we already swapped, then fail.
+        try {
+            if (existsSync(previousPath)) {
+                restoreHubBinaryFromPrevious({ installBin, previousPath })
+            }
+        } catch { /* best-effort */ }
+        return {
+            status: 'failed',
+            reason:
+                `supervisor stop failed (rc ${stop.code}): ${stop.stderr.slice(0, 300)}; `
+                + 'upgrade deferred — human intervention may be required',
+        }
+    }
+
+    if (hooks) {
+        try {
+            dbSnapshotPath = hooks.take(hooks.dbPath, hooks.dataDir).path
+            console.warn('[fleet-upgrade] pre-migrate DB snapshot', {
+                path: dbSnapshotPath,
+                dbPath: hooks.dbPath,
+            })
+        } catch (err) {
+            // Fail CLOSED — restore previous binary and bring the old hub back.
+            try {
+                if (existsSync(previousPath)) {
+                    restoreHubBinaryFromPrevious({ installBin, previousPath })
+                }
+            } catch (restoreErr) {
+                return {
+                    status: 'failed',
+                    reason:
+                        `pre-migrate snapshot failed (${err instanceof Error ? err.message : String(err)}); `
+                        + `binary restore also failed: `
+                        + `${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+                }
+            }
+            const rbStart = await supervisorStart(deps)
+            const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
+            return {
+                status: 'failed',
+                reason:
+                    `pre-migrate snapshot failed — upgrade deferred: `
+                    + `${err instanceof Error ? err.message : String(err)}`
+                    + (rbHealthy ? '' : '; recovery start/health also failed'),
+            }
+        }
+    }
+
+    const start = await supervisorStart(deps)
+    if (start.code !== 0) {
         try {
             if (!existsSync(previousPath)) {
                 return {
                     status: 'failed',
                     reason:
-                        `supervisor restart failed (rc ${restart.code}): ${restart.stderr.slice(0, 200)}; `
+                        `supervisor start failed (rc ${start.code}): ${start.stderr.slice(0, 200)}; `
                         + 'previous binary missing — human intervention required',
                 }
             }
-            restoreHubBinaryFromPrevious({ installBin, previousPath })
+            await supervisorStop(deps).catch(() => ({ code: 0, stderr: '' }))
+            rollbackRestoreDbAndBinary({
+                hooks,
+                snapshotPath: dbSnapshotPath,
+                installBin,
+                previousPath,
+            })
         } catch (err) {
             return {
                 status: 'failed',
                 reason:
-                    `supervisor restart failed (rc ${restart.code}); restore also failed: `
+                    `supervisor start failed (rc ${start.code}); restore also failed: `
                     + `${err instanceof Error ? err.message : String(err)}`,
             }
         }
-        const rbRestart = await supervisorRestart(deps)
-        const rbHealthy = rbRestart.code === 0 && await waitForHealth(deps)
+        const rbStart = await supervisorStart(deps)
+        const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
         if (!rbHealthy) {
             return {
                 status: 'failed',
                 reason:
-                    `supervisor restart failed (rc ${restart.code}); restored previous binary but `
-                    + `recovery health check failed (rollback restart rc ${rbRestart.code}) — `
+                    `supervisor start failed (rc ${start.code}); restored previous binary`
+                    + (dbSnapshotPath ? '+DB' : '')
+                    + ` but recovery health check failed (rollback start rc ${rbStart.code}) — `
                     + 'human intervention required',
             }
         }
         return {
             status: 'rolled-back',
-            reason: `supervisor restart failed (rc ${restart.code}): ${restart.stderr.slice(0, 300)}; restored and verified previous binary`,
+            reason:
+                `supervisor start failed (rc ${start.code}): ${start.stderr.slice(0, 300)}; `
+                + `restored and verified previous binary${dbSnapshotPath ? '+DB' : ''}`,
             previousPath,
+            ...(dbSnapshotPath ? { dbSnapshotPath } : {}),
         }
     }
 
     if (await waitForHealth(deps)) {
-        return { status: 'applied', previousPath, binPath: installBin }
+        return {
+            status: 'applied',
+            previousPath,
+            binPath: installBin,
+            ...(dbSnapshotPath ? { dbSnapshotPath } : {}),
+        }
     }
 
-    // Health failed — automatic rollback (non-optional).
+    // Health failed — automatic rollback (non-optional). Order: stop → DB → binary → start.
     try {
-        restoreHubBinaryFromPrevious({ installBin, previousPath })
+        await supervisorStop(deps).catch(() => ({ code: 0, stderr: '' }))
+        if (!existsSync(previousPath)) {
+            return {
+                status: 'failed',
+                reason:
+                    'new hub unhealthy and previous binary missing — human intervention required',
+            }
+        }
+        rollbackRestoreDbAndBinary({
+            hooks,
+            snapshotPath: dbSnapshotPath,
+            installBin,
+            previousPath,
+        })
     } catch (err) {
         return {
             status: 'failed',
@@ -264,20 +405,24 @@ export async function applyHubSelfUpgrade(
                 + `${err instanceof Error ? err.message : String(err)}`,
         }
     }
-    const rbRestart = await supervisorRestart(deps)
-    const rbHealthy = rbRestart.code === 0 && await waitForHealth(deps)
+    const rbStart = await supervisorStart(deps)
+    const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
     if (!rbHealthy) {
         return {
             status: 'failed',
             reason:
-                'new hub unhealthy; restored previous binary but health still failing '
-                + '(possible schema-forward incompatibility — human intervention required)',
+                'new hub unhealthy; restored previous binary'
+                + (dbSnapshotPath ? '+DB' : '')
+                + ' but health still failing — human intervention required',
         }
     }
     return {
         status: 'rolled-back',
-        reason: 'new hub failed /health within wait budget; restored previous binary',
+        reason:
+            'new hub failed /health within wait budget; restored previous binary'
+            + (dbSnapshotPath ? '+DB from pre-migrate snapshot' : ''),
         previousPath,
+        ...(dbSnapshotPath ? { dbSnapshotPath } : {}),
     }
 }
 
