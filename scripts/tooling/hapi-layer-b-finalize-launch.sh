@@ -221,10 +221,12 @@ if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != "$CONF_HAPI_HOME" ]]; then
     echo "ERROR: --home must match installed HAPI_HOME ($CONF_HAPI_HOME) (got: ${HAPI_HOME_DIR})" >&2
     exit 2
 fi
-# DB_PATH must stay under the fleet home tree (no /tmp tricks / symlink escapes).
+# DB_PATH must stay under the installed HAPI_HOME tree (same root-controlled
+# allowlist as --stage-dir). Hardcoding /var/lib/hapi rejects legitimate
+# --hapi-home installs (e.g. /srv/hapi) and aborts every Layer B upgrade.
 if [[ -n "$DB_PATH_ARG" ]]; then
-    if [[ "$DB_PATH_ARG" != /var/lib/hapi/* ]]; then
-        echo "ERROR: --db-path must be under /var/lib/hapi/ (got: ${DB_PATH_ARG})" >&2
+    if [[ "$DB_PATH_ARG" != "$CONF_HAPI_HOME"/* ]]; then
+        echo "ERROR: --db-path must be under $CONF_HAPI_HOME/ (got: ${DB_PATH_ARG})" >&2
         exit 2
     fi
     if [[ "$DB_PATH_ARG" == *..* ]]; then
