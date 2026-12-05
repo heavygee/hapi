@@ -70,6 +70,16 @@ export type MessageWindowState = {
      * reader can keep going forward instead of only paging backward.
      */
     hasMoreNewer: boolean
+    /**
+     * Authoritative session-head cursor (tail sync / snapshot head). Paired
+     * with `contextNewest*` so a seek/context window can page forward across
+     * the gap without confusing the live tip cursor.
+     */
+    newestPositionAt: number | null
+    newestPositionSeq: number | null
+    /** Newest row actually loaded by a context/around jump (forward-paging cursor). */
+    contextNewestAt: number | null
+    contextNewestSeq: number | null
     messagesVersion: number
     historyVersion: number
     tailRevision: number
@@ -100,15 +110,6 @@ type MessagePosition = {
 type InternalState = MessageWindowState & {
     oldestPositionAt: number | null
     oldestPositionSeq: number | null
-    newestPositionAt: number | null
-    newestPositionSeq: number | null
-    // Newest row actually loaded by a context jump. newestPosition* holds the
-    // session head so tail sync stays correct; this is the forward-paging
-    // cursor for the gap between the two.
-    contextNewestAt: number | null
-    contextNewestSeq: number | null
-    requiresLatestReset: boolean
-    preferLatestOnActivation: boolean
     // A gap resume asked for an authoritative latest page applied as an
     // upsert: rows the window holds are replaced by id, but already-loaded
     // history outside the latest page and the oldest cursor survive the
