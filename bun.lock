@@ -104,6 +104,7 @@
       },
       "devDependencies": {
         "@types/proper-lockfile": "^4.1.4",
+        "typescript": "^5",
       },
     },
     "web": {
