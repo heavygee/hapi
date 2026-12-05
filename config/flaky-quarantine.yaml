@@ -165,3 +165,46 @@ quarantine:
     signature: '"vi.fn()" to be called && opencodeStorageScanner.test.ts:'
     added: "2026-11-09"
     expires: "2026-11-23"
+
+  # Both entries below share ONE root cause (#365): the remat's --verify step
+  # runs the full suites on an 8-CPU box that is simultaneously serving the hub
+  # and runner, and `cli` configures no vitest worker cap, so it defaults to
+  # CPU-count workers on a machine already at load ~7. Anything that must reach
+  # the hub can lose the race; anything near the default 5000ms testTimeout can
+  # exceed it. Two consecutive remats rolled back a GOOD tip on 1 failing test
+  # out of 6941 — a different test each time, which is the signature of load
+  # rather than a defect.
+  #
+  # Evidence per the bar above — isolation passes, full-suite fails, BOTH runs
+  # observed on the same tree with no code change:
+  #   claudeImportGraph.test.ts  full-suite FAIL (remat 7) / isolated 2 passed
+  #   linkPr.test.ts             full-suite FAIL (remat 8) / isolated 3 passed
+  # Corroborated independently: hapi-ping-peer failed the same window with
+  # "timeout of 10000ms exceeded" on both shell and MCP paths, and a peer's
+  # POST /api/auth probes timed out under a 5-way parallel tsc. Hub and runner
+  # ran continuously from 06:53 with no restarts in the window, so this is not
+  # a restart race.
+  #
+  # These are NOT excused indefinitely: #365 carries the real fix (cap the
+  # verification's parallelism so the suite stops starving the hub it depends
+  # on). Quarantining a load artefact is the point of this file; quarantining
+  # it instead of capping the workers would not be.
+  - id: "cli:loads the runner-side Claude runtime without terminal UI or other launchers"
+    owner: "heavygee"
+    issue: 365
+    # Pairs the hub-registration message with the execFileSync call site, per
+    # the two-cold-review lesson above: the message alone could match any
+    # unregistered-machine failure, and the bare frame could match a different
+    # kind of throw from the same line.
+    signature: 'is not registered on the hub && claudeImportGraph.test.ts:12:'
+    added: "2026-12-05"
+    expires: "2026-12-19"
+  - id: "cli:linkPrCommand initializes token before contacting the hub"
+    owner: "heavygee"
+    issue: 365
+    # "Test timed out in 5000ms" is generic by nature — it is vitest's default
+    # timeout text and would match any slow test — so the call site is doing
+    # the real bounding work here.
+    signature: 'Test timed out in 5000ms && linkPr.test.ts:56:'
+    added: "2026-12-05"
+    expires: "2026-12-19"
