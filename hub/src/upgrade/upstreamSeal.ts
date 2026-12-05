@@ -480,21 +480,42 @@ export async function materializeUpstreamSeal(options: {
         await downloadFleetNotesToTip(options.manifestUrl, tipDir)
     }
 
-    const destBinary = join(tipDir, options.binary.path)
-    const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, options.binary)
-    await downloadToFile(downloadUrl, destBinary)
-    try {
-        chmodSync(destBinary, 0o755)
-    } catch {
-        // best-effort
+    const downloadAndVerify = async (entry: SoupBinaryEntry): Promise<string> => {
+        const destBinary = join(tipDir, entry.path)
+        const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
+        await downloadToFile(downloadUrl, destBinary)
+        try {
+            chmodSync(destBinary, 0o755)
+        } catch {
+            // best-effort
+        }
+        const got = await sha256File(destBinary)
+        if (got.toLowerCase() !== entry.sha256.toLowerCase()) {
+            rmSync(destBinary, { force: true })
+            throw new Error(
+                `digest mismatch after download: got ${got} want ${entry.sha256} (${entry.path})`,
+            )
+        }
+        return got
     }
 
-    const got = await sha256File(destBinary)
-    if (got.toLowerCase() !== options.binary.sha256.toLowerCase()) {
-        rmSync(destBinary, { force: true })
-        throw new Error(
-            `digest mismatch after download: got ${got} want ${options.binary.sha256} (refuse apply)`,
-        )
+    // Hub platform first (drives Layer A "current" comparison).
+    const got = await downloadAndVerify(options.binary)
+
+    // Also fetch other platforms in the seal so mixed-fleet runners get
+    // artifacts — otherwise arm64 offers have no digest and never upgrade (#360 P2).
+    for (const entry of options.manifest.binaries) {
+        if (!entry?.sha256 || !entry.path) continue
+        if (entry.path === options.binary.path) continue
+        try {
+            await downloadAndVerify(entry)
+        } catch (err) {
+            console.warn(
+                '[upstream-seal] secondary platform binary fetch failed:',
+                entry.path,
+                err instanceof Error ? err.message : err,
+            )
+        }
     }
 
     for (const name of ['latest', 'fleet-latest']) {

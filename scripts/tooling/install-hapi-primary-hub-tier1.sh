@@ -298,7 +298,10 @@ install -d -m 0700 -o root -g root /opt/.hapi-layer-b
 # Root-owned conf — launcher never takes --bin from the service account (#360 P2).
 install -d -m 0755 -o root -g root /etc/hapi
 LAYER_B_CONF_TMP="$(mktemp)"
-printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}" >"$LAYER_B_CONF_TMP"
+{
+    printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}"
+    printf 'SERVICE_USER=%s\n' "${WATCHDOG_USER:-hapi}"
+} >"$LAYER_B_CONF_TMP"
 install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf
 rm -f "$LAYER_B_CONF_TMP"
 LAYER_B_SUDOERS_TMP="$(mktemp)"

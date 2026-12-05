@@ -75,8 +75,31 @@ function loadCurrencyFile(path: string): FleetUpgradeCurrencyFile {
     }
 }
 
+/**
+ * Merge external writers (Layer B finalize under runuser) before we clobber
+ * the file. Finalizer records hub cooldown after health; hub may still hold
+ * the pre-cooldown startup snapshot (#360 P2).
+ */
+function reconcileFromDisk(): void {
+    if (!dataDir) return
+    const disk = loadCurrencyFile(currencyPath(dataDir))
+    for (const [id, diskRow] of Object.entries(disk.machines)) {
+        const mem = cached.machines[id]
+        // Only merge into rows we already hold — do not resurrect cleared clocks
+        // (handoff-disabled / current tip) from a stale on-disk snapshot.
+        if (!mem) continue
+        if (
+            diskRow.cooldownUntilMs != null
+            && (mem.cooldownUntilMs == null || diskRow.cooldownUntilMs > mem.cooldownUntilMs)
+        ) {
+            mem.cooldownUntilMs = diskRow.cooldownUntilMs
+        }
+    }
+}
+
 function persist(): void {
     if (!dataDir) return
+    reconcileFromDisk()
     const path = currencyPath(dataDir)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, `${JSON.stringify(cached, null, 2)}\n`, 'utf8')

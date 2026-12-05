@@ -34,7 +34,7 @@ import {
     isFleetUpgradeDrainArmed,
 } from '../upgrade/fleetUpgradeDrain'
 import { touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
-import { armHubLayerBApply } from '../upgrade/hubLayerBRuntime'
+import { tickHubLocalLayerBSchedule } from '../upgrade/hubLayerBRuntime'
 import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
@@ -2334,15 +2334,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                             `${host}: ${result.message}`,
                         )
                     }
-                    // Layer B: after a successful scheduled runner apply, arm hub
-                    // process self-apply (systemd restart + health + rollback).
-                    // Skips soup-primary/foundry. Helper outlives this process.
+                    // Layer B: after a successful scheduled runner apply, tick the
+                    // hub-local scheduler (WORKING / notice / cooldown / force) —
+                    // never call armHubLayerBApply() directly (#360 P1).
                     if (result.type === 'success') {
                         try {
-                            const layerB = await armHubLayerBApply()
-                            console.warn('[fleet-upgrade] Layer B arm', { machineId, layerB })
+                            await tickHubLocalLayerBSchedule(Date.now(), {
+                                isWorking: this.hasAnyWorkingSessions(),
+                            })
                         } catch (layerBErr) {
-                            console.warn('[fleet-upgrade] Layer B arm failed', {
+                            console.warn('[fleet-upgrade] hub-local Layer B schedule failed', {
                                 machineId,
                                 message: layerBErr instanceof Error ? layerBErr.message : String(layerBErr),
                             })

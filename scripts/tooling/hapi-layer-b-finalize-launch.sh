@@ -43,37 +43,62 @@ readonly SELF
 # Root-controlled install path (installer writes /etc/hapi/layer-b.conf). Never
 # accept --bin from the unprivileged caller — that was the hub→root hole (#360).
 readonly LAYER_B_CONF=/etc/hapi/layer-b.conf
-resolve_install_bin() {
-    local bin=/opt/hapi/hapi
+assert_layer_b_conf_safe() {
+    if [[ ! -e "$LAYER_B_CONF" ]]; then
+        return 0
+    fi
+    if [[ -L "$LAYER_B_CONF" ]]; then
+        echo "ERROR: $LAYER_B_CONF must not be a symlink" >&2
+        exit 2
+    fi
+    local owner mode world_bits
+    owner="$(stat -c '%u' -- "$LAYER_B_CONF")"
+    mode="$(stat -c '%a' -- "$LAYER_B_CONF")"
+    world_bits=$((8#$mode & 8#022))
+    if [[ "$owner" != 0 || "$world_bits" -ne 0 ]]; then
+        echo "ERROR: $LAYER_B_CONF must be root-owned and not group/world-writable" >&2
+        exit 2
+    fi
+}
+
+conf_get() {
+    local key="$1" default="$2" value
+    assert_layer_b_conf_safe
     if [[ -e "$LAYER_B_CONF" ]]; then
-        if [[ -L "$LAYER_B_CONF" ]]; then
-            echo "ERROR: $LAYER_B_CONF must not be a symlink" >&2
-            exit 2
+        value="$(sed -n "s/^${key}=//p" "$LAYER_B_CONF" | head -1 | tr -d '\r')"
+        if [[ -n "$value" ]]; then
+            printf '%s' "$value"
+            return 0
         fi
-        local owner mode
-        owner="$(stat -c '%u' -- "$LAYER_B_CONF")"
-        mode="$(stat -c '%a' -- "$LAYER_B_CONF")"
-        local world_bits=$((8#$mode & 8#022))
-        if [[ "$owner" != 0 || "$world_bits" -ne 0 ]]; then
-            echo "ERROR: $LAYER_B_CONF must be root-owned and not group/world-writable" >&2
-            exit 2
-        fi
-        local conf_bin
-        conf_bin="$(sed -n 's/^INSTALL_BIN=//p' "$LAYER_B_CONF" | head -1 | tr -d '\r')"
-        if [[ -n "$conf_bin" ]]; then
-            if [[ "$conf_bin" != /* || "$conf_bin" == *..* ]]; then
-                echo "ERROR: INSTALL_BIN in $LAYER_B_CONF must be an absolute path without .." >&2
-                exit 2
-            fi
-            bin="$conf_bin"
-        fi
+    fi
+    printf '%s' "$default"
+}
+
+resolve_install_bin() {
+    local bin
+    bin="$(conf_get INSTALL_BIN /opt/hapi/hapi)"
+    if [[ "$bin" != /* || "$bin" == *..* ]]; then
+        echo "ERROR: INSTALL_BIN must be an absolute path without .." >&2
+        exit 2
     fi
     printf '%s' "$bin"
 }
+
+resolve_service_user() {
+    local user
+    user="$(conf_get SERVICE_USER hapi)"
+    if [[ ! "$user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+        echo "ERROR: SERVICE_USER invalid: $user" >&2
+        exit 2
+    fi
+    printf '%s' "$user"
+}
+
 INSTALL_BIN="$(resolve_install_bin)"
 readonly INSTALL_BIN
-# Fleet profile User=hapi — never open service-writable paths as root (#360 P1).
-readonly SERVICE_USER=hapi
+# Fleet service identity from installer (--hapi-user); never invent from argv.
+SERVICE_USER="$(resolve_service_user)"
+readonly SERVICE_USER
 
 # Drop to the service identity for any read/write under /var/lib/hapi (and for
 # reading hapi.previous). Root following a planted symlink there is the bug.

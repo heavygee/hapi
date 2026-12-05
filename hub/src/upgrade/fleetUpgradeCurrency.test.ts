@@ -13,15 +13,16 @@ import {
     touchFleetUpgradeWorkingState,
     fleetUpgradeHubLocalMachineId,
 } from './fleetUpgradeCurrency'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 describe('fleetUpgradeCurrency', () => {
+    let dataDir = ''
     beforeEach(() => {
         resetFleetUpgradeCurrencyForTests()
-        const dir = mkdtempSync(join(tmpdir(), 'hapi-currency-'))
-        initFleetUpgradeCurrency({ dataDir: dir })
+        dataDir = mkdtempSync(join(tmpdir(), 'hapi-currency-'))
+        initFleetUpgradeCurrency({ dataDir })
     })
 
     it('starts A6.5 clock on first trailing observation', () => {
@@ -126,5 +127,27 @@ describe('fleetUpgradeCurrency', () => {
         expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency('m1'), t0 + 9 * 60_000 + 5_000 + 60_000, false)).toBe(60_000)
         // Hub-local Layer B clock also resets (Layer B restarts hub+runner)
         expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency(hub), t0 + 9 * 60_000 + 5_000 + 60_000, false)).toBe(60_000)
+    })
+
+    it('reconciles external hub cooldown before persist (#360 P2)', () => {
+        const hub = fleetUpgradeHubLocalMachineId()
+        observeFleetUpgradeCurrency({
+            machineId: hub, tipKey: 'seal-a', trailing: true, nowMs: 1, isWorking: false,
+        })
+        expect(getFleetUpgradeCurrency(hub)?.cooldownUntilMs).toBeNull()
+        const path = join(dataDir, 'fleet-upgrade-currency.json')
+        const disk = JSON.parse(readFileSync(path, 'utf8')) as {
+            machines: Record<string, { cooldownUntilMs: number | null }>
+        }
+        disk.machines[hub].cooldownUntilMs = 9_999_999
+        writeFileSync(path, `${JSON.stringify(disk, null, 2)}\n`)
+        observeFleetUpgradeCurrency({
+            machineId: hub, tipKey: 'seal-a', trailing: true, nowMs: 2, isWorking: false,
+        })
+        expect(getFleetUpgradeCurrency(hub)?.cooldownUntilMs).toBe(9_999_999)
+        const after = JSON.parse(readFileSync(path, 'utf8')) as {
+            machines: Record<string, { cooldownUntilMs: number | null }>
+        }
+        expect(after.machines[hub].cooldownUntilMs).toBe(9_999_999)
     })
 })

@@ -111,16 +111,25 @@ else
     fail=1
 fi
 if grep -q 'LAYER_B_CONF=/etc/hapi/layer-b.conf' "$LAUNCHER" \
-    && grep -q 'resolve_install_bin' "$LAUNCHER"; then
-    echo "ok - INSTALL_BIN from root-owned layer-b.conf"
+    && grep -q 'resolve_install_bin' "$LAUNCHER" \
+    && grep -q 'resolve_service_user' "$LAUNCHER"; then
+    echo "ok - INSTALL_BIN + SERVICE_USER from root-owned layer-b.conf"
 else
-    echo "not ok - INSTALL_BIN from root-owned layer-b.conf"
+    echo "not ok - INSTALL_BIN + SERVICE_USER from root-owned layer-b.conf"
     fail=1
 fi
-if grep -q 'layer-b.conf' "$ROOT/scripts/tooling/install-hapi-primary-hub-tier1.sh"; then
-    echo "ok - installer writes layer-b.conf"
+if grep -q 'SERVICE_USER=' "$ROOT/scripts/tooling/install-hapi-primary-hub-tier1.sh" \
+    && grep -q 'layer-b.conf' "$ROOT/scripts/tooling/install-hapi-primary-hub-tier1.sh"; then
+    echo "ok - installer writes layer-b.conf with SERVICE_USER"
 else
-    echo "not ok - installer writes layer-b.conf"
+    echo "not ok - installer writes layer-b.conf with SERVICE_USER"
+    fail=1
+fi
+if grep -q 'tickHubLocalLayerBSchedule' "$ROOT/hub/src/sync/syncEngine.ts" \
+    && ! grep -E 'await armHubLayerBApply\(' "$ROOT/hub/src/sync/syncEngine.ts"; then
+    echo "ok - runner-success routes Layer B through hub scheduler"
+else
+    echo "not ok - runner-success routes Layer B through hub scheduler"
     fail=1
 fi
 
