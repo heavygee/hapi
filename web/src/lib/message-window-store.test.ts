@@ -2035,17 +2035,19 @@ describe('seekToMessage', () => {
                 return {
                     messages: aroundMessages,
                     page: {
-                        direction: 'latest',
+                        direction: 'before',
                         limit: 50,
                         epoch: 1,
-                        reset: false,
+                        reset: true,
                         nextBeforeSeq: 10,
                         nextBeforeAt: 1_700_000_010_000,
                         nextAfterAt: null,
                         nextAfterSeq: null,
-                        snapshotHeadAt: 1_700_000_012_000,
-                        snapshotHeadSeq: 12,
+                        // Tip is ahead of the around window — forward paging must arm.
+                        snapshotHeadAt: 1_700_000_100_000,
+                        snapshotHeadSeq: 100,
                         hasMore: true,
+                        hasMoreNewer: true,
                     },
                 }
             }),
@@ -2059,7 +2061,45 @@ describe('seekToMessage', () => {
         expect(state.viewMode).toBe('history')
         expect(state.messages.map((message) => message.id)).toEqual(['old-1', 'pin-target', 'old-2'])
         expect(state.hasMore).toBe(true)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.contextNewestAt).toBe(1_700_000_012_000)
+        expect(state.contextNewestSeq).toBe(12)
+        expect(state.newestPositionAt).toBe(1_700_000_100_000)
         expect(api.getMessages).toHaveBeenCalledTimes(1)
+    })
+
+    it('seekToMessage honors page.hasMoreNewer when the around window is below the tip', async () => {
+        const id = sessionId('seek-has-more-newer')
+        const aroundMessages = [
+            makeAgentMessage({ id: 'old-1', seq: 10, at: 10_000 }),
+            makeAgentMessage({ id: 'pin-target', seq: 11, at: 11_000 }),
+            makeAgentMessage({ id: 'old-2', seq: 12, at: 12_000 }),
+        ]
+        const api = {
+            getMessages: vi.fn(async () => ({
+                messages: aroundMessages,
+                page: {
+                    direction: 'before',
+                    limit: 50,
+                    epoch: 1,
+                    reset: true,
+                    nextBeforeSeq: 10,
+                    nextBeforeAt: 10_000,
+                    nextAfterAt: null,
+                    nextAfterSeq: null,
+                    snapshotHeadAt: 100_000,
+                    snapshotHeadSeq: 100,
+                    hasMore: true,
+                    hasMoreNewer: true,
+                },
+            })),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        const state = getMessageWindowState(id)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.contextNewestAt).toBe(12_000)
+        expect(state.newestPositionAt).toBe(100_000)
     })
 
     it('returnToLatestMessages clears seek and reloads the tip', async () => {
@@ -2100,6 +2140,46 @@ describe('seekToMessage', () => {
         expect(state.historySeekActive).toBe(false)
         expect(state.viewMode).toBe('tail')
         expect(state.messages.map((message) => message.id)).toEqual(['tip-latest'])
+    })
+
+    it('returnToLatestMessages releases a search-target lock so the tip can reload', async () => {
+        const id = sessionId('seek-return-releases-lock')
+        const api = {
+            getMessages: vi.fn(async (_sessionId: string, options: { aroundId?: string } = {}) => {
+                if (options.aroundId) {
+                    return {
+                        messages: [
+                            makeAgentMessage({ id: 'pin-target', seq: 11, at: 11_000 }),
+                        ],
+                        page: {
+                            direction: 'before',
+                            limit: 50,
+                            epoch: 1,
+                            reset: true,
+                            nextBeforeSeq: null,
+                            nextBeforeAt: null,
+                            nextAfterAt: null,
+                            nextAfterSeq: null,
+                            snapshotHeadAt: 11_000,
+                            snapshotHeadSeq: 11,
+                            hasMore: false,
+                            hasMoreNewer: false,
+                        },
+                    }
+                }
+                return latestResponse([
+                    makeAgentMessage({ id: 'tip-latest', seq: 200, at: 200_000 }),
+                ])
+            }),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await seekToMessage(api as unknown as ApiClient, id, 'pin-target')
+        setMessageWindowTargetLock(id, true)
+
+        await returnToLatestMessages(api as unknown as ApiClient, id)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['tip-latest'])
+        // Locked seek would have blocked the latest fetch (call count stays 1).
+        expect(api.getMessages).toHaveBeenCalledTimes(2)
     })
 })
 

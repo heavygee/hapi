@@ -568,6 +568,21 @@ describe('OverseerEntity dispositions (Stage 1 keystone)', () => {
 })
 
 describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
+    it('hides session-less convo_turn rows from non-default namespaces (#360 P1)', () => {
+        const store = new Store(':memory:')
+        const engine = buildEngine(store)
+        engine.getOverseer('default').recordConvoTurn({
+            operatorText: 'owner secret',
+            overseerText: 'keep this default-only'
+        })
+
+        const defaultHits = engine.getOverseer('default').queryEvents({ eventType: 'convo_turn' })
+        expect(defaultHits.events.map((e) => e.summary).join('\n')).toMatch(/owner secret/)
+
+        const tenantHits = engine.getOverseer('tenant-a').queryEvents({ eventType: 'convo_turn' })
+        expect(tenantHits.events).toEqual([])
+    })
+
     it('refuses to resolve or relay a session that only exists in another namespace', async () => {
         const store = new Store(':memory:')
         const inA = store.sessions.getOrCreateSession(
