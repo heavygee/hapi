@@ -33,6 +33,27 @@ SELF=/usr/local/sbin/hapi-layer-b-finalize-launch
 [[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
 readonly SELF
 readonly INSTALL_BIN=/opt/hapi/hapi
+# Fleet profile User=hapi — never open service-writable paths as root (#360 P1).
+readonly SERVICE_USER=hapi
+
+# Drop to the service identity for any read/write under /var/lib/hapi (and for
+# reading hapi.previous). Root following a planted symlink there is the bug.
+as_service_user() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+        if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+            echo "ERROR: service user $SERVICE_USER missing" >&2
+            return 1
+        fi
+        if ! command -v runuser >/dev/null 2>&1; then
+            echo "ERROR: runuser required to drop privileges" >&2
+            return 1
+        fi
+        runuser -u "$SERVICE_USER" -- "$@"
+    else
+        # Dev/test (launcher not invoked via sudo): already unprivileged.
+        "$@"
+    fi
+}
 
 HUB_UNIT="hapi-hub.service"
 RUNNER_UNIT="hapi-runner.service"
@@ -134,8 +155,9 @@ notify() {
 currency_clear() {
     local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
     local file="$home/fleet-upgrade-currency.json"
-    [[ -f "$file" ]] || return 0
-    python3 - "$file" <<'PY' || true
+    # Existence check as service user — root must not touch this path.
+    as_service_user test -f "$file" || return 0
+    as_service_user python3 - "$file" <<'PY' || true
 import json, sys
 path = sys.argv[1]
 try:
@@ -154,8 +176,8 @@ currency_cooldown() {
     local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
     local file="$home/fleet-upgrade-currency.json"
     local until_ms=$(( $(date +%s%3N) + 3600000 ))
-    [[ -f "$file" ]] || return 0
-    python3 - "$file" "$until_ms" <<'PY' || true
+    as_service_user test -f "$file" || return 0
+    as_service_user python3 - "$file" "$until_ms" <<'PY' || true
 import json, sys
 path, until = sys.argv[1], int(sys.argv[2])
 try:
@@ -225,7 +247,13 @@ ensure_rollback_tmp_dir() {
 }
 
 restore_previous() {
-    if [[ ! -f "$PREVIOUS" ]]; then
+    # Refuse obvious symlink plant (defense in depth). Real fix is reading
+    # under SERVICE_USER so root never opens a service-writable path (#360 P1).
+    if [[ -L "$PREVIOUS" ]]; then
+        echo "ERROR: previous binary must not be a symlink: $PREVIOUS" >&2
+        return 1
+    fi
+    if ! as_service_user test -f "$PREVIOUS"; then
         echo "ERROR: previous binary missing at $PREVIOUS" >&2
         return 1
     fi
@@ -235,7 +263,12 @@ restore_previous() {
     tmp="$(mktemp -p "$dir" hapi.rollback.XXXXXX)" || return 1
     # shellcheck disable=SC2064
     trap "rm -f -- '$tmp'" RETURN
-    cp -f -- "$PREVIOUS" "$tmp"
+    # Read as service user into root-owned staging — hapi cannot open /etc/shadow
+    # even if PREVIOUS is swapped for a symlink between the checks above and cat.
+    if ! as_service_user cat -- "$PREVIOUS" >"$tmp"; then
+        echo "ERROR: failed to read previous binary as $SERVICE_USER" >&2
+        return 1
+    fi
     chmod 0755 -- "$tmp"
     # -T: replace INSTALL_BIN even if it is a symlink (do not follow into a dir)
     mv -fT -- "$tmp" "$INSTALL_BIN"

@@ -78,6 +78,26 @@ else
     fail=1
 fi
 
+# Service-writable paths must be touched via as_service_user / runuser, not root
+if grep -q 'as_service_user' "$LAUNCHER" && grep -q 'runuser -u' "$LAUNCHER"; then
+    echo "ok - drops to service user for service-writable paths"
+else
+    echo "not ok - drops to service user for service-writable paths"
+    fail=1
+fi
+if grep -E 'as_service_user python3 - "\$file"' "$LAUNCHER" | grep -q .; then
+    echo "ok - currency updates run as service user"
+else
+    echo "not ok - currency updates run as service user"
+    fail=1
+fi
+if grep -q 'as_service_user cat' "$LAUNCHER"; then
+    echo "ok - rollback reads previous as service user"
+else
+    echo "not ok - rollback reads previous as service user"
+    fail=1
+fi
+
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
 # restore helpers with a rewritten INSTALL_BIN.
@@ -98,13 +118,11 @@ python3 - "$LAUNCHER" "$sim" "$uid" "$victim" <<'PY' >"$sim/restore-driver.sh"
 import sys
 src, sim, uid, victim = sys.argv[1:5]
 text = open(src).read()
-# Slice from rollback_tmp_dir through restore_previous
 start = text.index("rollback_tmp_dir()")
 end = text.index("do_finalize()")
 body = text[start:end]
 # Rewrite hardcoded install bin + ownership check for non-root test
 body = body.replace('dirname -- "$INSTALL_BIN"', f'dirname -- "{sim}/opt/hapi/hapi"')
-# First dirname of install_dir → opt_parent; force tree under sim
 body = body.replace(
     'printf \'%s/.hapi-layer-b\' "$opt_parent"',
     f'printf "%s" "{sim}/opt/.hapi-layer-b"',
@@ -113,6 +131,9 @@ body = body.replace('[[ "$owner" != 0 ]]', f'[[ "$owner" != {uid} ]]')
 body = body.replace('mv -fT -- "$tmp" "$INSTALL_BIN"', f'mv -fT -- "$tmp" "{sim}/opt/hapi/hapi"')
 print("#!/usr/bin/env bash")
 print("set -euo pipefail")
+print("SERVICE_USER=hapi")
+# Unprivileged stub — same contract as as_service_user when not root
+print('as_service_user() { "$@"; }')
 print(f'PREVIOUS="{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
 print(f'INSTALL_BIN="{sim}/opt/hapi/hapi"')
 print(body)
@@ -120,6 +141,10 @@ print("restore_previous")
 print(f'test "$(cat "{sim}/opt/hapi/hapi")" = PREV')
 print(f'test -L "{victim}"')  # plant untouched
 print(f'test "$(readlink "{victim}")" = /etc/passwd')
+# Symlink PREVIOUS must be refused (disclosure vector)
+print(f'rm -f "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
+print(f'ln -s /etc/passwd "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
+print('restore_previous && exit 1 || true')
 PY
 chmod +x "$sim/restore-driver.sh"
 if bash "$sim/restore-driver.sh"; then
