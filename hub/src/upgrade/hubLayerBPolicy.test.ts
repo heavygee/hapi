@@ -11,7 +11,21 @@ import {
     resolveStagedTipBinary,
     hubInstallTrailsStagedTip,
     armHubLayerBApply,
+    isHubLocalLayerBExcluded,
+    tickHubLocalLayerBSchedule,
 } from './hubLayerBRuntime'
+import {
+    armFleetUpgradeDrain,
+    isFleetUpgradeDrainArmed,
+    resetFleetUpgradeDrainForTests,
+} from './fleetUpgradeDrain'
+import {
+    initFleetUpgradeCurrency,
+    resetFleetUpgradeCurrencyForTests,
+    getFleetUpgradeCurrency,
+    observeFleetUpgradeCurrency,
+    fleetUpgradeHubLocalMachineId,
+} from './fleetUpgradeCurrency'
 import {
     resetFleetUpgradePolicyForTests,
     setFleetUpgradePolicy,
@@ -84,5 +98,46 @@ describe('armHubLayerBApply policy gate', () => {
             if (prev === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
             else process.env.HAPI_UPGRADE_CHANNEL = prev
         }
+    })
+})
+
+describe('hub-local Layer B host exclusion before scheduler', () => {
+    beforeEach(() => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeDrainForTests()
+        resetFleetUpgradeCurrencyForTests()
+        initFleetUpgradePolicy({ dataDir: '' })
+        initFleetUpgradeCurrency({ dataDir: mkdtempSync(join(tmpdir(), 'layerb-excl-')) })
+    })
+    afterEach(() => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeDrainForTests()
+        resetFleetUpgradeCurrencyForTests()
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+        delete process.env.HAPI_LAYER_B_FORCE
+    })
+
+    it('isHubLocalLayerBExcluded when handoff disabled', () => {
+        expect(isHubLocalLayerBExcluded({ HAPI_DISABLE_VERSION_HANDOFF: '1' })).toBe(true)
+        expect(isHubLocalLayerBExcluded({
+            HAPI_DISABLE_VERSION_HANDOFF: '1',
+            HAPI_LAYER_B_FORCE: '1',
+        })).toBe(false)
+    })
+
+    it('NEGATIVE: handoff-disabled must not leave hub pressure drain armed', async () => {
+        await setFleetUpgradePolicy('auto')
+        process.env.HAPI_DISABLE_VERSION_HANDOFF = '1'
+        const hub = fleetUpgradeHubLocalMachineId()
+        observeFleetUpgradeCurrency({
+            machineId: hub, tipKey: 'seal-a', trailing: true, nowMs: 1, isWorking: false,
+        })
+        armFleetUpgradeDrain('leftover', 1, hub)
+        expect(isFleetUpgradeDrainArmed()).toBe(true)
+
+        await tickHubLocalLayerBSchedule(2, { isWorking: true })
+
+        expect(isFleetUpgradeDrainArmed()).toBe(false)
+        expect(getFleetUpgradeCurrency(hub)).toBeNull()
     })
 })

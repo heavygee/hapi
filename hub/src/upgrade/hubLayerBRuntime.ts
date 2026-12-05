@@ -37,8 +37,10 @@ import {
     clearFleetUpgradeCurrency,
     ensureFleetUpgradeCurrencyDataDir,
     fleetUpgradeHubLocalMachineId,
+    observeFleetUpgradeCurrency,
     setFleetUpgradeCooldownUntil,
 } from './fleetUpgradeCurrency'
+import { clearFleetUpgradeDrain } from './fleetUpgradeDrain'
 import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
 import { getFleetUpgradePolicy } from './fleetUpgradePolicy'
 import { resolveFleetUpgradeScheduleKnobs } from './fleetUpgradeSchedule'
@@ -328,7 +330,9 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         }
         return {
             ok: true,
-            reason: `privileged launcher ${launcher} started layer-b-finalize for ${options.hapiBin}`,
+            reason:
+                `privileged launcher ${launcher} started root-owned finalize oneshot `
+                + `(does not exec service-writable ${options.hapiBin} as root)`,
         }
     }
 
@@ -521,6 +525,17 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
 }
 
 /**
+ * Soup-primary / handoff-disabled hosts must not enter the hub-local
+ * scheduler at all — otherwise pressure drain arms and sendMessage refuses
+ * turns forever while apply returns skipped (#360 P1).
+ */
+export function isHubLocalLayerBExcluded(env: NodeJS.ProcessEnv = process.env): boolean {
+    if (env.HAPI_LAYER_B_FORCE === '1') return false
+    if (env.HAPI_DISABLE_VERSION_HANDOFF === '1') return true
+    return isSoupPrimaryExecPath(resolveDefaultHubInstallBin(env))
+}
+
+/**
  * Independent hub-local A6.5 schedule tick (#360 P1).
  * Does not require a trailing runner — Layer B currency is its own clock.
  * Honors hub fleetUpgradePolicy: only `auto` schedules Layer B.
@@ -536,10 +551,23 @@ export async function tickHubLocalLayerBSchedule(
     if (getFleetUpgradePolicy() !== 'auto') {
         return
     }
+    const hubId = fleetUpgradeHubLocalMachineId()
+    if (isHubLocalLayerBExcluded()) {
+        // Release any leftover hub-local drain / currency from a prior tip.
+        clearFleetUpgradeDrain(hubId)
+        observeFleetUpgradeCurrency({
+            machineId: hubId,
+            tipKey: '',
+            trailing: false,
+            nowMs,
+            isWorking: false,
+        })
+        return
+    }
     const { trailing, tipKey } = hubInstallTrailsStagedTip()
     const isWorking = options?.isWorking === true
     await runFleetUpgradeScheduleTick({
-        machineId: fleetUpgradeHubLocalMachineId(),
+        machineId: hubId,
         tipKey,
         trailing,
         nowMs,

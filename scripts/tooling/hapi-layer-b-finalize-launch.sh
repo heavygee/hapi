@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Privileged Layer B finalize launcher (fleet system-scope).
 #
-# SECURITY: This script runs as root via NOPASSWD sudo from the unprivileged
-# hub account (User=hapi). Argument handling MUST NOT allow that account to
-# pick an arbitrary executable — that is hub→root escalation.
+# SECURITY: Runs as root via NOPASSWD sudo from User=hapi. Must NOT execute
+# the service-writable /opt/hapi/hapi as root — that path is replaced by the
+# hub before sudo (putHubBinaryInPlace), so a compromised hub account could
+# plant arbitrary bytes there. This script is root-owned at
+# /usr/local/sbin/hapi-layer-b-finalize-launch; finalize orchestration lives
+# HERE, not in the fleet binary (#360 P1).
 #
-# Contract:
-#   - Binary is HARDCODED to /opt/hapi/hapi (fleet-binary install path).
-#     There is no --bin flag. Callers cannot override it.
-#   - Unit names are allowlisted (exact match).
-#   - Paths/URLs are constrained to fleet-safe shapes.
+# Two phases:
+#   1) entry (from hub via sudo -n): systemd-run a oneshot that re-execs THIS
+#      script with --finalize (escapes hub KillMode=control-group).
+#   2) --finalize: systemctl restart + /health poll + restore hapi.previous.
 #
-# Usage (from hub, via sudo -n):
+# Usage (from hub):
 #   hapi-layer-b-finalize-launch \
 #     [--hub-unit hapi-hub.service] \
 #     [--runner-unit hapi-runner.service|none] \
@@ -19,14 +21,14 @@
 #     [--health-url http://127.0.0.1:3006/health] \
 #     [--listen-port 3006] \
 #     [--home /var/lib/hapi] \
-#     [--webhook-url URL]
+#     [--webhook-url URL] \
+#     [--health-wait-ms 90000]
 #
 # Install: scripts/tooling/install-hapi-systemd-units.sh --profile fleet-binary
-# (copies to /usr/local/sbin + sudoers.d/hapi-layer-b).
 set -euo pipefail
 
-# Hardcoded — never accept from argv (Meta #360 security finding).
-readonly BIN=/opt/hapi/hapi
+readonly SELF=/usr/local/sbin/hapi-layer-b-finalize-launch
+readonly INSTALL_BIN=/opt/hapi/hapi
 
 HUB_UNIT="hapi-hub.service"
 RUNNER_UNIT="hapi-runner.service"
@@ -35,11 +37,14 @@ HEALTH_URL=""
 LISTEN_PORT=""
 HAPI_HOME_DIR=""
 WEBHOOK_URL=""
+HEALTH_WAIT_MS=90000
+FINALIZE=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --finalize) FINALIZE=1; shift ;;
         --bin|--bin=*)
-            echo "ERROR: --bin is not accepted; binary is fixed at ${BIN}" >&2
+            echo "ERROR: --bin is not accepted; finalize never execs the fleet binary as root" >&2
             exit 2
             ;;
         --hub-unit) HUB_UNIT="${2:-}"; shift 2 ;;
@@ -49,8 +54,9 @@ while [[ $# -gt 0 ]]; do
         --listen-port) LISTEN_PORT="${2:-}"; shift 2 ;;
         --home) HAPI_HOME_DIR="${2:-}"; shift 2 ;;
         --webhook-url) WEBHOOK_URL="${2:-}"; shift 2 ;;
+        --health-wait-ms) HEALTH_WAIT_MS="${2:-}"; shift 2 ;;
         -h|--help)
-            sed -n '2,30p' "$0"
+            sed -n '2,35p' "$0"
             exit 0
             ;;
         *)
@@ -60,34 +66,20 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ ! -x "$BIN" ]]; then
-    echo "ERROR: fleet binary missing or not executable: $BIN" >&2
-    exit 2
-fi
-
-# Exact allowlist — do not pattern-match unit names.
 case "$HUB_UNIT" in
     hapi-hub.service) ;;
-    *)
-        echo "ERROR: --hub-unit not allowlisted (got: ${HUB_UNIT})" >&2
-        exit 2
-        ;;
+    *) echo "ERROR: --hub-unit not allowlisted (got: ${HUB_UNIT})" >&2; exit 2 ;;
 esac
 case "$RUNNER_UNIT" in
     hapi-runner.service|none) ;;
-    *)
-        echo "ERROR: --runner-unit not allowlisted (got: ${RUNNER_UNIT})" >&2
-        exit 2
-        ;;
+    *) echo "ERROR: --runner-unit not allowlisted (got: ${RUNNER_UNIT})" >&2; exit 2 ;;
 esac
 
-# Stage / home must stay under the fleet HAPI_HOME tree (no /tmp tricks).
 if [[ -n "$STAGE_DIR" ]]; then
     if [[ "$STAGE_DIR" != /var/lib/hapi && "$STAGE_DIR" != /var/lib/hapi/* ]]; then
         echo "ERROR: --stage-dir must be under /var/lib/hapi (got: ${STAGE_DIR})" >&2
         exit 2
     fi
-    # Reject path components that escape via .. even if prefix-matched badly.
     if [[ "$STAGE_DIR" == *..* ]]; then
         echo "ERROR: --stage-dir must not contain .." >&2
         exit 2
@@ -109,7 +101,156 @@ if [[ -n "$WEBHOOK_URL" && ! "$WEBHOOK_URL" =~ ^https?://[A-Za-z0-9._~:/?#\[\]@!
     echo "ERROR: --webhook-url rejected" >&2
     exit 2
 fi
+if [[ ! "$HEALTH_WAIT_MS" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: --health-wait-ms must be numeric" >&2
+    exit 2
+fi
 
+if [[ -z "$HEALTH_URL" && -n "$LISTEN_PORT" ]]; then
+    HEALTH_URL="http://127.0.0.1:${LISTEN_PORT}/health"
+fi
+if [[ -z "$HEALTH_URL" ]]; then
+    HEALTH_URL="http://127.0.0.1:3006/health"
+fi
+if [[ -z "$STAGE_DIR" ]]; then
+    STAGE_DIR=/var/lib/hapi/.cache/hapi-install
+fi
+PREVIOUS="${STAGE_DIR}/hapi.previous"
+
+notify() {
+    local kind="$1" reason="$2" phase="$3"
+    [[ -z "$WEBHOOK_URL" ]] && return 0
+    local payload
+    payload="$(printf '{"kind":"%s","reason":%s,"policy":"auto","at":"%s","phase":"%s","machineId":"__hub__"}' \
+        "$kind" "$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase")" || return 0
+    curl -fsS -m 5 -H 'content-type: application/json' -d "$payload" "$WEBHOOK_URL" >/dev/null 2>&1 || true
+}
+
+currency_clear() {
+    local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
+    local file="$home/fleet-upgrade-currency.json"
+    [[ -f "$file" ]] || return 0
+    python3 - "$file" <<'PY' || true
+import json, sys
+path = sys.argv[1]
+try:
+    data = json.load(open(path))
+except Exception:
+    raise SystemExit(0)
+machines = data.get("machines") or {}
+if "__hub__" in machines:
+    del machines["__hub__"]
+    data["machines"] = machines
+    open(path, "w").write(json.dumps(data, indent=2) + "\n")
+PY
+}
+
+currency_cooldown() {
+    local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
+    local file="$home/fleet-upgrade-currency.json"
+    local until_ms=$(( $(date +%s%3N) + 3600000 ))
+    [[ -f "$file" ]] || return 0
+    python3 - "$file" "$until_ms" <<'PY' || true
+import json, sys
+path, until = sys.argv[1], int(sys.argv[2])
+try:
+    data = json.load(open(path))
+except Exception:
+    raise SystemExit(0)
+row = (data.get("machines") or {}).get("__hub__")
+if not row:
+    raise SystemExit(0)
+row["cooldownUntilMs"] = until
+row["noticeArmedAtMs"] = None
+data["machines"]["__hub__"] = row
+open(path, "w").write(json.dumps(data, indent=2) + "\n")
+PY
+}
+
+health_ok() {
+    curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1
+}
+
+wait_health() {
+    local deadline=$(( $(date +%s%3N) + HEALTH_WAIT_MS ))
+    while (( $(date +%s%3N) < deadline )); do
+        if health_ok; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+
+supervisor_restart() {
+    local -a units=("$HUB_UNIT")
+    [[ "$RUNNER_UNIT" != none ]] && units+=("$RUNNER_UNIT")
+    systemctl reset-failed "${units[@]}" >/dev/null 2>&1 || true
+    systemctl restart "${units[@]}"
+}
+
+restore_previous() {
+    if [[ ! -f "$PREVIOUS" ]]; then
+        echo "ERROR: previous binary missing at $PREVIOUS" >&2
+        return 1
+    fi
+    local tmp="${INSTALL_BIN}.rollback-$$"
+    cp -f -- "$PREVIOUS" "$tmp"
+    chmod --reference="$PREVIOUS" "$tmp" 2>/dev/null || chmod 0755 "$tmp"
+    mv -f -- "$tmp" "$INSTALL_BIN"
+}
+
+do_finalize() {
+    # Root-owned orchestration only — never exec INSTALL_BIN.
+    if ! supervisor_restart; then
+        echo "WARN: initial supervisor restart failed; attempting rollback" >&2
+        if ! restore_previous; then
+            notify upgrade-rollback "restart failed; previous missing" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        if ! supervisor_restart || ! wait_health; then
+            notify upgrade-rollback "restart failed; rollback health failed" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        notify upgrade-rollback "restart failed; restored previous" cooldown
+        currency_cooldown
+        exit 0
+    fi
+
+    if wait_health; then
+        currency_clear
+        notify upgrade-applied "Layer B applied at ${INSTALL_BIN}" force
+        echo "Layer B finalize: applied (health ok)"
+        exit 0
+    fi
+
+    echo "WARN: new hub unhealthy; restoring previous" >&2
+    if ! restore_previous; then
+        notify upgrade-rollback "unhealthy; previous missing" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    if ! supervisor_restart || ! wait_health; then
+        notify upgrade-rollback "unhealthy; rollback health failed" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    notify upgrade-rollback "unhealthy; restored previous" cooldown
+    currency_cooldown
+    echo "Layer B finalize: rolled back"
+    exit 0
+}
+
+if [[ "$FINALIZE" -eq 1 ]]; then
+    do_finalize
+fi
+
+# Entry: escape hub cgroup via systemd-run oneshot that re-execs THIS root-owned script.
+if [[ ! -x "$SELF" ]]; then
+    # Dev / test: allow running from repo path when SELF not installed yet.
+    SELF="$(readlink -f "$0")"
+fi
 UNIT="hapi-layer-b-finalize-$(date +%s)-${RANDOM}${RANDOM}"
 ARGV=(
     systemd-run
@@ -117,17 +258,16 @@ ARGV=(
     "--unit=${UNIT}"
     --property=Type=oneshot
     --property=RemainAfterExit=no
-    --setenv=HAPI_LAYER_B_MODE=finalize
-    --setenv=HAPI_LAYER_B_SYSTEMCTL=system
-    "--setenv=HAPI_HUB_BIN=${BIN}"
-    "--setenv=HAPI_LAYER_B_HUB_UNIT=${HUB_UNIT}"
-    "--setenv=HAPI_LAYER_B_RUNNER_UNIT=${RUNNER_UNIT}"
+    "$SELF"
+    --finalize
+    --hub-unit "$HUB_UNIT"
+    --runner-unit "$RUNNER_UNIT"
+    --stage-dir "$STAGE_DIR"
+    --health-url "$HEALTH_URL"
+    --health-wait-ms "$HEALTH_WAIT_MS"
 )
-[[ -n "$STAGE_DIR" ]] && ARGV+=("--setenv=HAPI_LAYER_B_STAGE_DIR=${STAGE_DIR}")
-[[ -n "$HEALTH_URL" ]] && ARGV+=("--setenv=HAPI_LAYER_B_HEALTH_URL=${HEALTH_URL}")
-[[ -n "$LISTEN_PORT" ]] && ARGV+=("--setenv=HAPI_LISTEN_PORT=${LISTEN_PORT}")
-[[ -n "$HAPI_HOME_DIR" ]] && ARGV+=("--setenv=HAPI_HOME=${HAPI_HOME_DIR}")
-[[ -n "$WEBHOOK_URL" ]] && ARGV+=("--setenv=HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL=${WEBHOOK_URL}")
+[[ -n "$LISTEN_PORT" ]] && ARGV+=(--listen-port "$LISTEN_PORT")
+[[ -n "$HAPI_HOME_DIR" ]] && ARGV+=(--home "$HAPI_HOME_DIR")
+[[ -n "$WEBHOOK_URL" ]] && ARGV+=(--webhook-url "$WEBHOOK_URL")
 
-ARGV+=("$BIN" layer-b-finalize)
 exec "${ARGV[@]}"

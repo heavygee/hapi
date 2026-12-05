@@ -19,7 +19,7 @@ check() {
 # --bin must be rejected (hub→root escalation vector)
 out="$("$LAUNCHER" --bin /tmp/evil --hub-unit hapi-hub.service 2>&1)" && rc=0 || rc=$?
 check "rejects --bin" test "$rc" -eq 2
-check "rejects --bin message" grep -q 'not accepted' <<<"$out"
+check "rejects --bin message" grep -qi 'not accepted\|never execs' <<<"$out"
 
 # Arbitrary hub unit rejected
 out="$("$LAUNCHER" --hub-unit evil.service 2>&1)" && rc=0 || rc=$?
@@ -39,6 +39,20 @@ check "rejects stage-dir with .." test "$rc" -eq 2
 # Home must be exact
 out="$("$LAUNCHER" --home /tmp 2>&1)" && rc=0 || rc=$?
 check "rejects non-fleet --home" test "$rc" -eq 2
+
+# Must not exec service-writable /opt/hapi/hapi as the systemd-run payload
+if grep -E 'ARGV\+=\("\$BIN"|ARGV\+=\("\$INSTALL_BIN"|/opt/hapi/hapi layer-b-finalize' "$LAUNCHER"; then
+    echo "not ok - no systemd-run of /opt/hapi/hapi"
+    fail=1
+else
+    echo "ok - no systemd-run of /opt/hapi/hapi"
+fi
+if grep -q '\$SELF' "$LAUNCHER" && grep -q -- '--finalize' "$LAUNCHER"; then
+    echo "ok - finalize re-execs SELF not fleet binary"
+else
+    echo "not ok - finalize re-execs SELF not fleet binary"
+    fail=1
+fi
 
 if [[ "$fail" -ne 0 ]]; then
     echo "FAILED"
