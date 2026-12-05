@@ -75,103 +75,12 @@
 # cleaned up — the count is a forcing function, not a decoration.
 
 quarantine:
-  - id: "cli:agentCliGuard prunes crash-stale registering/<deadPid> so list-models is not pinned"
-    owner: "heavygee"
-    issue: 274
-    # Two cold-review rounds landed here (2026-10-15):
-    # Round 1: "expected true to be false" alone is too generic — this test
-    # has a SECOND assertion two lines below (existsSync(dir)).toBe(false))
-    # that fails with byte-identical text for a real, different reason.
-    # Round 2: the stack-frame line ALONE is also not enough — if
-    # isAgentAcpTransportActive() itself started throwing instead of
-    # returning the wrong boolean, the thrown error's stack would still
-    # name this same line, and a location-only signature would wrongly
-    # excuse a completely different failure mode.
-    # `signature` supports " && "-joined required substrings — ALL must be
-    # present. Combining the assertion text with its call site closes both
-    # gaps: neither alone can satisfy this quarantine's excuse condition.
-    # Line-number signatures are brittle to lines being inserted above 309 in
-    # this file — if that happens, this stops matching and BLOCKS (fails
-    # closed), which forces someone to look rather than silently re-matching.
-    signature: "expected true to be false && agentCliGuard.test.ts:309:"
-    added: "2026-10-15"
-    expires: "2026-10-29"
-
-  # NOT WIRED YET (see docs/tooling/flaky-quarantine.md — the ios adapter is
-  # built and proven against real logs, but has no macOS runner to verify the
-  # live ios.yml integration). Known limitation carried over from the cold
-  # review that caught the cli entry's generic-signature problem above: these
-  # three ios signatures are the most specific substring captured from the
-  # real failing run WITHOUT including per-run-variable text (memory
-  # addresses, measured pixel values). They have NOT been checked against the
-  # iOS test source for a sibling assertion in the same method that could
-  # produce the same generic text — do that check before wiring these live.
-  - id: "ios:ToolTranscriptPresentationTests/testPlanPublicationUpdatesRecyclingAndInspectorPreserveTheDocumentAndAnchor"
-    owner: "heavygee"
-    issue: 273
-    signature: "XCTAssertNil failed: \"<UICollectionViewCell"
-    added: "2026-10-15"
-    expires: "2026-10-29"
-
-  - id: "ios:HomeFilterPresentationTests/testFilteringResetsScrollButLiveUpdatesAndChatReturnPreserveIt"
-    owner: "heavygee"
-    issue: 273
-    signature: "XCTUnwrap failed: expected non-nil value of type \"UICollectionView\""
-    added: "2026-10-15"
-    expires: "2026-10-29"
-
-  - id: "ios:TranscriptTypographyTests/testShrinkingTextClampsAnOffsetBeyondTheNewRowHeight"
-    owner: "heavygee"
-    issue: 273
-    signature: "XCTAssertEqualWithAccuracy failed"
-    added: "2026-10-15"
-    expires: "2026-10-29"
-
-  # OpenCode compaction storage scans — spy observes 0 calls instead of 1 under
-  # full-suite parallel load. Evidence (both bars, 2026-11-09): standalone runs
-  # pass 5/5 on live tip 5a281d30b AND composed tree aa556e3b8, while the full
-  # remat suite failed; and session fc47e8d8 saw CI go fail/pass/fail/pass
-  # across TWO DIFFERENT subtests on unchanged commit d285eb0ac, with a
-  # concurrent run on that same commit passing both jobs. Cost one wasted remat
-  # (atomic rollback of the live tip) and two `gh run rerun --failed` cycles.
-  # Signature pairs the assertion text with the call site per the field docs —
-  # the bare assertion is generic enough to hit other spies in this file.
-  - id: "cli:OpenCode compaction storage scans keeps old structural markers for a compaction finishing after attachment without replaying old output"
-    owner: "heavygee"
-    issue: 323
-    # Covers the assertion FAMILY, not one instance: the same vi.waitFor race
-    # surfaces as toHaveBeenCalledWith at :127 ("to be called once with
-    # arguments") AND toHaveBeenCalledTimes at :126 ("to be called 1 times,
-    # but got 0 times"). The original signature named only the first, so CI
-    # blocked #238 on the second — same test, same flake, different wording
-    # (reported by 2ec10899, 2026-11-10). '"vi.fn()" to be called' is the
-    # common prefix of both; the per-test id above still bounds the blast
-    # radius to this one test.
-    signature: '"vi.fn()" to be called && opencodeStorageScanner.test.ts:'
-    added: "2026-11-09"
-    expires: "2026-11-23"
-
-  - id: "cli:OpenCode compaction storage scans rejects a stale file read after an A to B to A generation change"
-    owner: "heavygee"
-    issue: 323
-    # Covers the assertion FAMILY, not one instance: the same vi.waitFor race
-    # surfaces as toHaveBeenCalledWith at :127 ("to be called once with
-    # arguments") AND toHaveBeenCalledTimes at :126 ("to be called 1 times,
-    # but got 0 times"). The original signature named only the first, so CI
-    # blocked #238 on the second — same test, same flake, different wording
-    # (reported by 2ec10899, 2026-11-10). '"vi.fn()" to be called' is the
-    # common prefix of both; the per-test id above still bounds the blast
-    # radius to this one test.
-    signature: '"vi.fn()" to be called && opencodeStorageScanner.test.ts:'
-    added: "2026-11-09"
-    expires: "2026-11-23"
-
   # Both entries below share ONE root cause (#365): the remat's --verify step
   # runs the full suites on an 8-CPU box that is simultaneously serving the hub
   # and runner, and `cli` configures no vitest worker cap, so it defaults to
   # CPU-count workers on a machine already at load ~7. Anything that must reach
   # the hub can lose the race; anything near the default 5000ms testTimeout can
-  # exceed it. Two consecutive remats rolled back a GOOD tip on 1 failing test
+  # exceed it. THREE consecutive remats rolled back a GOOD tip on 1 failing test
   # out of 6941 — a different test each time, which is the signature of load
   # rather than a defect.
   #
@@ -188,7 +97,25 @@ quarantine:
   # These are NOT excused indefinitely: #365 carries the real fix (cap the
   # verification's parallelism so the suite stops starving the hub it depends
   # on). Quarantining a load artefact is the point of this file; quarantining
-  # it instead of capping the workers would not be.
+  # it instead of capping the workers would not be. That cap landed in
+  # flaky-quarantine-gate.sh (7882e1638) and the capped run went 6902 passed /
+  # 0 failed first try, so expect these two to lapse UNUSED at the expiry
+  # rather than be renewed.
+  #
+  # A third failure, on a test neither entry names, is what proved quarantine
+  # was the wrong shape here: the registry excused the first two and correctly
+  # blocked anyway, because a registry names tests and the cause was contention.
+  #
+  # And the cap is a mitigation, not a guarantee. Session 4286714f measured the
+  # pre-hardening opencodeStorageScanner control STILL failing under
+  # --maxWorkers=50% at host load ~23 (driver vitest competing with local-ci).
+  # Below some load everything races. Where a test can be made load-tolerant at
+  # the source — their poll+mtime hardening on 6a6d5879c holds 252/252 — that
+  # beats both the cap and an entry here.
+  #
+  # Worth stating because it is easy to assume otherwise: an entry here, expired
+  # or active, does NOT mute vitest. It only governs whether the GATE treats a
+  # reported failure as blocking. An expired row changes no test behaviour.
   - id: "cli:loads the runner-side Claude runtime without terminal UI or other launchers"
     owner: "heavygee"
     issue: 365
