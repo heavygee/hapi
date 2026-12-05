@@ -477,15 +477,26 @@ try:
 except FileNotFoundError:
     pass
 # Stage complete copy BEFORE deleting live files (ENOSPC must not wipe the DB).
-shutil.copyfile(snap, tmp)
-os.chmod(tmp, 0o600)
-for side in (db + "-wal", db + "-shm"):
-    try:
-        os.unlink(side)
-    except FileNotFoundError:
-        pass
-os.replace(tmp, db)
-os.chmod(db, 0o600)
+# On any failure before replace, drop the staged tmp — PID-suffixed debris is
+# invisible to snapshot retention and can exhaust the data FS (#362 Codex).
+promoted = False
+try:
+    shutil.copyfile(snap, tmp)
+    os.chmod(tmp, 0o600)
+    for side in (db + "-wal", db + "-shm"):
+        try:
+            os.unlink(side)
+        except FileNotFoundError:
+            pass
+    os.replace(tmp, db)
+    promoted = True
+    os.chmod(db, 0o600)
+finally:
+    if not promoted:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 PY
 }
 
