@@ -1572,16 +1572,13 @@ export async function fetchOlderMessages(
         }
 
         if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
-            updateState(sessionId, (previous) => {
-                if (previous.olderGeneration !== generation) return previous
-                return buildState(previous, {
-                    isLoadingMore: false,
-                    epoch: null,
-                    newestPositionAt: null,
-                    newestPositionSeq: null,
-                    requiresLatestReset: true
-                })
-            })
+            const current = getState(sessionId)
+            if (current.olderGeneration !== generation) {
+                return { kind: 'stopped', reason: 'invalidated' }
+            }
+            // Same path as the newer-page epoch branch / main: release any
+            // historical search target lock so tail sync can refresh (#360 P1).
+            markMessageWindowForLatestReset(sessionId, current.messages)
             await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
             return { kind: 'stopped', reason: 'epoch-reset' }
         }
@@ -2089,6 +2086,9 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
     const previous = states.get(sessionId)
     if (!previous) return
 
+    // A rewind/invalidation is authoritative and must refresh even when a
+    // historical search target previously paused background tail sync.
+    messageWindowTargetLocks.delete(sessionId)
     tailSyncControllers.delete(sessionId)
     clearPersistedState(sessionId)
     setState(sessionId, buildState(previous, {

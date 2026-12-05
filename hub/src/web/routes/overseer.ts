@@ -44,17 +44,20 @@ const activeBrainBodySchema = z.object({
 
 /** Drop a persisted active brain when its profile was removed from env after restart.
  *  Also clear a model override that Overseer converse cannot drive (tool-incompatible). */
-function getSanitizedActiveBrain(engine: SyncEngine): ActiveBrainSetting | null {
+function getSanitizedActiveBrain(
+    engine: SyncEngine,
+    namespace = 'default',
+): ActiveBrainSetting | null {
     const settings = engine.getSettings()
-    const active = settings.getActiveBrain()
+    const active = settings.getActiveBrain(namespace)
     if (!active) return null
     if (!isKnownBrainProfile(active.profile)) {
-        settings.clearActiveBrain()
+        settings.clearActiveBrain(namespace)
         return null
     }
     if (active.model && !isOverseerToolCompatibleModel(active.model)) {
         const fixed = { profile: active.profile, model: null }
-        settings.setActiveBrain(fixed)
+        settings.setActiveBrain(fixed, namespace)
         return fixed
     }
     return active
@@ -93,7 +96,7 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
         if (engine instanceof Response) return engine
         return c.json({
             profiles: listBrainProfiles(process.env),
-            active: getSanitizedActiveBrain(engine)
+            active: getSanitizedActiveBrain(engine, c.get('namespace'))
         })
     })
 
@@ -103,7 +106,7 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
     app.get('/overseer/brain/active', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
-        const active = getSanitizedActiveBrain(engine)
+        const active = getSanitizedActiveBrain(engine, c.get('namespace'))
         const selection = resolveBrainSelection(active)
         const config = resolveBrainConfig(process.env, selection)
         return c.json({
@@ -140,7 +143,9 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         const active = { profile: parsed.data.profile, model: parsed.data.model ?? null }
-        engine.getSettings().setActiveBrain(active)
+        // Namespace-scope the KV write — bare setActiveBrain() hits `default`
+        // and lets a tenant JWT overwrite the owner's brain (#360 P1).
+        engine.getSettings().setActiveBrain(active, c.get('namespace'))
         return c.json({ active })
     })
 
@@ -228,7 +233,7 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Last message must be from the operator' }, 400)
         }
 
-        const active = getSanitizedActiveBrain(engine)
+        const active = getSanitizedActiveBrain(engine, c.get('namespace'))
         const config = resolveBrainConfig(process.env, resolveBrainSelection(active, {
             profile: parsed.data.profile,
             model: parsed.data.model

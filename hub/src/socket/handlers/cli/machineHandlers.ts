@@ -97,7 +97,9 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
             return
         }
         if (!isSocketBoundToMachine(socket, id)) {
-            cb({ result: 'error', reason: 'access-denied' })
+            // Use guarded reply — bare `cb` is undefined when the client omits
+            // the ack and would throw out of the Socket.IO listener (#360 P1).
+            reply({ result: 'error', reason: 'access-denied' })
             return
         }
 
@@ -143,7 +145,7 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
             return
         }
         if (!isSocketBoundToMachine(socket, id)) {
-            cb({ result: 'error', reason: 'access-denied' })
+            reply({ result: 'error', reason: 'access-denied' })
             return
         }
 

@@ -203,6 +203,40 @@ describe('overseer routes', () => {
         }
     })
 
+    it('PUT /overseer/brain/active scopes the KV write to the JWT namespace', async () => {
+        const prev = process.env.OVERSEER_BRAIN_URL
+        process.env.OVERSEER_BRAIN_URL = 'http://brain.test/v1'
+        try {
+            const store = new Store(':memory:')
+            store.settings.setActiveBrain({ profile: 'default', model: 'owner-main' }, 'default')
+
+            const tenant = buildApp(store, 'tenant-a')
+            const put = await tenant.request('/api/overseer/brain/active', {
+                method: 'PUT', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ profile: 'default', model: 'tenant-model' })
+            })
+            expect(put.status).toBe(200)
+
+            // Owner namespace must stay untouched; tenant writes its own KV key.
+            expect(store.settings.getActiveBrain('default')).toEqual({
+                profile: 'default',
+                model: 'owner-main'
+            })
+            expect(store.settings.getActiveBrain('tenant-a')).toEqual({
+                profile: 'default',
+                model: 'tenant-model'
+            })
+
+            const owner = buildApp(store, 'default')
+            const ownerGet = await owner.request('/api/overseer/brain/active')
+            const ownerBody = await ownerGet.json() as { active: { profile: string; model: string | null } }
+            expect(ownerBody.active).toEqual({ profile: 'default', model: 'owner-main' })
+        } finally {
+            if (prev === undefined) delete process.env.OVERSEER_BRAIN_URL
+            else process.env.OVERSEER_BRAIN_URL = prev
+        }
+    })
+
     it('GET /overseer/brains clears a stale persisted profile that is no longer configured', async () => {
         const prevUrl = process.env.OVERSEER_BRAIN_URL
         const prevOpenAi = process.env.OVERSEER_BRAIN_PROFILE_OPENAI_URL

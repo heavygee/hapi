@@ -1760,6 +1760,38 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).epoch).toBe(2)
     })
 
+    it('releases a search-target lock when an older page discovers a new epoch', async () => {
+        const id = sessionId('older-epoch-releases-target-lock')
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'initial', seq: 10, at: 10_000 })
+            ], {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10
+            }))
+            .mockResolvedValueOnce(beforeResponse([], {
+                epoch: 2,
+                hasMore: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null
+            }))
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'fresh', seq: 20, at: 20_000 })
+            ], { epoch: 2 }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageWindowTargetLock(id, true)
+
+        const loadedOlderPage = await fetchOlderMessages(api, id)
+
+        expect(loadedOlderPage).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['fresh'])
+        // Tail sync after epoch reset must not stay blocked by the search lock.
+        expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
     it('protects regular conversation rows from an agent-run flood', () => {
         const id = sessionId('agent-run-budget')
         const root = makeUserMessage({ id: 'root', seq: 1, invokedAt: 1, createdAt: 1 })
