@@ -3352,7 +3352,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             this.deduplicatePending.set(agentId.dedupeKey, pending)
             return
         }
-        this.deduplicateInProgress.add(agentId.value)
+        // Must use dedupeKey for both add and delete — agentId.value alone
+        // never matches the has(dedupeKey) guard, so overlapping triggers race
+        // opposing merges and can delete both session records (#360 P1).
+        this.deduplicateInProgress.add(agentId.dedupeKey)
 
         let passSessionId = sessionId
         const queued: string[] = []
@@ -3465,8 +3468,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 }
             } while (takeNextPass())
         } finally {
-            this.deduplicateInProgress.delete(agentId.value)
-            this.deduplicatePending.delete(agentId.value)
+            this.deduplicateInProgress.delete(agentId.dedupeKey)
+            this.deduplicatePending.delete(agentId.dedupeKey)
         }
     }
 }

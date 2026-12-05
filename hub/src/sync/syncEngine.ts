@@ -454,6 +454,11 @@ export class SyncEngine {
         this.overseerByNamespace = new Map()
         // Default namespace entity — most tests call getOverseer() with no arg.
         this.overseerByNamespace.set('default', this.createOverseerForNamespace('default'))
+        // Close turns left open across hub restart before reloading sessions —
+        // otherwise a mid-turn crash leaves an open DB row that never closes
+        // (thinking resets to false; no transition fires recordTurn). Soup
+        // tip-forward dropped this call present on fork main (#360 P2).
+        this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible

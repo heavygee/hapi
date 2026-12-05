@@ -351,6 +351,9 @@ export function decideUpstreamSealNewness(options: {
             reason: 'digest match — tag/date/NOTES ignored (stale-tag class)',
             tag: manifest.tag,
             remoteSha256: sealSha,
+            // Keep binary so callers can still promote secondaries / tag
+            // without re-picking when hub digest alone matches (#360 P2).
+            binary: bin,
         }
     }
     return {
@@ -623,6 +626,28 @@ async function refillMissingSealBinaries(options: {
     return { attempted: missing.length, filled }
 }
 
+/**
+ * Hub-platform digest can match while a new seal advances the fleet tag (and
+ * other platforms). Same-tag missing secondaries stay on the in-place refill
+ * path; a tag move needs full materialize so `fleet-latest` advances (#360 P2).
+ */
+export function sealedTipNeedsTagPromote(
+    artifactsRoot: string,
+    remote: SoupManifest,
+): { needed: boolean; reason: string } {
+    const local = readSealedFleetSoupTip(artifactsRoot)
+    if (!local) {
+        return { needed: true, reason: 'no sealed fleet-latest tip on disk' }
+    }
+    if (local.tag !== remote.tag) {
+        return {
+            needed: true,
+            reason: `sealed tip tag ${local.tag} behind remote ${remote.tag} (hub digest may still match)`,
+        }
+    }
+    return { needed: false, reason: 'sealed tip tag matches remote' }
+}
+
 export async function runUpstreamSealTick(options: {
     config: UpstreamSealConfig
     fetchManifest?: (url: string) => Promise<SoupManifest>
@@ -646,11 +671,27 @@ export async function runUpstreamSealTick(options: {
     })
 
     if (decision.action !== 'new' || !decision.binary) {
-        // Digest-current but NOTES / secondary platforms missing: refill without
-        // treating the tip as brand-new (hub platform already sealed).
+        // Hub digest-current: still promote when tag/secondaries moved, else
+        // refill NOTES / missing bytes under the same tip dir.
         let notesRefilled = false
         let secondariesFilled = 0
-        if (decision.action === 'current' && decision.tag && config.apply) {
+        if (decision.action === 'current' && decision.tag && decision.binary && config.apply) {
+            const promote = sealedTipNeedsTagPromote(config.artifactsRoot, manifest)
+            if (promote.needed) {
+                await materialize({
+                    manifestUrl: config.manifestUrl,
+                    manifest,
+                    binary: decision.binary,
+                    artifactsRoot: config.artifactsRoot,
+                })
+                return {
+                    action: 'current',
+                    reason: `${decision.reason}; ${promote.reason}`,
+                    tag: decision.tag,
+                    remoteSha256: decision.remoteSha256,
+                    materialized: true,
+                }
+            }
             const tipDir = join(config.artifactsRoot, decision.tag)
             if (existsSync(tipDir) && !tipHasReleaseNotes(tipDir)) {
                 try {
