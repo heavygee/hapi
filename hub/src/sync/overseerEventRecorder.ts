@@ -195,8 +195,12 @@ export class OverseerEventRecorder {
         return this.events.list(options)
     }
 
-    count(): number {
-        return this.events.count()
+    count(namespace?: string | null): number {
+        // Forwarded, not dropped: EventStore.count already filters by namespace.
+        // A wrapper that accepted a namespace and returned the GLOBAL total would
+        // be a quiet cross-tenant answer, which is the defect class recorded on
+        // the overseer PRs (#56/#98/#102).
+        return this.events.count(namespace)
     }
 
     async onAgentMessage(

@@ -424,7 +424,7 @@ describe('runUpstreamSealTick', () => {
 
         const originalFetch = globalThis.fetch
         let armFetches = 0
-        globalThis.fetch = (async (input: RequestInfo | URL) => {
+        globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
             const url = String(input)
             if (url.includes('linux-arm64')) {
                 armFetches += 1
