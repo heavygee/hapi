@@ -170,8 +170,9 @@ export function readPublishedSoupTip(
 ): PublishedSoupTip | null {
     let tipDir: string | null = null
     if (preferFleetLatestPointer(env)) {
+        // Seal-subscribed hubs: fleet-latest ONLY — never fall back to dogfood
+        // latest for runner offers (#360 P1). Layer B already uses readSealedFleetSoupTip.
         tipDir = resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
-            ?? resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
     } else {
         tipDir = resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
             ?? resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')

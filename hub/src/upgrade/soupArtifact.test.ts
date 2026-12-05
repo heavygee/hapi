@@ -178,6 +178,24 @@ describe('readPublishedSoupTip / soupTipToUpgradeOffer', () => {
         }
     })
 
+    it('NEGATIVE: seal-subscribed with only dogfood latest fails closed (#360 P1)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-seal-failclosed-'))
+        const prev = process.env.HAPI_UPSTREAM_SEAL_URL
+        try {
+            process.env.HAPI_UPSTREAM_SEAL_URL =
+                'https://github.com/heavygee/hapi/releases/download/hapi-fleet/manifest.json'
+            const dogfood = 'hapi-soup-v2026.11.01-dogfood0'
+            writeTipFixture(root, dogfood, 'dogfood0000001')
+            symlinkSync(dogfood, join(root, 'latest'))
+            // No fleet-latest → runner offers must not advertise dogfood
+            expect(readPublishedSoupTip(root)).toBeNull()
+        } finally {
+            if (prev === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = prev
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('foundry (no seal URL): still prefers latest so dogfood tip wins', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-soup-latest-pref-'))
         const prev = process.env.HAPI_UPSTREAM_SEAL_URL

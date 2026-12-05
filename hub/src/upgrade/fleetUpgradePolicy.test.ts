@@ -118,4 +118,23 @@ describe('fleetUpgradePolicy', () => {
         expect(getEffectiveFleetUpgradePolicy('ninja')).toBe('alert')
         expect(getFleetUpgradeMachinePolicies()).toEqual({})
     })
+
+    it('concurrent machine-policy updates both land (#360 P2)', async () => {
+        const dataDir = makeDataDir()
+        initFleetUpgradePolicy({ dataDir, persisted: 'auto' })
+        await setFleetUpgradePolicy('auto')
+        await Promise.all([
+            setFleetUpgradeMachinePolicy('alpha', 'silent'),
+            setFleetUpgradeMachinePolicy('bravo', 'silent'),
+        ])
+        expect(getFleetUpgradeMachinePolicies()).toEqual({
+            alpha: 'silent',
+            bravo: 'silent',
+        })
+        const persisted = await readSettings(getSettingsFile(dataDir))
+        expect(persisted?.fleetUpgradeMachinePolicies).toEqual({
+            alpha: 'silent',
+            bravo: 'silent',
+        })
+    })
 })
