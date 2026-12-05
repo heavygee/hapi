@@ -556,6 +556,26 @@ if [[ -f "$COMPLETENESS_CHECK" ]]; then
     fi
 fi
 
+# Registration sites (#reg-drop). Completeness above catches a FILE that went
+# missing; this catches a CALL that went missing from a file that is still
+# there. A tip-forward dropped `registerWorkspaceFileHandlers(...)` from
+# apiMachine.ts and every gate we had passed: it typechecks (removing the call
+# removes the only reference), the tests pass (they call the function directly,
+# never through apiMachine), no file vanished, the symbol is still exported,
+# and --auto still sees the identifier. The feature was simply never registered
+# at runtime. Producer present, consumer gone — same shape as link_pr.
+#
+# Note the invariant is per (symbol, FILE), not per symbol: measured on the real
+# defect, a symbol-presence check reported 0 missing, because the function's own
+# definition file and its tests still mention it.
+REGISTRATION_CHECK="$PRIMARY/scripts/tooling/hapi-soup-registration-check.mjs"
+if [[ -f "$REGISTRATION_CHECK" ]]; then
+    echo "Checking registration call sites vs fork main..."
+    if ! node "$REGISTRATION_CHECK" --tree "$REMAT"; then
+        heal_fail "registration call site missing (hapi-soup-registration-check)"
+    fi
+fi
+
 WIP_SHA="$(git -C "$REMAT" rev-parse HEAD)"
 echo "Promoting live tip $DRIVER_BRANCH → ${WIP_SHA:0:12} (layers+heals OK)..."
 driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"
