@@ -147,10 +147,20 @@ else
     fail=1
 fi
 if grep -q 'SYSTEMCTL_BIN=/bin/systemctl' "$LAUNCHER" \
-    && grep -q '"\$SYSTEMCTL_BIN" restart' "$LAUNCHER"; then
+    && grep -q '"\$SYSTEMCTL_BIN" stop' "$LAUNCHER" \
+    && grep -q '"\$SYSTEMCTL_BIN" start' "$LAUNCHER"; then
     echo "ok - finalize uses /bin/systemctl not PATH wrapper"
 else
     echo "not ok - finalize uses /bin/systemctl not PATH wrapper"
+    fail=1
+fi
+# #361 — system-scope finalize must snapshot+restore DB (not binary-only).
+if grep -q 'take_pre_migrate_snapshot' "$LAUNCHER" \
+    && grep -q 'restore_db_from_snapshot' "$LAUNCHER" \
+    && grep -q 'VACUUM INTO' "$LAUNCHER"; then
+    echo "ok - finalize snapshots DB via VACUUM INTO before migrate"
+else
+    echo "not ok - finalize snapshots DB via VACUUM INTO before migrate"
     fail=1
 fi
 if grep -q 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" \
