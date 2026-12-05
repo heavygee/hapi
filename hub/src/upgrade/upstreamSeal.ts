@@ -44,7 +44,7 @@ import { pipeline } from 'node:stream/promises'
 import {
     defaultSoupArtifactsRoot,
     findSoupBinary,
-    readPublishedSoupTip,
+    readSealedFleetSoupTip,
     type SoupBinaryEntry,
     type SoupManifest,
 } from './soupArtifact'
@@ -512,12 +512,17 @@ export async function materializeUpstreamSeal(options: {
     return { tipDir, onDiskSha256: got }
 }
 
+/**
+ * Layer A on-disk digest for seal convergence — **fleet-latest only**.
+ * Dogfood `latest` matching the remote seal must NOT report `current` while
+ * `fleet-latest` is missing/stale; Layer B reads only the sealed pointer (#360 P2).
+ */
 export function readLocalPlatformSha256(
     artifactsRoot: string,
     platform: string,
     arch: string,
 ): string | null {
-    const tip = readPublishedSoupTip(artifactsRoot)
+    const tip = readSealedFleetSoupTip(artifactsRoot)
     if (!tip) return null
     const found = findSoupBinary(tip, platform, arch)
     if (!found) return null
@@ -607,6 +612,11 @@ export async function runUpstreamSealTick(options: {
 
 export function startUpstreamSealSubscriber(options: {
     config: UpstreamSealConfig
+    /**
+     * Re-resolve hub policy each poll so Settings auto↔alert/silent takes effect
+     * without a hub restart (#360 P1). Defaults to the startup snapshot in config.
+     */
+    getPolicy?: () => FleetUpgradePolicy
     invalidateOfferCache?: () => void
     onResult?: (result: UpstreamSealCheckResult) => void
     onError?: (error: unknown) => void
@@ -628,7 +638,18 @@ export function startUpstreamSealSubscriber(options: {
         if (stopped || inFlight) return
         inFlight = true
         try {
-            const result = await runTick({ config: options.config })
+            let config = options.config
+            if (options.getPolicy) {
+                const policy = options.getPolicy()
+                const applyDecision = resolveUpstreamSealApplyDecision({ policy })
+                config = {
+                    ...options.config,
+                    policy: applyDecision.policy,
+                    apply: applyDecision.apply,
+                    applyReason: applyDecision.reason,
+                }
+            }
+            const result = await runTick({ config })
             options.onResult?.(result)
             if (result.materialized) {
                 options.invalidateOfferCache?.()
@@ -637,7 +658,7 @@ export function startUpstreamSealSubscriber(options: {
             if (
                 result.action === 'new'
                 && !result.materialized
-                && options.config.policy === 'alert'
+                && config.policy === 'alert'
                 && result.tag
                 && result.tag !== lastAlertedTag
             ) {
@@ -646,7 +667,7 @@ export function startUpstreamSealSubscriber(options: {
                     kind: 'upstream-seal-new',
                     tag: result.tag,
                     remoteSha256: result.remoteSha256,
-                    manifestUrl: options.config.manifestUrl,
+                    manifestUrl: config.manifestUrl,
                     reason: result.reason,
                     policy: 'alert',
                     at: new Date().toISOString(),

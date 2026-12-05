@@ -614,6 +614,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         )
         upstreamSealSubscriber = startUpstreamSealSubscriber({
             config: upstreamSealConfig,
+            // Re-read Settings each poll — startup snapshot must not freeze apply (#360 P1).
+            getPolicy: () => getFleetUpgradePolicy(),
             invalidateOfferCache: () => {
                 cachedUpgradeOffer = null
             },

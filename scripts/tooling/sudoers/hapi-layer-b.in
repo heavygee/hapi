@@ -2,7 +2,8 @@
 # Required by hub Layer B self-apply on fleet-binary (system scope): the
 # unprivileged hub cannot systemd-run into the system manager (polkit).
 #
-# SECURITY: the launcher HARDCODES /opt/hapi/hapi — there is no --bin.
+# SECURITY: the launcher reads INSTALL_BIN from root-owned /etc/hapi/layer-b.conf
+# (default /opt/hapi/hapi). There is no --bin from the unprivileged caller.
 # Do NOT reintroduce a caller-controlled binary path. Argument matching
 # below is defence-in-depth; the script also allowlists units/paths.
 #

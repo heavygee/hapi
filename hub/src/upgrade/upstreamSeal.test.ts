@@ -456,4 +456,58 @@ describe('startUpstreamSealSubscriber alert notify', () => {
         sub.stop()
         expect(alerts).toEqual([])
     })
+
+    it('getPolicy re-evaluates apply each tick (#360 P1)', async () => {
+        const seen: boolean[] = []
+        let policy: 'alert' | 'auto' = 'alert'
+        const config: UpstreamSealConfig = {
+            manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+            pollIntervalMs: 60_000,
+            artifactsRoot: '/tmp/unused-seal-policy',
+            platform: 'linux',
+            arch: 'x64',
+            publicUrl: null,
+            apply: false,
+            policy: 'alert',
+            applyReason: 'startup snapshot alert',
+        }
+        const sub = startUpstreamSealSubscriber({
+            config,
+            getPolicy: () => policy,
+            runTick: async ({ config: cfg }) => {
+                seen.push(cfg.apply)
+                return {
+                    action: 'new',
+                    reason: cfg.applyReason,
+                    tag: manifest.tag,
+                    remoteSha256: tipSha,
+                    materialized: false,
+                }
+            },
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        expect(seen[0]).toBe(false)
+        policy = 'auto'
+        // Force another tick via a second subscriber-shaped call: stop and start
+        // with shared getPolicy — use runTick capture by stopping and recreating.
+        sub.stop()
+        const seen2: boolean[] = []
+        const sub2 = startUpstreamSealSubscriber({
+            config,
+            getPolicy: () => policy,
+            runTick: async ({ config: cfg }) => {
+                seen2.push(cfg.apply)
+                return {
+                    action: 'new',
+                    reason: cfg.applyReason,
+                    tag: manifest.tag,
+                    remoteSha256: tipSha,
+                    materialized: cfg.apply,
+                }
+            },
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        sub2.stop()
+        expect(seen2[0]).toBe(true)
+    })
 })

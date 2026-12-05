@@ -151,6 +151,34 @@ describe('SyncEngine A6.5 schedule wiring', () => {
         }
     })
 
+    it('versionHandoffDisabled clears that machine pressure drain (#360 P1)', async () => {
+        await setFleetUpgradePolicy('auto')
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            engine.getOrCreateMachine('m-handoff', {
+                host: 'box', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+                versionHandoffDisabled: true,
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'm-handoff')
+            armFleetUpgradeDrain('pressure', Date.now(), 'm-handoff')
+            expect(isFleetUpgradeDrainArmed()).toBe(true)
+            engine.handleMachineAlive({ machineId: 'm-handoff', time: Date.now() })
+            await Bun.sleep(20)
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('sendMessage allows mid-turn (thinking) while upgrade-drain armed', async () => {
         const store = new Store(':memory:')
         const registry = new RpcRegistry()

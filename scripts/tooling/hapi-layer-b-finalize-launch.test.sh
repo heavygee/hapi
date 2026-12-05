@@ -110,6 +110,19 @@ else
     echo "not ok - privileged-path invariant documented in launcher"
     fail=1
 fi
+if grep -q 'LAYER_B_CONF=/etc/hapi/layer-b.conf' "$LAUNCHER" \
+    && grep -q 'resolve_install_bin' "$LAUNCHER"; then
+    echo "ok - INSTALL_BIN from root-owned layer-b.conf"
+else
+    echo "not ok - INSTALL_BIN from root-owned layer-b.conf"
+    fail=1
+fi
+if grep -q 'layer-b.conf' "$ROOT/scripts/tooling/install-hapi-primary-hub-tier1.sh"; then
+    echo "ok - installer writes layer-b.conf"
+else
+    echo "not ok - installer writes layer-b.conf"
+    fail=1
+fi
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting

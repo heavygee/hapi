@@ -294,6 +294,13 @@ install -m 0755 -o root -g root \
     /usr/local/sbin/hapi-layer-b-finalize-launch
 # Root-only rollback staging (same FS as /opt/hapi; NOT under service-writable dir).
 install -d -m 0700 -o root -g root /opt/.hapi-layer-b
+# Record the installed hub binary path for Layer B rollback (supports --hapi-bin).
+# Root-owned conf — launcher never takes --bin from the service account (#360 P2).
+install -d -m 0755 -o root -g root /etc/hapi
+LAYER_B_CONF_TMP="$(mktemp)"
+printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}" >"$LAYER_B_CONF_TMP"
+install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf
+rm -f "$LAYER_B_CONF_TMP"
 LAYER_B_SUDOERS_TMP="$(mktemp)"
 render_hapi_systemd_unit \
     "$REPO_ROOT/scripts/tooling/sudoers/hapi-layer-b.in" "$LAYER_B_SUDOERS_TMP" \

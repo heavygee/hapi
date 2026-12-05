@@ -99,7 +99,9 @@ export function preferPublishedSoupTip(env: NodeJS.ProcessEnv = process.env): bo
  */
 export function preferFleetLatestPointer(env: NodeJS.ProcessEnv = process.env): boolean {
     const url = env.HAPI_UPSTREAM_SEAL_URL?.trim()
-    return Boolean(url && url.length > 0)
+    const tag = env.HAPI_UPSTREAM_SEAL_TAG?.trim()
+    // Layer A pets set URL and/or TAG — either means sealed pointer, not dogfood.
+    return Boolean((url && url.length > 0) || (tag && tag.startsWith('hapi-soup-v')))
 }
 
 function resolveSoupTipDir(

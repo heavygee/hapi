@@ -2257,6 +2257,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             return
         }
         if (machine.metadata.versionHandoffDisabled === true) {
+            // Same stuck-drain class as leaving auto: handoff-disabled hosts
+            // never reach the scheduler, so clear this machine's pressure drain
+            // or sendMessage stays refused forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
             return
         }
         // Platform-aware offer (#284): do not trail-check win32 machines against
