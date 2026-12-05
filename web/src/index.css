@@ -617,6 +617,9 @@ html:has(.chat-scroll-y) #root {
  * which could change scrollTop and bounce the chat away from the user's target.
  */
 .happy-thread-messages > * {
+    overflow-anchor: none;
+}
+
 .sidebar-show-button {
     position: absolute;
     top: 50%;
