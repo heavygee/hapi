@@ -187,12 +187,25 @@ else
     fail=1
 fi
 
-# DB_PATH must stay under /var/lib/hapi (#361)
+# DB_PATH must stay under installed CONF_HAPI_HOME (#361 / Codex P2)
 out="$("$LAUNCHER" --db-path /tmp/evil.db 2>&1)" && rc=0 || rc=$?
 check "rejects /tmp --db-path" test "$rc" -eq 2
 
 out="$("$LAUNCHER" --db-path '/var/lib/hapi/../tmp/evil.db' 2>&1)" && rc=0 || rc=$?
 check "rejects --db-path with .." test "$rc" -eq 2
+
+if grep -Fq 'DB_PATH_ARG" != "$CONF_HAPI_HOME"/*' "$LAUNCHER"; then
+    echo "ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+else
+    echo "not ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+    fail=1
+fi
+if grep -Eq 'DB_PATH_ARG" != /var/lib/hapi/\*' "$LAUNCHER"; then
+    echo "not ok - --db-path must not hardcode /var/lib/hapi allowlist"
+    fail=1
+else
+    echo "ok - --db-path must not hardcode /var/lib/hapi allowlist"
+fi
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
