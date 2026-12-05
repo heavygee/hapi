@@ -255,15 +255,19 @@ export function hubInstallTrailsStagedTip(): {
     return { trailing, tipKey, installBin, stagedBin }
 }
 
-/** Resolve HAPI_HOME + hapi.db the same way createConfiguration does (#361). */
+/** Resolve HAPI_HOME + hapi.db the same way Configuration.create does (#361). */
 export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
     dataDir: string
     dbPath: string
 } {
+    const home = env.HOME ?? homedir()
     const dataDir = env.HAPI_HOME?.trim()
-        ? env.HAPI_HOME.replace(/^~/, env.HOME ?? homedir())
-        : join(homedir(), '.hapi')
-    const dbPath = env.DB_PATH?.trim() || join(dataDir, 'hapi.db')
+        ? env.HAPI_HOME.replace(/^~/, home)
+        : join(home, '.hapi')
+    // Mirror Configuration.create: expand leading ~ on DB_PATH too.
+    const dbPath = env.DB_PATH?.trim()
+        ? env.DB_PATH.replace(/^~/, home)
+        : join(dataDir, 'hapi.db')
     return { dataDir, dbPath }
 }
 

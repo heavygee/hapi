@@ -75,6 +75,20 @@ export function hubDbSidecarPaths(dbPath: string): string[] {
     return [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]
 }
 
+/**
+ * Remove a failed VACUUM INTO target and its journal sidecars.
+ * Retention ignores `*.partial-*`, so without this cleanup retries can fill the disk.
+ */
+export function removePartialSnapshotArtifacts(partialPath: string): void {
+    for (const path of hubDbSidecarPaths(partialPath)) {
+        try {
+            if (existsSync(path)) unlinkSync(path)
+        } catch {
+            /* best-effort */
+        }
+    }
+}
+
 /** Bytes that must fit on disk for a VACUUM INTO of this DB (main + WAL + SHM). */
 export function estimateDbFootprintBytes(dbPath: string): number {
     let total = 0
@@ -168,6 +182,11 @@ export function takePreMigrateDbSnapshot(options: {
     dbPath: string
     dataDir: string
     nowMs?: number
+    /**
+     * Test seam: invoke after paths are prepared, immediately before VACUUM INTO
+     * (e.g. chmod the snapshot dir read-only to force a mid-write failure).
+     */
+    beforeVacuumInto?: (ctx: { tmpPath: string; snapshotDir: string }) => void
 }): PreMigrateSnapshotInfo {
     if (!existsSync(options.dbPath)) {
         throw new Error(`pre-migrate snapshot: database missing: ${options.dbPath}`)
@@ -181,35 +200,46 @@ export function takePreMigrateDbSnapshot(options: {
     const nowMs = options.nowMs ?? Date.now()
     const finalPath = join(snapshotDir, snapshotFilename(nowMs))
     const tmpPath = `${finalPath}.partial-${process.pid}`
-    if (existsSync(tmpPath)) unlinkSync(tmpPath)
-    if (existsSync(finalPath)) unlinkSync(finalPath)
 
-    const db = new Database(options.dbPath, { readonly: true, create: false })
     try {
-        db.exec(`VACUUM INTO ${sqlLiteral(tmpPath)}`)
-    } finally {
-        db.close()
-    }
+        // Clear any leftover partial (file or accidental directory) before VACUUM.
+        rmSync(tmpPath, { recursive: true, force: true })
+        if (existsSync(finalPath)) unlinkSync(finalPath)
 
-    // Integrity gate before promoting — a truncated partial is worse than none.
-    const check = new Database(tmpPath, { readonly: true, create: false })
-    try {
-        const row = check.query('PRAGMA integrity_check').get() as { integrity_check?: string } | null
-        const ok = row && Object.values(row)[0] === 'ok'
-        if (!ok) {
-            throw new Error(`pre-migrate snapshot integrity_check failed: ${JSON.stringify(row)}`)
+        options.beforeVacuumInto?.({ tmpPath, snapshotDir })
+
+        const db = new Database(options.dbPath, { readonly: true, create: false })
+        try {
+            db.exec(`VACUUM INTO ${sqlLiteral(tmpPath)}`)
+        } finally {
+            db.close()
         }
-    } finally {
-        check.close()
-    }
 
-    try {
-        chmodSync(tmpPath, 0o600)
-    } catch {
-        /* best-effort */
+        // Integrity gate before promoting — a truncated partial is worse than none.
+        const check = new Database(tmpPath, { readonly: true, create: false })
+        try {
+            const row = check.query('PRAGMA integrity_check').get() as { integrity_check?: string } | null
+            const ok = row && Object.values(row)[0] === 'ok'
+            if (!ok) {
+                throw new Error(`pre-migrate snapshot integrity_check failed: ${JSON.stringify(row)}`)
+            }
+        } finally {
+            check.close()
+        }
+
+        try {
+            chmodSync(tmpPath, 0o600)
+        } catch {
+            /* best-effort */
+        }
+        applyOwnership(tmpPath, owner)
+        renameSync(tmpPath, finalPath)
+    } catch (err) {
+        removePartialSnapshotArtifacts(tmpPath)
+        // Also drop a directory-shaped obstacle left from a previous crash.
+        try { rmSync(tmpPath, { recursive: true, force: true }) } catch { /* ignore */ }
+        throw err
     }
-    applyOwnership(tmpPath, owner)
-    renameSync(tmpPath, finalPath)
 
     const info: PreMigrateSnapshotInfo = {
         path: finalPath,

@@ -5,13 +5,14 @@
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import {
+    chmodSync,
     copyFileSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    readdirSync,
     rmSync,
-    statSync,
     writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,7 @@ import {
     getLatestPreMigrateSnapshot,
     listPreMigrateSnapshots,
     prunePreMigrateSnapshots,
+    removePartialSnapshotArtifacts,
     restorePreMigrateDbSnapshot,
     takePreMigrateDbSnapshot,
 } from './preMigrateDbSnapshot'
@@ -147,6 +149,41 @@ describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
         expect(view.ageMs).toBe(5_000)
         expect(view.sizeBytes).toBeGreaterThan(0)
         expect(buildPreMigrateSnapshotView(null).present).toBe(false)
+    })
+
+    it('removePartialSnapshotArtifacts deletes truncated VACUUM INTO debris', () => {
+        const partial = join(root, 'hapi.db.pre-migrate.x.db.partial-1')
+        writeFileSync(partial, 'truncated')
+        writeFileSync(`${partial}-wal`, 'wal')
+        writeFileSync(`${partial}-shm`, 'shm')
+        removePartialSnapshotArtifacts(partial)
+        expect(existsSync(partial)).toBe(false)
+        expect(existsSync(`${partial}-wal`)).toBe(false)
+        expect(existsSync(`${partial}-shm`)).toBe(false)
+    })
+
+    it('NEGATIVE: failed VACUUM INTO does not leave a partial snapshot on disk', () => {
+        const dbPath = join(root, 'hapi.db')
+        const db = new Database(dbPath)
+        db.exec('CREATE TABLE t(x)')
+        db.close()
+        expect(() =>
+            takePreMigrateDbSnapshot({
+                dbPath,
+                dataDir: root,
+                nowMs: 1,
+                beforeVacuumInto: ({ tmpPath }) => {
+                    // Simulate a truncated VACUUM INTO target, then fail before
+                    // promote — catch path must delete main + journal sidecars.
+                    writeFileSync(tmpPath, 'truncated-partial')
+                    writeFileSync(`${tmpPath}-wal`, 'wal')
+                    writeFileSync(`${tmpPath}-shm`, 'shm')
+                    throw new Error('simulated vacuum I/O error')
+                },
+            }),
+        ).toThrow(/simulated vacuum I\/O error/)
+        const leftovers = readdirSync(join(root, 'upgrade-snapshots')).filter((n) => n.includes('.partial-'))
+        expect(leftovers).toEqual([])
     })
 
     it('NEGATIVE: staged copy failure leaves the live DB untouched', () => {
