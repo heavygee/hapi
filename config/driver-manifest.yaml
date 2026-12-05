@@ -1709,7 +1709,12 @@ layers:
     sentinel: queryWorkGraphOpenLoops
     sentinel_path: hub/src/store/workGraphOpenLoops.ts
 
-  # Tip 767217073: driver/359-fleet-a65-scheduler (heavygee/hapi#359, PR #360).
+  # driver/359-fleet-a65-scheduler (heavygee/hapi#359, PR #360). The branch is
+  # ACTIVE and still gaining Layer B hardening — this line tracks the branch
+  # tip deliberately, so do not pin a SHA here. (It read "Tip 767217073" until
+  # 2026-12-05, by which point the branch was at d41ce5292; a tip written into
+  # a comment is stale the next time anyone pushes, and a stale reference in a
+  # config file is exactly what mis-sorted hapi-gc-in in fleet-targets.yaml.)
   # Native fleet upgrade: A6.5 deadline over an idle preference window, the
   # notice/cancel path through fleetUpgradeNotify, an upgrade-drain-only #84
   # slice, and Layer B hub self-apply with health-verify + binary rollback.
