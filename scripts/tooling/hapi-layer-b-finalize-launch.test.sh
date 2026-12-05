@@ -161,6 +161,13 @@ else
     fail=1
 fi
 
+# DB_PATH must stay under /var/lib/hapi (#361)
+out="$("$LAUNCHER" --db-path /tmp/evil.db 2>&1)" && rc=0 || rc=$?
+check "rejects /tmp --db-path" test "$rc" -eq 2
+
+out="$("$LAUNCHER" --db-path '/var/lib/hapi/../tmp/evil.db' 2>&1)" && rc=0 || rc=$?
+check "rejects --db-path with .." test "$rc" -eq 2
+
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
 # restore helpers with a rewritten INSTALL_BIN.

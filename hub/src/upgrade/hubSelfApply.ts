@@ -177,6 +177,32 @@ async function supervisorStart(deps: HubSelfApplyDeps): Promise<{ code: number; 
     return deps.runCommand([...deps.systemctl, 'start', ...unitList(deps)], 120_000)
 }
 
+/** reset-failed then start — restores StartLimitBurst after a crashing new binary (#361). */
+async function supervisorRecoveryStart(deps: HubSelfApplyDeps): Promise<{ code: number; stderr: string }> {
+    await supervisorResetFailed(deps)
+    return supervisorStart(deps)
+}
+
+/**
+ * Stop must succeed before we unlink/replace the live DB (or swap the binary
+ * under a still-running writer). Ignoring a failed stop is how you restore
+ * into unlinked files while the new hub keeps writing.
+ */
+async function requireSupervisorStopped(
+    deps: HubSelfApplyDeps,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const stop = await supervisorStop(deps)
+    if (stop.code !== 0) {
+        return {
+            ok: false,
+            reason:
+                `supervisor stop failed (rc ${stop.code}): ${stop.stderr.slice(0, 300)}; `
+                + 'refusing DB/binary restore while the hub may still be running',
+        }
+    }
+    return { ok: true }
+}
+
 function resolveSnapshotHooks(deps: HubSelfApplyDeps): {
     dbPath: string
     dataDir: string
@@ -312,7 +338,7 @@ export async function applyHubSelfUpgrade(
                         + `${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
                 }
             }
-            const rbStart = await supervisorStart(deps)
+            const rbStart = await supervisorRecoveryStart(deps)
             const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
             return {
                 status: 'failed',
@@ -326,16 +352,23 @@ export async function applyHubSelfUpgrade(
 
     const start = await supervisorStart(deps)
     if (start.code !== 0) {
-        try {
-            if (!existsSync(previousPath)) {
-                return {
-                    status: 'failed',
-                    reason:
-                        `supervisor start failed (rc ${start.code}): ${start.stderr.slice(0, 200)}; `
-                        + 'previous binary missing — human intervention required',
-                }
+        if (!existsSync(previousPath)) {
+            return {
+                status: 'failed',
+                reason:
+                    `supervisor start failed (rc ${start.code}): ${start.stderr.slice(0, 200)}; `
+                    + 'previous binary missing — human intervention required',
             }
-            await supervisorStop(deps).catch(() => ({ code: 0, stderr: '' }))
+        }
+        const stopped = await requireSupervisorStopped(deps)
+        if (!stopped.ok) {
+            return {
+                status: 'failed',
+                reason:
+                    `supervisor start failed (rc ${start.code}); ${stopped.reason}`,
+            }
+        }
+        try {
             rollbackRestoreDbAndBinary({
                 hooks,
                 snapshotPath: dbSnapshotPath,
@@ -350,7 +383,7 @@ export async function applyHubSelfUpgrade(
                     + `${err instanceof Error ? err.message : String(err)}`,
             }
         }
-        const rbStart = await supervisorStart(deps)
+        const rbStart = await supervisorRecoveryStart(deps)
         const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
         if (!rbHealthy) {
             return {
@@ -382,15 +415,21 @@ export async function applyHubSelfUpgrade(
     }
 
     // Health failed — automatic rollback (non-optional). Order: stop → DB → binary → start.
-    try {
-        await supervisorStop(deps).catch(() => ({ code: 0, stderr: '' }))
-        if (!existsSync(previousPath)) {
-            return {
-                status: 'failed',
-                reason:
-                    'new hub unhealthy and previous binary missing — human intervention required',
-            }
+    if (!existsSync(previousPath)) {
+        return {
+            status: 'failed',
+            reason:
+                'new hub unhealthy and previous binary missing — human intervention required',
         }
+    }
+    const stopped = await requireSupervisorStopped(deps)
+    if (!stopped.ok) {
+        return {
+            status: 'failed',
+            reason: `new hub unhealthy; ${stopped.reason}`,
+        }
+    }
+    try {
         rollbackRestoreDbAndBinary({
             hooks,
             snapshotPath: dbSnapshotPath,
@@ -405,7 +444,7 @@ export async function applyHubSelfUpgrade(
                 + `${err instanceof Error ? err.message : String(err)}`,
         }
     }
-    const rbStart = await supervisorStart(deps)
+    const rbStart = await supervisorRecoveryStart(deps)
     const rbHealthy = rbStart.code === 0 && await waitForHealth(deps)
     if (!rbHealthy) {
         return {

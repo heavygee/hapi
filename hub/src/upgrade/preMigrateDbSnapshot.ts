@@ -20,12 +20,19 @@
  * latent post-/health failure still needs a prior pre-migrate image, and a
  * hub DB here is non-trivial. Prune on every successful snapshot write.
  *
+ * ## Ownership (fleet-binary / root finalize)
+ *
+ * Finalize may run as root while the hub unit is `User=hapi`. Snapshot dir
+ * and restored DB must retain the service account's UID/GID or the recovered
+ * hub cannot open the DB and `/api/upgrade/currency` cannot read metadata.
+ *
  * Soup sentinel for driver-manifest: `PRE_MIGRATE_DB_SNAPSHOT`.
  */
 
 import { Database } from 'bun:sqlite'
 import {
     chmodSync,
+    chownSync,
     copyFileSync,
     existsSync,
     mkdirSync,
@@ -58,6 +65,8 @@ export type PreMigrateSnapshotInfo = {
     dbPath: string
 }
 
+export type FileOwnership = { uid: number; gid: number }
+
 export function resolveUpgradeSnapshotDir(dataDir: string): string {
     return join(dataDir, SNAPSHOT_DIR_NAME)
 }
@@ -85,6 +94,40 @@ export function freeBytesForPath(path: string): number {
     const st = statfsSync(path)
     // Prefer unprivileged available blocks (bavail).
     return Number(st.bavail) * Number(st.bsize)
+}
+
+export function readFileOwnership(path: string): FileOwnership | null {
+    try {
+        const st = statSync(path)
+        return { uid: st.uid, gid: st.gid }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Best-effort ownership restore. No-op when not root / unsupported; never throws
+ * for EPERM (pet installs run as the hub user already).
+ */
+export function applyOwnership(path: string, owner: FileOwnership | null | undefined): void {
+    if (!owner) return
+    try {
+        chownSync(path, owner.uid, owner.gid)
+    } catch {
+        /* best-effort — non-root finalize cannot chown */
+    }
+}
+
+function ensureSnapshotDir(dataDir: string, owner: FileOwnership | null): string {
+    const snapshotDir = resolveUpgradeSnapshotDir(dataDir)
+    mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
+    applyOwnership(snapshotDir, owner)
+    try {
+        chmodSync(snapshotDir, 0o700)
+    } catch {
+        /* best-effort */
+    }
+    return snapshotDir
 }
 
 /**
@@ -129,9 +172,11 @@ export function takePreMigrateDbSnapshot(options: {
     if (!existsSync(options.dbPath)) {
         throw new Error(`pre-migrate snapshot: database missing: ${options.dbPath}`)
     }
-    const snapshotDir = resolveUpgradeSnapshotDir(options.dataDir)
+    // Match the live DB's owner so root finalize leaves files the hub user can read.
+    const owner = readFileOwnership(options.dbPath)
+        ?? readFileOwnership(options.dataDir)
+    const snapshotDir = ensureSnapshotDir(options.dataDir, owner)
     assertFreeSpaceForSnapshot({ dbPath: options.dbPath, snapshotDir })
-    mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
 
     const nowMs = options.nowMs ?? Date.now()
     const finalPath = join(snapshotDir, snapshotFilename(nowMs))
@@ -158,13 +203,13 @@ export function takePreMigrateDbSnapshot(options: {
         check.close()
     }
 
-    renameSync(tmpPath, finalPath)
     try {
-        // Match store chmod for the live DB family.
-        chmodSync(finalPath, 0o600)
+        chmodSync(tmpPath, 0o600)
     } catch {
         /* best-effort */
     }
+    applyOwnership(tmpPath, owner)
+    renameSync(tmpPath, finalPath)
 
     const info: PreMigrateSnapshotInfo = {
         path: finalPath,
@@ -172,30 +217,65 @@ export function takePreMigrateDbSnapshot(options: {
         sizeBytes: statSync(finalPath).size,
         dbPath: options.dbPath,
     }
-    writeSnapshotMeta(options.dataDir, info)
+    writeSnapshotMeta(options.dataDir, info, owner)
     prunePreMigrateSnapshots(options.dataDir)
     return info
+}
+
+export type RestorePreMigrateDbSnapshotOptions = {
+    dbPath: string
+    snapshotPath: string
+    /** Test seam — default copyFileSync. */
+    copyFile?: typeof copyFileSync
 }
 
 /**
  * Replace the live DB (and WAL/SHM sidecars) with a VACUUM INTO snapshot.
  * Caller must stop the hub first so no writer holds the files.
+ *
+ * Stages the full copy BEFORE deleting any live files so ENOSPC mid-copy
+ * cannot leave the configured path empty (Store would create:true a fresh DB).
  */
-export function restorePreMigrateDbSnapshot(options: {
-    dbPath: string
-    snapshotPath: string
-}): void {
+export function restorePreMigrateDbSnapshot(options: RestorePreMigrateDbSnapshotOptions): void {
     if (!existsSync(options.snapshotPath)) {
         throw new Error(`pre-migrate restore: snapshot missing: ${options.snapshotPath}`)
     }
     const dir = dirname(options.dbPath)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
 
-    for (const path of hubDbSidecarPaths(options.dbPath)) {
+    // Capture ownership from the live main (or its parent) before we replace it.
+    const owner = readFileOwnership(options.dbPath)
+        ?? readFileOwnership(dir)
+        ?? readFileOwnership(options.snapshotPath)
+
+    const copyFile = options.copyFile ?? copyFileSync
+    const tmp = `${options.dbPath}.restore-${process.pid}`
+    if (existsSync(tmp)) unlinkSync(tmp)
+
+    // Stage complete replacement first — live files untouched until this succeeds.
+    try {
+        copyFile(options.snapshotPath, tmp)
+    } catch (err) {
+        try { unlinkSync(tmp) } catch { /* ignore */ }
+        throw new Error(
+            `pre-migrate restore: staged copy failed (live DB untouched): `
+            + `${err instanceof Error ? err.message : String(err)}`,
+        )
+    }
+    try {
+        chmodSync(tmp, 0o600)
+    } catch {
+        /* best-effort */
+    }
+    applyOwnership(tmp, owner)
+
+    // Sidecars must go — a restored main + stale WAL is worse than no WAL.
+    for (const path of [`${options.dbPath}-wal`, `${options.dbPath}-shm`]) {
         if (existsSync(path)) {
             try {
                 unlinkSync(path)
             } catch (err) {
+                try { unlinkSync(tmp) } catch { /* ignore */ }
                 throw new Error(
                     `pre-migrate restore: could not remove ${path}: `
                     + `${err instanceof Error ? err.message : String(err)}`,
@@ -204,10 +284,9 @@ export function restorePreMigrateDbSnapshot(options: {
         }
     }
 
-    const tmp = `${options.dbPath}.restore-${process.pid}`
-    if (existsSync(tmp)) unlinkSync(tmp)
-    copyFileSync(options.snapshotPath, tmp)
+    // Atomic replace of the main file (rename over existing is OK on same FS).
     renameSync(tmp, options.dbPath)
+    applyOwnership(options.dbPath, owner)
     try {
         chmodSync(options.dbPath, 0o600)
     } catch {
@@ -218,10 +297,16 @@ export function restorePreMigrateDbSnapshot(options: {
 export function listPreMigrateSnapshots(dataDir: string): PreMigrateSnapshotInfo[] {
     const dir = resolveUpgradeSnapshotDir(dataDir)
     if (!existsSync(dir)) return []
-    const names = readdirSync(dir)
-        .filter((n) => n.startsWith(SNAPSHOT_PREFIX) && n.endsWith(SNAPSHOT_SUFFIX) && !n.includes('.partial-'))
-        .sort()
-        .reverse()
+    let names: string[]
+    try {
+        names = readdirSync(dir)
+            .filter((n) => n.startsWith(SNAPSHOT_PREFIX) && n.endsWith(SNAPSHOT_SUFFIX) && !n.includes('.partial-'))
+            .sort()
+            .reverse()
+    } catch {
+        // EACCES from root-owned 0700 dir must not 500 the currency endpoint.
+        return []
+    }
     const out: PreMigrateSnapshotInfo[] = []
     for (const name of names) {
         const path = join(dir, name)
@@ -261,10 +346,20 @@ export function prunePreMigrateSnapshots(
     }
 }
 
-function writeSnapshotMeta(dataDir: string, info: PreMigrateSnapshotInfo): void {
-    const dir = resolveUpgradeSnapshotDir(dataDir)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(dir, META_NAME), `${JSON.stringify(info, null, 2)}\n`, 'utf8')
+function writeSnapshotMeta(
+    dataDir: string,
+    info: PreMigrateSnapshotInfo,
+    owner: FileOwnership | null,
+): void {
+    const dir = ensureSnapshotDir(dataDir, owner)
+    const metaPath = join(dir, META_NAME)
+    writeFileSync(metaPath, `${JSON.stringify(info, null, 2)}\n`, 'utf8')
+    try {
+        chmodSync(metaPath, 0o600)
+    } catch {
+        /* best-effort */
+    }
+    applyOwnership(metaPath, owner)
 }
 
 function readSnapshotMeta(dataDir: string): PreMigrateSnapshotInfo | null {
@@ -293,15 +388,20 @@ export function buildPreMigrateSnapshotView(
     if (!dataDir) {
         return { present: false, path: null, createdAt: null, ageMs: null, sizeBytes: null }
     }
-    const latest = getLatestPreMigrateSnapshot(dataDir)
-    if (!latest) {
+    try {
+        const latest = getLatestPreMigrateSnapshot(dataDir)
+        if (!latest) {
+            return { present: false, path: null, createdAt: null, ageMs: null, sizeBytes: null }
+        }
+        return {
+            present: true,
+            path: latest.path,
+            createdAt: new Date(latest.createdAtMs).toISOString(),
+            ageMs: Math.max(0, nowMs - latest.createdAtMs),
+            sizeBytes: latest.sizeBytes,
+        }
+    } catch {
+        // Permission / IO errors must not 500 currency.
         return { present: false, path: null, createdAt: null, ageMs: null, sizeBytes: null }
-    }
-    return {
-        present: true,
-        path: latest.path,
-        createdAt: new Date(latest.createdAtMs).toISOString(),
-        ageMs: Math.max(0, nowMs - latest.createdAtMs),
-        sizeBytes: latest.sizeBytes,
     }
 }
