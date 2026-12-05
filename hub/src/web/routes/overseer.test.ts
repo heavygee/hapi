@@ -138,6 +138,37 @@ describe('overseer routes', () => {
         expect(res.status).toBe(400)
     })
 
+    it('POST /overseer/convo-turns refuses tenant session-less and cross-ns writes (#360 P1)', async () => {
+        const store = new Store(':memory:')
+        const owner = store.sessions.getOrCreateSession(
+            'owner-session-aaaaaaaa',
+            { name: 'owner' },
+            null,
+            'default'
+        )
+        const tenantApp = buildApp(store, 'tenant-a')
+
+        const sessionLess = await tenantApp.request('/api/overseer/convo-turns', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operatorText: 'leak', overseerText: 'into owner history' })
+        })
+        expect(sessionLess.status).toBe(403)
+
+        const crossNs = await tenantApp.request('/api/overseer/convo-turns', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                operatorText: 'attribute',
+                overseerText: 'to owner session',
+                relatedSessionId: owner.id
+            })
+        })
+        expect(crossNs.status).toBe(403)
+
+        expect(store.events.query({ eventType: 'convo_turn', limit: 10 }).events).toEqual([])
+    })
+
     it('GET /overseer/brains reports profiles + a null active until one is set', async () => {
         const prev = process.env.OVERSEER_BRAIN_URL
         process.env.OVERSEER_BRAIN_URL = 'http://brain.test/v1'

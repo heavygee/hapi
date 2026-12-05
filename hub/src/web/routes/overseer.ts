@@ -257,6 +257,13 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         try {
             const overseer = engine.getOverseer(c.get('namespace'))
+            const relatedSessionId = parsed.data.relatedSessionId ?? null
+            // Ownership check before the brain call — refuse session-less tenant
+            // writes and foreign session IDs without burning a converse (#360 P1).
+            if (!overseer.canWriteConvoTurn(relatedSessionId)) {
+                return c.json({ error: 'Forbidden for this namespace' }, 403)
+            }
+
             const { reply, toolTrace } = await runOverseerConverse({
                 overseer,
                 config,
@@ -264,14 +271,17 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
             })
 
             const lastOperator = [...messages].reverse().find((m) => m.role === 'operator')?.content ?? ''
-            overseer.recordConvoTurn({
+            const recorded = overseer.recordConvoTurn({
                 operatorText: lastOperator,
                 overseerText: reply,
-                relatedSessionId: parsed.data.relatedSessionId ?? null,
+                relatedSessionId,
                 toolCalls: toolTrace
                     .filter((t) => t.ok)
                     .map((t) => ({ tool: t.tool, argsSummary: JSON.stringify(t.args).slice(0, 500) }))
             })
+            if (!recorded) {
+                return c.json({ error: 'Forbidden for this namespace' }, 403)
+            }
 
             return c.json({ reply, toolTrace, model: config.model, brainOnline: true })
         } catch (error) {
@@ -321,10 +331,16 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'operatorText or overseerText is required' }, 400)
         }
 
-        const event = engine.getOverseer(c.get('namespace')).recordConvoTurn({
+        const overseer = engine.getOverseer(c.get('namespace'))
+        const relatedSessionId = parsed.data.relatedSessionId ?? null
+        if (!overseer.canWriteConvoTurn(relatedSessionId)) {
+            return c.json({ error: 'Forbidden for this namespace' }, 403)
+        }
+
+        const event = overseer.recordConvoTurn({
             operatorText: parsed.data.operatorText,
             overseerText: parsed.data.overseerText,
-            relatedSessionId: parsed.data.relatedSessionId ?? null,
+            relatedSessionId,
             relatedEventId: parsed.data.relatedEventId ?? null,
             toolCalls: parsed.data.toolCalls,
             ts: parsed.data.ts

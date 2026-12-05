@@ -583,6 +583,58 @@ describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
         expect(tenantHits.events).toEqual([])
     })
 
+    it('refuses session-less and cross-namespace convo_turn writes (#360 P1)', () => {
+        const store = new Store(':memory:')
+        const owner = store.sessions.getOrCreateSession(
+            'owner-session-aaaaaaaa',
+            { flavor: 'claude', path: '/tmp/owner', name: 'owner' },
+            null,
+            'default'
+        )
+        const tenant = store.sessions.getOrCreateSession(
+            'tenant-session-bbbbbbbb',
+            { flavor: 'claude', path: '/tmp/tenant', name: 'tenant' },
+            null,
+            'tenant-a'
+        )
+        const engine = buildEngine(store)
+        const overseerTenant = engine.getOverseer('tenant-a')
+
+        expect(overseerTenant.canWriteConvoTurn(null)).toBe(false)
+        expect(overseerTenant.recordConvoTurn({
+            operatorText: 'inject into owner history',
+            overseerText: 'nope'
+        })).toBeNull()
+
+        expect(overseerTenant.canWriteConvoTurn(owner.id)).toBe(false)
+        expect(overseerTenant.recordConvoTurn({
+            operatorText: 'attribute to owner session',
+            overseerText: 'nope',
+            relatedSessionId: owner.id
+        })).toBeNull()
+
+        expect(overseerTenant.canWriteConvoTurn(tenant.id)).toBe(true)
+        expect(overseerTenant.recordConvoTurn({
+            operatorText: 'tenant owned',
+            overseerText: 'ok',
+            relatedSessionId: tenant.id
+        })).not.toBeNull()
+
+        const ownerDangling = engine.getOverseer('default').recordConvoTurn({
+            operatorText: 'owner only',
+            overseerText: ''
+        })
+        expect(ownerDangling).not.toBeNull()
+        expect(overseerTenant.completeConvoTurn({
+            eventId: ownerDangling!.id,
+            overseerText: 'hijack'
+        })).toBeNull()
+        expect(engine.getOverseer('default').completeConvoTurn({
+            eventId: ownerDangling!.id,
+            overseerText: 'owner reply'
+        })?.id).toBe(ownerDangling!.id)
+    })
+
     it('query_open_loops and explain_priority stay inside the caller namespace (#360 P1)', () => {
         const store = new Store(':memory:')
         const inA = store.sessions.getOrCreateSession(

@@ -803,7 +803,17 @@ export class OverseerEntity {
 
     // --- convo_turn writeback -----------------------------------------------
 
+    /**
+     * Pure ownership check for convo_turn writes (and converse preflight).
+     * Session-less → default namespace only; session-linked → unique resolve in
+     * this entity's session list (#360 P1).
+     */
+    canWriteConvoTurn(relatedSessionId?: string | null): boolean {
+        return this.eventInCallerScope({ relatedSessionId: relatedSessionId ?? null })
+    }
+
     recordConvoTurn(input: OverseerConvoTurnInput): StoredSystemEvent | null {
+        if (!this.canWriteConvoTurn(input.relatedSessionId ?? null)) return null
         const eventInput = buildOverseerConvoTurnEventInput({ ...input, ts: input.ts ?? this.now() })
         return this.events.insert(eventInput)
     }
@@ -819,6 +829,7 @@ export class OverseerEntity {
     }): StoredSystemEvent | null {
         const existing = this.events.getById(input.eventId)
         if (!existing || existing.eventType !== OVERSEER_CONVO_TURN_EVENT_TYPE) return null
+        if (!this.eventInCallerScope(existing)) return null
         let operatorText = ''
         try {
             const parsed: unknown = existing.payloadJson ? JSON.parse(existing.payloadJson) : null
