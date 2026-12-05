@@ -26,6 +26,15 @@ import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope, extract
 import type { Server } from 'socket.io'
 import { randomUUID, createHash } from 'node:crypto'
 import { getEffectiveFleetUpgradePolicy } from '../upgrade/fleetUpgradePolicy'
+import { runFleetUpgradeScheduleTick } from '../upgrade/fleetUpgradeOrchestrator'
+import {
+    FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    clearFleetUpgradeDrain,
+    fleetUpgradeDrainRefuseMessage,
+    isFleetUpgradeDrainArmed,
+} from '../upgrade/fleetUpgradeDrain'
+import { touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
+import { tickHubLocalLayerBSchedule } from '../upgrade/hubLayerBRuntime'
 import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
@@ -1138,8 +1147,8 @@ export class SyncEngine {
         return this.overseerEvents.list(options)
     }
 
-    getSystemEventCount(): number {
-        return this.overseerEvents.count()
+    getSystemEventCount(namespace?: string | null): number {
+        return this.overseerEvents.count(namespace)
     }
 
     /**
@@ -1221,7 +1230,17 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
-        if (wasThinking && !this.sessionCache.getSession(payload.sid)?.thinking) {
+        const after = this.sessionCache.getSession(payload.sid)
+        const nowThinking = after?.thinking === true
+        // Reset A6.5 continuous-idle between machine keepalives (#360) — short
+        // turns must not preserve a stale idleSinceMs from the prior tick.
+        if (wasThinking !== nowThinking) {
+            const machineId = after?.metadata?.machineId
+                ?? before?.metadata?.machineId
+                ?? null
+            touchFleetUpgradeWorkingState(machineId, nowThinking, Date.now())
+        }
+        if (wasThinking && !nowThinking) {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }
@@ -2237,13 +2256,24 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         // Effective policy (hub default or per-machine override).
         if (getEffectiveFleetUpgradePolicy(machineId) !== 'auto') {
+            // Leaving auto must release this machine's pressure drain so
+            // sendMessage is not stuck refusing turns forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
             return
         }
         const machine = this.machineCache.getMachine(machineId)
         if (!machine?.active || !machine.metadata) {
+            // Offline owner must not hold pressure drain forever (#360 P1).
+            if (machine && !machine.active) {
+                clearFleetUpgradeDrain(machineId)
+            }
             return
         }
         if (machine.metadata.versionHandoffDisabled === true) {
+            // Same stuck-drain class as leaving auto: handoff-disabled hosts
+            // never reach the scheduler, so clear this machine's pressure drain
+            // or sendMessage stays refused forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
             return
         }
         // Platform-aware offer (#284): do not trail-check win32 machines against
@@ -2264,48 +2294,89 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             return
         }
         this.clearFleetUpgradeCooldownIfTargetMoved(offer)
-        if (!machineTrailsUpgradeOffer(
+        const trailing = machineTrailsUpgradeOffer(
             offer,
             machine.metadata.happyCliVersion,
             machine.metadata.capabilities,
             machine.metadata.cliArtifactGeneration,
-        )) {
-            return
-        }
-        if (!options?.bypassCooldown) {
-            const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
-            if (Date.now() - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS) {
-                return
-            }
-        }
+        )
+        const tipKey = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        const nowMs = Date.now()
+        const workingIds = this.listWorkingSessionIdsOnMachine(machineId, machine.namespace)
+        const isWorking = workingIds.length > 0
         const host = machine.metadata.host ?? machine.metadata.displayName ?? machineId
+
+        // A6.5 schedule (#359): auto keepalive is no longer instant-on-idle.
+        // Soft path requires continuous idle + notice; force at deadline may
+        // bypass the #270 idle-gate. Deliberate push still uses upgradeMachineRunner
+        // directly (idle-gate only, no dwell).
         try {
-            const result = await this.upgradeMachineRunner(machineId, machine.namespace)
-            console.warn('[fleet-upgrade] auto attempt', {
+            const decision = await runFleetUpgradeScheduleTick({
                 machineId,
-                host,
-                channel: offer.channel,
-                source: options?.source ?? 'machine-alive',
-                result,
+                tipKey,
+                trailing,
+                nowMs,
+                isWorking,
+                apply: async ({ bypassIdleGate, phase, reason }) => {
+                    if (!options?.bypassCooldown) {
+                        const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
+                        if (nowMs - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS && phase !== 'force') {
+                            return { ok: false, message: 'legacy attempt cooldown' }
+                        }
+                    }
+                    const result = await this.upgradeMachineRunner(machineId, machine.namespace, {
+                        bypassIdleGate,
+                    })
+                    console.warn('[fleet-upgrade] scheduled auto attempt', {
+                        machineId,
+                        host,
+                        channel: offer.channel,
+                        source: options?.source ?? 'machine-alive',
+                        phase,
+                        reason,
+                        bypassIdleGate,
+                        result,
+                    })
+                    if (result.type === 'success' || (result.type === 'error' && result.code === 'upgrade_failed')) {
+                        this.fleetUpgradeAttemptAt.set(machineId, Date.now())
+                    }
+                    if (result.type === 'error' && result.code === 'upgrade_failed') {
+                        this.eventPublisher.sendToast(
+                            machine.namespace,
+                            'Runner upgrade failed',
+                            `${host}: ${result.message}`,
+                        )
+                    }
+                    // Layer B: after a successful scheduled runner apply, tick the
+                    // hub-local scheduler (WORKING / notice / cooldown / force) —
+                    // never call armHubLayerBApply() directly (#360 P1).
+                    if (result.type === 'success') {
+                        try {
+                            await tickHubLocalLayerBSchedule(Date.now(), {
+                                isWorking: this.hasAnyWorkingSessions(),
+                            })
+                        } catch (layerBErr) {
+                            console.warn('[fleet-upgrade] hub-local Layer B schedule failed', {
+                                machineId,
+                                message: layerBErr instanceof Error ? layerBErr.message : String(layerBErr),
+                            })
+                        }
+                    }
+                    return {
+                        ok: result.type === 'success',
+                        // upgrade_unavailable must not start abort cooldown —
+                        // keepalive retries after runner re-registers RPC (#292).
+                        transient: result.type === 'error' && result.code === 'upgrade_unavailable',
+                        message: result.type === 'success' ? result.message : result.message,
+                    }
+                },
             })
-            // Cooldown only after a real attempt outcome that should not hammer.
-            // upgrade_unavailable / deferred: RPC not live or soup mid-build — retry next keepalive.
-            if (result.type === 'success' || (result.type === 'error' && result.code === 'upgrade_failed')) {
-                this.fleetUpgradeAttemptAt.set(machineId, Date.now())
-            }
-            if (result.type === 'error' && result.code === 'upgrade_failed') {
-                this.eventPublisher.sendToast(
-                    machine.namespace,
-                    'Runner upgrade failed',
-                    `${host}: ${result.message}`,
-                )
+            if (decision.action !== 'noop' && decision.action !== 'wait') {
+                console.warn('[fleet-upgrade] schedule', { machineId, host, decision })
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            console.warn('[fleet-upgrade] auto attempt failed', {
-                machineId,
-                message,
-            })
+            console.warn('[fleet-upgrade] schedule tick failed', { machineId, message })
             this.fleetUpgradeAttemptAt.set(machineId, Date.now())
             this.eventPublisher.sendToast(
                 machine.namespace,
@@ -2469,7 +2540,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      * Ask a remote runner to upgrade to the hub's offered generation.
      * Concurrent callers for the same machine share one in-flight attempt.
      */
-    async upgradeMachineRunner(machineId: string, namespace: string): Promise<
+    async upgradeMachineRunner(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
         | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
         | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
     > {
@@ -2477,7 +2552,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (existing) {
             return await existing
         }
-        const task = this.upgradeMachineRunnerUnlocked(machineId, namespace)
+        const task = this.upgradeMachineRunnerUnlocked(machineId, namespace, options)
         this.fleetUpgradeInFlight.set(machineId, task)
         try {
             return await task
@@ -2488,7 +2563,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
     }
 
-    private async upgradeMachineRunnerUnlocked(machineId: string, namespace: string): Promise<
+    private async upgradeMachineRunnerUnlocked(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
         | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
         | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
     > {
@@ -2510,8 +2589,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // on this machine is mid-turn (`thinking` = WORKING). Idle sessions do
         // not block: the supervised restart terminates them. Under pull that is
         // the box's own choice to take the seal (see fleet-seal-contract).
+        // #359 A6.5 force path may set bypassIdleGate after the deadline.
         const workingSessionIds = this.listWorkingSessionIdsOnMachine(machineId, namespace)
-        if (workingSessionIds.length > 0) {
+        if (workingSessionIds.length > 0 && !options?.bypassIdleGate) {
             const sample = workingSessionIds.slice(0, 3).join(', ')
             const more = workingSessionIds.length > 3 ? ` (+${workingSessionIds.length - 3} more)` : ''
             return {
@@ -2712,7 +2792,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 this.triggerDedupIfNeeded(session.id)
             }
         })()
-        this.machineCache.expireInactive?.()
+        const offlineMachines = this.machineCache.expireInactive?.() ?? []
+        for (const machineId of offlineMachines) {
+            clearFleetUpgradeDrain(machineId)
+        }
         this.overseerEvents.checkStaleSessions(this.sessionCache.getSessions())
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
@@ -3012,6 +3095,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             .map((session) => session.id)
     }
 
+    /**
+     * Any mid-turn session on this hub (#360 hub-local Layer B gate).
+     * Layer B restarts hub (+ co-located runner), so any WORKING session
+     * blocks soft apply — not only sessions on one machineId.
+     */
+    hasAnyWorkingSessions(): boolean {
+        return this.sessionCache.getSessions().some((session) => session.thinking === true)
+    }
+
     async sendMessage(
         sessionId: string,
         payload: {
@@ -3043,7 +3135,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        if (!this.sessionCache.getSession(sessionId)?.thinking) {
+        // #359 thin #84 slice: upgrade-drain refuses NEW turn-starting sends.
+        // Mid-turn (already thinking) may finish — including steers into it.
+        // Distinct from hapi-restart-hub patient drain (do not share that signal).
+        const existingSession = this.sessionCache.getSession(sessionId)
+        if (isFleetUpgradeDrainArmed() && !existingSession?.thinking) {
+            const err = new Error(fleetUpgradeDrainRefuseMessage()) as Error & { code?: string }
+            err.code = FLEET_UPGRADE_DRAIN_REFUSED_CODE
+            throw err
+        }
+        if (!existingSession?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
@@ -3063,6 +3164,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        // Hub-side queued prompt sets thinking=true before CLI keepalive — reset
+        // A6.5 continuous-idle here too, not only on the rising-edge alive (#360 P2).
+        const queuedSession = this.sessionCache.getSession(actualSessionId)
+        touchFleetUpgradeWorkingState(
+            queuedSession?.metadata?.machineId ?? null,
+            true,
+            Date.now(),
+        )
     }
 
     /**

@@ -44,6 +44,8 @@ import {
 import { readSettings } from './config/settings'
 import { getFleetUpgradePolicy, initFleetUpgradePolicy } from './upgrade/fleetUpgradePolicy'
 import { registerEnvFleetUpgradeAlertWebhook } from './upgrade/fleetUpgradeNotify'
+import { initFleetUpgradeCurrency } from './upgrade/fleetUpgradeCurrency'
+import { tickHubLocalLayerBSchedule } from './upgrade/hubLayerBRuntime'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -257,6 +259,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         persisted: persistedSettings?.fleetUpgradePolicy,
         persistedMachinePolicies: persistedSettings?.fleetUpgradeMachinePolicies,
     })
+    initFleetUpgradeCurrency({ dataDir: config.dataDir })
     const baseCorsOrigins = normalizeOrigins(config.corsOrigins)
     const relayCorsOrigin = normalizeOrigin(officialWebUrl)
     const corsOrigins = relayFlag.enabled
@@ -615,6 +618,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         )
         upstreamSealSubscriber = startUpstreamSealSubscriber({
             config: upstreamSealConfig,
+            // Re-read Settings each poll — startup snapshot must not freeze apply (#360 P1).
+            getPolicy: () => getFleetUpgradePolicy(),
             invalidateOfferCache: () => {
                 cachedUpgradeOffer = null
             },
@@ -630,6 +635,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                         + result.reason,
                     )
                 }
+                // Hub-local Layer B schedule is independent of runner trailing (#360 P1).
+                void tickHubLocalLayerBSchedule(Date.now(), {
+                    isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+                }).catch((err) => {
+                    console.warn(
+                        '[Hub] hub-local Layer B schedule failed:',
+                        err instanceof Error ? err.message : err,
+                    )
+                })
             },
             onError: (error) => {
                 console.warn(
@@ -640,9 +654,25 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         })
     }
 
+    // Periodic hub-local A6.5 tick even when seal poll is unset but soup tip exists
+    // (pets that materialize via other paths / already-current runners).
+    const hubLayerBIntervalMs = Number(process.env.HAPI_LAYER_B_TICK_MS) || 60_000
+    const hubLayerBTimer = setInterval(() => {
+        void tickHubLocalLayerBSchedule(Date.now(), {
+            isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+        }).catch((err) => {
+            console.warn(
+                '[Hub] hub-local Layer B tick failed:',
+                err instanceof Error ? err.message : err,
+            )
+        })
+    }, Math.max(15_000, hubLayerBIntervalMs))
+    // Don't keep the process alive solely for this timer.
+    hubLayerBTimer.unref?.()
 
     return {
         stop: async () => {
+            clearInterval(hubLayerBTimer)
             upstreamSealSubscriber?.stop()
             upstreamSealSubscriber = null
             disposeFleetUpgradeAlertWebhook?.()

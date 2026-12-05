@@ -83,24 +83,34 @@ export async function setFleetUpgradeMachinePolicy(
     if (!id) {
         throw new Error('machineId required')
     }
-    const next = { ...cachedMachinePolicies }
-    if (policy === null) {
-        delete next[id]
-    } else {
-        next[id] = policy
-    }
     if (!dataDir) {
+        const next = { ...cachedMachinePolicies }
+        if (policy === null) {
+            delete next[id]
+        } else {
+            next[id] = policy
+        }
         cachedMachinePolicies = next
         return { ...cachedMachinePolicies }
     }
     const file = getSettingsFile(dataDir)
-    await updateSettings(file, (settings) => ({
-        settings: {
-            ...settings,
-            fleetUpgradeMachinePolicies: Object.keys(next).length > 0 ? next : undefined,
-        },
-        result: undefined,
-    }))
+    // Build next from settings inside the lock — concurrent machine updates must
+    // not both snapshot the same cached map and drop each other's write (#360 P2).
+    const next = await updateSettings(file, (settings) => {
+        const merged = normalizeMachinePolicies(settings.fleetUpgradeMachinePolicies)
+        if (policy === null) {
+            delete merged[id]
+        } else {
+            merged[id] = policy
+        }
+        return {
+            settings: {
+                ...settings,
+                fleetUpgradeMachinePolicies: Object.keys(merged).length > 0 ? merged : undefined,
+            },
+            result: merged,
+        }
+    })
     cachedMachinePolicies = next
     return { ...cachedMachinePolicies }
 }

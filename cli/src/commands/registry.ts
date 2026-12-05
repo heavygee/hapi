@@ -39,6 +39,9 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['mcp-proxy', async () => (await import('./mcpProxy')).mcpProxyCommand],
     ['hub', async () => (await import('./hub')).hubCommand],
     ['server', async () => ({ ...(await import('./hub')).hubCommand, name: 'server' })],
+    // Fork-only Layer B finalize (#359): compiled-binary entry for systemd-run
+    // oneshot outside the hub cgroup (Codex P1 on heavygee/hapi#360).
+    ['layer-b-finalize', async () => (await import('./layerBFinalize')).layerBFinalizeCommand],
     ['hook-forwarder', async () => (await import('./hookForwarder')).hookForwarderCommand],
     ['doctor', async () => (await import('./doctor')).doctorCommand],
     ['resume', async () => (await import('./resume')).resumeCommand],

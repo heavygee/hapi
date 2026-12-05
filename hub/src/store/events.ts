@@ -58,6 +58,9 @@ export type ListSystemEventsOptions = {
     attentionCandidate?: 0 | 1 | null
     eventType?: string | null
     sourceKind?: string | null
+    /** When set, only events tied to sessions in this namespace (plus
+     *  session-less rows for the `default` namespace only). (#360 P1) */
+    namespace?: string | null
 }
 
 /** Extended read-only filter set for the Overseer `query_events` tool. */
@@ -272,6 +275,22 @@ export function listSystemEvents(db: Database, options: ListSystemEventsOptions 
         clauses.push('id < ?')
         params.push(options.beforeId)
     }
+    if (options.namespace) {
+        // No namespace column on overseer_events — isolate via sessions join.
+        // Session-less rows (channel fanout) are default-namespace only.
+        clauses.push(`(
+            (
+                related_session_id IS NULL
+                AND ? = 'default'
+            )
+            OR EXISTS (
+                SELECT 1 FROM sessions s
+                WHERE s.id = overseer_events.related_session_id
+                  AND s.namespace = ?
+            )
+        )`)
+        params.push(options.namespace, options.namespace)
+    }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
     const rows = db.prepare(
@@ -424,8 +443,22 @@ export function insertEventLink(
     return id
 }
 
-export function countSystemEvents(db: Database): number {
-    const row = db.prepare('SELECT COUNT(*) AS count FROM overseer_events').get() as { count: number }
+export function countSystemEvents(db: Database, namespace?: string | null): number {
+    if (!namespace) {
+        const row = db.prepare('SELECT COUNT(*) AS count FROM overseer_events').get() as { count: number }
+        return row.count
+    }
+    const row = db.prepare(`
+        SELECT COUNT(*) AS count FROM overseer_events
+        WHERE (
+            (related_session_id IS NULL AND ? = 'default')
+            OR EXISTS (
+                SELECT 1 FROM sessions s
+                WHERE s.id = overseer_events.related_session_id
+                  AND s.namespace = ?
+            )
+        )
+    `).get(namespace, namespace) as { count: number }
     return row.count
 }
 

@@ -80,4 +80,15 @@ describe('fleetUpgradeNotify', () => {
             globalThis.fetch = prev
         }
     })
+
+    it('NEGATIVE: hung webhook cannot block emitFleetUpgradeAlert past timeout', async () => {
+        const start = Date.now()
+        registerFleetUpgradeAlertNotifier(async () => {
+            await new Promise(() => { /* never resolves */ })
+        })
+        await emitFleetUpgradeAlert(sampleEvent)
+        const elapsed = Date.now() - start
+        expect(elapsed).toBeGreaterThanOrEqual(4_500)
+        expect(elapsed).toBeLessThan(8_000)
+    }, 15_000)
 })

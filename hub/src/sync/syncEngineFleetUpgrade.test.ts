@@ -1,8 +1,12 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
+import {
+    getFleetUpgradeCurrency,
+    resetFleetUpgradeCurrencyForTests,
+} from '../upgrade/fleetUpgradeCurrency'
 import {
     resetFleetUpgradePolicyForTests,
     setFleetUpgradeMachinePolicy,
@@ -59,7 +63,27 @@ function registerSkewedRunner(
 }
 
 describe('SyncEngine deliberate fleet push', () => {
-    it('keepalive auto-upgrades when hub policy is auto (no machine override) (#292)', async () => {
+    const prevIdle = process.env.HAPI_FLEET_UPGRADE_IDLE_MS
+    const prevNotice = process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
+
+    beforeEach(() => {
+        resetFleetUpgradeCurrencyForTests()
+        // Default A6.5 knobs for schedule-armed assertions (not instant apply).
+        delete process.env.HAPI_FLEET_UPGRADE_IDLE_MS
+        delete process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
+    })
+
+    afterEach(() => {
+        resetFleetUpgradeCurrencyForTests()
+        if (prevIdle === undefined) delete process.env.HAPI_FLEET_UPGRADE_IDLE_MS
+        else process.env.HAPI_FLEET_UPGRADE_IDLE_MS = prevIdle
+        if (prevNotice === undefined) delete process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
+        else process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = prevNotice
+    })
+
+    it('keepalive under hub auto schedules currency instead of instant apply (#292 / #359)', async () => {
+        // (a) intended: auto = schedule, then apply when idle dwell / A6.5 force —
+        // a keepalive must NOT call upgradeMachineRunner immediately.
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('auto')
         const { engine } = makeEngine()
@@ -72,16 +96,20 @@ describe('SyncEngine deliberate fleet push', () => {
 
         try {
             registerSkewedRunner(engine, 'homelab')
-            await Bun.sleep(20)
-            // Joining the fleet = hub default auto = keepalive pull-apply.
-            expect(upgrade).toHaveBeenCalled()
+            await Bun.sleep(40)
+            expect(upgrade).not.toHaveBeenCalled()
+            const row = getFleetUpgradeCurrency('homelab')
+            expect(row).not.toBeNull()
+            expect(row?.newerAvailableSinceMs).toBeGreaterThan(0)
+            expect(row?.tipKey).toContain(TEST_OFFER.targetVersion)
+            expect(row?.tipKey).toContain(TEST_OFFER.targetGeneration ?? '')
         } finally {
             engine.stop()
             resetFleetUpgradePolicyForTests()
         }
     })
 
-    it('keepalive auto-upgrades machines with effective per-machine auto', async () => {
+    it('keepalive under per-machine auto arms schedule (not instant apply)', async () => {
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
         const { engine } = makeEngine()
@@ -94,20 +122,29 @@ describe('SyncEngine deliberate fleet push', () => {
 
         try {
             registerSkewedRunner(engine, 'homelab')
-            await Bun.sleep(10)
+            await Bun.sleep(20)
             expect(upgrade).not.toHaveBeenCalled()
+            expect(getFleetUpgradeCurrency('homelab')).toBeNull()
 
             await setFleetUpgradeMachinePolicy('homelab', 'auto')
             engine.handleMachineAlive({ machineId: 'homelab', time: Date.now() })
-            await Bun.sleep(20)
-            expect(upgrade).toHaveBeenCalled()
+            await Bun.sleep(40)
+            expect(upgrade).not.toHaveBeenCalled()
+            const row = getFleetUpgradeCurrency('homelab')
+            expect(row?.newerAvailableSinceMs).toBeGreaterThan(0)
+            expect(row?.tipKey).toContain(TEST_OFFER.targetVersion)
         } finally {
             engine.stop()
             resetFleetUpgradePolicyForTests()
         }
     })
 
-    it('keepalive retries after upgrade_unavailable without 15m cooldown', async () => {
+    it('keepalive retries after upgrade_unavailable without attempt cooldown', async () => {
+        // Collapse soft dwell so schedule reaches apply; unavailable must not
+        // start the 15m attempt cooldown (or the 60m abort cooldown), so the
+        // next keepalive can retry after RPC re-register.
+        process.env.HAPI_FLEET_UPGRADE_IDLE_MS = '0'
+        process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = '0'
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
         const { engine } = makeEngine()
@@ -132,9 +169,9 @@ describe('SyncEngine deliberate fleet push', () => {
             registerSkewedRunner(engine, 'homelab')
             await setFleetUpgradeMachinePolicy('homelab', 'auto')
             engine.handleMachineAlive({ machineId: 'homelab', time: Date.now() })
-            await Bun.sleep(20)
+            await Bun.sleep(40)
             engine.handleMachineAlive({ machineId: 'homelab', time: Date.now() })
-            await Bun.sleep(20)
+            await Bun.sleep(40)
             expect(calls).toBe(2)
         } finally {
             engine.stop()

@@ -53,8 +53,8 @@ export class EventStore {
         return getSystemEventByIdempotencyKey(this.db, idempotencyKey)
     }
 
-    count(): number {
-        return countSystemEvents(this.db)
+    count(namespace?: string | null): number {
+        return countSystemEvents(this.db, namespace)
     }
 
     repointSession(fromSessionId: string, toSessionId: string): number {

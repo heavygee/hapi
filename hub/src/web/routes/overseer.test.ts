@@ -6,13 +6,13 @@ import { RpcRegistry } from '../../socket/rpcRegistry'
 import { createOverseerRoutes } from './overseer'
 import type { WebAppEnv } from '../middleware/auth'
 
-function buildApp(store: Store): Hono<WebAppEnv> {
+function buildApp(store: Store, namespace = 'default'): Hono<WebAppEnv> {
     const io = { of: () => ({ to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }) }) } as never
     const engine = new SyncEngine(store, io, new RpcRegistry(), { broadcast: () => {} } as never)
 
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => {
-        c.set('namespace', 'default')
+        c.set('namespace', namespace)
         await next()
     })
     app.route('/api', createOverseerRoutes(() => engine))
@@ -72,6 +72,32 @@ describe('overseer routes', () => {
         const body = await res.json() as { tool: string; result: { events: Array<{ summary: string }> } }
         expect(body.tool).toBe('query_events')
         expect(body.result.events[0]?.summary).toBe('blocked event')
+    })
+
+    it('POST /overseer/tools/list_active_workers scopes to the JWT namespace', async () => {
+        const store = new Store(':memory:')
+        const def = store.sessions.getOrCreateSession('r-def', { flavor: 'codex', path: '/tmp/def', name: 'default-worker' }, null, 'default')
+        const other = store.sessions.getOrCreateSession('r-other', { flavor: 'codex', path: '/tmp/other', name: 'other-worker' }, null, 'tenant-b')
+
+        const defaultApp = buildApp(store, 'default')
+        const defaultRes = await defaultApp.request('/api/overseer/tools/list_active_workers', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+        })
+        expect(defaultRes.status).toBe(200)
+        const defaultBody = await defaultRes.json() as { result: { workers: Array<{ sessionId: string }> } }
+        expect(defaultBody.result.workers.map((w) => w.sessionId)).toEqual([def.id])
+
+        const otherApp = buildApp(store, 'tenant-b')
+        const otherRes = await otherApp.request('/api/overseer/tools/list_active_workers', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+        })
+        expect(otherRes.status).toBe(200)
+        const otherBody = await otherRes.json() as { result: { workers: Array<{ sessionId: string }> } }
+        expect(otherBody.result.workers.map((w) => w.sessionId)).toEqual([other.id])
     })
 
     it('POST /overseer/tools rejects unknown tool (404) and bad args (400)', async () => {

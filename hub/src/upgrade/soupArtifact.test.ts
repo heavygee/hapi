@@ -155,6 +155,47 @@ describe('readPublishedSoupTip / soupTipToUpgradeOffer', () => {
         }
     })
 
+    it('Layer A (HAPI_UPSTREAM_SEAL_TAG only): prefers fleet-latest (#360 P2)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-tag-pref-'))
+        const prevUrl = process.env.HAPI_UPSTREAM_SEAL_URL
+        const prevTag = process.env.HAPI_UPSTREAM_SEAL_TAG
+        try {
+            delete process.env.HAPI_UPSTREAM_SEAL_URL
+            process.env.HAPI_UPSTREAM_SEAL_TAG = 'hapi-soup-v2026.12.05-seal'
+            const dogfood = 'hapi-soup-v2026.11.01-dogfood0'
+            const sealed = 'hapi-soup-v2026.11.02-sealed01'
+            writeTipFixture(root, dogfood, 'dogfood0000001')
+            writeTipFixture(root, sealed, 'sealed00000001')
+            symlinkSync(dogfood, join(root, 'latest'))
+            symlinkSync(sealed, join(root, 'fleet-latest'))
+            expect(readPublishedSoupTip(root)?.tag).toBe(sealed)
+        } finally {
+            if (prevUrl === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = prevUrl
+            if (prevTag === undefined) delete process.env.HAPI_UPSTREAM_SEAL_TAG
+            else process.env.HAPI_UPSTREAM_SEAL_TAG = prevTag
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('NEGATIVE: seal-subscribed with only dogfood latest fails closed (#360 P1)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-seal-failclosed-'))
+        const prev = process.env.HAPI_UPSTREAM_SEAL_URL
+        try {
+            process.env.HAPI_UPSTREAM_SEAL_URL =
+                'https://github.com/heavygee/hapi/releases/download/hapi-fleet/manifest.json'
+            const dogfood = 'hapi-soup-v2026.11.01-dogfood0'
+            writeTipFixture(root, dogfood, 'dogfood0000001')
+            symlinkSync(dogfood, join(root, 'latest'))
+            // No fleet-latest → runner offers must not advertise dogfood
+            expect(readPublishedSoupTip(root)).toBeNull()
+        } finally {
+            if (prev === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = prev
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('foundry (no seal URL): still prefers latest so dogfood tip wins', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-soup-latest-pref-'))
         const prev = process.env.HAPI_UPSTREAM_SEAL_URL

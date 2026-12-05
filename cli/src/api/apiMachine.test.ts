@@ -50,6 +50,7 @@ vi.mock('../modules/common/opencodeSessions', () => ({
     listLocalOpencodeSessionsWithMessagesByIds: vi.fn().mockResolvedValue([])
 }))
 
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { ApiMachineClient, normalizeWindowsDriveRoot } from './apiMachine'
 import { registerLocalSessionSource } from '../modules/common/localSessions/registry'
 import { codexLocalSessionSource } from '../modules/common/localSessions/sources/codex'
@@ -144,6 +145,23 @@ describe('ApiMachineClient ListLocalSessions wiring', () => {
             expect(result).toMatchObject({ success: false, error: 'disk on fire' })
         } finally {
             registerLocalSessionSource(codexLocalSessionSource)
+            client.shutdown()
+        }
+    })
+})
+
+describe('ApiMachineClient workspace file handlers', () => {
+    it('registers machine-scoped Workspace* RPCs in the constructor', () => {
+        const machine = makeMachine('workspace-handlers')
+        const client = new ApiMachineClient('cli-token', machine, ['/tmp'])
+        try {
+            const manager = (client as unknown as {
+                rpcHandlerManager: { hasHandler: (method: string) => boolean }
+            }).rpcHandlerManager
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceReadFile)).toBe(true)
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceListDirectory)).toBe(true)
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceRipgrep)).toBe(true)
+        } finally {
             client.shutdown()
         }
     })

@@ -230,6 +230,9 @@ export class ApiMachineClient {
         })
 
         registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
+        // Machine-scoped workspace RPCs for inactive-session fallback (#1727).
+        // Soup tip-forward dropped this registration; SyncEngine still routes
+        // through Workspace* methods, so the runner must advertise them.
         registerWorkspaceFileHandlers(this.rpcHandlerManager, {
             resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
             isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),

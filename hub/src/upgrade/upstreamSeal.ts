@@ -44,7 +44,7 @@ import { pipeline } from 'node:stream/promises'
 import {
     defaultSoupArtifactsRoot,
     findSoupBinary,
-    readPublishedSoupTip,
+    readSealedFleetSoupTip,
     type SoupBinaryEntry,
     type SoupManifest,
 } from './soupArtifact'
@@ -480,22 +480,39 @@ export async function materializeUpstreamSeal(options: {
         await downloadFleetNotesToTip(options.manifestUrl, tipDir)
     }
 
-    const destBinary = join(tipDir, options.binary.path)
-    const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, options.binary)
-    await downloadToFile(downloadUrl, destBinary)
-    try {
-        chmodSync(destBinary, 0o755)
-    } catch {
-        // best-effort
+    const downloadAndVerify = async (entry: SoupBinaryEntry): Promise<string> => {
+        const destBinary = join(tipDir, entry.path)
+        const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
+        await downloadToFile(downloadUrl, destBinary)
+        try {
+            chmodSync(destBinary, 0o755)
+        } catch {
+            // best-effort
+        }
+        const got = await sha256File(destBinary)
+        if (got.toLowerCase() !== entry.sha256.toLowerCase()) {
+            rmSync(destBinary, { force: true })
+            throw new Error(
+                `digest mismatch after download: got ${got} want ${entry.sha256} (${entry.path})`,
+            )
+        }
+        return got
     }
 
-    const got = await sha256File(destBinary)
-    if (got.toLowerCase() !== options.binary.sha256.toLowerCase()) {
-        rmSync(destBinary, { force: true })
-        throw new Error(
-            `digest mismatch after download: got ${got} want ${options.binary.sha256} (refuse apply)`,
-        )
-    }
+    // Hub platform first (drives Layer A "current" comparison).
+    const got = await downloadAndVerify(options.binary)
+
+    // Also fetch other platforms in the seal so mixed-fleet runners get
+    // artifacts — otherwise arm64 offers have no digest and never upgrade (#360 P2).
+    // Transient secondary failures are swallowed here so the hub platform can
+    // still seal; {@link refillMissingSealBinaries} retries on later ticks.
+    await refillMissingSealBinaries({
+        manifestUrl: options.manifestUrl,
+        manifest: options.manifest,
+        tipDir,
+        skipPaths: new Set([options.binary.path]),
+        downloadAndVerify,
+    })
 
     for (const name of ['latest', 'fleet-latest']) {
         const link = join(options.artifactsRoot, name)
@@ -512,12 +529,17 @@ export async function materializeUpstreamSeal(options: {
     return { tipDir, onDiskSha256: got }
 }
 
+/**
+ * Layer A on-disk digest for seal convergence — **fleet-latest only**.
+ * Dogfood `latest` matching the remote seal must NOT report `current` while
+ * `fleet-latest` is missing/stale; Layer B reads only the sealed pointer (#360 P2).
+ */
 export function readLocalPlatformSha256(
     artifactsRoot: string,
     platform: string,
     arch: string,
 ): string | null {
-    const tip = readPublishedSoupTip(artifactsRoot)
+    const tip = readSealedFleetSoupTip(artifactsRoot)
     if (!tip) return null
     const found = findSoupBinary(tip, platform, arch)
     if (!found) return null
@@ -526,6 +548,79 @@ export function readLocalPlatformSha256(
     } catch {
         return null
     }
+}
+
+/**
+ * Seal binaries that are missing or digest-mismatched under tipDir.
+ * Used so a transient secondary-platform download failure does not permanently
+ * converge Layer A while arm64 (etc.) artifacts stay absent (#360 P2).
+ */
+export function listMissingSealBinaryEntries(
+    tipDir: string,
+    manifest: SoupManifest,
+): SoupBinaryEntry[] {
+    const missing: SoupBinaryEntry[] = []
+    for (const entry of manifest.binaries ?? []) {
+        if (!entry?.sha256 || !entry.path) continue
+        const dest = join(tipDir, entry.path)
+        if (!existsSync(dest)) {
+            missing.push(entry)
+            continue
+        }
+        try {
+            const got = createHash('sha256').update(readFileSync(dest)).digest('hex')
+            if (got.toLowerCase() !== entry.sha256.toLowerCase()) missing.push(entry)
+        } catch {
+            missing.push(entry)
+        }
+    }
+    return missing
+}
+
+async function refillMissingSealBinaries(options: {
+    manifestUrl: string
+    manifest: SoupManifest
+    tipDir: string
+    skipPaths?: Set<string>
+    downloadAndVerify?: (entry: SoupBinaryEntry) => Promise<string>
+}): Promise<{ attempted: number; filled: number }> {
+    const missing = listMissingSealBinaryEntries(options.tipDir, options.manifest)
+        .filter((entry) => !(options.skipPaths?.has(entry.path)))
+    if (missing.length === 0) return { attempted: 0, filled: 0 }
+
+    const downloadAndVerify = options.downloadAndVerify ?? (async (entry: SoupBinaryEntry) => {
+        const destBinary = join(options.tipDir, entry.path)
+        const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
+        await downloadToFile(downloadUrl, destBinary)
+        try {
+            chmodSync(destBinary, 0o755)
+        } catch {
+            // best-effort
+        }
+        const got = await sha256File(destBinary)
+        if (got.toLowerCase() !== entry.sha256.toLowerCase()) {
+            rmSync(destBinary, { force: true })
+            throw new Error(
+                `digest mismatch after download: got ${got} want ${entry.sha256} (${entry.path})`,
+            )
+        }
+        return got
+    })
+
+    let filled = 0
+    for (const entry of missing) {
+        try {
+            await downloadAndVerify(entry)
+            filled += 1
+        } catch (err) {
+            console.warn(
+                '[upstream-seal] secondary platform binary fetch failed:',
+                entry.path,
+                err instanceof Error ? err.message : err,
+            )
+        }
+    }
+    return { attempted: missing.length, filled }
 }
 
 export async function runUpstreamSealTick(options: {
@@ -551,9 +646,10 @@ export async function runUpstreamSealTick(options: {
     })
 
     if (decision.action !== 'new' || !decision.binary) {
-        // Digest-current but NOTES missing (pre-#304 optional download): refill from GH
-        // without re-fetching the binary so applied banners can show the changelog.
+        // Digest-current but NOTES / secondary platforms missing: refill without
+        // treating the tip as brand-new (hub platform already sealed).
         let notesRefilled = false
+        let secondariesFilled = 0
         if (decision.action === 'current' && decision.tag && config.apply) {
             const tipDir = join(config.artifactsRoot, decision.tag)
             if (existsSync(tipDir) && !tipHasReleaseNotes(tipDir)) {
@@ -567,15 +663,28 @@ export async function runUpstreamSealTick(options: {
                     )
                 }
             }
+            if (existsSync(tipDir)) {
+                const refill = await refillMissingSealBinaries({
+                    manifestUrl: config.manifestUrl,
+                    manifest,
+                    tipDir,
+                })
+                secondariesFilled = refill.filled
+            }
+        }
+        const extras: string[] = []
+        if (notesRefilled) extras.push('refilled NOTES.md from fleet channel')
+        if (secondariesFilled > 0) {
+            extras.push(`refilled ${secondariesFilled} missing secondary platform binary(ies)`)
         }
         return {
             action: decision.action,
-            reason: notesRefilled
-                ? `${decision.reason}; refilled NOTES.md from fleet channel`
+            reason: extras.length > 0
+                ? `${decision.reason}; ${extras.join('; ')}`
                 : decision.reason,
             tag: decision.tag,
             remoteSha256: decision.remoteSha256,
-            materialized: notesRefilled,
+            materialized: notesRefilled || secondariesFilled > 0,
         }
     }
 
@@ -607,6 +716,11 @@ export async function runUpstreamSealTick(options: {
 
 export function startUpstreamSealSubscriber(options: {
     config: UpstreamSealConfig
+    /**
+     * Re-resolve hub policy each poll so Settings auto↔alert/silent takes effect
+     * without a hub restart (#360 P1). Defaults to the startup snapshot in config.
+     */
+    getPolicy?: () => FleetUpgradePolicy
     invalidateOfferCache?: () => void
     onResult?: (result: UpstreamSealCheckResult) => void
     onError?: (error: unknown) => void
@@ -628,7 +742,18 @@ export function startUpstreamSealSubscriber(options: {
         if (stopped || inFlight) return
         inFlight = true
         try {
-            const result = await runTick({ config: options.config })
+            let config = options.config
+            if (options.getPolicy) {
+                const policy = options.getPolicy()
+                const applyDecision = resolveUpstreamSealApplyDecision({ policy })
+                config = {
+                    ...options.config,
+                    policy: applyDecision.policy,
+                    apply: applyDecision.apply,
+                    applyReason: applyDecision.reason,
+                }
+            }
+            const result = await runTick({ config })
             options.onResult?.(result)
             if (result.materialized) {
                 options.invalidateOfferCache?.()
@@ -637,7 +762,7 @@ export function startUpstreamSealSubscriber(options: {
             if (
                 result.action === 'new'
                 && !result.materialized
-                && options.config.policy === 'alert'
+                && config.policy === 'alert'
                 && result.tag
                 && result.tag !== lastAlertedTag
             ) {
@@ -646,7 +771,7 @@ export function startUpstreamSealSubscriber(options: {
                     kind: 'upstream-seal-new',
                     tag: result.tag,
                     remoteSha256: result.remoteSha256,
-                    manifestUrl: options.config.manifestUrl,
+                    manifestUrl: config.manifestUrl,
                     reason: result.reason,
                     policy: 'alert',
                     at: new Date().toISOString(),

@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { FLEET_UPGRADE_POLICIES, type HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+import {
+    FLEET_UPGRADE_POLICIES,
+    inferMachineArch,
+    machineTrailsUpgradeOffer,
+    type HubUpgradeOffer,
+} from '@hapi/protocol/upgradeChannel'
 import type { WebAppEnv } from '../middleware/auth'
 import { ensureCliArtifact, findArtifactMetaBySha256 } from '../../upgrade/cliArtifact'
 import { defaultHubPackageRoot, resolveUpgradeOffer } from '../../upgrade/resolveUpgradeOffer'
@@ -22,6 +27,24 @@ import {
     setFleetUpgradeMachinePolicy,
     setFleetUpgradePolicy,
 } from '../../upgrade/fleetUpgradePolicy'
+import {
+    buildFleetUpgradeCurrencyView,
+    continuousIdleMsFromCurrency,
+    fleetUpgradeHubLocalMachineId,
+    getFleetUpgradeCurrency,
+    listFleetUpgradeCurrency,
+} from '../../upgrade/fleetUpgradeCurrency'
+import { cancelFleetUpgradeNotice } from '../../upgrade/fleetUpgradeOrchestrator'
+import {
+    getFleetUpgradeDrainState,
+} from '../../upgrade/fleetUpgradeDrain'
+import {
+    evaluateFleetUpgradeSchedule,
+    resolveFleetUpgradeScheduleKnobs,
+} from '../../upgrade/fleetUpgradeSchedule'
+import {
+    hubInstallTrailsStagedTip,
+} from '../../upgrade/hubLayerBRuntime'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -153,6 +176,128 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
     const pushBody = z.object({
         machineIds: z.array(z.string().min(1)).min(1),
         forceAlert: z.boolean().optional(),
+    })
+
+    /**
+     * A6.5 currency surface (#359 req 6). Auditors assert gap without
+     * reimplementing the clock. `currencyUnknown: true` while trailing means
+     * the clock is missing — never treat as current.
+     */
+    app.get('/upgrade/currency', (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: 'Fleet upgrade currency is only available in the default namespace' }, 403)
+        }
+        const nowMs = Date.now()
+        const knobs = resolveFleetUpgradeScheduleKnobs()
+        const drain = getFleetUpgradeDrainState()
+        const engine = getSyncEngine()
+        const namespace = c.get('namespace')
+
+        // Enumerate known machines + hub-local independently of stored clocks
+        // so trailing-without-clock surfaces as currencyUnknown (#360 P2).
+        type Candidate = { machineId: string; trailing: boolean; tipKey: string | null; isWorking: boolean }
+        const candidates: Candidate[] = []
+        const seen = new Set<string>()
+
+        const hubTrail = hubInstallTrailsStagedTip()
+        const hubId = fleetUpgradeHubLocalMachineId()
+        candidates.push({
+            machineId: hubId,
+            trailing: hubTrail.trailing,
+            tipKey: hubTrail.trailing ? hubTrail.tipKey : null,
+            isWorking: engine?.hasAnyWorkingSessions() ?? false,
+        })
+        seen.add(hubId)
+
+        for (const machine of engine?.getMachines() ?? []) {
+            if (machine.namespace !== namespace) continue
+            const mid = machine.id
+            if (seen.has(mid)) continue
+            seen.add(mid)
+            // engine?.getMachines() does not narrow `engine` — keep optional
+            // chains here (soup absorb typecheck against current upstream base).
+            const offer = engine?.getHubUpgradeOffer(
+                machine.metadata?.platform ?? undefined,
+                machine.metadata?.arch ?? inferMachineArch(machine.metadata?.platform) ?? undefined,
+            )
+            let trailing = false
+            let tipKey: string | null = null
+            if (offer && offer.channel !== 'off') {
+                trailing = machineTrailsUpgradeOffer(
+                    offer,
+                    machine.metadata?.happyCliVersion,
+                    machine.metadata?.capabilities,
+                    machine.metadata?.cliArtifactGeneration,
+                )
+                tipKey = trailing
+                    ? `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+                    : null
+            }
+            const workingIds = engine?.listWorkingSessionIdsOnMachine(mid, namespace) ?? []
+            candidates.push({
+                machineId: mid,
+                trailing,
+                tipKey,
+                isWorking: workingIds.length > 0,
+            })
+        }
+
+        // Also include any currency rows for machines no longer in cache
+        // (auditor should still see the clock until cleared).
+        for (const row of listFleetUpgradeCurrency()) {
+            if (seen.has(row.machineId)) continue
+            seen.add(row.machineId)
+            candidates.push({
+                machineId: row.machineId,
+                trailing: true,
+                tipKey: row.tipKey,
+                isWorking: false,
+            })
+        }
+
+        const rows = candidates
+            .filter((cnd) => cnd.trailing || getFleetUpgradeCurrency(cnd.machineId))
+            .map((cnd) => {
+                const row = getFleetUpgradeCurrency(cnd.machineId)
+                const decision = evaluateFleetUpgradeSchedule({
+                    nowMs,
+                    newerAvailableSinceMs: row?.newerAvailableSinceMs ?? null,
+                    continuousIdleMs: continuousIdleMsFromCurrency(row, nowMs, cnd.isWorking),
+                    isWorking: cnd.isWorking,
+                    noticeArmedAtMs: row?.noticeArmedAtMs ?? null,
+                    cooldownUntilMs: row?.cooldownUntilMs ?? null,
+                    noticeCancelled: false,
+                    knobs,
+                })
+                return buildFleetUpgradeCurrencyView({
+                    machineId: cnd.machineId,
+                    trailing: cnd.trailing,
+                    tipKey: cnd.tipKey ?? row?.tipKey ?? null,
+                    nowMs,
+                    isWorking: cnd.isWorking,
+                    phase: decision.phase,
+                    knobs,
+                })
+            })
+        return c.json({
+            at: new Date(nowMs).toISOString(),
+            deadlineDays: knobs.deadlineDays,
+            hardCeilingDays: 14,
+            upgradeDrain: drain,
+            machines: rows,
+        })
+    })
+
+    app.post('/upgrade/currency/:machineId/cancel-notice', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: 'Fleet upgrade currency is only available in the default namespace' }, 403)
+        }
+        const machineId = c.req.param('machineId')
+        const cancelled = cancelFleetUpgradeNotice(machineId, Date.now())
+        if (!cancelled) {
+            return c.json({ error: 'No notice window armed for this machine' }, 404)
+        }
+        return c.json({ cancelled: true, machineId })
     })
 
     /** Operator-initiated fan-out. Does not run on keepalive. */

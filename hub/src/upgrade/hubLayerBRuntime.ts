@@ -1,0 +1,619 @@
+/**
+ * Live deps + helper entry for Layer B hub self-apply (#359).
+ *
+ * The hub process puts the binary in place, then launches
+ * `hapi layer-b-finalize` via `systemd-run` as a oneshot **outside** the hub
+ * service cgroup so KillMode=control-group stop cannot kill verify+rollback
+ * (Codex P1 on heavygee/hapi#360). The CLI subcommand is the compiled-binary
+ * entry point — never `bun hubLayerBHelper.ts` via process.execPath.
+ *
+ * ## ExecStart vs staged bin (resolved, #359)
+ *
+ * Layer A materializes under soup-artifacts/<tag>/; pet/fleet-binary systemd
+ * units pin ExecStart to a stable install path (~/.local/bin/hapi), NOT the
+ * soup-artifacts/latest symlink. Materialize alone does not change what
+ * systemd runs. Layer B copies the tip platform binary onto that ExecStart
+ * path (atomic replace + hapi.previous), then supervisor-restarts.
+ * Soup-primary / foundry entrypoints are skipped (remat owns those hosts).
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import {
+    applyHubSelfUpgrade,
+    defaultHubSelfApplyStageDir,
+    isSoupPrimaryExecPath,
+    parseExecStartBin,
+    putHubBinaryInPlace,
+    restoreHubBinaryFromPrevious,
+    type HubSelfApplyDeps,
+    type HubSelfApplyResult,
+} from './hubSelfApply'
+import { findSoupBinary, readSealedFleetSoupTip } from './soupArtifact'
+import { emitFleetUpgradeAlert, registerEnvFleetUpgradeAlertWebhook } from './fleetUpgradeNotify'
+import {
+    clearFleetUpgradeCurrency,
+    ensureFleetUpgradeCurrencyDataDir,
+    fleetUpgradeHubLocalMachineId,
+    observeFleetUpgradeCurrency,
+    setFleetUpgradeCooldownUntil,
+} from './fleetUpgradeCurrency'
+import { clearFleetUpgradeDrain } from './fleetUpgradeDrain'
+import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
+import { getFleetUpgradePolicy } from './fleetUpgradePolicy'
+import { resolveFleetUpgradeScheduleKnobs } from './fleetUpgradeSchedule'
+
+async function runCommand(argv: string[], timeoutMs: number): Promise<{ code: number; stderr: string; stdout: string }> {
+    return await new Promise((resolve) => {
+        let settled = false
+        const finish = (result: { code: number; stderr: string; stdout: string }) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolve(result)
+        }
+        const child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
+        let stderr = ''
+        let stdout = ''
+        const timer = setTimeout(() => {
+            try { child.kill('SIGKILL') } catch { /* ignore */ }
+            finish({ code: 124, stderr: stderr || 'timeout', stdout })
+        }, timeoutMs)
+        child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+        child.stdout?.on('data', (chunk) => { stdout += String(chunk) })
+        child.on('error', (err) => {
+            finish({
+                code: 127,
+                stderr: err instanceof Error ? err.message : String(err),
+                stdout,
+            })
+        })
+        child.on('close', (code) => {
+            finish({ code: code ?? 1, stderr, stdout })
+        })
+    })
+}
+
+async function fetchHealth(url: string): Promise<boolean> {
+    try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(5_000) })
+        return res.ok
+    } catch {
+        return false
+    }
+}
+
+/**
+ * Resolve sealed tip binary for Layer B — fleet-latest only, no dogfood
+ * `latest` fallback (#360 P1). Returns null when no seal is available.
+ */
+export function resolveStagedTipBinary(): string | null {
+    const tip = readSealedFleetSoupTip()
+    if (!tip) return null
+    const found = findSoupBinary(tip, process.platform, process.arch)
+    if (!found) return null
+    return found.absolutePath
+}
+
+/**
+ * Resolve hub listen port the same way serverSettings does:
+ * env (`HAPI_LISTEN_PORT`) > legacy env (`HAPI_PORT`) > settings.json
+ * `listenPort` > 3006. Finalizer health checks must hit the port the hub
+ * actually bound — file-only configs previously fell through to 3006 and
+ * rolled back healthy replacements (#360 P2).
+ */
+export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.env): number {
+    const listen = env.HAPI_LISTEN_PORT?.trim()
+    if (listen) {
+        const n = Number(listen)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    }
+    // Legacy alias some units still set — after HAPI_LISTEN_PORT only.
+    const legacy = env.HAPI_PORT?.trim()
+    if (legacy) {
+        const n = Number(legacy)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    }
+    const fromFile = readListenPortFromSettingsFile(env)
+    if (fromFile !== null) return fromFile
+    return 3006
+}
+
+/** Sync read of settings.json listenPort (env > file path under HAPI_HOME / ~/.hapi). */
+function readListenPortFromSettingsFile(env: NodeJS.ProcessEnv): number | null {
+    const home = env.HAPI_HOME?.trim()
+        ? env.HAPI_HOME.trim().replace(/^~/, env.HOME ?? homedir())
+        : join(homedir(), '.hapi')
+    const settingsFile = join(home, 'settings.json')
+    if (!existsSync(settingsFile)) return null
+    try {
+        const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as { listenPort?: unknown }
+        const n = typeof raw.listenPort === 'number' ? raw.listenPort : Number(raw.listenPort)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    } catch {
+        // unreadable / malformed — fall through to default
+    }
+    return null
+}
+
+function fileSha256(path: string): string | null {
+    try {
+        return createHash('sha256').update(readFileSync(path)).digest('hex')
+    } catch {
+        return null
+    }
+}
+
+export type LayerBSystemdScope = 'user' | 'system'
+
+/** Read-only probe: is the unit loaded under this systemctl argv prefix? */
+export function systemctlUnitLoadState(
+    systemctl: string[],
+    unit: string,
+): string | null {
+    try {
+        const result = spawnSync(
+            systemctl[0]!,
+            [...systemctl.slice(1), 'show', '-p', 'LoadState', '--value', '--no-pager', unit],
+            { encoding: 'utf8', timeout: 5_000 },
+        )
+        if (result.status !== 0) return null
+        const state = (result.stdout ?? '').trim()
+        return state || null
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Resolve systemctl scope for Layer B restart + systemd-run (#360 P2).
+ * Env wins; otherwise prefer the manager where the hub unit is loaded
+ * (fleet-binary = system; user-pet = --user).
+ */
+export function resolveLayerBSystemdScope(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: { hubUnit?: string; probe?: typeof systemctlUnitLoadState },
+): LayerBSystemdScope {
+    const forced = env.HAPI_LAYER_B_SYSTEMCTL?.trim()
+    if (forced === 'system') return 'system'
+    if (forced === 'user') return 'user'
+    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
+    const probe = options?.probe ?? systemctlUnitLoadState
+    if (probe(['systemctl'], hubUnit) === 'loaded') return 'system'
+    if (probe(['systemctl', '--user'], hubUnit) === 'loaded') return 'user'
+    // Default pets historically used --user; fleet without a loaded unit falls here too.
+    return 'user'
+}
+
+export function layerBSystemctlArgv(scope: LayerBSystemdScope): string[] {
+    return scope === 'system' ? ['systemctl'] : ['systemctl', '--user']
+}
+
+/** Parse ExecStart from `systemctl show -p ExecStart --value`. */
+export function readExecStartBinViaSystemctl(
+    systemctl: string[],
+    unit: string,
+): string | null {
+    try {
+        const result = spawnSync(
+            systemctl[0]!,
+            [...systemctl.slice(1), 'show', '-p', 'ExecStart', '--value', '--no-pager', unit],
+            { encoding: 'utf8', timeout: 5_000 },
+        )
+        if (result.status !== 0) return null
+        return parseExecStartBin((result.stdout ?? '').trim())
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Resolve the binary systemd actually runs for the hub unit (#360 P1).
+ * Order: HAPI_HUB_BIN → systemctl ExecStart → /opt/hapi/hapi (fleet) → ~/.local/bin/hapi.
+ */
+export function resolveDefaultHubInstallBin(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: {
+        scope?: LayerBSystemdScope
+        hubUnit?: string
+        readExecStart?: typeof readExecStartBinViaSystemctl
+        exists?: (path: string) => boolean
+    },
+): string {
+    const override = env.HAPI_HUB_BIN?.trim()
+    if (override) return override
+    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
+    const scope = options?.scope ?? resolveLayerBSystemdScope(env, { hubUnit })
+    const systemctl = layerBSystemctlArgv(scope)
+    const read = options?.readExecStart ?? readExecStartBinViaSystemctl
+    const fromUnit = read(systemctl, hubUnit)
+    if (fromUnit) return fromUnit
+    const exists = options?.exists ?? existsSync
+    if (exists('/opt/hapi/hapi')) return '/opt/hapi/hapi'
+    return join(homedir(), '.local', 'bin', 'hapi')
+}
+
+export function hubInstallTrailsStagedTip(): {
+    trailing: boolean
+    tipKey: string
+    installBin: string
+    stagedBin: string | null
+} {
+    const tip = readSealedFleetSoupTip()
+    const tipKey = tip?.tag ?? 'no-seal'
+    const installBin = resolveDefaultHubInstallBin()
+    const stagedBin = resolveStagedTipBinary()
+    // No seal → not trailing for automatic Layer B (fail closed).
+    if (!tip || !stagedBin || !existsSync(installBin)) {
+        return { trailing: false, tipKey, installBin, stagedBin }
+    }
+    const installSha = fileSha256(installBin)
+    const stagedSha = fileSha256(stagedBin)
+    const trailing = Boolean(installSha && stagedSha && installSha !== stagedSha)
+    return { trailing, tipKey, installBin, stagedBin }
+}
+
+export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
+    const scope = resolveLayerBSystemdScope()
+    const systemctl = layerBSystemctlArgv(scope)
+    const healthPort = resolveHubListenPortForHealth()
+    return {
+        resolveExecStartBin: () => resolveDefaultHubInstallBin(),
+        resolveStagedBin: () => resolveStagedTipBinary(),
+        isSoupPrimaryEntrypoint: () => {
+            if (process.env.HAPI_LAYER_B_FORCE === '1') return false
+            const bin = resolveDefaultHubInstallBin()
+            return isSoupPrimaryExecPath(bin)
+                || (process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')
+        },
+        stageDir: process.env.HAPI_LAYER_B_STAGE_DIR?.trim() || defaultHubSelfApplyStageDir(),
+        healthUrl: process.env.HAPI_LAYER_B_HEALTH_URL?.trim()
+            || `http://127.0.0.1:${healthPort}/health`,
+        healthWaitMs: Number(process.env.HAPI_LAYER_B_HEALTH_WAIT_MS) || 90_000,
+        healthPollMs: 2_000,
+        systemctl,
+        hubUnit: process.env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service',
+        runnerUnit: process.env.HAPI_LAYER_B_RUNNER_UNIT === 'none'
+            ? null
+            : (process.env.HAPI_LAYER_B_RUNNER_UNIT?.trim() || 'hapi-runner.service'),
+        fetchHealth,
+        runCommand,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        nowMs: () => Date.now(),
+        ...overrides,
+    }
+}
+
+/** Default root-owned launcher installed by fleet-binary profile (#360 P1). */
+export const DEFAULT_LAYER_B_PRIVILEGED_LAUNCHER = '/usr/local/sbin/hapi-layer-b-finalize-launch'
+
+/**
+ * Hard kill switch from shared upgradeChannel contract — `off` means no
+ * upgrades at all, including Layer B hub self-apply (#360 P1).
+ */
+export function isUpgradeChannelOff(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.HAPI_UPGRADE_CHANNEL?.trim().toLowerCase() === 'off'
+}
+
+/**
+ * Launch `hapi layer-b-finalize` via systemd-run oneshot outside the hub cgroup.
+ * Fail closed if systemd-run is unavailable — detached child is killed on stop.
+ *
+ * System scope (fleet-binary): unprivileged hub cannot create system-manager
+ * transient units (polkit). Use the narrowly authorized privileged launcher
+ * via `sudo -n` (installed + sudoers by fleet installer).
+ */
+export async function launchLayerBFinalizeOutsideCgroup(options: {
+    hapiBin: string
+    env: NodeJS.ProcessEnv
+    userScope: boolean
+    runCommandImpl?: typeof runCommand
+}): Promise<{ ok: boolean; reason: string }> {
+    const run = options.runCommandImpl ?? runCommand
+
+    if (!options.userScope) {
+        const launcher = options.env.HAPI_LAYER_B_PRIVILEGED_LAUNCHER?.trim()
+            || DEFAULT_LAYER_B_PRIVILEGED_LAUNCHER
+        if (!existsSync(launcher)) {
+            return {
+                ok: false,
+                reason:
+                    `system-scope Layer B requires privileged launcher at ${launcher} `
+                    + '(install via fleet-binary profile). Unprivileged systemd-run into '
+                    + 'the system manager cannot satisfy polkit manage-units.',
+            }
+        }
+        // No --bin: privileged launcher hardcodes /opt/hapi/hapi (hub→root
+        // escalation if the caller could pick an arbitrary executable).
+        const argv = [
+            'sudo', '-n', launcher,
+            '--hub-unit', options.env.HAPI_LAYER_B_HUB_UNIT || 'hapi-hub.service',
+            '--runner-unit', options.env.HAPI_LAYER_B_RUNNER_UNIT || 'hapi-runner.service',
+            '--stage-dir', options.env.HAPI_LAYER_B_STAGE_DIR || '',
+            '--health-url', options.env.HAPI_LAYER_B_HEALTH_URL || '',
+        ]
+        if (options.env.HAPI_LISTEN_PORT) {
+            argv.push('--listen-port', options.env.HAPI_LISTEN_PORT)
+        }
+        if (options.env.HAPI_HOME) {
+            argv.push('--home', options.env.HAPI_HOME)
+        }
+        if (options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL) {
+            argv.push('--webhook-url', options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL)
+        }
+        const result = await run(argv, 30_000)
+        if (result.code !== 0) {
+            return {
+                ok: false,
+                reason:
+                    `privileged Layer B launcher failed (rc ${result.code}): `
+                    + `${(result.stderr || result.stdout).slice(0, 400)}. `
+                    + 'Refuse to use a detached child — it dies with the hub cgroup on stop.',
+            }
+        }
+        return {
+            ok: true,
+            reason:
+                `privileged launcher ${launcher} started root-owned finalize oneshot `
+                + `(does not exec service-writable ${options.hapiBin} as root)`,
+        }
+    }
+
+    const unit = `hapi-layer-b-finalize-${Date.now()}`
+    const argv = [
+        'systemd-run',
+        '--user',
+        '--collect',
+        `--unit=${unit}`,
+        '--property=Type=oneshot',
+        '--property=RemainAfterExit=no',
+        `--setenv=HAPI_LAYER_B_MODE=finalize`,
+        `--setenv=HAPI_HUB_BIN=${options.env.HAPI_HUB_BIN ?? options.hapiBin}`,
+        `--setenv=HAPI_LAYER_B_STAGE_DIR=${options.env.HAPI_LAYER_B_STAGE_DIR ?? ''}`,
+        `--setenv=HAPI_LAYER_B_HEALTH_URL=${options.env.HAPI_LAYER_B_HEALTH_URL ?? ''}`,
+        ...(options.env.HAPI_LISTEN_PORT
+            ? [`--setenv=HAPI_LISTEN_PORT=${options.env.HAPI_LISTEN_PORT}`]
+            : []),
+        ...(options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL
+            ? [`--setenv=HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL=${options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL}`]
+            : []),
+        ...(options.env.HAPI_LAYER_B_SYSTEMCTL
+            ? [`--setenv=HAPI_LAYER_B_SYSTEMCTL=${options.env.HAPI_LAYER_B_SYSTEMCTL}`]
+            : []),
+        ...(options.env.HAPI_LAYER_B_HUB_UNIT
+            ? [`--setenv=HAPI_LAYER_B_HUB_UNIT=${options.env.HAPI_LAYER_B_HUB_UNIT}`]
+            : []),
+        ...(options.env.HAPI_LAYER_B_RUNNER_UNIT
+            ? [`--setenv=HAPI_LAYER_B_RUNNER_UNIT=${options.env.HAPI_LAYER_B_RUNNER_UNIT}`]
+            : []),
+        ...(options.env.HAPI_HOME
+            ? [`--setenv=HAPI_HOME=${options.env.HAPI_HOME}`]
+            : []),
+        options.hapiBin,
+        'layer-b-finalize',
+    ]
+    const result = await run(argv, 30_000)
+    if (result.code !== 0) {
+        return {
+            ok: false,
+            reason:
+                `systemd-run failed (rc ${result.code}): ${(result.stderr || result.stdout).slice(0, 400)}. `
+                + 'Refuse to use a detached child — it dies with the hub cgroup on stop.',
+        }
+    }
+    return {
+        ok: true,
+        reason: `systemd-run oneshot ${unit} started for ${options.hapiBin} layer-b-finalize`,
+    }
+}
+
+/**
+ * Hub-process arm: put binary in place, systemd-run finalize outside cgroup.
+ */
+export async function armHubLayerBApply(): Promise<
+    { status: 'skipped' | 'already-current' | 'armed' | 'failed'; reason: string }
+> {
+    if (isUpgradeChannelOff()) {
+        return {
+            status: 'skipped',
+            reason: 'HAPI_UPGRADE_CHANNEL=off (hard kill — no Layer B)',
+        }
+    }
+    if (getFleetUpgradePolicy() !== 'auto') {
+        return {
+            status: 'skipped',
+            reason: `hub fleetUpgradePolicy=${getFleetUpgradePolicy()} (Layer B only when auto)`,
+        }
+    }
+    const deps = buildLiveHubSelfApplyDeps()
+    if (deps.isSoupPrimaryEntrypoint()) {
+        return { status: 'skipped', reason: 'soup-primary / handoff-disabled host' }
+    }
+    const installBin = deps.resolveExecStartBin()
+    const stagedBin = deps.resolveStagedBin()
+    if (!installBin || !stagedBin) {
+        return {
+            status: 'failed',
+            reason: stagedBin
+                ? 'missing install binary'
+                : 'no sealed fleet-latest tip binary (Layer B refuses dogfood latest)',
+        }
+    }
+    if (isSoupPrimaryExecPath(installBin)) {
+        return { status: 'skipped', reason: `ExecStart ${installBin} is soup-primary shaped` }
+    }
+    const installSha = fileSha256(installBin)
+    const stagedSha = fileSha256(stagedBin)
+    if (installSha && stagedSha && installSha === stagedSha) {
+        return { status: 'already-current', reason: 'ExecStart binary matches sealed tip digest' }
+    }
+    let previousPath: string
+    try {
+        ;({ previousPath } = putHubBinaryInPlace({
+            stagedBin,
+            installBin,
+            stageDir: deps.stageDir,
+        }))
+    } catch (err) {
+        return {
+            status: 'failed',
+            reason: `put in place failed: ${err instanceof Error ? err.message : String(err)}`,
+        }
+    }
+
+    const scope = resolveLayerBSystemdScope()
+    const userScope = scope === 'user'
+    const launched = await launchLayerBFinalizeOutsideCgroup({
+        hapiBin: installBin,
+        userScope,
+        env: {
+            ...process.env,
+            HAPI_HUB_BIN: installBin,
+            HAPI_LAYER_B_STAGE_DIR: deps.stageDir,
+            HAPI_LAYER_B_HEALTH_URL: deps.healthUrl,
+            HAPI_LISTEN_PORT: String(resolveHubListenPortForHealth()),
+            HAPI_LAYER_B_MODE: 'finalize',
+            HAPI_LAYER_B_SYSTEMCTL: scope,
+            // Forward resolved units so finalize/rollback hit the same services (#360).
+            HAPI_LAYER_B_HUB_UNIT: deps.hubUnit,
+            HAPI_LAYER_B_RUNNER_UNIT: deps.runnerUnit ?? 'none',
+        },
+    })
+    if (!launched.ok) {
+        // Restore so currency does not falsely read "current" while still running old bytes.
+        try {
+            if (existsSync(previousPath)) {
+                restoreHubBinaryFromPrevious({ installBin, previousPath })
+            }
+        } catch (restoreErr) {
+            return {
+                status: 'failed',
+                reason:
+                    `${launched.reason}; restore also failed: `
+                    + `${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+            }
+        }
+        return {
+            status: 'failed',
+            reason: `${launched.reason}; restored previous binary at ${installBin}`,
+        }
+    }
+    void emitFleetUpgradeAlert({
+        kind: 'upgrade-scheduled',
+        reason: `Layer B armed: binary replaced at ${installBin}; ${launched.reason}`,
+        policy: 'auto',
+        at: new Date().toISOString(),
+        phase: 'applying',
+        machineId: fleetUpgradeHubLocalMachineId(),
+    })
+    return {
+        status: 'armed',
+        reason: launched.reason,
+    }
+}
+
+/** Helper entry: restart + health verify + automatic rollback (binary already replaced). */
+export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
+    // Standalone process — register webhook consumer (startHub is not running).
+    registerEnvFleetUpgradeAlertWebhook(process.env)
+    // Currency lives under HAPI_HOME; persist success/cooldown for the restarted hub (#360).
+    ensureFleetUpgradeCurrencyDataDir(process.env)
+    const deps = buildLiveHubSelfApplyDeps()
+    const result = await applyHubSelfUpgrade(deps, { skipPutInPlace: true })
+    const hubId = fleetUpgradeHubLocalMachineId()
+    const nowMs = Date.now()
+    if (result.status === 'rolled-back' || result.status === 'failed') {
+        const knobs = resolveFleetUpgradeScheduleKnobs()
+        setFleetUpgradeCooldownUntil(hubId, nowMs + knobs.abortCooldownMs)
+        await emitFleetUpgradeAlert({
+            kind: 'upgrade-rollback',
+            reason: result.reason,
+            policy: 'auto',
+            at: new Date(nowMs).toISOString(),
+            phase: 'cooldown',
+            machineId: hubId,
+        })
+    } else if (result.status === 'applied') {
+        clearFleetUpgradeCurrency(hubId)
+        await emitFleetUpgradeAlert({
+            kind: 'upgrade-applied',
+            reason: `Layer B applied at ${result.binPath}`,
+            policy: 'auto',
+            at: new Date(nowMs).toISOString(),
+            phase: 'force',
+            machineId: hubId,
+        })
+    }
+    return result
+}
+
+/**
+ * Soup-primary / handoff-disabled hosts must not enter the hub-local
+ * scheduler at all — otherwise pressure drain arms and sendMessage refuses
+ * turns forever while apply returns skipped (#360 P1).
+ */
+export function isHubLocalLayerBExcluded(env: NodeJS.ProcessEnv = process.env): boolean {
+    if (env.HAPI_LAYER_B_FORCE === '1') return false
+    if (env.HAPI_DISABLE_VERSION_HANDOFF === '1') return true
+    return isSoupPrimaryExecPath(resolveDefaultHubInstallBin(env))
+}
+
+/**
+ * Independent hub-local A6.5 schedule tick (#360 P1).
+ * Does not require a trailing runner — Layer B currency is its own clock.
+ * Honors hub fleetUpgradePolicy: only `auto` schedules Layer B.
+ * Soft path honors real WORKING (Layer B restarts hub+runner) — #360 P1.
+ */
+export async function tickHubLocalLayerBSchedule(
+    nowMs = Date.now(),
+    options?: { isWorking?: boolean },
+): Promise<void> {
+    const hubId = fleetUpgradeHubLocalMachineId()
+    if (isUpgradeChannelOff()) {
+        // Same stuck-drain class as leaving auto — channel-off must not leave
+        // sendMessage refusing turns (#360 P1 / runner keepalive pattern).
+        clearFleetUpgradeDrain(hubId)
+        return
+    }
+    if (getFleetUpgradePolicy() !== 'auto') {
+        // Leaving auto must release hub-local pressure drain; otherwise
+        // sendMessage stays refused after the operator disables auto upgrades.
+        clearFleetUpgradeDrain(hubId)
+        return
+    }
+    if (isHubLocalLayerBExcluded()) {
+        // Release any leftover hub-local drain / currency from a prior tip.
+        clearFleetUpgradeDrain(hubId)
+        observeFleetUpgradeCurrency({
+            machineId: hubId,
+            tipKey: '',
+            trailing: false,
+            nowMs,
+            isWorking: false,
+        })
+        return
+    }
+    const { trailing, tipKey } = hubInstallTrailsStagedTip()
+    const isWorking = options?.isWorking === true
+    await runFleetUpgradeScheduleTick({
+        machineId: hubId,
+        tipKey,
+        trailing,
+        nowMs,
+        isWorking,
+        apply: async ({ reason }) => {
+            const layerB = await armHubLayerBApply()
+            console.warn('[fleet-upgrade] hub-local Layer B', { layerB, reason })
+            if (layerB.status === 'already-current') {
+                return { ok: true, message: layerB.reason }
+            }
+            if (layerB.status === 'armed') {
+                // Pending until finalize verifies health — do not clear A6.5 clock (#360).
+                return { ok: false, pending: true, message: layerB.reason }
+            }
+            return { ok: false, message: layerB.reason }
+        },
+    })
+}
