@@ -33,6 +33,7 @@
 #     [--health-url http://127.0.0.1:3006/health] \
 #     [--listen-port 3006] \
 #     [--home /var/lib/hapi] \
+#     [--db-path /var/lib/hapi/hapi.db] \
 #     [--webhook-url URL] \
 #     [--health-wait-ms 90000]
 #
@@ -165,6 +166,7 @@ STAGE_DIR=""
 HEALTH_URL=""
 LISTEN_PORT=""
 HAPI_HOME_DIR=""
+DB_PATH_ARG=""
 WEBHOOK_URL=""
 HEALTH_WAIT_MS=90000
 FINALIZE=0
@@ -182,10 +184,11 @@ while [[ $# -gt 0 ]]; do
         --health-url) HEALTH_URL="${2:-}"; shift 2 ;;
         --listen-port) LISTEN_PORT="${2:-}"; shift 2 ;;
         --home) HAPI_HOME_DIR="${2:-}"; shift 2 ;;
+        --db-path) DB_PATH_ARG="${2:-}"; shift 2 ;;
         --webhook-url) WEBHOOK_URL="${2:-}"; shift 2 ;;
         --health-wait-ms) HEALTH_WAIT_MS="${2:-}"; shift 2 ;;
         -h|--help)
-            sed -n '2,35p' "$0"
+            sed -n '2,36p' "$0"
             exit 0
             ;;
         *)
@@ -217,6 +220,17 @@ fi
 if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != "$CONF_HAPI_HOME" ]]; then
     echo "ERROR: --home must match installed HAPI_HOME ($CONF_HAPI_HOME) (got: ${HAPI_HOME_DIR})" >&2
     exit 2
+fi
+# DB_PATH must stay under the fleet home tree (no /tmp tricks / symlink escapes).
+if [[ -n "$DB_PATH_ARG" ]]; then
+    if [[ "$DB_PATH_ARG" != /var/lib/hapi/* ]]; then
+        echo "ERROR: --db-path must be under /var/lib/hapi/ (got: ${DB_PATH_ARG})" >&2
+        exit 2
+    fi
+    if [[ "$DB_PATH_ARG" == *..* ]]; then
+        echo "ERROR: --db-path must not contain .." >&2
+        exit 2
+    fi
 fi
 if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/health$ ]]; then
     echo "ERROR: --health-url must be http://127.0.0.1:<port>/health" >&2
@@ -468,6 +482,7 @@ ARGV=(
 )
 [[ -n "$LISTEN_PORT" ]] && ARGV+=(--listen-port "$LISTEN_PORT")
 [[ -n "$HAPI_HOME_DIR" ]] && ARGV+=(--home "$HAPI_HOME_DIR")
+[[ -n "$DB_PATH_ARG" ]] && ARGV+=(--db-path "$DB_PATH_ARG")
 [[ -n "$WEBHOOK_URL" ]] && ARGV+=(--webhook-url "$WEBHOOK_URL")
 
 exec "${ARGV[@]}"

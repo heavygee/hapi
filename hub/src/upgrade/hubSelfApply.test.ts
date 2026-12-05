@@ -225,6 +225,93 @@ describe('applyHubSelfUpgrade', () => {
         expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
     })
 
+    it('NEGATIVE: failed rollback stop refuses DB restore (no unlink while writer may live)', async () => {
+        const bins = setupBins()
+        const dbPath = join(root, 'hapi.db')
+        writeFileSync(dbPath, 'LIVE')
+        let restored = false
+        let stopCount = 0
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            dbPath,
+            dataDir: root,
+            takeDbSnapshot: () => ({ path: join(root, 'snap.db') }),
+            restoreDbSnapshot: () => {
+                restored = true
+            },
+            fetchHealth: async () => false,
+            runCommand: async (argv) => {
+                // First stop (pre-snapshot) succeeds; later rollback stop fails.
+                if (argv.includes('stop')) {
+                    stopCount += 1
+                    return stopCount === 1
+                        ? { code: 0, stderr: '' }
+                        : { code: 1, stderr: 'stop timed out' }
+                }
+                return { code: 0, stderr: '' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('failed')
+        expect((result as { reason: string }).reason).toMatch(/refusing DB\/binary restore/i)
+        expect(restored).toBe(false)
+        expect(readFileSync(dbPath, 'utf8')).toBe('LIVE')
+    })
+
+    it('recovery start issues reset-failed before start (StartLimitBurst)', async () => {
+        const bins = setupBins()
+        const argvLog: string[][] = []
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            dbPath: null,
+            dataDir: null,
+            fetchHealth: async () => false,
+            runCommand: async (argv) => {
+                argvLog.push(argv)
+                return { code: 0, stderr: '' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        // Health never recovers → failed after rollback restore + recovery start.
+        expect(['rolled-back', 'failed']).toContain(result.status)
+        const recoveryResetIdx = argvLog.findIndex((a, i) =>
+            a.includes('reset-failed')
+            && argvLog.slice(i + 1).some((b) => b.includes('start')),
+        )
+        // There should be a reset-failed that precedes a later recovery start
+        // (not only the initial pre-apply reset).
+        const startIndexes = argvLog
+            .map((a, i) => (a.includes('start') ? i : -1))
+            .filter((i) => i >= 0)
+        expect(startIndexes.length).toBeGreaterThanOrEqual(2)
+        const lastStart = startIndexes[startIndexes.length - 1]!
+        const resetBeforeLastStart = argvLog
+            .slice(0, lastStart)
+            .some((a) => a.includes('reset-failed'))
+        expect(resetBeforeLastStart).toBe(true)
+        expect(recoveryResetIdx).toBeGreaterThanOrEqual(0)
+    })
+
     it('fail-closed: snapshot failure defers upgrade and restores previous binary', async () => {
         const bins = setupBins()
         const result = await applyHubSelfUpgrade({

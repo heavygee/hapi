@@ -356,6 +356,10 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         if (options.env.HAPI_HOME) {
             argv.push('--home', options.env.HAPI_HOME)
         }
+        // #361 — forward the live DB path; default {HAPI_HOME}/hapi.db is wrong when DB_PATH is set.
+        if (options.env.DB_PATH) {
+            argv.push('--db-path', options.env.DB_PATH)
+        }
         if (options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL) {
             argv.push('--webhook-url', options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL)
         }
@@ -406,6 +410,9 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
             : []),
         ...(options.env.HAPI_HOME
             ? [`--setenv=HAPI_HOME=${options.env.HAPI_HOME}`]
+            : []),
+        ...(options.env.DB_PATH
+            ? [`--setenv=DB_PATH=${options.env.DB_PATH}`]
             : []),
         options.hapiBin,
         'layer-b-finalize',
@@ -481,6 +488,7 @@ export async function armHubLayerBApply(): Promise<
 
     const scope = resolveLayerBSystemdScope()
     const userScope = scope === 'user'
+    const dataPaths = resolveHubDataPaths()
     const launched = await launchLayerBFinalizeOutsideCgroup({
         hapiBin: installBin,
         userScope,
@@ -495,6 +503,9 @@ export async function armHubLayerBApply(): Promise<
             // Forward resolved units so finalize/rollback hit the same services (#360).
             HAPI_LAYER_B_HUB_UNIT: deps.hubUnit,
             HAPI_LAYER_B_RUNNER_UNIT: deps.runnerUnit ?? 'none',
+            // #361 — finalize must snapshot/restore the same DB Configuration uses.
+            HAPI_HOME: deps.dataDir ?? dataPaths.dataDir,
+            DB_PATH: deps.dbPath ?? dataPaths.dbPath,
         },
     })
     if (!launched.ok) {

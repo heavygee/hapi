@@ -148,4 +148,34 @@ describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
         expect(view.sizeBytes).toBeGreaterThan(0)
         expect(buildPreMigrateSnapshotView(null).present).toBe(false)
     })
+
+    it('NEGATIVE: staged copy failure leaves the live DB untouched', () => {
+        const dbPath = join(root, 'hapi.db')
+        const db = new Database(dbPath)
+        db.exec('PRAGMA journal_mode = WAL')
+        db.exec('CREATE TABLE t(x TEXT)')
+        db.exec("INSERT INTO t VALUES ('live')")
+        db.close()
+        // Plant sidecars after close so SQLite will not checkpoint them away.
+        writeFileSync(`${dbPath}-wal`, 'fake-wal-marker')
+        writeFileSync(`${dbPath}-shm`, 'fake-shm-marker')
+        const snap = join(root, 'snap.db')
+        writeFileSync(snap, 'not-a-real-sqlite-but-exists')
+        expect(() =>
+            restorePreMigrateDbSnapshot({
+                dbPath,
+                snapshotPath: snap,
+                copyFile: () => {
+                    throw new Error('ENOSPC simulated')
+                },
+            }),
+        ).toThrow(/live DB untouched|staged copy failed/i)
+        expect(existsSync(dbPath)).toBe(true)
+        expect(readFileSync(`${dbPath}-wal`, 'utf8')).toBe('fake-wal-marker')
+        expect(readFileSync(`${dbPath}-shm`, 'utf8')).toBe('fake-shm-marker')
+        const still = new Database(dbPath, { readonly: true })
+        const rows = still.query('SELECT x FROM t').all() as Array<{ x: string }>
+        still.close()
+        expect(rows).toEqual([{ x: 'live' }])
+    })
 })
