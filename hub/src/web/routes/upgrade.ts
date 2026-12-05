@@ -214,7 +214,9 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
             const mid = machine.id
             if (seen.has(mid)) continue
             seen.add(mid)
-            const offer = engine.getHubUpgradeOffer(
+            // engine?.getMachines() does not narrow `engine` — keep optional
+            // chains here (soup absorb typecheck against current upstream base).
+            const offer = engine?.getHubUpgradeOffer(
                 machine.metadata?.platform ?? undefined,
                 machine.metadata?.arch ?? inferMachineArch(machine.metadata?.platform) ?? undefined,
             )
@@ -231,7 +233,7 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
                     ? `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
                     : null
             }
-            const workingIds = engine.listWorkingSessionIdsOnMachine(mid, namespace)
+            const workingIds = engine?.listWorkingSessionIdsOnMachine(mid, namespace) ?? []
             candidates.push({
                 machineId: mid,
                 trailing,

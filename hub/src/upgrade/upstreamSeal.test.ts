@@ -482,7 +482,7 @@ describe('startUpstreamSealSubscriber alert notify', () => {
     })
 
     it('fires external alert once per tag when policy is alert and tip is new', async () => {
-        const alerts: string[] = []
+        const alerts: (string | undefined)[] = []
         const config: UpstreamSealConfig = {
             manifestUrl: 'https://example.test/fleet-latest/manifest.json',
             pollIntervalMs: 60_000,
@@ -526,7 +526,7 @@ describe('startUpstreamSealSubscriber alert notify', () => {
     })
 
     it('does not alert when policy is silent', async () => {
-        const alerts: string[] = []
+        const alerts: (string | undefined)[] = []
         const config: UpstreamSealConfig = {
             manifestUrl: 'https://example.test/fleet-latest/manifest.json',
             pollIntervalMs: 60_000,

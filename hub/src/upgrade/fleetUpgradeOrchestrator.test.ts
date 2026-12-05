@@ -6,7 +6,12 @@ import { describe, expect, it, beforeEach, mock } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { initFleetUpgradeCurrency, resetFleetUpgradeCurrencyForTests, getFleetUpgradeCurrency } from './fleetUpgradeCurrency'
+import {
+    getFleetUpgradeCurrency,
+    initFleetUpgradeCurrency,
+    observeFleetUpgradeCurrency,
+    resetFleetUpgradeCurrencyForTests,
+} from './fleetUpgradeCurrency'
 import { resetFleetUpgradeDrainForTests, isFleetUpgradeDrainArmed, getFleetUpgradeDrainState } from './fleetUpgradeDrain'
 import { clearFleetUpgradeAlertNotifiersForTests, registerFleetUpgradeAlertNotifier } from './fleetUpgradeNotify'
 import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
@@ -164,5 +169,27 @@ describe('runFleetUpgradeScheduleTick', () => {
         expect(getFleetUpgradeCurrency('__hub__')?.tipKey).toBe('seal-a')
         expect(events).not.toContain('upgrade-applied')
         expect(events).toContain('upgrade-scheduled')
+    })
+
+    it('NEGATIVE: transient apply failure must not start abort cooldown', async () => {
+        const nowMs = 1_700_000_000_000
+        const since = nowMs - MIN
+        observeFleetUpgradeCurrency({
+            machineId: 'm-transient', tipKey: 'seal-t', trailing: true,
+            nowMs: since, isWorking: false,
+        })
+        await runFleetUpgradeScheduleTick({
+            machineId: 'm-transient', tipKey: 'seal-t', trailing: true,
+            nowMs, isWorking: false,
+            knobs: { deadlineDays: 10, idleContinuousMs: 0, noticeWindowMs: 0, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({
+                ok: false,
+                transient: true,
+                message: 'RPC not registered',
+            })),
+        })
+        const row = getFleetUpgradeCurrency('m-transient')
+        expect(row?.tipKey).toBe('seal-t')
+        expect(row?.cooldownUntilMs).toBeNull()
     })
 })

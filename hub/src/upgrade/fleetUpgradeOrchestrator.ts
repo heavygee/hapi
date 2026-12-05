@@ -26,7 +26,16 @@ export type FleetUpgradeOrchestratorApply = (options: {
     bypassIdleGate: boolean
     phase: 'soft' | 'force'
     reason: string
-}) => Promise<{ ok: boolean; pending?: boolean; message: string }>
+}) => Promise<{
+    ok: boolean
+    pending?: boolean
+    /**
+     * Transient failure (e.g. upgrade_unavailable before RPC re-register).
+     * Do not start the abort cooldown — next keepalive may retry.
+     */
+    transient?: boolean
+    message: string
+}>
 
 export async function runFleetUpgradeScheduleTick(options: {
     machineId: string
@@ -162,6 +171,10 @@ export async function runFleetUpgradeScheduleTick(options: {
                     at: new Date(options.nowMs).toISOString(),
                     phase: 'applying',
                 })
+            } else if (result.transient) {
+                // e.g. upgrade_unavailable — keep trailing currency, no abort
+                // cooldown, so the next keepalive (~20s) can retry after re-register.
+                return decision
             } else {
                 setFleetUpgradeCooldownUntil(
                     options.machineId,

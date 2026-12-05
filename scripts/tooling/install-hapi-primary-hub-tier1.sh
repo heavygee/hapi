@@ -297,10 +297,17 @@ install -d -m 0700 -o root -g root /opt/.hapi-layer-b
 # Record the installed hub binary path for Layer B rollback (supports --hapi-bin).
 # Root-owned conf — launcher never takes --bin from the service account (#360 P2).
 install -d -m 0755 -o root -g root /etc/hapi
+LAYER_B_SERVICE_USER="${WATCHDOG_USER:-hapi}"
+LAYER_B_SERVICE_UID="$(id -u "$LAYER_B_SERVICE_USER" 2>/dev/null || true)"
+if [[ -z "$LAYER_B_SERVICE_UID" || "$LAYER_B_SERVICE_UID" == "0" ]]; then
+    echo "ERROR: Layer B SERVICE_USER ($LAYER_B_SERVICE_USER) must exist and must not be uid 0" >&2
+    echo "       (privilege drop would be a no-op; use a dedicated --hapi-user)" >&2
+    exit 2
+fi
 LAYER_B_CONF_TMP="$(mktemp)"
 {
     printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}"
-    printf 'SERVICE_USER=%s\n' "${WATCHDOG_USER:-hapi}"
+    printf 'SERVICE_USER=%s\n' "$LAYER_B_SERVICE_USER"
     printf 'HAPI_HOME=%s\n' "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}"
 } >"$LAYER_B_CONF_TMP"
 install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf

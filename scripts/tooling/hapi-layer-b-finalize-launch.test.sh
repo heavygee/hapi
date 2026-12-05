@@ -84,11 +84,19 @@ else
     fail=1
 fi
 
-# Service-writable paths must be touched via as_service_user / runuser, not root
-if grep -q 'as_service_user' "$LAUNCHER" && grep -q 'runuser -u' "$LAUNCHER"; then
-    echo "ok - drops to service user for service-writable paths"
+# Service-writable paths must be touched via as_service_user / hardcoded runuser, not root
+if grep -q 'as_service_user' "$LAUNCHER" \
+    && grep -q 'RUNUSER_BIN' "$LAUNCHER" \
+    && grep -q '/usr/sbin/runuser' "$LAUNCHER"; then
+    echo "ok - drops to service user via hardcoded runuser"
 else
-    echo "not ok - drops to service user for service-writable paths"
+    echo "not ok - drops to service user via hardcoded runuser"
+    fail=1
+fi
+if grep -q 'SERVICE_USER must not be uid 0' "$LAUNCHER"; then
+    echo "ok - SERVICE_USER refuses uid 0 (privilege-drop integrity)"
+else
+    echo "not ok - SERVICE_USER refuses uid 0 (privilege-drop integrity)"
     fail=1
 fi
 if grep -E 'as_service_user python3 - "\$file"' "$LAUNCHER" | grep -q .; then

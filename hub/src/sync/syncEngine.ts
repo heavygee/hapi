@@ -2351,6 +2351,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     }
                     return {
                         ok: result.type === 'success',
+                        // upgrade_unavailable must not start abort cooldown —
+                        // keepalive retries after runner re-registers RPC (#292).
+                        transient: result.type === 'error' && result.code === 'upgrade_unavailable',
                         message: result.type === 'success' ? result.message : result.message,
                     }
                 },

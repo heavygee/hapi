@@ -15,6 +15,10 @@
 # `mv -fT` onto INSTALL_BIN, which is safe ONLY via rename(2) — so INSTALL_BIN
 # must be asserted non-symlink AND on the same filesystem as the staging dir
 # (cross-fs mv degrades to copy+unlink, and copy follows a planted symlink).
+# as_service_user is only meaningful if SERVICE_USER is not uid 0 — assert that
+# at resolution (name blacklist misses aliased root accounts). Privilege-drop
+# tooling is hardcoded (/usr/sbin/runuser, /bin/systemctl) so PATH wrappers
+# cannot silently redefine the drop.
 #
 # Two phases:
 #   1) entry (from hub via sudo -n): systemd-run a oneshot that re-execs THIS
@@ -85,10 +89,18 @@ resolve_install_bin() {
 }
 
 resolve_service_user() {
-    local user
+    local user uid
     user="$(conf_get SERVICE_USER hapi)"
     if [[ ! "$user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
         echo "ERROR: SERVICE_USER invalid: $user" >&2
+        exit 2
+    fi
+    # Check uid when the account exists — "root" / any uid-0 alias would make
+    # every as_service_user call a no-op. Missing user is fail-closed later in
+    # as_service_user (argv validation must still run on hosts without `hapi`).
+    uid="$(id -u "$user" 2>/dev/null || true)"
+    if [[ "$uid" == "0" ]]; then
+        echo "ERROR: SERVICE_USER must not be uid 0 — privilege drop would be a no-op" >&2
         exit 2
     fi
     printf '%s' "$user"
@@ -112,19 +124,35 @@ resolve_hapi_home() {
 CONF_HAPI_HOME="$(resolve_hapi_home)"
 readonly CONF_HAPI_HOME
 
+# Absolute path — same class as /bin/systemctl. secure_path prefers
+# /usr/local/* wrappers; bare `runuser` would silently change what "drop
+# privileges" means. Prefer /usr/sbin then /sbin.
+readonly RUNUSER_BIN="$(
+    if [[ -x /usr/sbin/runuser ]]; then printf '%s' /usr/sbin/runuser
+    elif [[ -x /sbin/runuser ]]; then printf '%s' /sbin/runuser
+    else printf '%s' ''
+    fi
+)"
+
 # Drop to the service identity for any read/write under /var/lib/hapi (and for
 # reading hapi.previous). Root following a planted symlink there is the bug.
 as_service_user() {
     if [[ "$(id -u)" -eq 0 ]]; then
-        if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+        local drop_uid
+        drop_uid="$(id -u "$SERVICE_USER" 2>/dev/null || true)"
+        if [[ -z "$drop_uid" ]]; then
             echo "ERROR: service user $SERVICE_USER missing" >&2
             return 1
         fi
-        if ! command -v runuser >/dev/null 2>&1; then
-            echo "ERROR: runuser required to drop privileges" >&2
+        if [[ "$drop_uid" == "0" ]]; then
+            echo "ERROR: SERVICE_USER must not be uid 0 — privilege drop would be a no-op" >&2
             return 1
         fi
-        runuser -u "$SERVICE_USER" -- "$@"
+        if [[ -z "$RUNUSER_BIN" ]]; then
+            echo "ERROR: /usr/sbin/runuser (or /sbin/runuser) required to drop privileges" >&2
+            return 1
+        fi
+        "$RUNUSER_BIN" -u "$SERVICE_USER" -- "$@"
     else
         # Dev/test (launcher not invoked via sudo): already unprivileged.
         "$@"
