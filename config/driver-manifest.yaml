@@ -1766,3 +1766,27 @@ layers:
   - branch: driver/359-fleet-a65-scheduler
     sentinel: evaluateFleetUpgradeSchedule
     sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
+
+  # driver/361-pre-migrate-db-snapshot (heavygee/hapi#361, PR #362). Built by
+  # /sessions/65da8bb9-c3af-491a-8b6e-fbf1cf1b8264, worktree
+  # /work/coding/hapi-worktrees/1205-95be. Branch tracked deliberately — no tip
+  # SHA here, for the same reason as the 359 entry above.
+  #
+  # Closes a verified gap, not a theoretical one: hub/runner upgrade apply took
+  # no DB snapshot, so a Layer B migration that went wrong had nothing to roll
+  # back to. Adds the pre-migrate snapshot plus restore-on-rollback, and a
+  # free-space preflight requiring 2x the DB footprint (snapshot + staged
+  # restore while live and snapshot both still exist), enforced in both the TS
+  # path and the privileged finalize, with a unit test that refuses exactly-1x.
+  #
+  # Added to the manifest 2026-12-05 by the remat seat. It was absent until
+  # then, which is why #361 read as "nobody is on it" when the work was in fact
+  # OPEN and MERGEABLE: the PR was clean and the soup simply never carried it.
+  # The missing manifest line was mine, not the author's.
+  #
+  # Note the snapshot uses VACUUM INTO, the same mechanism the hourly hub DB
+  # backup moved to the same day for the same reason — it does not stall the
+  # live database.
+  - branch: driver/361-pre-migrate-db-snapshot
+    sentinel: resolveUpgradeSnapshotDir
+    sentinel_path: hub/src/upgrade/preMigrateDbSnapshot.ts
