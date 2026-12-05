@@ -26,7 +26,7 @@ export type FleetUpgradeOrchestratorApply = (options: {
     bypassIdleGate: boolean
     phase: 'soft' | 'force'
     reason: string
-}) => Promise<{ ok: boolean; message: string }>
+}) => Promise<{ ok: boolean; pending?: boolean; message: string }>
 
 export async function runFleetUpgradeScheduleTick(options: {
     machineId: string
@@ -148,6 +148,19 @@ export async function runFleetUpgradeScheduleTick(options: {
                     policy: 'auto',
                     at: new Date(options.nowMs).toISOString(),
                     phase: decision.phase,
+                })
+            } else if (result.pending) {
+                // Layer B armed finalize outside cgroup — currency stays until
+                // runHubLayerBFinalize records verified success or cooldown (#360).
+                clearFleetUpgradeDrain(options.machineId)
+                await emitFleetUpgradeAlert({
+                    kind: 'upgrade-scheduled',
+                    machineId: options.machineId,
+                    tag: options.tipKey,
+                    reason: result.message || 'apply pending finalization',
+                    policy: 'auto',
+                    at: new Date(options.nowMs).toISOString(),
+                    phase: 'applying',
                 })
             } else {
                 setFleetUpgradeCooldownUntil(

@@ -34,10 +34,14 @@ import {
 import { findSoupBinary, readSealedFleetSoupTip } from './soupArtifact'
 import { emitFleetUpgradeAlert, registerEnvFleetUpgradeAlertWebhook } from './fleetUpgradeNotify'
 import {
+    clearFleetUpgradeCurrency,
+    ensureFleetUpgradeCurrencyDataDir,
     fleetUpgradeHubLocalMachineId,
+    setFleetUpgradeCooldownUntil,
 } from './fleetUpgradeCurrency'
 import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
 import { getFleetUpgradePolicy } from './fleetUpgradePolicy'
+import { resolveFleetUpgradeScheduleKnobs } from './fleetUpgradeSchedule'
 
 async function runCommand(argv: string[], timeoutMs: number): Promise<{ code: number; stderr: string; stdout: string }> {
     return await new Promise((resolve) => {
@@ -287,6 +291,15 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         ...(options.env.HAPI_LAYER_B_SYSTEMCTL
             ? [`--setenv=HAPI_LAYER_B_SYSTEMCTL=${options.env.HAPI_LAYER_B_SYSTEMCTL}`]
             : []),
+        ...(options.env.HAPI_LAYER_B_HUB_UNIT
+            ? [`--setenv=HAPI_LAYER_B_HUB_UNIT=${options.env.HAPI_LAYER_B_HUB_UNIT}`]
+            : []),
+        ...(options.env.HAPI_LAYER_B_RUNNER_UNIT
+            ? [`--setenv=HAPI_LAYER_B_RUNNER_UNIT=${options.env.HAPI_LAYER_B_RUNNER_UNIT}`]
+            : []),
+        ...(options.env.HAPI_HOME
+            ? [`--setenv=HAPI_HOME=${options.env.HAPI_HOME}`]
+            : []),
         options.hapiBin,
         'layer-b-finalize',
     ]
@@ -366,6 +379,9 @@ export async function armHubLayerBApply(): Promise<
             HAPI_LISTEN_PORT: String(resolveHubListenPortForHealth()),
             HAPI_LAYER_B_MODE: 'finalize',
             HAPI_LAYER_B_SYSTEMCTL: scope,
+            // Forward resolved units so finalize/rollback hit the same services (#360).
+            HAPI_LAYER_B_HUB_UNIT: deps.hubUnit,
+            HAPI_LAYER_B_RUNNER_UNIT: deps.runnerUnit ?? 'none',
         },
     })
     if (!launched.ok) {
@@ -405,25 +421,32 @@ export async function armHubLayerBApply(): Promise<
 export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
     // Standalone process — register webhook consumer (startHub is not running).
     registerEnvFleetUpgradeAlertWebhook(process.env)
+    // Currency lives under HAPI_HOME; persist success/cooldown for the restarted hub (#360).
+    ensureFleetUpgradeCurrencyDataDir(process.env)
     const deps = buildLiveHubSelfApplyDeps()
     const result = await applyHubSelfUpgrade(deps, { skipPutInPlace: true })
+    const hubId = fleetUpgradeHubLocalMachineId()
+    const nowMs = Date.now()
     if (result.status === 'rolled-back' || result.status === 'failed') {
+        const knobs = resolveFleetUpgradeScheduleKnobs()
+        setFleetUpgradeCooldownUntil(hubId, nowMs + knobs.abortCooldownMs)
         await emitFleetUpgradeAlert({
             kind: 'upgrade-rollback',
             reason: result.reason,
             policy: 'auto',
-            at: new Date().toISOString(),
+            at: new Date(nowMs).toISOString(),
             phase: 'cooldown',
-            machineId: fleetUpgradeHubLocalMachineId(),
+            machineId: hubId,
         })
     } else if (result.status === 'applied') {
+        clearFleetUpgradeCurrency(hubId)
         await emitFleetUpgradeAlert({
             kind: 'upgrade-applied',
             reason: `Layer B applied at ${result.binPath}`,
             policy: 'auto',
-            at: new Date().toISOString(),
+            at: new Date(nowMs).toISOString(),
             phase: 'force',
-            machineId: fleetUpgradeHubLocalMachineId(),
+            machineId: hubId,
         })
     }
     return result
@@ -453,10 +476,14 @@ export async function tickHubLocalLayerBSchedule(
         apply: async ({ reason }) => {
             const layerB = await armHubLayerBApply()
             console.warn('[fleet-upgrade] hub-local Layer B', { layerB, reason })
-            return {
-                ok: layerB.status === 'armed' || layerB.status === 'already-current',
-                message: layerB.reason,
+            if (layerB.status === 'already-current') {
+                return { ok: true, message: layerB.reason }
             }
+            if (layerB.status === 'armed') {
+                // Pending until finalize verifies health — do not clear A6.5 clock (#360).
+                return { ok: false, pending: true, message: layerB.reason }
+            }
+            return { ok: false, message: layerB.reason }
         },
     })
 }

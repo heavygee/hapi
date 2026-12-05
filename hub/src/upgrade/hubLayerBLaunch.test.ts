@@ -21,6 +21,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
             expect(argv).toContain('--collect')
             expect(argv).toContain('/tmp/fake-hapi')
             expect(argv).toContain('layer-b-finalize')
+            expect(argv).toContain('--setenv=HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service')
+            expect(argv).toContain('--setenv=HAPI_LAYER_B_RUNNER_UNIT=none')
             expect(argv.join(' ')).not.toMatch(/\.ts\b/)
             return { code: 0, stderr: '', stdout: 'Running as unit: hapi-layer-b-finalize-1.service' }
         })
@@ -31,6 +33,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
                 HAPI_HUB_BIN: '/tmp/fake-hapi',
                 HAPI_LAYER_B_STAGE_DIR: '/tmp/stage',
                 HAPI_LAYER_B_HEALTH_URL: 'http://127.0.0.1:3006/health',
+                HAPI_LAYER_B_HUB_UNIT: 'hapi-hub-oos.service',
+                HAPI_LAYER_B_RUNNER_UNIT: 'none',
             },
             runCommandImpl: runCommandImpl as never,
         })

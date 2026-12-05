@@ -9,6 +9,7 @@
  * FORK-ONLY soup.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
     clampFleetUpgradeDeadlineDays,
@@ -167,6 +168,67 @@ export function setFleetUpgradeCooldownUntil(
     row.cooldownUntilMs = cooldownUntilMs
     row.noticeArmedAtMs = null
     persist()
+}
+
+/**
+ * Clear currency clock after verified apply success (Layer B finalize, runner apply).
+ * Prefer this over observe(trailing:false) when the tip may still look trailing
+ * on disk until the next materialize tick.
+ */
+export function clearFleetUpgradeCurrency(machineId: string): void {
+    const id = machineId.trim()
+    if (!id || !cached.machines[id]) return
+    delete cached.machines[id]
+    persist()
+}
+
+/**
+ * Reset continuous-idle tracking on live session WORKING transitions (#360).
+ * Machine keepalives are ~20s apart — short turns between ticks must not
+ * preserve a stale idleSinceMs. Also bumps hub-local Layer B clock (`__hub__`)
+ * because Layer B restarts hub+runner for any WORKING session on this host.
+ */
+export function touchFleetUpgradeWorkingState(
+    machineId: string | null | undefined,
+    isWorking: boolean,
+    nowMs = Date.now(),
+): void {
+    const ids = new Set<string>()
+    const mid = typeof machineId === 'string' ? machineId.trim() : ''
+    if (mid) ids.add(mid)
+    ids.add(HUB_LOCAL_MACHINE_ID)
+    let changed = false
+    for (const id of ids) {
+        const row = cached.machines[id]
+        if (!row) continue
+        if (isWorking) {
+            if (row.idleSinceMs !== null || row.lastWorkingAtMs !== nowMs) {
+                row.lastWorkingAtMs = nowMs
+                row.idleSinceMs = null
+                changed = true
+            }
+        } else if (row.idleSinceMs === null) {
+            row.lastWorkingAtMs = null
+            row.idleSinceMs = nowMs
+            changed = true
+        }
+    }
+    if (changed) persist()
+}
+
+/**
+ * Ensure currency module can persist from a standalone finalize process.
+ * Uses HAPI_HOME the same way createConfiguration does when dataDir unset.
+ */
+export function ensureFleetUpgradeCurrencyDataDir(
+    env: NodeJS.ProcessEnv = process.env,
+): string | null {
+    if (dataDir) return dataDir
+    const home = env.HAPI_HOME?.trim()
+    if (!home) return null
+    const resolved = home.replace(/^~/, env.HOME ?? homedir())
+    initFleetUpgradeCurrency({ dataDir: resolved })
+    return resolved
 }
 
 export function continuousIdleMsFromCurrency(

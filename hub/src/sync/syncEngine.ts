@@ -33,6 +33,7 @@ import {
     fleetUpgradeDrainRefuseMessage,
     isFleetUpgradeDrainArmed,
 } from '../upgrade/fleetUpgradeDrain'
+import { touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
 import { armHubLayerBApply } from '../upgrade/hubLayerBRuntime'
 import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
@@ -1223,7 +1224,17 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
-        if (wasThinking && !this.sessionCache.getSession(payload.sid)?.thinking) {
+        const after = this.sessionCache.getSession(payload.sid)
+        const nowThinking = after?.thinking === true
+        // Reset A6.5 continuous-idle between machine keepalives (#360) — short
+        // turns must not preserve a stale idleSinceMs from the prior tick.
+        if (wasThinking !== nowThinking) {
+            const machineId = after?.metadata?.machineId
+                ?? before?.metadata?.machineId
+                ?? null
+            touchFleetUpgradeWorkingState(machineId, nowThinking, Date.now())
+        }
+        if (wasThinking && !nowThinking) {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }

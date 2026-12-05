@@ -141,4 +141,28 @@ describe('runFleetUpgradeScheduleTick', () => {
         expect(getFleetUpgradeDrainState().machineIds).toContain('busy')
         expect(getFleetUpgradeDrainState().machineIds).not.toContain('current')
     })
+
+    it('NEGATIVE: pending Layer B arm must not clear currency or emit applied', async () => {
+        const events: string[] = []
+        registerFleetUpgradeAlertNotifier((e) => { events.push(e.kind) })
+        const nowMs = 1_700_000_000_000
+        const since = nowMs - 11 * DAY
+        // Seed clock
+        await runFleetUpgradeScheduleTick({
+            machineId: '__hub__', tipKey: 'seal-a', trailing: true,
+            nowMs: since, isWorking: false,
+            knobs: { deadlineDays: 10, idleContinuousMs: 0, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: true, message: 'seed' })),
+        })
+        events.length = 0
+        await runFleetUpgradeScheduleTick({
+            machineId: '__hub__', tipKey: 'seal-a', trailing: true,
+            nowMs, isWorking: false,
+            knobs: { deadlineDays: 10, idleContinuousMs: 0, noticeWindowMs: 5 * MIN, abortCooldownMs: 60 * MIN, pressureWindowMs: DAY },
+            apply: mock(async () => ({ ok: false, pending: true, message: 'armed finalize' })),
+        })
+        expect(getFleetUpgradeCurrency('__hub__')?.tipKey).toBe('seal-a')
+        expect(events).not.toContain('upgrade-applied')
+        expect(events).toContain('upgrade-scheduled')
+    })
 })

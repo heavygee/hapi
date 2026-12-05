@@ -10,6 +10,8 @@ import {
     observeFleetUpgradeCurrency,
     resetFleetUpgradeCurrencyForTests,
     continuousIdleMsFromCurrency,
+    touchFleetUpgradeWorkingState,
+    fleetUpgradeHubLocalMachineId,
 } from './fleetUpgradeCurrency'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -98,5 +100,26 @@ describe('fleetUpgradeCurrency', () => {
         const row = getFleetUpgradeCurrency('m1')
         expect(continuousIdleMsFromCurrency(row, t0 + 1000 + 600_000, false)).toBe(600_000)
         expect(continuousIdleMsFromCurrency(row, t0 + 1000 + 600_000, true)).toBe(0)
+    })
+
+    it('NEGATIVE: short WORKING between machine ticks must reset idle clock', () => {
+        const t0 = 2_000_000
+        const hub = fleetUpgradeHubLocalMachineId()
+        observeFleetUpgradeCurrency({
+            machineId: 'm1', tipKey: 't', trailing: true, nowMs: t0, isWorking: false,
+        })
+        observeFleetUpgradeCurrency({
+            machineId: hub, tipKey: 'hub-t', trailing: true, nowMs: t0, isWorking: false,
+        })
+        // Stale idle for 9 minutes…
+        expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency('m1'), t0 + 9 * 60_000, false)).toBe(9 * 60_000)
+        expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency(hub), t0 + 9 * 60_000, false)).toBe(9 * 60_000)
+        // …then a short turn between keepalives
+        touchFleetUpgradeWorkingState('m1', true, t0 + 9 * 60_000)
+        touchFleetUpgradeWorkingState('m1', false, t0 + 9 * 60_000 + 5_000)
+        // Continuous idle restarts from turn end — not from the old idleSinceMs
+        expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency('m1'), t0 + 9 * 60_000 + 5_000 + 60_000, false)).toBe(60_000)
+        // Hub-local Layer B clock also resets (Layer B restarts hub+runner)
+        expect(continuousIdleMsFromCurrency(getFleetUpgradeCurrency(hub), t0 + 9 * 60_000 + 5_000 + 60_000, false)).toBe(60_000)
     })
 })
