@@ -186,7 +186,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-        // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
+        // Defaults include peer + session_job + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
                 'archive_peer',
                 'change_title',

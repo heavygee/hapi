@@ -576,6 +576,20 @@ if [[ -f "$REGISTRATION_CHECK" ]]; then
     fi
 fi
 
+# Same family, different content: a tip-forward dropped mdast-util-gfm and
+# micromark-extension-gfm from shared/package.json while shared/src/messages.ts
+# kept importing them. Nothing conflicted, and a warm node_modules hid it — the
+# break surfaced far away as "Hub did not become ready" on a clean install.
+# Directional and merge-base-gated, so a dependency main gained after this tip
+# was cut is not reported.
+DEPENDENCY_CHECK="$PRIMARY/scripts/tooling/hapi-soup-dependency-parity-check.mjs"
+if [[ -f "$DEPENDENCY_CHECK" ]]; then
+    echo "Checking dependency declarations vs fork main..."
+    if ! node "$DEPENDENCY_CHECK" --tree "$REMAT"; then
+        heal_fail "dependency declaration dropped (hapi-soup-dependency-parity-check)"
+    fi
+fi
+
 WIP_SHA="$(git -C "$REMAT" rev-parse HEAD)"
 echo "Promoting live tip $DRIVER_BRANCH → ${WIP_SHA:0:12} (layers+heals OK)..."
 driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"

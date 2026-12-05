@@ -51,8 +51,30 @@ CLI_JSON="$(mktemp -t flaky-quarantine-cli-XXXXXX.json)"
 cleanup() { rm -f "$CLI_JSON" "${NORMALIZED:-}"; }
 trap cleanup EXIT
 
+# Cap the worker pool. vitest defaults to one worker per CPU, which on the
+# remat box means 8 workers competing with the hub and runner this suite's own
+# tests need to reach. Three consecutive remats (2026-12-05) rolled back a GOOD
+# tip on 1 failing cli test out of 6941 — a DIFFERENT test each time, which is
+# the signature of load, not a defect:
+#   claudeImportGraph.test.ts   "Machine … is not registered on the hub"
+#   linkPr.test.ts              "Test timed out in 5000ms"
+#   opencodeRemoteLauncher.test "finalizes a rejected ACK-loss journal …"
+# Each passed in isolation on the same tree with no code change. Quarantining
+# them one at a time is whack-a-mole: the registry excused the first two and the
+# third still blocked, correctly, because it is a different test. See #365.
+#
+# Percentage rather than a fixed count so this travels to boxes with different
+# core counts. Raise via the env var if a machine has headroom (CI has no hub to
+# starve); lowering it further is the lever if rollbacks persist.
+#
+# NOTE the `set +e` below is safe where hapi-local-ci's was not: these commands
+# are `&&`-joined, so a failure short-circuits and becomes the subshell's own
+# status. A newline-separated list here would silently report only the last
+# command's result. See docs/tooling/local-ci.md § errexit.
+CLI_MAX_WORKERS="${HAPI_CLI_TEST_MAX_WORKERS:-50%}"
+echo "  cli vitest --maxWorkers=$CLI_MAX_WORKERS (override: HAPI_CLI_TEST_MAX_WORKERS)"
 set +e
-(cd "$REPO_ROOT/cli" && "$BUN" run tools:unpack && "$BUN" x vitest run --reporter=default --reporter=json --outputFile.json="$CLI_JSON")
+(cd "$REPO_ROOT/cli" && "$BUN" run tools:unpack && "$BUN" x vitest run --maxWorkers="$CLI_MAX_WORKERS" --reporter=default --reporter=json --outputFile.json="$CLI_JSON")
 VITEST_RC=$?
 set -e
 

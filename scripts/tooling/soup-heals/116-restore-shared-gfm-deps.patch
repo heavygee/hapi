@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HeavyGee <gc@lockhouse.systems>
+Date: Fri, 05 Dec 2026 12:32:00 +0000
+Subject: [PATCH] fix(soup): restore the gfm dependency declarations (#360 scar)
+
+shared/src/messages.ts imports gfmFromMarkdown from 'mdast-util-gfm' and gfm
+from 'micromark-extension-gfm'. A tip-forward dropped BOTH declarations from
+shared/package.json while leaving the imports in place. Nothing conflicted, a
+warm node_modules kept resolving them, and the break only appears on a clean
+install — as "Cannot find package" -> Vite resolve failure -> "Hub did not
+become ready", nowhere near the cause.
+
+Caught by hapi-soup-dependency-parity-check on its first live remat.
+
+WHY A HEAL AND NOT A COMMIT ON THE WIP. fork main declares both and always has,
+so merging main in ought to restore them — but the merge-base records the tip
+side as having REMOVED them, so git keeps the removal and no conflict is raised.
+I first fixed this as a WIP commit; the next remat reset the WIP, redid the
+merge, and the deps were gone again (measured: `grep -c gfm shared/package.json`
+went 2 -> 0). rerere replays recorded CONFLICT resolutions, and this is not a
+conflict. Only a post-merge heal survives the reset.
+
+Exit condition: drop this heal once the tip's own shared/package.json carries
+both declarations, at which point the merge has nothing to re-remove.
+---
+diff --git a/shared/package.json b/shared/package.json
+index 18d4d2f23..6f26df994 100644
+--- a/shared/package.json
++++ b/shared/package.json
+@@ -50,7 +50,9 @@
+     },
+     "dependencies": {
+         "mdast-util-from-markdown": "^2.0.2",
++        "mdast-util-gfm": "^3.1.0",
+         "mdast-util-to-string": "^4.0.0",
++        "micromark-extension-gfm": "^3.0.0",
+         "proper-lockfile": "^4.1.2",
+         "zod": "^4.2.1"
+     },
