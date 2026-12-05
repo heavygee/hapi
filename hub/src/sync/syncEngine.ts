@@ -29,6 +29,7 @@ import { getEffectiveFleetUpgradePolicy } from '../upgrade/fleetUpgradePolicy'
 import { runFleetUpgradeScheduleTick } from '../upgrade/fleetUpgradeOrchestrator'
 import {
     FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    clearFleetUpgradeDrain,
     fleetUpgradeDrainRefuseMessage,
     isFleetUpgradeDrainArmed,
 } from '../upgrade/fleetUpgradeDrain'
@@ -2231,6 +2232,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         // Effective policy (hub default or per-machine override).
         if (getEffectiveFleetUpgradePolicy(machineId) !== 'auto') {
+            // Leaving auto must release this machine's pressure drain so
+            // sendMessage is not stuck refusing turns forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
             return
         }
         const machine = this.machineCache.getMachine(machineId)

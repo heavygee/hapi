@@ -1,0 +1,74 @@
+/**
+ * Layer B policy / seal / health-port guards (#360 round 2).
+ * Run: cd hub && bun test src/upgrade/hubLayerBPolicy.test.ts
+ */
+import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    resolveHubListenPortForHealth,
+    resolveStagedTipBinary,
+    hubInstallTrailsStagedTip,
+    armHubLayerBApply,
+} from './hubLayerBRuntime'
+import {
+    resetFleetUpgradePolicyForTests,
+    setFleetUpgradePolicy,
+    initFleetUpgradePolicy,
+} from './fleetUpgradePolicy'
+
+describe('resolveHubListenPortForHealth', () => {
+    it('prefers HAPI_LISTEN_PORT over HAPI_PORT / 3006', () => {
+        expect(resolveHubListenPortForHealth({ HAPI_LISTEN_PORT: '4123', HAPI_PORT: '3006' })).toBe(4123)
+        expect(resolveHubListenPortForHealth({ HAPI_PORT: '4123' })).toBe(4123)
+        expect(resolveHubListenPortForHealth({})).toBe(3006)
+    })
+})
+
+describe('sealed fleet tip only for Layer B', () => {
+    let root: string
+    const prev = process.env.HAPI_SOUP_ARTIFACTS_ROOT
+
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'layerb-seal-'))
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = root
+    })
+    afterEach(() => {
+        if (prev === undefined) delete process.env.HAPI_SOUP_ARTIFACTS_ROOT
+        else process.env.HAPI_SOUP_ARTIFACTS_ROOT = prev
+        rmSync(root, { recursive: true, force: true })
+    })
+
+    it('NEGATIVE: dogfood latest alone must not make Layer B trailing', () => {
+        const tag = 'hapi-soup-v2026.12.04-dogfood'
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify({
+            tag,
+            binaries: [{ platform: 'linux', arch: 'x64', variant: 'baseline', path: './linux-x64-baseline/hapi', sha256: 'a'.repeat(64) }],
+        }))
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), 'DOGFOOD')
+        symlinkSync(tipDir, join(root, 'latest'))
+        // No fleet-latest → fail closed
+        expect(resolveStagedTipBinary()).toBeNull()
+        expect(hubInstallTrailsStagedTip().trailing).toBe(false)
+    })
+})
+
+describe('armHubLayerBApply policy gate', () => {
+    beforeEach(() => {
+        resetFleetUpgradePolicyForTests()
+        initFleetUpgradePolicy({ dataDir: '' })
+    })
+    afterEach(() => {
+        resetFleetUpgradePolicyForTests()
+    })
+
+    it('skips Layer B when hub policy is alert/silent', async () => {
+        await setFleetUpgradePolicy('alert')
+        const result = await armHubLayerBApply()
+        expect(result.status).toBe('skipped')
+        expect(result.reason).toMatch(/alert/)
+    })
+})

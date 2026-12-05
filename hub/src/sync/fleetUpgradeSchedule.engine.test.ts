@@ -19,6 +19,7 @@ import {
 import {
     armFleetUpgradeDrain,
     FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    isFleetUpgradeDrainArmed,
     resetFleetUpgradeDrainForTests,
 } from '../upgrade/fleetUpgradeDrain'
 import { mkdtempSync } from 'node:fs'
@@ -115,6 +116,36 @@ describe('SyncEngine A6.5 schedule wiring', () => {
             expect(caught).not.toBeNull()
             expect(caught?.code).toBe(FLEET_UPGRADE_DRAIN_REFUSED_CODE)
             expect(caught?.message).toMatch(/NOT a hub remat/)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('leaving auto policy clears that machine pressure drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            engine.getOrCreateMachine('m-alert', {
+                host: 'box', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'm-alert')
+            armFleetUpgradeDrain('pressure', Date.now(), 'm-alert')
+            expect(isFleetUpgradeDrainArmed()).toBe(true)
+            await setFleetUpgradePolicy('alert')
+            // keepalive path — policy gate clears drain
+            engine.handleMachineAlive({ machineId: 'm-alert', time: Date.now() })
+            // give the async maybeFleetUpgradeMachine a tick
+            await Bun.sleep(20)
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
         } finally {
             engine.stop()
         }

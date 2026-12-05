@@ -125,18 +125,7 @@ function resolveSoupTipDir(
     return null
 }
 
-export function readPublishedSoupTip(
-    artifactsRoot: string = defaultSoupArtifactsRoot(),
-    env: NodeJS.ProcessEnv = process.env,
-): PublishedSoupTip | null {
-    let tipDir: string | null = null
-    if (preferFleetLatestPointer(env)) {
-        tipDir = resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
-            ?? resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
-    } else {
-        tipDir = resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
-            ?? resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
-    }
+function publishedSoupTipFromDir(tipDir: string): PublishedSoupTip | null {
     if (!tipDir || !existsSync(tipDir)) {
         return null
     }
@@ -171,6 +160,33 @@ export function readPublishedSoupTip(
     } catch {
         return null
     }
+}
+
+export function readPublishedSoupTip(
+    artifactsRoot: string = defaultSoupArtifactsRoot(),
+    env: NodeJS.ProcessEnv = process.env,
+): PublishedSoupTip | null {
+    let tipDir: string | null = null
+    if (preferFleetLatestPointer(env)) {
+        tipDir = resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
+            ?? resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
+    } else {
+        tipDir = resolveSoupTipDir(artifactsRoot, 'latest', 'latest-tag.txt')
+            ?? resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
+    }
+    return tipDir ? publishedSoupTipFromDir(tipDir) : null
+}
+
+/**
+ * Sealed fleet pointer only — no dogfood `latest` fallback.
+ * Automatic Layer B (#359/#360) must fail closed when no seal is available
+ * rather than installing an unsealed remat tip.
+ */
+export function readSealedFleetSoupTip(
+    artifactsRoot: string = defaultSoupArtifactsRoot(),
+): PublishedSoupTip | null {
+    const tipDir = resolveSoupTipDir(artifactsRoot, 'fleet-latest', 'fleet-latest-tag.txt')
+    return tipDir ? publishedSoupTipFromDir(tipDir) : null
 }
 
 /** Map Node platform to soup manifest platform + directory layout. */

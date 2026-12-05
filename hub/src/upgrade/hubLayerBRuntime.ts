@@ -26,30 +26,45 @@ import {
     defaultHubSelfApplyStageDir,
     isSoupPrimaryExecPath,
     putHubBinaryInPlace,
+    restoreHubBinaryFromPrevious,
     type HubSelfApplyDeps,
     type HubSelfApplyResult,
 } from './hubSelfApply'
-import { findSoupBinary, readPublishedSoupTip } from './soupArtifact'
-import { emitFleetUpgradeAlert } from './fleetUpgradeNotify'
+import { findSoupBinary, readSealedFleetSoupTip } from './soupArtifact'
+import { emitFleetUpgradeAlert, registerEnvFleetUpgradeAlertWebhook } from './fleetUpgradeNotify'
 import {
     fleetUpgradeHubLocalMachineId,
 } from './fleetUpgradeCurrency'
 import { runFleetUpgradeScheduleTick } from './fleetUpgradeOrchestrator'
+import { getFleetUpgradePolicy } from './fleetUpgradePolicy'
 
 async function runCommand(argv: string[], timeoutMs: number): Promise<{ code: number; stderr: string; stdout: string }> {
     return await new Promise((resolve) => {
+        let settled = false
+        const finish = (result: { code: number; stderr: string; stdout: string }) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolve(result)
+        }
         const child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
         let stderr = ''
         let stdout = ''
         const timer = setTimeout(() => {
-            child.kill('SIGKILL')
-            resolve({ code: 124, stderr: stderr || 'timeout', stdout })
+            try { child.kill('SIGKILL') } catch { /* ignore */ }
+            finish({ code: 124, stderr: stderr || 'timeout', stdout })
         }, timeoutMs)
         child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
         child.stdout?.on('data', (chunk) => { stdout += String(chunk) })
+        child.on('error', (err) => {
+            finish({
+                code: 127,
+                stderr: err instanceof Error ? err.message : String(err),
+                stdout,
+            })
+        })
         child.on('close', (code) => {
-            clearTimeout(timer)
-            resolve({ code: code ?? 1, stderr, stdout })
+            finish({ code: code ?? 1, stderr, stdout })
         })
     })
 }
@@ -63,13 +78,32 @@ async function fetchHealth(url: string): Promise<boolean> {
     }
 }
 
-/** Resolve staged tip binary for this platform from soup-artifacts. */
+/**
+ * Resolve sealed tip binary for Layer B — fleet-latest only, no dogfood
+ * `latest` fallback (#360 P1). Returns null when no seal is available.
+ */
 export function resolveStagedTipBinary(): string | null {
-    const tip = readPublishedSoupTip()
+    const tip = readSealedFleetSoupTip()
     if (!tip) return null
     const found = findSoupBinary(tip, process.platform, process.arch)
     if (!found) return null
     return found.absolutePath
+}
+
+/** Resolve hub listen port the same way serverSettings does (env > default). */
+export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.env): number {
+    const listen = env.HAPI_LISTEN_PORT?.trim()
+    if (listen) {
+        const n = Number(listen)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    }
+    // Legacy alias some units still set — after HAPI_LISTEN_PORT only.
+    const legacy = env.HAPI_PORT?.trim()
+    if (legacy) {
+        const n = Number(legacy)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    }
+    return 3006
 }
 
 function fileSha256(path: string): string | null {
@@ -90,11 +124,12 @@ export function hubInstallTrailsStagedTip(): {
     installBin: string
     stagedBin: string | null
 } {
-    const tip = readPublishedSoupTip()
-    const tipKey = tip?.tag ?? 'no-tip'
+    const tip = readSealedFleetSoupTip()
+    const tipKey = tip?.tag ?? 'no-seal'
     const installBin = resolveDefaultHubInstallBin()
     const stagedBin = resolveStagedTipBinary()
-    if (!stagedBin || !existsSync(installBin)) {
+    // No seal → not trailing for automatic Layer B (fail closed).
+    if (!tip || !stagedBin || !existsSync(installBin)) {
         return { trailing: false, tipKey, installBin, stagedBin }
     }
     const installSha = fileSha256(installBin)
@@ -107,7 +142,7 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
     const systemctl = process.env.HAPI_LAYER_B_SYSTEMCTL === 'system'
         ? ['systemctl']
         : ['systemctl', '--user']
-    const healthPort = process.env.HAPI_PORT?.trim() || '3006'
+    const healthPort = resolveHubListenPortForHealth()
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
         resolveStagedBin: () => resolveStagedTipBinary(),
@@ -158,6 +193,12 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         `--setenv=HAPI_HUB_BIN=${options.env.HAPI_HUB_BIN ?? options.hapiBin}`,
         `--setenv=HAPI_LAYER_B_STAGE_DIR=${options.env.HAPI_LAYER_B_STAGE_DIR ?? ''}`,
         `--setenv=HAPI_LAYER_B_HEALTH_URL=${options.env.HAPI_LAYER_B_HEALTH_URL ?? ''}`,
+        ...(options.env.HAPI_LISTEN_PORT
+            ? [`--setenv=HAPI_LISTEN_PORT=${options.env.HAPI_LISTEN_PORT}`]
+            : []),
+        ...(options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL
+            ? [`--setenv=HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL=${options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL}`]
+            : []),
         ...(options.env.HAPI_LAYER_B_SYSTEMCTL
             ? [`--setenv=HAPI_LAYER_B_SYSTEMCTL=${options.env.HAPI_LAYER_B_SYSTEMCTL}`]
             : []),
@@ -185,6 +226,12 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
 export async function armHubLayerBApply(): Promise<
     { status: 'skipped' | 'already-current' | 'armed' | 'failed'; reason: string }
 > {
+    if (getFleetUpgradePolicy() !== 'auto') {
+        return {
+            status: 'skipped',
+            reason: `hub fleetUpgradePolicy=${getFleetUpgradePolicy()} (Layer B only when auto)`,
+        }
+    }
     const deps = buildLiveHubSelfApplyDeps()
     if (deps.isSoupPrimaryEntrypoint()) {
         return { status: 'skipped', reason: 'soup-primary / handoff-disabled host' }
@@ -192,7 +239,12 @@ export async function armHubLayerBApply(): Promise<
     const installBin = deps.resolveExecStartBin()
     const stagedBin = deps.resolveStagedBin()
     if (!installBin || !stagedBin) {
-        return { status: 'failed', reason: 'missing install or staged binary' }
+        return {
+            status: 'failed',
+            reason: stagedBin
+                ? 'missing install binary'
+                : 'no sealed fleet-latest tip binary (Layer B refuses dogfood latest)',
+        }
     }
     if (isSoupPrimaryExecPath(installBin)) {
         return { status: 'skipped', reason: `ExecStart ${installBin} is soup-primary shaped` }
@@ -200,14 +252,15 @@ export async function armHubLayerBApply(): Promise<
     const installSha = fileSha256(installBin)
     const stagedSha = fileSha256(stagedBin)
     if (installSha && stagedSha && installSha === stagedSha) {
-        return { status: 'already-current', reason: 'ExecStart binary matches staged tip digest' }
+        return { status: 'already-current', reason: 'ExecStart binary matches sealed tip digest' }
     }
+    let previousPath: string
     try {
-        putHubBinaryInPlace({
+        ;({ previousPath } = putHubBinaryInPlace({
             stagedBin,
             installBin,
             stageDir: deps.stageDir,
-        })
+        }))
     } catch (err) {
         return {
             status: 'failed',
@@ -224,11 +277,28 @@ export async function armHubLayerBApply(): Promise<
             HAPI_HUB_BIN: installBin,
             HAPI_LAYER_B_STAGE_DIR: deps.stageDir,
             HAPI_LAYER_B_HEALTH_URL: deps.healthUrl,
+            HAPI_LISTEN_PORT: String(resolveHubListenPortForHealth()),
             HAPI_LAYER_B_MODE: 'finalize',
         },
     })
     if (!launched.ok) {
-        return { status: 'failed', reason: launched.reason }
+        // Restore so currency does not falsely read "current" while still running old bytes.
+        try {
+            if (existsSync(previousPath)) {
+                restoreHubBinaryFromPrevious({ installBin, previousPath })
+            }
+        } catch (restoreErr) {
+            return {
+                status: 'failed',
+                reason:
+                    `${launched.reason}; restore also failed: `
+                    + `${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+            }
+        }
+        return {
+            status: 'failed',
+            reason: `${launched.reason}; restored previous binary at ${installBin}`,
+        }
     }
     void emitFleetUpgradeAlert({
         kind: 'upgrade-scheduled',
@@ -246,6 +316,8 @@ export async function armHubLayerBApply(): Promise<
 
 /** Helper entry: restart + health verify + automatic rollback (binary already replaced). */
 export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
+    // Standalone process — register webhook consumer (startHub is not running).
+    registerEnvFleetUpgradeAlertWebhook(process.env)
     const deps = buildLiveHubSelfApplyDeps()
     const result = await applyHubSelfUpgrade(deps, { skipPutInPlace: true })
     if (result.status === 'rolled-back' || result.status === 'failed') {
@@ -273,8 +345,12 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
 /**
  * Independent hub-local A6.5 schedule tick (#360 P1).
  * Does not require a trailing runner — Layer B currency is its own clock.
+ * Honors hub fleetUpgradePolicy: only `auto` schedules Layer B.
  */
 export async function tickHubLocalLayerBSchedule(nowMs = Date.now()): Promise<void> {
+    if (getFleetUpgradePolicy() !== 'auto') {
+        return
+    }
     const { trailing, tipKey } = hubInstallTrailsStagedTip()
     await runFleetUpgradeScheduleTick({
         machineId: fleetUpgradeHubLocalMachineId(),
