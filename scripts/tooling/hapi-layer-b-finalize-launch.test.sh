@@ -164,12 +164,54 @@ else
     fail=1
 fi
 if grep -q 'need = footprint \* 2' "$LAUNCHER" \
-    && grep -q 'snapshot+restore peak' "$LAUNCHER"; then
-    echo "ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+    && grep -q 'snapshot+restore peak' "$LAUNCHER" \
+    && grep -q 'DB FS free' "$LAUNCHER"; then
+    echo "ok - finalize free-space preflight budgets snap+DB FS independently"
 else
-    echo "not ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+    echo "not ok - finalize free-space preflight budgets snap+DB FS independently"
     fail=1
 fi
+if grep -q 'sqlite_ro_uri' "$LAUNCHER" \
+    && grep -q 'quote(path, safe="/")' "$LAUNCHER"; then
+    echo "ok - finalize percent-encodes SQLite URI paths"
+else
+    echo "not ok - finalize percent-encodes SQLite URI paths"
+    fail=1
+fi
+# Functional: # in DB path must not open a truncated URI target.
+uri_sim="$(mktemp -d)"
+if out="$(python3 - "$uri_sim" <<'PY'
+import os, sqlite3, sys
+from urllib.parse import quote
+root = sys.argv[1]
+wrong = os.path.join(root, "hapi.db")
+right = os.path.join(root, "hapi.db#production")
+for path, val in ((wrong, "WRONG"), (right, "RIGHT")):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t(x)")
+    conn.execute("INSERT INTO t VALUES (?)", (val,))
+    conn.commit()
+    conn.close()
+def sqlite_ro_uri(path: str) -> str:
+    return "file:" + quote(path, safe="/") + "?mode=ro"
+naive = sqlite3.connect(f"file:{right}?mode=ro", uri=True)
+naive_row = naive.execute("SELECT x FROM t").fetchone()[0]
+naive.close()
+enc = sqlite3.connect(sqlite_ro_uri(right), uri=True)
+enc_row = enc.execute("SELECT x FROM t").fetchone()[0]
+enc.close()
+assert naive_row == "WRONG", naive_row
+assert enc_row == "RIGHT", enc_row
+print("uri-encode-ok")
+PY
+)" && [[ "$out" == *uri-encode-ok* ]]; then
+    echo "ok - SQLite URI # fragment does not steal the live DB path"
+else
+    echo "not ok - SQLite URI # fragment does not steal the live DB path"
+    printf '%s\n' "$out" >&2
+    fail=1
+fi
+rm -rf "$uri_sim"
 # Fail-closed: never start new bytes without a restored previous after snapshot fail,
 # and never restore previous against a DB whose snapshot restore failed.
 if grep -A12 'pre-migrate snapshot failed — upgrade deferred' "$LAUNCHER" \

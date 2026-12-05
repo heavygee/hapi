@@ -124,6 +124,15 @@ export function freeBytesForPath(path: string): number {
     return Number(st.bavail) * Number(st.bsize)
 }
 
+/** True when both paths resolve on the same device (shared free-space pool). */
+export function sameFilesystem(a: string, b: string): boolean {
+    try {
+        return statSync(a).dev === statSync(b).dev
+    } catch {
+        return false
+    }
+}
+
 export function readFileOwnership(path: string): FileOwnership | null {
     try {
         const st = statSync(path)
@@ -159,24 +168,56 @@ function ensureSnapshotDir(dataDir: string, owner: FileOwnership | null): string
 }
 
 /**
- * Fail closed before any binary swap / restart when the snapshot target
- * filesystem cannot hold the snapshot-plus-restore peak (2× footprint).
+ * Fail closed before any binary swap / restart when either filesystem cannot
+ * hold its share of the snapshot+restore peak (#362):
+ * - Same FS as the live DB: need 2× footprint (VACUUM INTO + staged restore).
+ * - Different FS (DB on a mount, snapshots under HAPI_HOME): need 1× on the
+ *   snapshot FS and 1× on the DB FS independently — checking only the
+ *   snapshot dir would approve an upgrade that ENOSPC's mid-restore.
  */
 export function assertFreeSpaceForSnapshot(options: {
     dbPath: string
     snapshotDir: string
-    /** Test seam — inject tiny free space without filling the disk. */
+    /** Test seam — inject free space for the snapshot filesystem. */
     freeBytesOverride?: number
+    /** Test seam — inject free space for the DB/restore filesystem. */
+    freeBytesDbOverride?: number
+    /** Test seam — force same/different filesystem classification. */
+    sameFilesystemOverride?: boolean
 }): void {
     mkdirSync(options.snapshotDir, { recursive: true, mode: 0o700 })
+    const dbDir = dirname(options.dbPath)
+    mkdirSync(dbDir, { recursive: true, mode: 0o700 })
     const footprint = estimateDbFootprintBytes(options.dbPath)
-    const need = estimatePreMigratePeakExtraBytes(options.dbPath)
-    const free = options.freeBytesOverride ?? freeBytesForPath(options.snapshotDir)
-    if (free < need) {
+    const snapFree = options.freeBytesOverride ?? freeBytesForPath(options.snapshotDir)
+    const dbFree = options.freeBytesDbOverride
+        ?? options.freeBytesOverride
+        ?? freeBytesForPath(dbDir)
+    const shared = options.sameFilesystemOverride
+        ?? sameFilesystem(options.snapshotDir, dbDir)
+
+    if (shared) {
+        const need = estimatePreMigratePeakExtraBytes(options.dbPath)
+        if (snapFree < need) {
+            throw new Error(
+                `pre-migrate snapshot refused: free space ${snapFree} bytes < snapshot+restore peak `
+                + `${need} bytes (2× footprint ${footprint}) `
+                + `(db=${options.dbPath}, dir=${options.snapshotDir})`,
+            )
+        }
+        return
+    }
+
+    if (snapFree < footprint) {
         throw new Error(
-            `pre-migrate snapshot refused: free space ${free} bytes < snapshot+restore peak `
-            + `${need} bytes (2× footprint ${footprint}) `
-            + `(db=${options.dbPath}, dir=${options.snapshotDir})`,
+            `pre-migrate snapshot refused: snapshot FS free ${snapFree} bytes < footprint `
+            + `${footprint} bytes (db=${options.dbPath}, snapDir=${options.snapshotDir})`,
+        )
+    }
+    if (dbFree < footprint) {
+        throw new Error(
+            `pre-migrate snapshot refused: DB FS free ${dbFree} bytes < restore footprint `
+            + `${footprint} bytes (db=${options.dbPath})`,
         )
     }
 }
