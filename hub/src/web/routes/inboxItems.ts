@@ -67,6 +67,16 @@ export function createInboxItemsRoutes(getSyncEngine: () => SyncEngine | null): 
             return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
         }
 
+        const existing = engine.getInboxItem(inboxItemId)
+        if (!existing) {
+            return c.json({ error: 'Inbox item not found' }, 404)
+        }
+        // Namespace-scope mutations — bare recordOperatorAction takes a global
+        // integer id and would let a tenant JWT dismiss the owner's item (#360 P1).
+        if (!engine.inboxItemInNamespace(existing, c.get('namespace'))) {
+            return c.json({ error: 'Inbox item not found' }, 404)
+        }
+
         const item = engine.recordInboxOperatorAction(
             inboxItemId,
             parsed.data.action,

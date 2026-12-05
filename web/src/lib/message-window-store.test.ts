@@ -2533,6 +2533,55 @@ describe('reading forward from a context window', () => {
         expect(getMessageWindowState(id).messages.some((m) => m.id === 'target')).toBe(true)
     })
 
+    it('resolves preserveMessageId at apply time so a moved anchor survives trim', async () => {
+        const id = sessionId('context-forward-live-anchor')
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        const seed = [
+            makeAgentMessage({ id: 'old-a', seq: 1, at: 1_000 }),
+            makeAgentMessage({ id: 'old-b', seq: 2, at: 2_000 }),
+            makeAgentMessage({ id: 'anchor-start', seq: 3, at: 3_000 }),
+        ]
+        api.getMessageContext = vi.fn(async () => contextResponse(seed, {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 1_000,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 9_000_000,
+            snapshotHeadSeq: 9_000,
+            targetMessageId: 'anchor-start'
+        }))
+        await expect(loadMessageContext(api, id, 'anchor-start')).resolves.toBe(true)
+
+        let liveAnchor = 'anchor-start'
+        getMessages.mockImplementationOnce(async () => {
+            // Reader scrolled into older rows while the request was in flight.
+            liveAnchor = 'old-a'
+            return afterResponse(
+                Array.from({ length: 200 }, (_, index) => makeAgentMessage({
+                    id: `fwd-${index}`,
+                    seq: 10 + index,
+                    at: (10 + index) * 1_000
+                })),
+                {
+                    epoch: 7,
+                    hasMore: true,
+                    nextAfterAt: 209_000,
+                    nextAfterSeq: 209,
+                    snapshotHeadAt: 9_000_000,
+                    snapshotHeadSeq: 9_000
+                }
+            )
+        })
+
+        await fetchNewerMessages(api, id, {
+            preserveMessageId: 'anchor-start',
+            resolvePreserveMessageId: () => liveAnchor
+        })
+
+        expect(getMessageWindowState(id).messages.some((m) => m.id === 'old-a')).toBe(true)
+    })
+
     it('refuses to page forward when there is nothing ahead', async () => {
         const id = sessionId('context-forward-exhausted')
         const getMessages = vi.fn()

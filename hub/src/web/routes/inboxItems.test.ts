@@ -89,4 +89,44 @@ describe('inboxItems routes', () => {
         expect(body.item.status).toBe('obsoleted')
         expect(body.item.operatorFeedback).toBe('noise')
     })
+
+    it('refuses cross-namespace inbox mutations (#360 P1)', async () => {
+        const store = new Store(':memory:')
+        const owner = store.sessions.getOrCreateSession('route-owner', { name: 'owner' }, null, 'default')
+        const payloadJson = mergeEventPayloadWithSession({}, buildOverseerSessionIdentity({
+            id: owner.id,
+            flavor: 'codex',
+            tag: owner.tag,
+            metadata: owner.metadata as { name?: string } | null
+        }))
+        const event = store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'worker',
+            eventType: 'blocked',
+            attentionCandidate: 1,
+            summary: 'owner only',
+            relatedSessionId: owner.id,
+            payloadJson,
+            provenance: 'test'
+        })
+        const item = store.inbox.promoteAttentionEvent(event!)
+
+        const io = { of: () => ({ to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }) }) } as never
+        const engine = new SyncEngine(store, io, new RpcRegistry(), { broadcast: () => {} } as never)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'tenant-a')
+            await next()
+        })
+        app.route('/api', createInboxItemsRoutes(() => engine))
+
+        const res = await app.request(`/api/inbox-items/${item!.id}/actions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'dismiss', feedback: 'cross-ns' })
+        })
+        expect(res.status).toBe(404)
+        expect(store.inbox.getById(item!.id)?.status).toBe('new')
+    })
 })

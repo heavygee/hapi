@@ -757,7 +757,9 @@ export function HappyThread(props: {
     isLoadingMoreMessages: boolean
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     /** Walk a context window one page forward; resolves true once caught up. */
-    onLoadNewer?: (preserveMessageId?: string | null) => Promise<boolean>
+    onLoadNewer?: (
+        preserveMessageId?: string | null | (() => string | null | undefined)
+    ) => Promise<boolean>
     onCancelLoadMore: () => void
     unseenCount: number
     rawMessagesCount: number
@@ -1317,11 +1319,11 @@ export function HappyThread(props: {
                         ? captureScrollAnchor(forwardViewport)
                         : null
                     pendingForwardAnchorRef.current = forwardAnchor
-                    // Hand the anchored row to the store so trimming cannot
-                    // evict it while the page is in flight; the refreshed
-                    // anchor is the one that matters if the reader moved.
+                    // Resolve the anchor at apply time — the reader can keep
+                    // scrolling while the page is in flight, and HappyThread
+                    // refreshes pendingForwardAnchorRef on those scrolls.
                     void onLoadNewerRef.current(
-                        anchorMessageIdFromAnchor(pendingForwardAnchorRef.current ?? forwardAnchor)
+                        () => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)
                     ).finally(() => { loadingNewerRef.current = false })
                 }
                 return

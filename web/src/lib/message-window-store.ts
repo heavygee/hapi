@@ -1804,6 +1804,13 @@ export async function fetchNewerMessages(
          * different message.
          */
         preserveMessageId?: string | null
+        /**
+         * Apply-time resolver for the same anchor. Prefer this when the reader
+         * can keep scrolling while the request is in flight — the request-time
+         * `preserveMessageId` snapshot would otherwise trim against a stale
+         * position (#360 P2).
+         */
+        resolvePreserveMessageId?: () => string | null | undefined
     } = {}
 ): Promise<NewerLoadOutcome> {
     const initial = getState(sessionId)
@@ -1852,10 +1859,13 @@ export async function fetchNewerMessages(
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep
             // the window longer rather than moving them.
-            const anchorIndex = options.preserveMessageId
+            const preserveMessageId = options.resolvePreserveMessageId?.()
+                ?? options.preserveMessageId
+                ?? null
+            const anchorIndex = preserveMessageId
                 ? merged.findIndex((message) => (
-                    message.id === options.preserveMessageId
-                    || message.localId === options.preserveMessageId
+                    message.id === preserveMessageId
+                    || message.localId === preserveMessageId
                 ))
                 : -1
             const trimLimit = anchorIndex >= 0
