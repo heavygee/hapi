@@ -65,17 +65,19 @@ export function createSystemEventsRoutes(getSyncEngine: () => SyncEngine | null)
             ? null
             : parsed.data.attentionCandidate === '1' ? 1 : 0
 
+        const namespace = c.get('namespace')
         const events = engine.getSystemEvents({
             limit: parsed.data.limit ?? 50,
             beforeId: parsed.data.beforeId ?? null,
             sessionId: parsed.data.sessionId ?? null,
             attentionCandidate,
             eventType: parsed.data.eventType ?? null,
-            sourceKind: parsed.data.sourceKind ?? null
+            sourceKind: parsed.data.sourceKind ?? null,
+            namespace,
         })
 
         return c.json({
-            total: engine.getSystemEventCount(),
+            total: engine.getSystemEventCount(namespace),
             events
         })
     })

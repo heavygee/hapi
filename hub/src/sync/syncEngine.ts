@@ -1141,8 +1141,8 @@ export class SyncEngine {
         return this.overseerEvents.list(options)
     }
 
-    getSystemEventCount(): number {
-        return this.overseerEvents.count()
+    getSystemEventCount(namespace?: string | null): number {
+        return this.overseerEvents.count(namespace)
     }
 
     /**

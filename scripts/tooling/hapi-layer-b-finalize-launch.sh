@@ -99,6 +99,18 @@ readonly INSTALL_BIN
 # Fleet service identity from installer (--hapi-user); never invent from argv.
 SERVICE_USER="$(resolve_service_user)"
 readonly SERVICE_USER
+# Installed HAPI_HOME (supports --hapi-home); stage-dir must stay under this.
+resolve_hapi_home() {
+    local home
+    home="$(conf_get HAPI_HOME /var/lib/hapi)"
+    if [[ "$home" != /* || "$home" == *..* ]]; then
+        echo "ERROR: HAPI_HOME must be an absolute path without .." >&2
+        exit 2
+    fi
+    printf '%s' "$home"
+}
+CONF_HAPI_HOME="$(resolve_hapi_home)"
+readonly CONF_HAPI_HOME
 
 # Drop to the service identity for any read/write under /var/lib/hapi (and for
 # reading hapi.previous). Root following a planted symlink there is the bug.
@@ -165,8 +177,8 @@ case "$RUNNER_UNIT" in
 esac
 
 if [[ -n "$STAGE_DIR" ]]; then
-    if [[ "$STAGE_DIR" != /var/lib/hapi && "$STAGE_DIR" != /var/lib/hapi/* ]]; then
-        echo "ERROR: --stage-dir must be under /var/lib/hapi (got: ${STAGE_DIR})" >&2
+    if [[ "$STAGE_DIR" != "$CONF_HAPI_HOME" && "$STAGE_DIR" != "$CONF_HAPI_HOME"/* ]]; then
+        echo "ERROR: --stage-dir must be under $CONF_HAPI_HOME (got: ${STAGE_DIR})" >&2
         exit 2
     fi
     if [[ "$STAGE_DIR" == *..* ]]; then
@@ -174,8 +186,8 @@ if [[ -n "$STAGE_DIR" ]]; then
         exit 2
     fi
 fi
-if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != /var/lib/hapi ]]; then
-    echo "ERROR: --home must be exactly /var/lib/hapi (got: ${HAPI_HOME_DIR})" >&2
+if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != "$CONF_HAPI_HOME" ]]; then
+    echo "ERROR: --home must match installed HAPI_HOME ($CONF_HAPI_HOME) (got: ${HAPI_HOME_DIR})" >&2
     exit 2
 fi
 if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/health$ ]]; then
@@ -202,7 +214,10 @@ if [[ -z "$HEALTH_URL" ]]; then
     HEALTH_URL="http://127.0.0.1:3006/health"
 fi
 if [[ -z "$STAGE_DIR" ]]; then
-    STAGE_DIR=/var/lib/hapi/.cache/hapi-install
+    STAGE_DIR="${CONF_HAPI_HOME}/.cache/hapi-install"
+fi
+if [[ -z "$HAPI_HOME_DIR" ]]; then
+    HAPI_HOME_DIR="$CONF_HAPI_HOME"
 fi
 PREVIOUS="${STAGE_DIR}/hapi.previous"
 

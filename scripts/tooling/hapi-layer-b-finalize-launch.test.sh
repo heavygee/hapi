@@ -36,9 +36,15 @@ check "rejects /tmp stage-dir" test "$rc" -eq 2
 out="$("$LAUNCHER" --stage-dir '/var/lib/hapi/../tmp/x' 2>&1)" && rc=0 || rc=$?
 check "rejects stage-dir with .." test "$rc" -eq 2
 
-# Home must be exact
+# Home must match installed HAPI_HOME from conf (default /var/lib/hapi)
 out="$("$LAUNCHER" --home /tmp 2>&1)" && rc=0 || rc=$?
-check "rejects non-fleet --home" test "$rc" -eq 2
+check "rejects non-installed --home" test "$rc" -eq 2
+if grep -qi 'HAPI_HOME\|must match' <<<"$out"; then
+    echo "ok - non-installed --home message"
+else
+    echo "not ok - non-installed --home message"
+    fail=1
+fi
 
 # Dev/test fallback: missing /usr/local/sbin path must not die on readonly SELF
 out="$("$LAUNCHER" --hub-unit evil.service 2>&1)" && rc=0 || rc=$?

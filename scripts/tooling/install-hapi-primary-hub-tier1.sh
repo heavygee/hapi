@@ -301,6 +301,7 @@ LAYER_B_CONF_TMP="$(mktemp)"
 {
     printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}"
     printf 'SERVICE_USER=%s\n' "${WATCHDOG_USER:-hapi}"
+    printf 'HAPI_HOME=%s\n' "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}"
 } >"$LAYER_B_CONF_TMP"
 install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf
 rm -f "$LAYER_B_CONF_TMP"

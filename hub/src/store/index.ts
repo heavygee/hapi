@@ -402,8 +402,9 @@ export class Store {
         const currentVersion = this.getUserVersion()
 
         if (currentVersion === SCHEMA_VERSION) {
-            this.assertRequiredTablesPresent()
-            this.ensureUsageScanParserVersion()
+            // Additive soup tables may land without a SCHEMA_VERSION bump —
+            // finishSchemaInit (ensure* + assert) must run before any early
+            // assert, or upgraded DBs throw on missing tables (#360 P1).
             this.finishSchemaInit()
             return
         }
