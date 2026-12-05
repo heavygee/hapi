@@ -1721,13 +1721,13 @@ layers:
   # Supersedes ansible's bespoke hapi_update.py for ROUTINE upgrades; first-boot
   # provisioning stays ansible's. Built by /sessions/23bf4abc.
   # Worktree: /home/heavygee/coding/hapi/worktrees/359-fleet-a65
-  # HELD OUT 2026-12-05, not abandoned. The branch is under active PR review and
-  # moved 8 commits (rounds 6-13) while this single absorb was in flight, so
-  # composing it means merging a target that changes hourly. It also still fails
-  # three pre-existing keepalive tests that encode the OLD `auto` semantics its
-  # own design deliberately replaced (heavygee/hapi#360); its owner is rewriting
-  # them. Re-enable when that PR settles — the layer merged and typechecked
-  # fine, this is about timing, not quality.
-  # - branch: driver/359-fleet-a65-scheduler
-  #   sentinel: evaluateFleetUpgradeSchedule
-  #   sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
+  # Re-enabled 2026-12-05 at tip 7505df0ee. Held out earlier the same day while
+  # the branch churned (rounds 6-13) and still failed three keepalive tests that
+  # encoded the OLD `auto` semantics its design replaced. Its owner confirmed the
+  # semantics are intended (schedule-then-apply, force at the A6.5 deadline) and
+  # rewrote those tests to assert the SCHEDULE is armed — finding a real bug while
+  # doing so: the orchestrator started the 60m ABORT cooldown on a transient
+  # `upgrade_unavailable`, which a vacuous not-called inversion would have hidden.
+  - branch: driver/359-fleet-a65-scheduler
+    sentinel: evaluateFleetUpgradeSchedule
+    sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
