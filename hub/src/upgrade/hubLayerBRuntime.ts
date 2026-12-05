@@ -259,12 +259,17 @@ export function hubInstallTrailsStagedTip(): {
  * Resolve HAPI_HOME + hapi.db for Layer B finalize (#361).
  *
  * Mirrors Configuration.create for ~ expansion, then absolutizes a relative
- * DB_PATH against dataDir. Fleet-binary units set WorkingDirectory=@HAPI_HOME@,
- * so `DB_PATH=hapi.db` opens under that cwd for the hub process — but the
- * privileged launcher allowlists absolute paths under CONF_HAPI_HOME, so a
- * literal relative string would fail every upgrade before finalize.
+ * DB_PATH against the running hub's cwd — the same base SQLite/fs use.
+ * Fleet-binary sets WorkingDirectory=@HAPI_HOME@; user-pet sets none, so
+ * anchoring on HAPI_HOME alone would snapshot the wrong file (or miss it).
+ * Privileged --db-path also requires an absolute CONF_HAPI_HOME/* path.
+ *
+ * @param cwd Injectable for tests; production defaults to process.cwd().
  */
-export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
+export function resolveHubDataPaths(
+    env: NodeJS.ProcessEnv = process.env,
+    cwd: string = process.cwd(),
+): {
     dataDir: string
     dbPath: string
 } {
@@ -277,7 +282,7 @@ export function resolveHubDataPaths(env: NodeJS.ProcessEnv = process.env): {
         ? env.DB_PATH.replace(/^~/, home)
         : join(dataDir, 'hapi.db')
     if (!isAbsolute(dbPath)) {
-        dbPath = resolve(dataDir, dbPath)
+        dbPath = resolve(cwd, dbPath)
     }
     return { dataDir, dbPath }
 }

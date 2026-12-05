@@ -74,21 +74,22 @@ describe('resolveHubDataPaths', () => {
         expect(paths.dbPath).toBe('/var/lib/hapi/hapi.db')
     })
 
-    it('absolutizes relative DB_PATH against dataDir (fleet WorkingDirectory)', () => {
-        // Fleet-binary hub unit: WorkingDirectory=@HAPI_HOME@ + DB_PATH=hapi.db.
-        // Privileged --db-path allowlist requires CONF_HAPI_HOME/* — relative fails closed.
-        const paths = resolveHubDataPaths({
+    it('absolutizes relative DB_PATH against hub cwd (not HAPI_HOME alone)', () => {
+        // Fleet-binary: WorkingDirectory=@HAPI_HOME@ → cwd === dataDir.
+        const fleet = resolveHubDataPaths({
             HOME: '/home/x',
             HAPI_HOME: '/var/lib/hapi',
             DB_PATH: 'hapi.db',
-        })
-        expect(paths.dbPath).toBe('/var/lib/hapi/hapi.db')
-        const nested = resolveHubDataPaths({
-            HOME: '/home/x',
-            HAPI_HOME: '/srv/hapi',
-            DB_PATH: 'data/hapi.db',
-        })
-        expect(nested.dbPath).toBe('/srv/hapi/data/hapi.db')
+        }, '/var/lib/hapi')
+        expect(fleet.dbPath).toBe('/var/lib/hapi/hapi.db')
+        // user-pet: no WorkingDirectory — cwd may differ from HAPI_HOME.
+        const pet = resolveHubDataPaths({
+            HOME: '/home/pet',
+            HAPI_HOME: '/home/pet/.hapi',
+            DB_PATH: 'hapi.db',
+        }, '/home/pet')
+        expect(pet.dbPath).toBe('/home/pet/hapi.db')
+        expect(pet.dbPath).not.toBe('/home/pet/.hapi/hapi.db')
     })
 })
 
