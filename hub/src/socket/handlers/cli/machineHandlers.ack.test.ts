@@ -9,7 +9,7 @@ describe('machine updates sent without an acknowledgement', () => {
         const store = new Store(':memory:')
         const machine = store.machines.getOrCreateMachine('machine-1', { host: 'studio.local' }, null, 'default')
         // A plain socket: the handler is handed no acknowledgement at all, which is what a client that leaves it out sends.
-        const socket = Object.assign(new EventEmitter(), { to: () => ({ emit: () => {} }) }) as unknown as EventEmitter
+        const socket = Object.assign(new EventEmitter(), { to: () => ({ emit: () => {} }), data: { machineRpcAuthorizedId: machine.id } }) as unknown as EventEmitter
         registerMachineHandlers(socket as unknown as CliSocketWithData, {
             store,
             resolveMachineAccess: () => ({ ok: true, value: { namespace: 'default' } as StoredMachine }),

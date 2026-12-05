@@ -548,6 +548,10 @@ describe('cli lazy session creation', () => {
 
 describe('cli features and external-refs read', () => {
     it('returns githubPrAwareness for CLI token auth', async () => {
+        // Upstream's configuration now exposes `sources`, and readGithubPrAwareness
+        // reads it — an uninitialised config makes the route throw a 500. The
+        // other tests in this file already initialise; this one predated that.
+        await createConfiguration()
         const app = createApp({} as never)
         const response = await app.request('/cli/features', { headers: authHeaders() })
         expect(response.status).toBe(200)
