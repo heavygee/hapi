@@ -38,6 +38,21 @@ describe('resolveHubListenPortForHealth', () => {
         expect(resolveHubListenPortForHealth({ HAPI_PORT: '4123' })).toBe(4123)
         expect(resolveHubListenPortForHealth({})).toBe(3006)
     })
+
+    it('reads listenPort from settings.json when env is unset', () => {
+        const home = mkdtempSync(join(tmpdir(), 'layerb-listen-'))
+        try {
+            writeFileSync(join(home, 'settings.json'), JSON.stringify({ listenPort: 4010 }))
+            expect(resolveHubListenPortForHealth({ HAPI_HOME: home })).toBe(4010)
+            // Env still wins over file
+            expect(resolveHubListenPortForHealth({
+                HAPI_HOME: home,
+                HAPI_LISTEN_PORT: '4123',
+            })).toBe(4123)
+        } finally {
+            rmSync(home, { recursive: true, force: true })
+        }
+    })
 })
 
 describe('sealed fleet tip only for Layer B', () => {

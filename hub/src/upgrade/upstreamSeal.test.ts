@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,6 +12,7 @@ import {
     decideUpstreamSealNewness,
     downloadFleetNotesToTip,
     ghAssetNameForBinaryPath,
+    listMissingSealBinaryEntries,
     resolveBinaryDownloadUrl,
     resolveFleetNotesUrl,
     resolveUpstreamSealApplyDecision,
@@ -374,6 +375,104 @@ describe('runUpstreamSealTick', () => {
         expect(tick.action).toBe('new')
         expect(tick.materialized).toBe(false)
         expect(tick.reason).toMatch(/fleetUpgradePolicy=alert/)
+    })
+
+    it('retries missing secondary platform binaries on a current tip', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-secondary-'))
+        const x64Bytes = Buffer.from('hub-platform-bytes')
+        const armBytes = Buffer.from('arm64-platform-bytes')
+        const x64Sha = createHash('sha256').update(x64Bytes).digest('hex')
+        const armSha = createHash('sha256').update(armBytes).digest('hex')
+        const tag = 'hapi-soup-v2026.12.05-secondary'
+        const multi: SoupManifest = {
+            schema: 1,
+            tag,
+            composedTipSha: 'secondary',
+            binaries: [
+                {
+                    target: 'bun-linux-x64-baseline',
+                    platform: 'linux',
+                    arch: 'x64',
+                    variant: 'baseline',
+                    path: 'linux-x64-baseline/hapi',
+                    sha256: x64Sha,
+                    sizeBytes: x64Bytes.length,
+                },
+                {
+                    target: 'bun-linux-arm64',
+                    platform: 'linux',
+                    arch: 'arm64',
+                    variant: 'baseline',
+                    path: 'linux-arm64/hapi',
+                    sha256: armSha,
+                    sizeBytes: armBytes.length,
+                },
+            ],
+        }
+
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), x64Bytes)
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(multi))
+        writeFileSync(join(tipDir, 'NOTES.md'), '# already present\n')
+        symlinkSync(tag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tag}\n`)
+
+        expect(listMissingSealBinaryEntries(tipDir, multi).map((e) => e.path)).toEqual([
+            'linux-arm64/hapi',
+        ])
+
+        const originalFetch = globalThis.fetch
+        let armFetches = 0
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+            const url = String(input)
+            if (url.includes('linux-arm64')) {
+                armFetches += 1
+                return new Response(armBytes, { status: 200 })
+            }
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const config: UpstreamSealConfig = {
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                pollIntervalMs: 60_000,
+                artifactsRoot: root,
+                platform: 'linux',
+                arch: 'x64',
+                publicUrl: null,
+                apply: true,
+                policy: 'auto',
+                applyReason: 'fleetUpgradePolicy=auto',
+            }
+
+            const first = await runUpstreamSealTick({
+                config,
+                fetchManifest: async () => multi,
+                materialize: async () => {
+                    throw new Error('must not re-materialize whole tip')
+                },
+            })
+            expect(first.action).toBe('current')
+            expect(first.materialized).toBe(true)
+            expect(first.reason).toMatch(/secondary platform/)
+            expect(armFetches).toBe(1)
+            expect(existsSync(join(tipDir, 'linux-arm64', 'hapi'))).toBe(true)
+
+            // Second poll: secondary present → no further fetch, still current.
+            const second = await runUpstreamSealTick({
+                config,
+                fetchManifest: async () => multi,
+                materialize: async () => {
+                    throw new Error('must not re-materialize whole tip')
+                },
+            })
+            expect(second.action).toBe('current')
+            expect(second.materialized).toBe(false)
+            expect(armFetches).toBe(1)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
     })
 })
 

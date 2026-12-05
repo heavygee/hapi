@@ -97,7 +97,13 @@ export function resolveStagedTipBinary(): string | null {
     return found.absolutePath
 }
 
-/** Resolve hub listen port the same way serverSettings does (env > default). */
+/**
+ * Resolve hub listen port the same way serverSettings does:
+ * env (`HAPI_LISTEN_PORT`) > legacy env (`HAPI_PORT`) > settings.json
+ * `listenPort` > 3006. Finalizer health checks must hit the port the hub
+ * actually bound — file-only configs previously fell through to 3006 and
+ * rolled back healthy replacements (#360 P2).
+ */
 export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.env): number {
     const listen = env.HAPI_LISTEN_PORT?.trim()
     if (listen) {
@@ -110,7 +116,26 @@ export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.e
         const n = Number(legacy)
         if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
     }
+    const fromFile = readListenPortFromSettingsFile(env)
+    if (fromFile !== null) return fromFile
     return 3006
+}
+
+/** Sync read of settings.json listenPort (env > file path under HAPI_HOME / ~/.hapi). */
+function readListenPortFromSettingsFile(env: NodeJS.ProcessEnv): number | null {
+    const home = env.HAPI_HOME?.trim()
+        ? env.HAPI_HOME.trim().replace(/^~/, env.HOME ?? homedir())
+        : join(homedir(), '.hapi')
+    const settingsFile = join(home, 'settings.json')
+    if (!existsSync(settingsFile)) return null
+    try {
+        const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as { listenPort?: unknown }
+        const n = typeof raw.listenPort === 'number' ? raw.listenPort : Number(raw.listenPort)
+        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+    } catch {
+        // unreadable / malformed — fall through to default
+    }
+    return null
 }
 
 function fileSha256(path: string): string | null {
