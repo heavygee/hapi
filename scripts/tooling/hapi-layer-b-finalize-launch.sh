@@ -333,15 +333,158 @@ wait_health() {
 # must talk to real systemd (#360 P1).
 SYSTEMCTL_BIN=/bin/systemctl
 
-supervisor_restart() {
+layer_b_units() {
     local -a units=("$HUB_UNIT")
     [[ "$RUNNER_UNIT" != none ]] && units+=("$RUNNER_UNIT")
-    if [[ ! -x "$SYSTEMCTL_BIN" ]]; then
-        echo "ERROR: $SYSTEMCTL_BIN missing" >&2
+    printf '%s\n' "${units[@]}"
+}
+
+supervisor_reset_failed() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    "$SYSTEMCTL_BIN" reset-failed "${units[@]}" >/dev/null 2>&1 || true
+}
+
+supervisor_stop() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    "$SYSTEMCTL_BIN" stop "${units[@]}"
+}
+
+supervisor_start() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    supervisor_reset_failed
+    "$SYSTEMCTL_BIN" start "${units[@]}"
+}
+
+supervisor_restart() {
+    supervisor_stop && supervisor_start
+}
+
+resolve_db_path() {
+    if [[ -n "$DB_PATH_ARG" ]]; then
+        printf '%s' "$DB_PATH_ARG"
+    else
+        printf '%s' "${HAPI_HOME_DIR:-/var/lib/hapi}/hapi.db"
+    fi
+}
+
+# #361 — WAL-safe pre-migrate snapshot via VACUUM INTO (as service user).
+# Prints snapshot path on stdout; fails closed on error.
+take_pre_migrate_snapshot() {
+    local db home snap_dir snap
+    db="$(resolve_db_path)"
+    home="${HAPI_HOME_DIR:-/var/lib/hapi}"
+    snap_dir="${home}/upgrade-snapshots"
+    if ! as_service_user test -f "$db"; then
+        echo "ERROR: pre-migrate snapshot: database missing: $db" >&2
         return 1
     fi
-    "$SYSTEMCTL_BIN" reset-failed "${units[@]}" >/dev/null 2>&1 || true
-    "$SYSTEMCTL_BIN" restart "${units[@]}"
+    as_service_user mkdir -p -m 0700 -- "$snap_dir" || return 1
+    snap="${snap_dir}/hapi.db.pre-migrate.$(date -u +%Y%m%dT%H%M%S%NZ).db"
+    # Fail closed on free space: need ~DB footprint available.
+    if ! as_service_user python3 - "$db" "$snap_dir" <<'PY'
+import os, sys
+db, snap_dir = sys.argv[1], sys.argv[2]
+need = 0
+for path in (db, db + "-wal", db + "-shm"):
+    try:
+        need += os.path.getsize(path)
+    except OSError:
+        pass
+need = max(need, 4096)
+st = os.statvfs(snap_dir)
+free = st.f_bavail * st.f_frsize
+if free < need:
+    raise SystemExit(f"pre-migrate snapshot refused: free space {free} < DB footprint {need}")
+PY
+    then
+        return 1
+    fi
+    if ! as_service_user python3 - "$db" "$snap" <<'PY'
+import os, sqlite3, sys
+db, snap = sys.argv[1], sys.argv[2]
+partial = snap + f".partial-{os.getpid()}"
+for path in (partial, partial + "-wal", partial + "-shm", snap):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+try:
+    # VACUUM INTO argument is a SQL string literal.
+    lit = "'" + partial.replace("'", "''") + "'"
+    conn.execute(f"VACUUM INTO {lit}")
+finally:
+    conn.close()
+check = sqlite3.connect(f"file:{partial}?mode=ro", uri=True)
+try:
+    row = check.execute("PRAGMA integrity_check").fetchone()
+    if not row or row[0] != "ok":
+        raise SystemExit(f"pre-migrate snapshot integrity_check failed: {row!r}")
+finally:
+    check.close()
+os.chmod(partial, 0o600)
+os.rename(partial, snap)
+# Retention N=2
+snap_dir = os.path.dirname(snap)
+names = sorted(
+    (n for n in os.listdir(snap_dir)
+     if n.startswith("hapi.db.pre-migrate.") and n.endswith(".db") and ".partial-" not in n),
+    reverse=True,
+)
+for extra in names[2:]:
+    try:
+        os.unlink(os.path.join(snap_dir, extra))
+    except OSError:
+        pass
+meta = os.path.join(snap_dir, "pre-migrate-latest.json")
+import json, time
+open(meta, "w").write(json.dumps({
+    "path": snap,
+    "createdAtMs": int(time.time() * 1000),
+    "sizeBytes": os.path.getsize(snap),
+    "dbPath": db,
+}, indent=2) + "\n")
+os.chmod(meta, 0o600)
+print(snap)
+PY
+    then
+        as_service_user rm -f -- "${snap}.partial-"* 2>/dev/null || true
+        echo "ERROR: pre-migrate VACUUM INTO failed" >&2
+        return 1
+    fi
+}
+
+restore_db_from_snapshot() {
+    local db="$1" snap="$2"
+    if [[ -z "$snap" ]] || ! as_service_user test -f "$snap"; then
+        echo "ERROR: pre-migrate restore: snapshot missing: ${snap:-<empty>}" >&2
+        return 1
+    fi
+    as_service_user python3 - "$db" "$snap" <<'PY'
+import os, shutil, sys
+db, snap = sys.argv[1], sys.argv[2]
+tmp = f"{db}.restore-{os.getpid()}"
+try:
+    os.unlink(tmp)
+except FileNotFoundError:
+    pass
+# Stage complete copy BEFORE deleting live files (ENOSPC must not wipe the DB).
+shutil.copyfile(snap, tmp)
+os.chmod(tmp, 0o600)
+for side in (db + "-wal", db + "-shm"):
+    try:
+        os.unlink(side)
+    except FileNotFoundError:
+        pass
+os.replace(tmp, db)
+os.chmod(db, 0o600)
+PY
 }
 
 # Root-only staging beside /opt/hapi (same FS as INSTALL_BIN). Must NOT live
@@ -419,19 +562,47 @@ restore_previous() {
 
 do_finalize() {
     # Root-owned orchestration only — never exec INSTALL_BIN.
-    if ! supervisor_restart; then
-        echo "WARN: initial supervisor restart failed; attempting rollback" >&2
+    # #361 order: stop → VACUUM INTO snapshot → start → health;
+    # rollback: stop → restore DB → restore binary → start → health.
+    local db snap=""
+    db="$(resolve_db_path)"
+
+    if ! supervisor_stop; then
+        echo "ERROR: supervisor stop failed; refusing upgrade" >&2
+        notify upgrade-rollback "stop failed before snapshot" cooldown
+        currency_cooldown
+        exit 1
+    fi
+
+    if ! snap="$(take_pre_migrate_snapshot)"; then
+        echo "ERROR: pre-migrate snapshot failed — upgrade deferred" >&2
+        restore_previous || true
+        supervisor_start || true
+        notify upgrade-rollback "pre-migrate snapshot failed; deferred" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    echo "Layer B finalize: pre-migrate snapshot at $snap"
+
+    if ! supervisor_start; then
+        echo "WARN: initial supervisor start failed; attempting rollback" >&2
+        if ! supervisor_stop; then
+            notify upgrade-rollback "start failed; stop for restore refused" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        restore_db_from_snapshot "$db" "$snap" || true
         if ! restore_previous; then
-            notify upgrade-rollback "restart failed; previous missing" cooldown
+            notify upgrade-rollback "start failed; previous missing" cooldown
             currency_cooldown
             exit 1
         fi
-        if ! supervisor_restart || ! wait_health; then
-            notify upgrade-rollback "restart failed; rollback health failed" cooldown
+        if ! supervisor_start || ! wait_health; then
+            notify upgrade-rollback "start failed; rollback health failed" cooldown
             currency_cooldown
             exit 1
         fi
-        notify upgrade-rollback "restart failed; restored previous" cooldown
+        notify upgrade-rollback "start failed; restored previous+DB" cooldown
         currency_cooldown
         exit 0
     fi
@@ -443,20 +614,30 @@ do_finalize() {
         exit 0
     fi
 
-    echo "WARN: new hub unhealthy; restoring previous" >&2
+    echo "WARN: new hub unhealthy; restoring previous+DB" >&2
+    if ! supervisor_stop; then
+        notify upgrade-rollback "unhealthy; stop for restore refused" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    if ! restore_db_from_snapshot "$db" "$snap"; then
+        notify upgrade-rollback "unhealthy; DB restore failed" cooldown
+        currency_cooldown
+        exit 1
+    fi
     if ! restore_previous; then
         notify upgrade-rollback "unhealthy; previous missing" cooldown
         currency_cooldown
         exit 1
     fi
-    if ! supervisor_restart || ! wait_health; then
+    if ! supervisor_start || ! wait_health; then
         notify upgrade-rollback "unhealthy; rollback health failed" cooldown
         currency_cooldown
         exit 1
     fi
-    notify upgrade-rollback "unhealthy; restored previous" cooldown
+    notify upgrade-rollback "unhealthy; restored previous+DB" cooldown
     currency_cooldown
-    echo "Layer B finalize: rolled back"
+    echo "Layer B finalize: rolled back (binary+DB)"
     exit 0
 }
 
