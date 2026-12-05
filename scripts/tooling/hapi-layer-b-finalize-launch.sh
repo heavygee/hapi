@@ -388,11 +388,12 @@ take_pre_migrate_snapshot() {
     fi
     as_service_user mkdir -p -m 0700 -- "$snap_dir" || return 1
     snap="${snap_dir}/hapi.db.pre-migrate.$(date -u +%Y%m%dT%H%M%S%NZ).db"
-    # Fail closed on free space: need 2× DB footprint (VACUUM INTO snapshot +
-    # staged restore copy while live+snapshot are retained — #362 Codex).
+    # Fail closed on free space: 2× on a shared FS, else 1× on snap FS + 1× on
+    # DB FS (staged restore lives next to the live DB — #362 Codex).
     if ! as_service_user python3 - "$db" "$snap_dir" <<'PY'
 import os, sys
 db, snap_dir = sys.argv[1], sys.argv[2]
+db_dir = os.path.dirname(db) or "."
 footprint = 0
 for path in (db, db + "-wal", db + "-shm"):
     try:
@@ -400,35 +401,52 @@ for path in (db, db + "-wal", db + "-shm"):
     except OSError:
         pass
 footprint = max(footprint, 4096)
-need = footprint * 2
-st = os.statvfs(snap_dir)
-free = st.f_bavail * st.f_frsize
-if free < need:
-    raise SystemExit(
-        f"pre-migrate snapshot refused: free space {free} < snapshot+restore peak {need} "
-        f"(2× footprint {footprint})"
-    )
+snap_st = os.statvfs(snap_dir)
+snap_free = snap_st.f_bavail * snap_st.f_frsize
+db_st = os.statvfs(db_dir)
+db_free = db_st.f_bavail * db_st.f_frsize
+shared = os.stat(snap_dir).st_dev == os.stat(db_dir).st_dev
+if shared:
+    need = footprint * 2
+    if snap_free < need:
+        raise SystemExit(
+            f"pre-migrate snapshot refused: free space {snap_free} < snapshot+restore peak {need} "
+            f"(2× footprint {footprint})"
+        )
+else:
+    if snap_free < footprint:
+        raise SystemExit(
+            f"pre-migrate snapshot refused: snapshot FS free {snap_free} < footprint {footprint}"
+        )
+    if db_free < footprint:
+        raise SystemExit(
+            f"pre-migrate snapshot refused: DB FS free {db_free} < restore footprint {footprint}"
+        )
 PY
     then
         return 1
     fi
     if ! as_service_user python3 - "$db" "$snap" <<'PY'
 import os, sqlite3, sys
+from urllib.parse import quote
 db, snap = sys.argv[1], sys.argv[2]
+# SQLite URI path must percent-encode # ? % or file:…?mode=ro opens the wrong DB.
+def sqlite_ro_uri(path: str) -> str:
+    return "file:" + quote(path, safe="/") + "?mode=ro"
 partial = snap + f".partial-{os.getpid()}"
 for path in (partial, partial + "-wal", partial + "-shm", snap):
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
-conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+conn = sqlite3.connect(sqlite_ro_uri(db), uri=True)
 try:
     # VACUUM INTO argument is a SQL string literal.
     lit = "'" + partial.replace("'", "''") + "'"
     conn.execute(f"VACUUM INTO {lit}")
 finally:
     conn.close()
-check = sqlite3.connect(f"file:{partial}?mode=ro", uri=True)
+check = sqlite3.connect(sqlite_ro_uri(partial), uri=True)
 try:
     row = check.execute("PRAGMA integrity_check").fetchone()
     if not row or row[0] != "ok":

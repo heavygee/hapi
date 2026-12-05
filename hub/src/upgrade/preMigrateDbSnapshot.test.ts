@@ -129,6 +129,16 @@ describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
                 freeBytesOverride: footprint,
             }),
         ).toThrow(/snapshot\+restore peak|2× footprint/i)
+        // Cross-FS: snapshot dir has room, DB FS does not — must refuse restore budget.
+        expect(() =>
+            assertFreeSpaceForSnapshot({
+                dbPath,
+                snapshotDir: root,
+                freeBytesOverride: footprint * 10,
+                freeBytesDbOverride: 16,
+                sameFilesystemOverride: false,
+            }),
+        ).toThrow(/DB FS free|restore footprint/i)
     })
 
     it(`retains at most PRE_MIGRATE_SNAPSHOT_KEEP=${PRE_MIGRATE_SNAPSHOT_KEEP} snapshots`, () => {
