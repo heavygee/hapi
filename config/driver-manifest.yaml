@@ -1721,6 +1721,29 @@ layers:
   # Supersedes ansible's bespoke hapi_update.py for ROUTINE upgrades; first-boot
   # provisioning stays ansible's. Built by /sessions/23bf4abc.
   # Worktree: /home/heavygee/coding/hapi/worktrees/359-fleet-a65
-  - branch: driver/359-fleet-a65-scheduler
-    sentinel: evaluateFleetUpgradeSchedule
-    sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
+  #
+  # PARKED 2026-12-05 — OWNER FIX REQUIRED (/sessions/23bf4abc). Meta must NOT
+  # leave this parked to green rematerialize; unpark as soon as it typechecks.
+  # The branch tip 9ab9063a7 ("fix(hub/web): #360 — seek forward cursor…",
+  # committed 12:16Z) does not typecheck ON ITS OWN:
+  #
+  #   web/src/lib/message-window-store.test.ts(2065,22): error TS2339:
+  #     Property 'contextNewestAt' does not exist on type …   (+4 more)
+  #
+  # The commit adds test assertions reading state.contextNewestAt /
+  # contextNewestSeq / newestPositionAt, but those fields are on InternalState
+  # and PersistedMessageWindowState — NOT on the exported MessageWindowState the
+  # test's `state` is typed as. Producer and consumer landed out of step within
+  # one commit.
+  #
+  # Proven to be the layer's own defect, not an absorb scar: a worktree at
+  # 9ab9063a7 with a frozen install fails web typecheck with the identical five
+  # errors. Neither the live tip e3411c2c1 nor fork main references those fields.
+  #
+  # Parking costs the soup nothing it already had: this layer was fat-tip
+  # SKIPPED on the previous remats, so the live tip never carried these five
+  # commits. The scheduler content already in the tip stays. Unparking is a
+  # one-line revert once the owner exports the fields (or retypes the test).
+  # - branch: driver/359-fleet-a65-scheduler
+  #   sentinel: evaluateFleetUpgradeSchedule
+  #   sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
