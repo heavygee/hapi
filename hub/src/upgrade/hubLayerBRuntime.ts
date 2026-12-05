@@ -20,11 +20,12 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
     applyHubSelfUpgrade,
     defaultHubSelfApplyStageDir,
     isSoupPrimaryExecPath,
+    parseExecStartBin,
     putHubBinaryInPlace,
     restoreHubBinaryFromPrevious,
     type HubSelfApplyDeps,
@@ -114,8 +115,93 @@ function fileSha256(path: string): string | null {
     }
 }
 
-export function resolveDefaultHubInstallBin(): string {
-    return process.env.HAPI_HUB_BIN?.trim() || join(homedir(), '.local', 'bin', 'hapi')
+export type LayerBSystemdScope = 'user' | 'system'
+
+/** Read-only probe: is the unit loaded under this systemctl argv prefix? */
+export function systemctlUnitLoadState(
+    systemctl: string[],
+    unit: string,
+): string | null {
+    try {
+        const result = spawnSync(
+            systemctl[0]!,
+            [...systemctl.slice(1), 'show', '-p', 'LoadState', '--value', '--no-pager', unit],
+            { encoding: 'utf8', timeout: 5_000 },
+        )
+        if (result.status !== 0) return null
+        const state = (result.stdout ?? '').trim()
+        return state || null
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Resolve systemctl scope for Layer B restart + systemd-run (#360 P2).
+ * Env wins; otherwise prefer the manager where the hub unit is loaded
+ * (fleet-binary = system; user-pet = --user).
+ */
+export function resolveLayerBSystemdScope(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: { hubUnit?: string; probe?: typeof systemctlUnitLoadState },
+): LayerBSystemdScope {
+    const forced = env.HAPI_LAYER_B_SYSTEMCTL?.trim()
+    if (forced === 'system') return 'system'
+    if (forced === 'user') return 'user'
+    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
+    const probe = options?.probe ?? systemctlUnitLoadState
+    if (probe(['systemctl'], hubUnit) === 'loaded') return 'system'
+    if (probe(['systemctl', '--user'], hubUnit) === 'loaded') return 'user'
+    // Default pets historically used --user; fleet without a loaded unit falls here too.
+    return 'user'
+}
+
+export function layerBSystemctlArgv(scope: LayerBSystemdScope): string[] {
+    return scope === 'system' ? ['systemctl'] : ['systemctl', '--user']
+}
+
+/** Parse ExecStart from `systemctl show -p ExecStart --value`. */
+export function readExecStartBinViaSystemctl(
+    systemctl: string[],
+    unit: string,
+): string | null {
+    try {
+        const result = spawnSync(
+            systemctl[0]!,
+            [...systemctl.slice(1), 'show', '-p', 'ExecStart', '--value', '--no-pager', unit],
+            { encoding: 'utf8', timeout: 5_000 },
+        )
+        if (result.status !== 0) return null
+        return parseExecStartBin((result.stdout ?? '').trim())
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Resolve the binary systemd actually runs for the hub unit (#360 P1).
+ * Order: HAPI_HUB_BIN → systemctl ExecStart → /opt/hapi/hapi (fleet) → ~/.local/bin/hapi.
+ */
+export function resolveDefaultHubInstallBin(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: {
+        scope?: LayerBSystemdScope
+        hubUnit?: string
+        readExecStart?: typeof readExecStartBinViaSystemctl
+        exists?: (path: string) => boolean
+    },
+): string {
+    const override = env.HAPI_HUB_BIN?.trim()
+    if (override) return override
+    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
+    const scope = options?.scope ?? resolveLayerBSystemdScope(env, { hubUnit })
+    const systemctl = layerBSystemctlArgv(scope)
+    const read = options?.readExecStart ?? readExecStartBinViaSystemctl
+    const fromUnit = read(systemctl, hubUnit)
+    if (fromUnit) return fromUnit
+    const exists = options?.exists ?? existsSync
+    if (exists('/opt/hapi/hapi')) return '/opt/hapi/hapi'
+    return join(homedir(), '.local', 'bin', 'hapi')
 }
 
 export function hubInstallTrailsStagedTip(): {
@@ -139,9 +225,8 @@ export function hubInstallTrailsStagedTip(): {
 }
 
 export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
-    const systemctl = process.env.HAPI_LAYER_B_SYSTEMCTL === 'system'
-        ? ['systemctl']
-        : ['systemctl', '--user']
+    const scope = resolveLayerBSystemdScope()
+    const systemctl = layerBSystemctlArgv(scope)
     const healthPort = resolveHubListenPortForHealth()
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
@@ -268,7 +353,8 @@ export async function armHubLayerBApply(): Promise<
         }
     }
 
-    const userScope = process.env.HAPI_LAYER_B_SYSTEMCTL !== 'system'
+    const scope = resolveLayerBSystemdScope()
+    const userScope = scope === 'user'
     const launched = await launchLayerBFinalizeOutsideCgroup({
         hapiBin: installBin,
         userScope,
@@ -279,6 +365,7 @@ export async function armHubLayerBApply(): Promise<
             HAPI_LAYER_B_HEALTH_URL: deps.healthUrl,
             HAPI_LISTEN_PORT: String(resolveHubListenPortForHealth()),
             HAPI_LAYER_B_MODE: 'finalize',
+            HAPI_LAYER_B_SYSTEMCTL: scope,
         },
     })
     if (!launched.ok) {
@@ -346,18 +433,23 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
  * Independent hub-local A6.5 schedule tick (#360 P1).
  * Does not require a trailing runner — Layer B currency is its own clock.
  * Honors hub fleetUpgradePolicy: only `auto` schedules Layer B.
+ * Soft path honors real WORKING (Layer B restarts hub+runner) — #360 P1.
  */
-export async function tickHubLocalLayerBSchedule(nowMs = Date.now()): Promise<void> {
+export async function tickHubLocalLayerBSchedule(
+    nowMs = Date.now(),
+    options?: { isWorking?: boolean },
+): Promise<void> {
     if (getFleetUpgradePolicy() !== 'auto') {
         return
     }
     const { trailing, tipKey } = hubInstallTrailsStagedTip()
+    const isWorking = options?.isWorking === true
     await runFleetUpgradeScheduleTick({
         machineId: fleetUpgradeHubLocalMachineId(),
         tipKey,
         trailing,
         nowMs,
-        isWorking: false, // hub process itself; session WORKING gated on runner path
+        isWorking,
         apply: async ({ reason }) => {
             const layerB = await armHubLayerBApply()
             console.warn('[fleet-upgrade] hub-local Layer B', { layerB, reason })

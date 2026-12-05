@@ -177,3 +177,16 @@ describe('MachineCache.refreshMachine activity merge', () => {
         expect((refreshed?.activeAt ?? 0) > (machine.activeAt ?? machine.createdAt)).toBe(true)
     })
 })
+
+describe('MachineCache.expireInactive', () => {
+    it('returns machine ids that transitioned active→inactive (#360 offline drain)', () => {
+        const { cache } = createCache()
+        const machine = cache.getOrCreateMachine('machine-offline', BASE_METADATA, null, 'ns')
+        machine.active = true
+        machine.activeAt = Date.now() - 60_000
+        const expired = cache.expireInactive(Date.now())
+        expect(expired).toEqual(['machine-offline'])
+        expect(cache.getMachine('machine-offline')?.active).toBe(false)
+        expect(cache.expireInactive(Date.now())).toEqual([])
+    })
+})

@@ -305,19 +305,26 @@ export class MachineCache {
         }
     }
 
-    expireInactive(now: number = Date.now()): void {
+    /**
+     * Mark stale machines inactive. Returns ids that transitioned active→inactive
+     * this sweep (callers clear upgrade-drain for those owners — #360).
+     */
+    expireInactive(now: number = Date.now()): string[] {
         const machineTimeoutMs = 45_000
+        const expired: string[] = []
 
         for (const machine of this.machines.values()) {
             if (!machine.active) continue
             if (now - machine.activeAt <= machineTimeoutMs) continue
             machine.active = false
+            expired.push(machine.id)
             this.publisher.emit({
                 type: 'machine-updated',
                 machineId: machine.id,
                 data: { active: false } satisfies MachinePatch
             })
         }
+        return expired
     }
 }
 

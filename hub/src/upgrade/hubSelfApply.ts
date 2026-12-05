@@ -212,18 +212,39 @@ export async function applyHubSelfUpgrade(
 
     const restart = await supervisorRestart(deps)
     if (restart.code !== 0) {
-        // Attempt rollback even if restart failed.
+        // Attempt rollback even if restart failed — must verify recovery (#360).
         try {
-            if (existsSync(previousPath)) {
-                restoreHubBinaryFromPrevious({ installBin, previousPath })
-                await supervisorRestart(deps)
+            if (!existsSync(previousPath)) {
+                return {
+                    status: 'failed',
+                    reason:
+                        `supervisor restart failed (rc ${restart.code}): ${restart.stderr.slice(0, 200)}; `
+                        + 'previous binary missing — human intervention required',
+                }
             }
-        } catch {
-            /* fall through */
+            restoreHubBinaryFromPrevious({ installBin, previousPath })
+        } catch (err) {
+            return {
+                status: 'failed',
+                reason:
+                    `supervisor restart failed (rc ${restart.code}); restore also failed: `
+                    + `${err instanceof Error ? err.message : String(err)}`,
+            }
+        }
+        const rbRestart = await supervisorRestart(deps)
+        const rbHealthy = rbRestart.code === 0 && await waitForHealth(deps)
+        if (!rbHealthy) {
+            return {
+                status: 'failed',
+                reason:
+                    `supervisor restart failed (rc ${restart.code}); restored previous binary but `
+                    + `recovery health check failed (rollback restart rc ${rbRestart.code}) — `
+                    + 'human intervention required',
+            }
         }
         return {
             status: 'rolled-back',
-            reason: `supervisor restart failed (rc ${restart.code}): ${restart.stderr.slice(0, 300)}`,
+            reason: `supervisor restart failed (rc ${restart.code}): ${restart.stderr.slice(0, 300)}; restored and verified previous binary`,
             previousPath,
         }
     }

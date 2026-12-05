@@ -630,7 +630,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                     )
                 }
                 // Hub-local Layer B schedule is independent of runner trailing (#360 P1).
-                void tickHubLocalLayerBSchedule().catch((err) => {
+                void tickHubLocalLayerBSchedule(Date.now(), {
+                    isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+                }).catch((err) => {
                     console.warn(
                         '[Hub] hub-local Layer B schedule failed:',
                         err instanceof Error ? err.message : err,
@@ -650,7 +652,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // (pets that materialize via other paths / already-current runners).
     const hubLayerBIntervalMs = Number(process.env.HAPI_LAYER_B_TICK_MS) || 60_000
     const hubLayerBTimer = setInterval(() => {
-        void tickHubLocalLayerBSchedule().catch((err) => {
+        void tickHubLocalLayerBSchedule(Date.now(), {
+            isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+        }).catch((err) => {
             console.warn(
                 '[Hub] hub-local Layer B tick failed:',
                 err instanceof Error ? err.message : err,

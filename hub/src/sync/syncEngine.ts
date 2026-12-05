@@ -2239,6 +2239,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
         const machine = this.machineCache.getMachine(machineId)
         if (!machine?.active || !machine.metadata) {
+            // Offline owner must not hold pressure drain forever (#360 P1).
+            if (machine && !machine.active) {
+                clearFleetUpgradeDrain(machineId)
+            }
             return
         }
         if (machine.metadata.versionHandoffDisabled === true) {
@@ -2756,7 +2760,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 this.triggerDedupIfNeeded(session.id)
             }
         })()
-        this.machineCache.expireInactive?.()
+        const offlineMachines = this.machineCache.expireInactive?.() ?? []
+        for (const machineId of offlineMachines) {
+            clearFleetUpgradeDrain(machineId)
+        }
         this.overseerEvents.checkStaleSessions(this.sessionCache.getSessions())
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
@@ -3054,6 +3061,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 return typeof mid === 'string' && mid.trim() === target
             })
             .map((session) => session.id)
+    }
+
+    /**
+     * Any mid-turn session on this hub (#360 hub-local Layer B gate).
+     * Layer B restarts hub (+ co-located runner), so any WORKING session
+     * blocks soft apply — not only sessions on one machineId.
+     */
+    hasAnyWorkingSessions(): boolean {
+        return this.sessionCache.getSessions().some((session) => session.thinking === true)
     }
 
     async sendMessage(

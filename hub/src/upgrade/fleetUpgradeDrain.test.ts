@@ -47,4 +47,12 @@ describe('fleetUpgradeDrain', () => {
         const stateKeys = Object.keys(getFleetUpgradeDrainState())
         expect(stateKeys.join(',')).not.toMatch(/restart_queued/)
     })
+
+    it('offline owner clear leaves unrelated machine drain armed (#360)', () => {
+        armFleetUpgradeDrain('pressure-offline', 1000, 'gone-machine')
+        armFleetUpgradeDrain('pressure-online', 2000, 'live-machine')
+        // SyncEngine.expireInactive clears only the ids MachineCache returns.
+        clearFleetUpgradeDrain('gone-machine')
+        expect(getFleetUpgradeDrainState().machineIds).toEqual(['live-machine'])
+    })
 })

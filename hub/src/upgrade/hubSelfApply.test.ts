@@ -151,4 +151,66 @@ describe('applyHubSelfUpgrade', () => {
         expect(result.status).toBe('failed')
         expect((result as { reason: string }).reason).toMatch(/schema-forward|human intervention/i)
     })
+
+    it('NEGATIVE: initial restart failure must verify rollback (not lie rolled-back)', async () => {
+        const bins = setupBins()
+        let restartCalls = 0
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            fetchHealth: async () => false,
+            // Every systemctl restart fails (apply + rollback).
+            runCommand: async (argv) => {
+                if (argv.includes('restart')) restartCalls += 1
+                return { code: 1, stderr: 'Job for hapi-hub.service failed' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('failed')
+        expect((result as { reason: string }).reason).toMatch(/human intervention/i)
+        // Apply restart + rollback restart (reset-failed is best-effort).
+        expect(restartCalls).toBeGreaterThanOrEqual(2)
+        expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+    })
+
+    it('initial restart failure that recovers after restore reports rolled-back', async () => {
+        const bins = setupBins()
+        let restartN = 0
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            fetchHealth: async () => true,
+            runCommand: async (argv) => {
+                if (argv.includes('restart')) {
+                    restartN += 1
+                    // First apply restart fails; rollback restart succeeds.
+                    return restartN === 1
+                        ? { code: 1, stderr: 'failed' }
+                        : { code: 0, stderr: '' }
+                }
+                return { code: 0, stderr: '' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('rolled-back')
+        expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+    })
 })
