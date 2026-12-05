@@ -61,6 +61,12 @@ export type OverseerEntityDeps = {
     getSession: (sessionId: string) => Session | undefined
     getSessions: () => Session[]
     /**
+     * JWT / SyncEngine namespace this entity serves. Session-less events
+     * (convo_turns without relatedSessionId) are only visible to `default`
+     * until the event store grows a namespace column (#107 / #360 P1).
+     */
+    namespace?: string
+    /**
      * Stage 1.5 relay (R5): resume if inactive, then enqueue a user message.
      * Injected from SyncEngine — never shell out to `hapi-ping-peer`.
      */
@@ -102,6 +108,7 @@ export class OverseerEntity {
     private readonly messages: MessageStore
     private readonly getSession: (sessionId: string) => Session | undefined
     private readonly getSessions: () => Session[]
+    private readonly namespace: string
     private readonly relayToSession: OverseerEntityDeps['relayToSession']
     private readonly now: () => number
     private readonly staleSilenceMs: number
@@ -112,6 +119,7 @@ export class OverseerEntity {
         this.messages = deps.messages
         this.getSession = deps.getSession
         this.getSessions = deps.getSessions
+        this.namespace = (deps.namespace?.trim() || 'default')
         this.relayToSession = deps.relayToSession
         this.now = deps.now ?? (() => Date.now())
         this.staleSilenceMs = deps.staleSilenceMs ?? OVERSEER_STALE_SILENCE_MS
@@ -830,18 +838,18 @@ export class OverseerEntity {
     /**
      * Fail-closed for cross-namespace: a related session must resolve uniquely
      * inside this entity's injected session list (already namespace-scoped).
-     * Rows with no relatedSessionId stay visible until #107 adds a namespace
-     * column (convo_turns / orphan inbox rows are hub-global today).
+     * Session-less rows (convo_turns / orphan inbox) are hub-global today — only
+     * the default-namespace Overseer may see them until #107 adds ownership.
      */
     private itemInCallerScope(item: { relatedSessionId: string | null }): boolean {
         const related = item.relatedSessionId?.trim()
-        if (!related) return true
+        if (!related) return this.namespace === 'default'
         return this.matchSessions(related).length === 1
     }
 
     private eventInCallerScope(event: { relatedSessionId: string | null }): boolean {
         const related = event.relatedSessionId?.trim()
-        if (!related) return true
+        if (!related) return this.namespace === 'default'
         return this.matchSessions(related).length === 1
     }
 

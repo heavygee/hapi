@@ -70,6 +70,16 @@ export type MessageWindowState = {
      * reader can keep going forward instead of only paging backward.
      */
     hasMoreNewer: boolean
+    /**
+     * Authoritative session-head cursor (tail sync / snapshot head). Paired
+     * with `contextNewest*` so a seek/context window can page forward across
+     * the gap without confusing the live tip cursor.
+     */
+    newestPositionAt: number | null
+    newestPositionSeq: number | null
+    /** Newest row actually loaded by a context/around jump (forward-paging cursor). */
+    contextNewestAt: number | null
+    contextNewestSeq: number | null
     messagesVersion: number
     historyVersion: number
     tailRevision: number
@@ -100,15 +110,6 @@ type MessagePosition = {
 type InternalState = MessageWindowState & {
     oldestPositionAt: number | null
     oldestPositionSeq: number | null
-    newestPositionAt: number | null
-    newestPositionSeq: number | null
-    // Newest row actually loaded by a context jump. newestPosition* holds the
-    // session head so tail sync stays correct; this is the forward-paging
-    // cursor for the gap between the two.
-    contextNewestAt: number | null
-    contextNewestSeq: number | null
-    requiresLatestReset: boolean
-    preferLatestOnActivation: boolean
     // A gap resume asked for an authoritative latest page applied as an
     // upsert: rows the window holds are replaced by id, but already-loaded
     // history outside the latest page and the oldest cursor survive the
@@ -1572,16 +1573,13 @@ export async function fetchOlderMessages(
         }
 
         if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
-            updateState(sessionId, (previous) => {
-                if (previous.olderGeneration !== generation) return previous
-                return buildState(previous, {
-                    isLoadingMore: false,
-                    epoch: null,
-                    newestPositionAt: null,
-                    newestPositionSeq: null,
-                    requiresLatestReset: true
-                })
-            })
+            const current = getState(sessionId)
+            if (current.olderGeneration !== generation) {
+                return { kind: 'stopped', reason: 'invalidated' }
+            }
+            // Same path as the newer-page epoch branch / main: release any
+            // historical search target lock so tail sync can refresh (#360 P1).
+            markMessageWindowForLatestReset(sessionId, current.messages)
             await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
             return { kind: 'stopped', reason: 'epoch-reset' }
         }
@@ -1981,7 +1979,21 @@ export async function seekToMessage(
         const retained = response.messages.filter(shouldRetainWindowMessage)
         const { kept } = trimPreservingQueued(retained, VISIBLE_WINDOW_SIZE, 'append')
         const oldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
-        const newest = derivePosition(kept, 'newest')
+        // Same split as loadMessageContext: snapshot head stays the tail sync
+        // cursor; the sought window's own newest row drives forward paging.
+        const contiguous = retained.filter((message) => (
+            !isQueuedForInvocation(message) && !optimisticMessage(message)
+        ))
+        const contextNewest = derivePosition(contiguous, 'newest')
+        const snapshotHead = pagePosition(
+            response.page.snapshotHeadAt,
+            response.page.snapshotHeadSeq
+        )
+        const hasMoreNewer = typeof response.page.hasMoreNewer === 'boolean'
+            ? response.page.hasMoreNewer
+            : contextNewest !== null
+                && snapshotHead !== null
+                && comparePosition(contextNewest, snapshotHead) < 0
 
         updateState(sessionId, (previous) => {
             if (previous.syncGeneration !== generation) {
@@ -1992,8 +2004,11 @@ export async function seekToMessage(
                 hasMore: response.page.hasMore,
                 oldestPositionAt: oldest?.at ?? null,
                 oldestPositionSeq: oldest?.seq ?? null,
-                newestPositionAt: newest?.at ?? null,
-                newestPositionSeq: newest?.seq ?? null,
+                newestPositionAt: snapshotHead?.at ?? null,
+                newestPositionSeq: snapshotHead?.seq ?? null,
+                contextNewestAt: contextNewest?.at ?? null,
+                contextNewestSeq: contextNewest?.seq ?? null,
+                hasMoreNewer,
                 viewMode: 'history',
                 historySeekActive: true,
                 requiresLatestReset: true,
@@ -2019,6 +2034,9 @@ export async function seekToMessage(
 
 /** Leave a history seek and reload the live tip window. */
 export async function returnToLatestMessages(api: ApiClient, sessionId: string): Promise<void> {
+    // Seek / Session Log can leave a search-target lock armed; drop it so
+    // syncTailMessages actually fetches the latest page (#360 P2).
+    messageWindowTargetLocks.delete(sessionId)
     updateState(sessionId, (previous) => buildState(previous, {
         historySeekActive: false,
         viewMode: 'tail',
@@ -2089,6 +2107,9 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
     const previous = states.get(sessionId)
     if (!previous) return
 
+    // A rewind/invalidation is authoritative and must refresh even when a
+    // historical search target previously paused background tail sync.
+    messageWindowTargetLocks.delete(sessionId)
     tailSyncControllers.delete(sessionId)
     clearPersistedState(sessionId)
     setState(sessionId, buildState(previous, {

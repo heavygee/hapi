@@ -13,6 +13,7 @@ import {
     downloadFleetNotesToTip,
     ghAssetNameForBinaryPath,
     listMissingSealBinaryEntries,
+    sealedTipNeedsTagPromote,
     resolveBinaryDownloadUrl,
     resolveFleetNotesUrl,
     resolveUpstreamSealApplyDecision,
@@ -375,6 +376,81 @@ describe('runUpstreamSealTick', () => {
         expect(tick.action).toBe('new')
         expect(tick.materialized).toBe(false)
         expect(tick.reason).toMatch(/fleetUpgradePolicy=alert/)
+    })
+
+    it('promotes fleet-latest when hub digest matches but remote tag/secondaries moved', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-promote-'))
+        const x64Bytes = Buffer.from('same-hub-bytes')
+        const oldArm = Buffer.from('old-arm-bytes')
+        const newArm = Buffer.from('new-arm-bytes')
+        const x64Sha = createHash('sha256').update(x64Bytes).digest('hex')
+        const oldArmSha = createHash('sha256').update(oldArm).digest('hex')
+        const newArmSha = createHash('sha256').update(newArm).digest('hex')
+        const oldTag = 'hapi-soup-v2026.12.05-old'
+        const newTag = 'hapi-soup-v2026.12.05-new'
+
+        const oldDir = join(root, oldTag)
+        mkdirSync(join(oldDir, 'linux-x64-baseline'), { recursive: true })
+        mkdirSync(join(oldDir, 'linux-arm64'), { recursive: true })
+        writeFileSync(join(oldDir, 'linux-x64-baseline', 'hapi'), x64Bytes)
+        writeFileSync(join(oldDir, 'linux-arm64', 'hapi'), oldArm)
+        writeFileSync(join(oldDir, 'manifest.json'), JSON.stringify({
+            schema: 1, tag: oldTag, composedTipSha: 'old',
+            binaries: [
+                { target: 'bun-linux-x64-baseline', platform: 'linux', arch: 'x64', variant: 'baseline', path: 'linux-x64-baseline/hapi', sha256: x64Sha, sizeBytes: x64Bytes.length },
+                { target: 'bun-linux-arm64', platform: 'linux', arch: 'arm64', variant: 'baseline', path: 'linux-arm64/hapi', sha256: oldArmSha, sizeBytes: oldArm.length },
+            ],
+        }))
+        writeFileSync(join(oldDir, 'NOTES.md'), '# old\n')
+        symlinkSync(oldTag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${oldTag}\n`)
+
+        const remote: SoupManifest = {
+            schema: 1,
+            tag: newTag,
+            composedTipSha: 'new',
+            binaries: [
+                { target: 'bun-linux-x64-baseline', platform: 'linux', arch: 'x64', variant: 'baseline', path: 'linux-x64-baseline/hapi', sha256: x64Sha, sizeBytes: x64Bytes.length },
+                { target: 'bun-linux-arm64', platform: 'linux', arch: 'arm64', variant: 'baseline', path: 'linux-arm64/hapi', sha256: newArmSha, sizeBytes: newArm.length },
+            ],
+        }
+        expect(sealedTipNeedsTagPromote(root, remote).needed).toBe(true)
+
+        let materializeCalls = 0
+        const tick = await runUpstreamSealTick({
+            config: {
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                pollIntervalMs: 60_000,
+                artifactsRoot: root,
+                platform: 'linux',
+                arch: 'x64',
+                publicUrl: null,
+                apply: true,
+                policy: 'auto',
+                applyReason: 'fleetUpgradePolicy=auto',
+            },
+            fetchManifest: async () => remote,
+            materialize: async (opts) => {
+                materializeCalls += 1
+                const tipDir = join(opts.artifactsRoot, opts.manifest.tag)
+                mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+                mkdirSync(join(tipDir, 'linux-arm64'), { recursive: true })
+                writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), x64Bytes)
+                writeFileSync(join(tipDir, 'linux-arm64', 'hapi'), newArm)
+                writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(opts.manifest))
+                writeFileSync(join(tipDir, 'NOTES.md'), '# new\n')
+                for (const name of ['latest', 'fleet-latest']) {
+                    try { rmSync(join(opts.artifactsRoot, name), { force: true }) } catch { /* */ }
+                    symlinkSync(opts.manifest.tag, join(opts.artifactsRoot, name))
+                }
+                writeFileSync(join(opts.artifactsRoot, 'fleet-latest-tag.txt'), `${opts.manifest.tag}\n`)
+                return { tipDir, onDiskSha256: x64Sha }
+            },
+        })
+        expect(tick.action).toBe('current')
+        expect(tick.materialized).toBe(true)
+        expect(materializeCalls).toBe(1)
+        expect(readFileSync(join(root, 'fleet-latest-tag.txt'), 'utf8').trim()).toBe(newTag)
     })
 
     it('retries missing secondary platform binaries on a current tip', async () => {
