@@ -8,6 +8,14 @@
 # /usr/local/sbin/hapi-layer-b-finalize-launch; finalize orchestration lives
 # HERE, not in the fleet binary (#360 P1).
 #
+# INVARIANT (one bug, five findings — bin exec, rollback tmp, previous read,
+# currency write, cross-fs mv): root may touch only root-owned, root-only-
+# writable paths. Anything under /var/lib/hapi or /opt/hapi goes through
+# as_service_user. The sole root write into a service-controlled name is
+# `mv -fT` onto INSTALL_BIN, which is safe ONLY via rename(2) — so INSTALL_BIN
+# must be asserted non-symlink AND on the same filesystem as the staging dir
+# (cross-fs mv degrades to copy+unlink, and copy follows a planted symlink).
+#
 # Two phases:
 #   1) entry (from hub via sudo -n): systemd-run a oneshot that re-execs THIS
 #      script with --finalize (escapes hub KillMode=control-group).
@@ -270,7 +278,19 @@ restore_previous() {
         return 1
     fi
     chmod 0755 -- "$tmp"
-    # -T: replace INSTALL_BIN even if it is a symlink (do not follow into a dir)
+    # INSTALL_BIN is service-writable: refuse symlink + demand same FS as
+    # staging so mv stays rename(2). Cross-fs mv → copy+unlink follows links.
+    if [[ -L "$INSTALL_BIN" ]]; then
+        echo "ERROR: $INSTALL_BIN is a symlink; refusing" >&2
+        return 1
+    fi
+    local tmp_dev dest_dev
+    tmp_dev="$(stat -c '%d' -- "$tmp")"
+    dest_dev="$(stat -c '%d' -- "$(dirname -- "$INSTALL_BIN")")"
+    if [[ "$tmp_dev" != "$dest_dev" ]]; then
+        echo "ERROR: rollback staging and $INSTALL_BIN are on different filesystems (would degrade mv to copy)" >&2
+        return 1
+    fi
     mv -fT -- "$tmp" "$INSTALL_BIN"
     trap - RETURN
 }

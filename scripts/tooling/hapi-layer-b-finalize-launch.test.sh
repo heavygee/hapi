@@ -97,6 +97,19 @@ else
     echo "not ok - rollback reads previous as service user"
     fail=1
 fi
+if grep -q 'INSTALL_BIN is a symlink; refusing' "$LAUNCHER" \
+    && grep -q "stat -c '%d'" "$LAUNCHER"; then
+    echo "ok - INSTALL_BIN must be non-symlink + same FS as staging"
+else
+    echo "not ok - INSTALL_BIN must be non-symlink + same FS as staging"
+    fail=1
+fi
+if grep -q 'INVARIANT' "$LAUNCHER" && grep -q 'rename(2)' "$LAUNCHER"; then
+    echo "ok - privileged-path invariant documented in launcher"
+else
+    echo "not ok - privileged-path invariant documented in launcher"
+    fail=1
+fi
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
@@ -145,6 +158,14 @@ print(f'test "$(readlink "{victim}")" = /etc/passwd')
 print(f'rm -f "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
 print(f'ln -s /etc/passwd "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
 print('restore_previous && exit 1 || true')
+# Symlink INSTALL_BIN must be refused (cross-fs copy follow / rename safety)
+print(f'rm -f "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
+print(f'printf PREV2\\\\n > "{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
+print(f'rm -f "{sim}/opt/hapi/hapi"')
+print(f'ln -s /etc/passwd "{sim}/opt/hapi/hapi"')
+print('restore_previous && exit 1 || true')
+print(f'test -L "{sim}/opt/hapi/hapi"')
+print(f'test "$(readlink "{sim}/opt/hapi/hapi")" = /etc/passwd')
 PY
 chmod +x "$sim/restore-driver.sh"
 if bash "$sim/restore-driver.sh"; then
