@@ -104,6 +104,20 @@ export function estimateDbFootprintBytes(dbPath: string): number {
     return Math.max(total, 4096)
 }
 
+/**
+ * Peak *extra* free space required on the snapshot/DB filesystem before we
+ * start a migrating apply (#362 Codex):
+ *   1× for VACUUM INTO (snapshot beside the live DB)
+ *   1× for restorePreMigrateDbSnapshot's staged copy while live + snapshot
+ *      are both retained (ENOSPC mid-restore leaves the hub stopped on a
+ *      migrated DB — the hole this budget closes)
+ * Non-reflinking FS: live + snap + staged ≈ 3× footprint; free must cover
+ * the two new files.
+ */
+export function estimatePreMigratePeakExtraBytes(dbPath: string): number {
+    return estimateDbFootprintBytes(dbPath) * 2
+}
+
 export function freeBytesForPath(path: string): number {
     const st = statfsSync(path)
     // Prefer unprivileged available blocks (bavail).
@@ -146,7 +160,7 @@ function ensureSnapshotDir(dataDir: string, owner: FileOwnership | null): string
 
 /**
  * Fail closed before any binary swap / restart when the snapshot target
- * filesystem cannot hold a copy of the live DB footprint.
+ * filesystem cannot hold the snapshot-plus-restore peak (2× footprint).
  */
 export function assertFreeSpaceForSnapshot(options: {
     dbPath: string
@@ -155,11 +169,13 @@ export function assertFreeSpaceForSnapshot(options: {
     freeBytesOverride?: number
 }): void {
     mkdirSync(options.snapshotDir, { recursive: true, mode: 0o700 })
-    const need = estimateDbFootprintBytes(options.dbPath)
+    const footprint = estimateDbFootprintBytes(options.dbPath)
+    const need = estimatePreMigratePeakExtraBytes(options.dbPath)
     const free = options.freeBytesOverride ?? freeBytesForPath(options.snapshotDir)
     if (free < need) {
         throw new Error(
-            `pre-migrate snapshot refused: free space ${free} bytes < DB footprint ${need} bytes `
+            `pre-migrate snapshot refused: free space ${free} bytes < snapshot+restore peak `
+            + `${need} bytes (2× footprint ${footprint}) `
             + `(db=${options.dbPath}, dir=${options.snapshotDir})`,
         )
     }

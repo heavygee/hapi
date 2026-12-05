@@ -163,6 +163,13 @@ else
     echo "not ok - finalize snapshots DB via VACUUM INTO before migrate"
     fail=1
 fi
+if grep -q 'need = footprint \* 2' "$LAUNCHER" \
+    && grep -q 'snapshot+restore peak' "$LAUNCHER"; then
+    echo "ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+else
+    echo "not ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+    fail=1
+fi
 # Fail-closed: never start new bytes without a restored previous after snapshot fail,
 # and never restore previous against a DB whose snapshot restore failed.
 if grep -A12 'pre-migrate snapshot failed — upgrade deferred' "$LAUNCHER" \

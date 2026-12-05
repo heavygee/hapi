@@ -388,21 +388,26 @@ take_pre_migrate_snapshot() {
     fi
     as_service_user mkdir -p -m 0700 -- "$snap_dir" || return 1
     snap="${snap_dir}/hapi.db.pre-migrate.$(date -u +%Y%m%dT%H%M%S%NZ).db"
-    # Fail closed on free space: need ~DB footprint available.
+    # Fail closed on free space: need 2× DB footprint (VACUUM INTO snapshot +
+    # staged restore copy while live+snapshot are retained — #362 Codex).
     if ! as_service_user python3 - "$db" "$snap_dir" <<'PY'
 import os, sys
 db, snap_dir = sys.argv[1], sys.argv[2]
-need = 0
+footprint = 0
 for path in (db, db + "-wal", db + "-shm"):
     try:
-        need += os.path.getsize(path)
+        footprint += os.path.getsize(path)
     except OSError:
         pass
-need = max(need, 4096)
+footprint = max(footprint, 4096)
+need = footprint * 2
 st = os.statvfs(snap_dir)
 free = st.f_bavail * st.f_frsize
 if free < need:
-    raise SystemExit(f"pre-migrate snapshot refused: free space {free} < DB footprint {need}")
+    raise SystemExit(
+        f"pre-migrate snapshot refused: free space {free} < snapshot+restore peak {need} "
+        f"(2× footprint {footprint})"
+    )
 PY
     then
         return 1

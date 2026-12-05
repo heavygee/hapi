@@ -21,6 +21,8 @@ import {
     PRE_MIGRATE_SNAPSHOT_KEEP,
     assertFreeSpaceForSnapshot,
     buildPreMigrateSnapshotView,
+    estimateDbFootprintBytes,
+    estimatePreMigratePeakExtraBytes,
     getLatestPreMigrateSnapshot,
     listPreMigrateSnapshots,
     prunePreMigrateSnapshots,
@@ -101,7 +103,7 @@ describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
         expect(readFileSync(snap.path).byteLength).toBeGreaterThan(0)
     })
 
-    it('fail-closed when free space is below DB footprint', () => {
+    it('fail-closed when free space is below snapshot+restore peak (2× footprint)', () => {
         const dbPath = join(root, 'hapi.db')
         const db = new Database(dbPath)
         db.exec('PRAGMA journal_mode = WAL')
@@ -115,7 +117,18 @@ describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
                 // Force the check to treat free space as tiny.
                 freeBytesOverride: 16,
             }),
-        ).toThrow(/free space|disk/i)
+        ).toThrow(/free space|snapshot\+restore peak|2× footprint/i)
+        // One additional DB copy is enough for VACUUM INTO but NOT for the
+        // later staged restore while live+snapshot remain — must refuse.
+        const footprint = estimateDbFootprintBytes(dbPath)
+        expect(estimatePreMigratePeakExtraBytes(dbPath)).toBe(footprint * 2)
+        expect(() =>
+            assertFreeSpaceForSnapshot({
+                dbPath,
+                snapshotDir: root,
+                freeBytesOverride: footprint,
+            }),
+        ).toThrow(/snapshot\+restore peak|2× footprint/i)
     })
 
     it(`retains at most PRE_MIGRATE_SNAPSHOT_KEEP=${PRE_MIGRATE_SNAPSHOT_KEEP} snapshots`, () => {
