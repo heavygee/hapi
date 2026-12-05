@@ -327,11 +327,12 @@ export class OverseerEntity {
 
     explainPriority(itemId: number): OverseerExplainPriority | null {
         const item = this.inbox.getById(itemId)
-        if (!item) return null
+        if (!item || !this.itemInCallerScope(item)) return null
 
         const sourceEvents = item.sourceEventIds
             .map((id) => this.events.getById(id))
             .filter((event): event is StoredSystemEvent => event !== null)
+            .filter((event) => this.eventInCallerScope(event))
             .map((event) => ({
                 id: event.id,
                 eventType: event.eventType,
@@ -428,6 +429,9 @@ export class OverseerEntity {
 
         const loops: OverseerOpenLoop[] = []
         for (const event of this.events.latestWorkerStatusPerSession()) {
+            // Shared-store scan — apply the same scope gate as query_events so a
+            // tenant JWT cannot enumerate other namespaces' open loops (#360 P1).
+            if (!this.eventInCallerScope(event)) continue
             if (event.eventType === OVERSEER_LOOP_CLOSED_EVENT_TYPE) continue // loop closed by a later done turn
 
             const payload = this.parseEventPayload(event.payloadJson)

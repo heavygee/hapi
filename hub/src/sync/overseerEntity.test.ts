@@ -583,6 +583,60 @@ describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
         expect(tenantHits.events).toEqual([])
     })
 
+    it('query_open_loops and explain_priority stay inside the caller namespace (#360 P1)', () => {
+        const store = new Store(':memory:')
+        const inA = store.sessions.getOrCreateSession(
+            'ns-a-session-aaaaaaaa',
+            { flavor: 'claude', path: '/tmp/a', name: 'worker-a' },
+            null,
+            'ns-a'
+        )
+        const inB = store.sessions.getOrCreateSession(
+            'ns-b-session-bbbbbbbb',
+            { flavor: 'claude', path: '/tmp/b', name: 'worker-b' },
+            null,
+            'ns-b'
+        )
+        store.events.insert({
+            ts: Date.now() - 60_000,
+            sourceKind: 'worker',
+            eventType: 'blocked',
+            attentionCandidate: 1,
+            severity: 4,
+            summary: 'secret loop from B',
+            relatedSessionId: inB.id,
+            payloadJson: JSON.stringify({
+                session: { project: 'secret', name: 'worker-b', flavor: 'claude' },
+                notify_summary: { status: 'blocked', action: 'fix auth' }
+            })
+        })
+        store.events.insert({
+            ts: Date.now() - 30_000,
+            sourceKind: 'worker',
+            eventType: 'blocked',
+            attentionCandidate: 1,
+            severity: 4,
+            summary: 'visible loop from A',
+            relatedSessionId: inA.id,
+            payloadJson: JSON.stringify({
+                session: { project: 'visible', name: 'worker-a', flavor: 'claude' },
+                notify_summary: { status: 'blocked', action: 'pick target' }
+            })
+        })
+        const itemB = store.inbox.promoteAttentionEvent(
+            store.events.query({ sessionId: inB.id, limit: 1 }).events[0]!
+        )
+
+        const engine = buildEngine(store)
+        const overseerA = engine.getOverseer('ns-a')
+        const loops = overseerA.queryOpenLoops({})
+        expect(loops.openLoops.map((l) => l.summary)).toEqual(['visible loop from A'])
+        expect(loops.openLoops.map((l) => l.sessionId)).not.toContain(inB.id)
+
+        expect(overseerA.explainPriority(itemB!.id)).toBeNull()
+        expect(engine.getOverseer('ns-b').explainPriority(itemB!.id)?.summary).toBe('secret loop from B')
+    })
+
     it('refuses to resolve or relay a session that only exists in another namespace', async () => {
         const store = new Store(':memory:')
         const inA = store.sessions.getOrCreateSession(

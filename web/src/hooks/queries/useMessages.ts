@@ -76,7 +76,9 @@ export function useMessages(
     tailRevision: number
     historySeekActive: boolean
     loadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
-    loadNewer: (preserveMessageId?: string | null) => Promise<NewerLoadOutcome>
+    loadNewer: (
+        preserveMessageId?: string | null | (() => string | null | undefined)
+    ) => Promise<NewerLoadOutcome>
     loadMessageContext: (messageId: string) => Promise<boolean>
     cancelLoadMore: () => void
     refetch: () => Promise<void>
@@ -142,9 +144,16 @@ export function useMessages(
         return await fetchOlderMessages(api, sessionId, { onBeforeApply })
     }, [api, sessionId])
 
-    const loadNewer = useCallback(async (preserveMessageId?: string | null) => {
+    const loadNewer = useCallback(async (
+        preserveMessageId?: string | null | (() => string | null | undefined)
+    ) => {
         if (!api || !sessionId) {
             return { kind: 'stopped', reason: 'unavailable' } as const
+        }
+        if (typeof preserveMessageId === 'function') {
+            return await fetchNewerMessages(api, sessionId, {
+                resolvePreserveMessageId: preserveMessageId
+            })
         }
         return await fetchNewerMessages(api, sessionId, { preserveMessageId })
     }, [api, sessionId])

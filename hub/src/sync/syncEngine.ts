@@ -1195,6 +1195,23 @@ export class SyncEngine {
         return this.store.inbox.count()
     }
 
+    getInboxItem(inboxItemId: number): StoredInboxItem | null {
+        return this.store.inbox.getById(inboxItemId)
+    }
+
+    /**
+     * Inbox rows are keyed by a global integer id. Session-linked rows must
+     * resolve in the caller's namespace; session-less rows stay owner-only
+     * (`default`) until the store grows an ownership column (#360 P1).
+     */
+    inboxItemInNamespace(item: StoredInboxItem, namespace = 'default'): boolean {
+        const ns = namespace.trim() || 'default'
+        const related = item.relatedSessionId?.trim()
+        if (!related) return ns === 'default'
+        const access = this.resolveSessionAccess(related, ns)
+        return access.ok
+    }
+
     recordInboxOperatorAction(
         inboxItemId: number,
         action: InboxOperatorAction,

@@ -18,11 +18,13 @@ describe('forward history load scroll anchoring', () => {
     it('captures a scroll anchor before requesting a newer page', () => {
         const forwardBranch = source.slice(
             source.indexOf('if (hasMoreNewerRef.current'),
-            source.indexOf('onLoadNewerRef.current()')
+            source.indexOf(').finally(() => { loadingNewerRef.current = false })')
         )
 
         expect(forwardBranch).toContain('captureScrollAnchor')
         expect(forwardBranch).toContain('pendingForwardAnchorRef.current =')
+        // Apply-time resolver — not a request-time string snapshot (#360 P2).
+        expect(forwardBranch).toContain('() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)')
     })
 
     it('refreshes the pending anchor while the user scrolls during a load', () => {
