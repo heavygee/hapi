@@ -298,9 +298,10 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
                     + 'the system manager cannot satisfy polkit manage-units.',
             }
         }
+        // No --bin: privileged launcher hardcodes /opt/hapi/hapi (hub→root
+        // escalation if the caller could pick an arbitrary executable).
         const argv = [
             'sudo', '-n', launcher,
-            '--bin', options.hapiBin,
             '--hub-unit', options.env.HAPI_LAYER_B_HUB_UNIT || 'hapi-hub.service',
             '--runner-unit', options.env.HAPI_LAYER_B_RUNNER_UNIT || 'hapi-runner.service',
             '--stage-dir', options.env.HAPI_LAYER_B_STAGE_DIR || '',

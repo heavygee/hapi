@@ -1,8 +1,14 @@
 # Allow @SUDO_USER_NAME@ to launch Layer B finalize oneshot without a password.
 # Required by hub Layer B self-apply on fleet-binary (system scope): the
 # unprivileged hub cannot systemd-run into the system manager (polkit).
-# Only this exact launcher path is permitted — not arbitrary systemctl.
+#
+# SECURITY: the launcher HARDCODES /opt/hapi/hapi — there is no --bin.
+# Do NOT reintroduce a caller-controlled binary path. Argument matching
+# below is defence-in-depth; the script also allowlists units/paths.
 #
 # Install via: scripts/tooling/install-hapi-systemd-units.sh --profile fleet-binary
 
-@SUDO_USER_NAME@ ALL=(root) NOPASSWD: /usr/local/sbin/hapi-layer-b-finalize-launch
+# Exact no-arg form (defaults) plus common fleet arg shapes. Trailing * still
+# permits additional allowlisted flags the script validates; it does NOT
+# permit choosing a different executable (no --bin exists).
+@SUDO_USER_NAME@ ALL=(root) NOPASSWD: /usr/local/sbin/hapi-layer-b-finalize-launch, /usr/local/sbin/hapi-layer-b-finalize-launch *

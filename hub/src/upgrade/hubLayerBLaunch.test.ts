@@ -66,7 +66,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
                 expect(argv[0]).toBe('sudo')
                 expect(argv).toContain('-n')
                 expect(argv).toContain(launcher)
-                expect(argv).toContain('--bin')
+                // SECURITY: must never pass a caller-controlled --bin
+                expect(argv).not.toContain('--bin')
                 expect(argv).not.toContain('systemd-run')
                 return { code: 0, stderr: '', stdout: '' }
             })
