@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, relative } from 'node:path'
 import { homedir } from 'node:os'
+import { zstdDecompressSync } from 'node:zlib'
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
     deduplicateCodexTranscriptMessages,
@@ -11,6 +12,7 @@ import {
     type CodexImportedMessageSource
 } from '@hapi/protocol'
 import { isCodexSubagentSource } from '@/codex/utils/codexSessionMetadata'
+import { logger } from '@/ui/logger'
 
 const DEFAULT_CODEX_SESSION_SCAN_LIMIT = 200
 /** Head/tail window for summary listing — enough for session_meta + recent title/user events. */
@@ -396,6 +398,82 @@ function convertCodexRecordToImportedMessage(
     return null
 }
 
+function parseCodexRolloutRecords(content: string): Record<string, unknown>[] {
+    const records: Record<string, unknown>[] = []
+    for (const line of content.split(/\r?\n/)) {
+        if (!line) continue
+        try {
+            const record = asRecord(JSON.parse(line))
+            if (record) records.push(record)
+        } catch { continue }
+    }
+    return records
+}
+
+function findCodexSessionMeta(records: Record<string, unknown>[]): Record<string, unknown> | null {
+    return asRecord(records.find((record) => record.type === 'session_meta')?.payload)
+}
+
+function readCodexRolloutById(rolloutId: string): Buffer | null {
+    // Codex prefers the plain file over a compressed sibling.
+    for (const suffix of [`${rolloutId}.jsonl`, `${rolloutId}.jsonl.zst`]) {
+        const files = [join(getCodexHome(), 'sessions'), join(getCodexHome(), 'archived_sessions')].flatMap((root) => {
+            try {
+                return readdirSync(root, { recursive: true, encoding: 'utf8' })
+                    .filter((name) => name.endsWith(suffix))
+                    .map((name) => ({ file: join(root, name), modifiedAt: statSync(join(root, name)).mtimeMs }))
+            } catch { return [] }
+        })
+        if (files.length === 0) continue
+        // Like the listing, the newest file wins when several share an id.
+        const raw = readFileSync(files.sort((a, b) => b.modifiedAt - a.modifiedAt)[0].file)
+        return suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw
+    }
+    return null
+}
+
+// A Codex fork rollout holds only its own records. session_meta.history_base names the
+// parent rollout, the exclusive ordinal up to which its records are inherited and the byte
+// length the parent had at the fork; the parent may itself be a fork. Throws rather than
+// return a partial history, which the hub would import as a new session that hides the
+// original (#2044).
+function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = new Set<string>()): Record<string, unknown>[] {
+    if (meta?.history_base == null) return []
+    const base = asRecord(meta.history_base)
+    const rolloutId = asString(base?.thread_id)
+    const end = base?.end_ordinal_exclusive
+    const endByte = base?.end_byte_offset
+    const fail = (reason: string): never => { throw new Error(`Codex fork history is incomplete: ${reason}`) }
+    if (!rolloutId || !Number.isSafeInteger(end) || (end as number) <= 0
+        || !Number.isSafeInteger(endByte) || (endByte as number) < 0) return fail('invalid history_base')
+    if (seen.has(rolloutId)) return fail(`cyclic lineage at rollout ${rolloutId}`)
+    seen.add(rolloutId)
+    const raw = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
+    if (raw.length < (endByte as number)) return fail(`parent rollout ${rolloutId} ends before the saved byte boundary`)
+    if (endByte !== 0 && raw[(endByte as number) - 1] !== 0x0a) return fail(`saved byte boundary splits a record in rollout ${rolloutId}`)
+    // Records the parent appended after the fork lie past the boundary, whatever their ordinals.
+    const records = parseCodexRolloutRecords(raw.subarray(0, endByte as number).toString('utf-8'))
+    // A fork point inside the parent's inherited range can leave even its session_meta past the boundary.
+    const isMeta = (record: Record<string, unknown>) => record.type === 'session_meta'
+    const metaRecord = records.find(isMeta) ?? parseCodexRolloutRecords(raw.toString('utf-8')).find(isMeta)
+    const parentMeta = asRecord(metaRecord?.payload)
+    const metaOrdinal = metaRecord?.ordinal
+    if (parentMeta?.history_mode !== 'paginated' || typeof metaOrdinal !== 'number') return fail(`parent rollout ${rolloutId} has no ordinals`)
+    // The parent's own records up to the cutoff must all lie inside the byte range: the last
+    // one is there, or the first record past the boundary is the cutoff itself (a gap).
+    const nextOrdinal = parseCodexRolloutRecords(raw.subarray(endByte as number, raw.indexOf(0x0a, endByte as number) + 1 || raw.length).toString('utf-8'))[0]?.ordinal
+    if ((end as number) > metaOrdinal
+        && !records.some((record) => record.ordinal === (end as number) - 1) && nextOrdinal !== end) {
+        return fail(`parent rollout ${rolloutId} is missing records before the fork point`)
+    }
+    // Workspace roots are checked against the fork's cwd only, so inherit only from the same cwd.
+    const cwd = asString(meta.cwd)
+    if (!cwd || asString(parentMeta.cwd) !== cwd) return fail(`parent rollout ${rolloutId} has a different cwd`)
+    // Ordinals continue across the lineage, so the cutoff also bounds what the parent inherited.
+    return [...readInheritedCodexRecords(parentMeta, seen), ...records]
+        .filter((record) => typeof record.ordinal === 'number' && record.ordinal < (end as number))
+}
+
 function parseCodexLocalSession(
     filePath: string,
     includeMessages: boolean,
@@ -419,26 +497,22 @@ function parseCodexLocalSession(
     let forkedFromId: string | null = null
     let firstUserMessage: string | null = null
     const entries: CodexImportedMessageEntry[] = []
+    let lineageFailed = false
 
     if (includeMessages) {
-        let parentSessionId: string | null = null
-        for (const line of lines) {
-            let record: Record<string, unknown> | null = null
-            try { record = asRecord(JSON.parse(line)) } catch { continue }
-            if (!record || record.type !== 'session_meta') continue
-            const payload = asRecord(record.payload)
-            if (typeof payload?.id === 'string') {
-                parentSessionId = payload.id
-                break
+        const records = parseCodexRolloutRecords(content)
+        const meta = findCodexSessionMeta(records)
+        let inherited: Record<string, unknown>[] = []
+        if (!isCodexSubagentSource(meta?.source)) {
+            // Return this fork without messages: it is not imported, an older rollout of
+            // the same thread does not stand in for it, and the rest of a batch still loads.
+            try { inherited = readInheritedCodexRecords(meta) } catch (error) {
+                logger.debug(`[codexSessions] Not importing ${filePath}: ${error instanceof Error ? error.message : error}`)
+                lineageFailed = true
             }
         }
-        parentSessionId = parentSessionId ?? inferSessionIdFromFileName(filePath)
-
-        for (const line of lines) {
-            let record: Record<string, unknown> | null = null
-            try { record = asRecord(JSON.parse(line)) } catch { continue }
-            if (!record) continue
-            const entry = convertCodexRecordToImportedMessage(record, parentSessionId)
+        for (const record of [...inherited, ...records]) {
+            const entry = convertCodexRecordToImportedMessage(record)
             if (entry) entries.push(entry)
         }
     }
@@ -496,7 +570,7 @@ function parseCodexLocalSession(
         threadSource,
         forkedFromId
     }
-    return includeMessages ? { ...summary, messages: deduplicateCodexTranscriptMessages(entries) } : summary
+    return includeMessages && !lineageFailed ? { ...summary, messages: deduplicateCodexTranscriptMessages(entries) } : summary
 }
 
 function listLocalCodexSessions(includeMessages: false, limit?: number): LocalCodexSessionSummary[]
@@ -512,7 +586,8 @@ function listLocalCodexSessions(includeMessages: boolean, limit = DEFAULT_CODEX_
         const previous = deduped.get(session.id)
         if (!previous || previous.modifiedAt < session.modifiedAt) deduped.set(session.id, session)
     }
-    return Array.from(deduped.values()).sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit)
+    return Array.from(deduped.values()).filter((session) => !includeMessages || 'messages' in session)
+        .sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit)
 }
 
 export function listLocalCodexSessionSummaries(limit = DEFAULT_CODEX_SESSION_SCAN_LIMIT): LocalCodexSessionSummary[] {
@@ -527,44 +602,52 @@ export function listLocalCodexSessionsWithMessagesByIds(ids: Set<string>): Local
     if (ids.size === 0) return []
     const sessionIndexTitles = readCodexSessionIndexTitles()
     const files: string[] = []
-    for (const root of getCodexSessionRoots()) {
-        collectJsonlFiles(root, files)
-    }
-
-    const resultsById = new Map<string, LocalCodexSessionWithMessages>()
-    const addResult = (session: LocalCodexSessionWithMessages) => {
-        const previous = resultsById.get(session.id)
-        if (!previous || previous.modifiedAt < session.modifiedAt) {
-            resultsById.set(session.id, session)
-        }
-    }
-
+    for (const root of getCodexSessionRoots()) collectJsonlFiles(root, files)
+    const candidates = new Map<string, Array<{ file: string; modifiedAt: number }>>()
     for (const file of files) {
-        const idFromName = inferSessionIdFromFileName(file)
-        // Skip unrelated transcripts without reading message bodies.
-        if (idFromName && !ids.has(idFromName)) continue
-
-        if (idFromName && ids.has(idFromName)) {
-            const session = parseCodexLocalSession(file, true, sessionIndexTitles)
-            if (
-                session
-                && ids.has(session.id)
-                && Array.isArray((session as LocalCodexSessionWithMessages).messages)
-            ) {
-                addResult(session as LocalCodexSessionWithMessages)
+        let fd: number | undefined
+        let identity: string | null = null
+        let rejected = false
+        try {
+            // 先读取有限的元数据，再完整加载被选中的会话记录。
+            fd = openSync(file, 'r')
+            const buffer = Buffer.alloc(1024 * 1024)
+            const size = readSync(fd, buffer, 0, buffer.length, 0)
+            const prefix = buffer.subarray(0, size).toString('utf8')
+            const lines = prefix.split(/\r?\n/)
+            if (size === buffer.length && !prefix.endsWith('\n')) lines.pop()
+            for (const line of lines.filter(Boolean).slice(0, 200)) {
+                try {
+                    const record = asRecord(JSON.parse(line))
+                    if (record?.type !== 'session_meta') continue
+                    const payload = asRecord(record.payload)
+                    if (isCodexSubagentSource(payload?.source)) { rejected = true; break }
+                    if (!identity && typeof payload?.id === 'string') identity = payload.id
+                } catch { continue }
             }
-            continue
-        }
-
-        // Filename lacked a UUID — head-parse for id, then full-load only on match.
-        const summary = parseCodexLocalSession(file, false, sessionIndexTitles)
-        if (!summary || !ids.has(summary.id)) continue
-        const session = parseCodexLocalSession(file, true, sessionIndexTitles)
-        if (session && Array.isArray((session as LocalCodexSessionWithMessages).messages)) {
-            addResult(session as LocalCodexSessionWithMessages)
+            if (!identity && !rejected) {
+                // 对异常或过大的文件头保留原有解析行为。
+                const fallback = parseCodexLocalSession(file, false, sessionIndexTitles)
+                identity = fallback?.id ?? null
+            }
+            if (!identity || rejected || !ids.has(identity)) continue
+            const entries = candidates.get(identity) ?? []
+            entries.push({ file, modifiedAt: statSync(file).mtimeMs })
+            candidates.set(identity, entries)
+        } catch { continue }
+        finally { if (fd !== undefined) closeSync(fd) }
+    }
+    const result: LocalCodexSessionWithMessages[] = []
+    for (const [id, entries] of candidates) {
+        entries.sort((a, b) => b.modifiedAt - a.modifiedAt)
+        for (const entry of entries) {
+            const session = parseCodexLocalSession(entry.file, true, sessionIndexTitles)
+            if (session?.id !== id) continue
+            if ('messages' in session) result.push(session)
+            break
         }
     }
-    return Array.from(resultsById.values())
+    return result.sort((a, b) => b.modifiedAt - a.modifiedAt)
 }
 
 /** Resolve a Codex thread's workspace cwd without loading the full transcript body. */

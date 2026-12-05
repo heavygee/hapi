@@ -37,8 +37,29 @@ targets:
       Reclassified 2026-10-15 — do not revert without re-reading why.
 
   - id: hapi-gc-in
-    type: cattle-vm-swap
+    type: standalone-layer-a
     enabled: true
-    status: pending
-    host: hapi-gc-in
-    note: "Imminent third operator-controlled instance — same cattle class as antevorta. Slot via this row; no redesign."
+    host: gc-in-linux
+    seal_url: "https://github.com/heavygee/hapi/releases/download/hapi-fleet/manifest.json"
+    note: >
+      Reclassified 2026-12-04 (operator go-ahead via infra#509) from
+      cattle-vm-swap/pending. The old row justified that class as "same cattle
+      class as antevorta" — a justification that went STALE on 2026-10-15 when
+      antevorta itself was reclassified to standalone-layer-a for routine
+      version bumps. It was never re-read, so this row kept pointing at a
+      pipeline antevorta's own note says "has never been built as a real
+      product". Consequence, observed in the 2026-12-02 seal: this host
+      dispatched as "pending registration — no apply until host is live" while
+      nc-incus and antevorta got the Layer A channel notice, so it never
+      self-discovered the sealed tip. That is the likely reason it sat on
+      schema 36 and refused a schema 37 snapshot during the data cutover.
+      It is also not cattle: a persistent, hand-configured box (VM 101 on
+      janus, 192.168.86.91, bare hostname `in-linux`) carrying real git
+      checkouts and session data.
+      SUPERSESSION IN PROGRESS: routine upgrades move to Layer A binary-swap
+      here, replacing an ansible-managed `at`-scheduled "hapi-update" job that
+      currently both performs the upgrade AND posts its own Teams card. Our
+      fleetUpgradeNotify hook (#358) is the intended notifier; it is built and
+      in the sealed tip but UNWIRED until HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL
+      is set. Do not retire the ansible job until a Layer A upgrade is proven
+      on this host — otherwise there is a window with no upgrade path at all.

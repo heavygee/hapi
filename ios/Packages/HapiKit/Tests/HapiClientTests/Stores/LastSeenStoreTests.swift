@@ -62,4 +62,29 @@ struct LastSeenStoreTests {
         cold.initializeBaseline(scopeKey: "hub-a", sessions: [storeSummary("s2", updatedAt: 700)])
         #expect(cold.lastSeenAt("s2") == 0)
     }
+
+    @Test func revisionTracksReadAndTailFollowChangesWithoutNoOpBumps() async {
+        let store = LastSeenStore()
+        let initial = store.revision
+        store.setFollowingTail("s1", false)
+        #expect(store.revision == initial, "Unfollowing an unfollowed tail must not bump revision")
+
+        store.setFollowingTail("s1", true)
+        let afterFollow = store.revision
+        #expect(afterFollow > initial)
+
+        // Nested follow increments refcount without changing followedTails membership.
+        store.setFollowingTail("s1", true)
+        #expect(store.revision == afterFollow)
+
+        store.setFollowingTail("s1", false)
+        #expect(store.revision == afterFollow)
+
+        store.setFollowingTail("s1", false)
+        let afterUnfollow = store.revision
+        #expect(afterUnfollow > afterFollow)
+
+        await store.markSeen(sessionId: "s1", revision: 4)
+        #expect(store.revision > afterUnfollow)
+    }
 }

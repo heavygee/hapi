@@ -210,6 +210,12 @@ export default {
   // where the long form wrapped. The merge-base and upstream both carry
   // 'Filter sessions by machine'; taking upstream's en.ts reverted ours.
   'sessions.machineFilter.label': 'Filter by machine',
+  'sessions.members.count': '{n} members',
+  'sessions.members.countOne': '1 member',
+  'sessions.members.waiting': '{n} waiting',
+  'sessions.members.working': '{n} working',
+  'sessions.members.unread': '{n} unread',
+  'sessions.members.dissolve': 'Dissolve group',
   'sessions.machineFilter.all': 'All',
   'sessions.modeSwitch.label': 'Switch between sessions and Boards view',
   'sessions.modeSwitch.sessions': 'Sessions',
@@ -724,6 +730,7 @@ export default {
   'chat.translated.failedTitle': 'Translation failed, so your original text was sent to the agent.',
   'session.action.syncCodex': 'Sync Codex',
   'session.action.syncPi': 'Sync Pi history',
+  'session.action.archive': 'Archive',
   'session.archived.title': 'Session archived',
   'session.action.fork': 'Fork session',
   'session.action.forkRunning': 'Wait for the current turn to finish before forking this session.',
@@ -733,7 +740,6 @@ export default {
   'dialog.sessionFork.completedDescription': 'Fork through the last completed turn. The running turn is excluded and the source keeps running.',
   'dialog.sessionFork.confirm': 'Confirm',
   'dialog.sessionFork.confirming': 'Forking…',
-  'session.action.archive': 'Archive',
   'session.action.reopen': 'Reopen',
   'session.action.reopenCursorChecking': 'Checking whether Cursor chat data is still available on the recorded machine.',
   'session.action.reopenCursorMissing': 'Cursor chat data is no longer available on the recorded machine.',
@@ -1097,7 +1103,8 @@ export default {
   'media.displayed.audio': 'Displayed audio',
   'media.displayed.file': 'Displayed file',
   'media.displayed.header': '{label}: {fileName}',
-  'media.displayed.unavailable': '{label} is unavailable. {error}',
+  'media.displayed.unavailable': '{label} is currently unavailable.',
+  'media.displayed.retry': 'Retry',
 
   // Tool card
   'tool.askQuestion': 'Other',
@@ -1607,6 +1614,8 @@ export default {
   // already uses 'Combined' for the display mode itself
   // (settings.chat.toolCardDisplay.grouped), so the fork's older 'Grouped'
   // wording here was inconsistent with the control right above it.
+  'settings.chat.conciseView': 'Concise view',
+  'settings.chat.conciseView.desc': 'Show only your messages and the final replies from the agent. Tool calls, reasoning, and progress updates are hidden; permission requests, questions, plans, and errors stay visible.',
   'settings.chat.groupedToolBackground': 'Combined Tool Use Background',
   'settings.chat.userMessageBackground': 'User Message Background',
   'settings.chat.surfaceColor.default': 'Default color',
@@ -2016,7 +2025,5 @@ export default {
   'session.sidebar.show': 'Show session list',
   'sessions.search.content.truncated': 'This message was truncated for search; some content may be missing.',
   'settings.chat.composerToolbar.item.fast': 'Fast mode',
-  'settings.chat.conciseView': 'Concise view',
-  'settings.chat.conciseView.desc': 'Show only your messages and the final replies from the agent. Tool calls, reasoning, and progress updates are hidden; permission requests, questions, plans, and errors stay visible.',
   'toolGroup.mobileToolCount': 'Actions {n}',
 } as const

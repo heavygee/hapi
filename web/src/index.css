@@ -617,6 +617,45 @@ html:has(.chat-scroll-y) #root {
  * which could change scrollTop and bounce the chat away from the user's target.
  */
 .happy-thread-messages > * {
+.sidebar-show-button {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    z-index: 20;
+    width: 36px;
+    height: 48px;
+    cursor: pointer;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 0;
+    background: transparent;
+    color: var(--app-hint);
+    transition: color 0.15s;
+}
+
+.sidebar-show-button svg {
+    display: block;
+    width: 24px;
+    height: 40px;
+    flex-shrink: 0;
+}
+
+.sidebar-show-button:hover {
+    color: var(--app-fg);
+}
+
+.sidebar-show-button:focus-visible {
+    color: var(--app-link);
+    outline: 2px solid var(--app-link);
+    outline-offset: 2px;
+}
+
+/* HappyThread owns vertical positioning. Disable native scroll anchoring for
+ * the whole viewport: Chromium can otherwise keep a focused code control
+ * anchored after reflow and move the chat when the next message arrives. */
+.chat-scroll-y {
     overflow-anchor: none;
 }
 

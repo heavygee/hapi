@@ -16,7 +16,11 @@ export class FcmNotificationChannel implements NotificationChannel {
         private readonly fcmService: AndroidPushSender,
         private readonly sseManager: SSEManager,
         private readonly visibilityTracker: VisibilityTracker,
-        private readonly store?: Store
+        private readonly store?: Store,
+        // Upstream multi-hub disambiguation (#hubId in the push payload). Grafted
+        // onto the fork's flat payload shape rather than taking upstream's whole
+        // data-envelope, which needs upstream's buildModelErrorPayload signature.
+        private readonly hubId?: string
     ) {
         this.composer = new NativeNotificationComposer(store)
     }

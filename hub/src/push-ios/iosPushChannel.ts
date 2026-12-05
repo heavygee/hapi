@@ -20,7 +20,8 @@ export class IosPushNotificationChannel implements NotificationChannel {
 
     constructor(
         private readonly iosPushService: IosPushService,
-        store?: Store
+        store?: Store,
+        private readonly hubId?: string
     ) {
         this.composer = new NativeNotificationComposer(store)
     }
@@ -77,7 +78,8 @@ export class IosPushNotificationChannel implements NotificationChannel {
             body,
             contractVersion: NATIVE_CONTRACT_VERSION,
             severity: 'error',
-            tag
+            tag,
+            ...(this.hubId ? { hubId: this.hubId } : {})
         })
         if ((result?.sent ?? 0) > 0) {
             if (ctx?.nativeGate) {
@@ -102,7 +104,8 @@ export class IosPushNotificationChannel implements NotificationChannel {
             contractVersion: NATIVE_CONTRACT_VERSION,
             ...(composed.severity ? { severity: composed.severity } : {}),
             ...(composed.requestId ? { requestId: composed.requestId } : {}),
-            ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {})
+            ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {}),
+            ...(this.hubId ? { hubId: this.hubId } : {})
         }
     }
 

@@ -65,6 +65,7 @@ public struct SessionPatch: Equatable, Sendable {
     public var collaborationMode: CodexCollaborationMode?
     public var copilotAgentMode: CopilotAgentMode?
     public var backgroundTaskCount: Int?
+    public var derivedToolWork: Bool?
     /// Bare refetch trigger for `GET /api/sessions/:id/scratchlist`; never
     /// applied onto the `Session` (which carries no such field).
     public var scratchlistUpdatedAt: Int?
@@ -90,6 +91,7 @@ public struct SessionPatch: Equatable, Sendable {
         collaborationMode: CodexCollaborationMode? = nil,
         copilotAgentMode: CopilotAgentMode? = nil,
         backgroundTaskCount: Int? = nil,
+        derivedToolWork: Bool? = nil,
         scratchlistUpdatedAt: Int? = nil,
         attachedJob: VersionedValue<AttachedJob>? = nil
     ) {
@@ -110,6 +112,7 @@ public struct SessionPatch: Equatable, Sendable {
         self.collaborationMode = collaborationMode
         self.copilotAgentMode = copilotAgentMode
         self.backgroundTaskCount = backgroundTaskCount
+        self.derivedToolWork = derivedToolWork
         self.scratchlistUpdatedAt = scratchlistUpdatedAt
         self.attachedJob = attachedJob
     }
@@ -134,6 +137,7 @@ extension SessionPatch: Codable {
         case collaborationMode
         case copilotAgentMode
         case backgroundTaskCount
+        case derivedToolWork
         case scratchlistUpdatedAt
         case attachedJob
         // Web-only status-panel list; accepted so the patch is not refetched.
@@ -165,6 +169,7 @@ extension SessionPatch: Codable {
         collaborationMode = try container.decodeIfPresent(CodexCollaborationMode.self, forKey: .collaborationMode)
         copilotAgentMode = try container.decodeIfPresent(CopilotAgentMode.self, forKey: .copilotAgentMode)
         backgroundTaskCount = try container.decodeIfPresent(Int.self, forKey: .backgroundTaskCount)
+        derivedToolWork = try container.decodeIfPresent(Bool.self, forKey: .derivedToolWork)
         scratchlistUpdatedAt = try container.decodeIfPresent(Int.self, forKey: .scratchlistUpdatedAt)
         attachedJob = try container.decodeIfPresent(VersionedValue<AttachedJob>.self, forKey: .attachedJob)
     }
@@ -188,6 +193,7 @@ extension SessionPatch: Codable {
         try container.encodeIfPresent(collaborationMode, forKey: .collaborationMode)
         try container.encodeIfPresent(copilotAgentMode, forKey: .copilotAgentMode)
         try container.encodeIfPresent(backgroundTaskCount, forKey: .backgroundTaskCount)
+        try container.encodeIfPresent(derivedToolWork, forKey: .derivedToolWork)
         try container.encodeIfPresent(scratchlistUpdatedAt, forKey: .scratchlistUpdatedAt)
         try container.encodeIfPresent(attachedJob, forKey: .attachedJob)
     }

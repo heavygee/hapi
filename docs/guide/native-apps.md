@@ -93,6 +93,7 @@ directory browsing and session creation.
 | Composer | Text, photos/camera/files, drafts, queued-message actions and steering when supported by the session. |
 | Session controls | Both support pin/archive, stopping a turn and sending to resume an inactive session. Android also exposes Rename, Delete and explicit Reopen actions; iOS currently has no corresponding UI for those three actions. |
 | Files and Git | Open **Session files** from the chat menu to browse/search files, inspect Git status and read diffs. |
+| Remote terminal | On iOS, open **Terminal** from an active session's … menu (`⌘⇧T` on iPad/Mac) for a native interactive shell in the session workspace and live Agent PTY view/control on active PTY sessions, with scrollback, quick keys and **Send to Chat** excerpts. |
 | Scratchlist | On iOS, tap the tray beside the composer attachment button to enter **Save draft** mode; Android uses the chat menu. Text and attachments sync within the session. |
 | Dictation | Record audio, transcribe through a configured hub provider, then edit the inserted text before sending. |
 | Usage and storage | Available only to the hub owner (`default` namespace). |
@@ -122,8 +123,7 @@ Web sidebar adds directory grouping, client-side search ranking and a sort and
 filter menu. Both native apps mirror that menu: sort by last message or date
 created, **Active first** (on by default; manual pins still come first), show
 all, active or archived sessions, and an unread-only lens, alongside machine
-filtering and relevance-ranked text search. Android adds a date range; iOS adds
-**Mark All as Read**. Rows in all three clients use the same presence badges
+filtering and relevance-ranked text search. Android adds a date range; iOS adds **Mark All as Read**, session groups under their leader with **Dissolve group**, and clickable `/sessions/<id>` links in chat. Rows in all three clients use the same presence badges
 and show a running [attached job](./session-jobs.md). Android and iOS README
 files describe their platform-specific filter presentation and session-row
 differences.
@@ -153,12 +153,14 @@ send it automatically. See [Voice input and assistant](./voice-assistant.md).
 
 ### Features available through the web
 
-Use the web app for the remote terminal, Work Graph, realtime dictation and
-voice assistant, Markdown export, and the skills picker. These have no native
-UI. On iOS, the chat's … menu forks the current conversation, rewinds or forks
-at a user message with a native history point, and exports the session as
-JSON; Android has no fork, rewind or export UI. Session history actions also
-depend on the agent's capabilities.
+Use the web app for Work Graph, realtime dictation and voice assistant, and
+Markdown export. These have no native UI. On iOS, active sessions also include a
+native remote terminal (interactive shell + live Agent PTY) and a composer
+skills picker; the chat's … menu forks the current conversation, rewinds or
+forks at a user message with a native history point, and exports the session as
+JSON. On Android, the chat composer includes `$` skills autocomplete; Android
+does not yet include the remote terminal, fork, rewind or JSON export UI.
+Session history actions also depend on the agent's capabilities.
 Both apps display existing scheduled messages and can schedule new ones: the
 composer's clock schedules a text-only send up to 7 days ahead (relative
 presets or a specific time).

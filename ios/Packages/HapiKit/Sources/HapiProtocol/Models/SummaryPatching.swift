@@ -155,6 +155,7 @@ public enum SummaryPatching {
             summary: metadata.summary.map { SessionSummaryMetadata.Summary(text: $0.text) },
             flavor: metadata.flavor,
             worktree: metadata.worktree,
+            groupLeaderId: metadata.groupLeaderId,
             agentSessionId: summaryAgentSessionId(metadata),
             lifecycleState: metadata.lifecycleState,
             hapiMcpUrl: metadata.hapiMcpUrl
@@ -184,6 +185,7 @@ public enum SummaryPatching {
             pendingRequestKinds: computePendingRequestKinds(session.agentState),
             pendingRequests: computePendingRequests(session.agentState, fallbackSince: session.updatedAt),
             backgroundTaskCount: session.backgroundTaskCount ?? 0,
+            derivedToolWork: session.derivedToolWork == true,
             futureScheduledMessageCount: 0,
             nextScheduledAt: nil,
             model: session.model,
@@ -227,6 +229,7 @@ public enum SummaryPatching {
         next.activeAt = patch.activeAt ?? current.activeAt
         next.updatedAt = patch.updatedAt.map { max(current.updatedAt, $0) } ?? current.updatedAt
         next.backgroundTaskCount = patch.backgroundTaskCount ?? current.backgroundTaskCount
+        if let derivedToolWork = patch.derivedToolWork { next.derivedToolWork = derivedToolWork }
         if let field = patch.model { next.model = field.wireValue }
         if let field = patch.modelReasoningEffort { next.modelReasoningEffort = field.wireValue }
         if let field = patch.effort { next.effort = field.wireValue }
@@ -271,6 +274,7 @@ public enum SummaryPatching {
         if current.machineId != next.machineId { return false }
         if current.summary?.text != next.summary?.text { return false }
         if current.flavor != next.flavor { return false }
+        if current.groupLeaderId != next.groupLeaderId { return false }
         if current.agentSessionId != next.agentSessionId { return false }
         if current.lifecycleState != next.lifecycleState { return false }
         if current.worktree?.basePath != next.worktree?.basePath { return false }
@@ -299,6 +303,7 @@ public enum SummaryPatching {
         if current.thinking != next.thinking { return false }
         if current.updatedAt != next.updatedAt { return false }
         if current.backgroundTaskCount != next.backgroundTaskCount { return false }
+        if (current.derivedToolWork == true) != (next.derivedToolWork == true) { return false }
         if current.model != next.model { return false }
         if current.modelReasoningEffort != next.modelReasoningEffort { return false }
         if current.effort != next.effort { return false }

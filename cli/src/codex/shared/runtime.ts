@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
-import { bootstrapSession, bootstrapExistingSession } from '@/agent/sessionFactory';
+import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
 import { getProcessStartMarker, killProcessByChildProcess } from '@/utils/process';
 import { logger } from '@/ui/logger';
@@ -176,7 +176,12 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         // create()/fork must mint a fresh row, not re-adopt (#1911 Opus Major).
         const reservedSessionId = takeReservedSessionId(options);
         const bootstrap = existingSessionId
-            ? await bootstrapExistingSession({ ...shared, sessionId: existingSessionId })
+            ? await bootstrapExistingSession({
+                ...shared,
+                sessionId: existingSessionId,
+                // The legacy marker must be readable before bind checks it (#2086).
+                requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory) || isPreSharedCodexRow(metadata)
+            })
             : await bootstrapSession({
                 ...shared,
                 reservedSessionId,

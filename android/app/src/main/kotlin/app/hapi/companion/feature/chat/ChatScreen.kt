@@ -72,6 +72,7 @@ import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.DictationEvent
 import app.hapi.companion.feature.chat.composer.DictationState
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
+import app.hapi.companion.feature.chat.share.ShareTurnDialog
 import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
 import app.hapi.companion.feature.sessions.RenameSessionDialog
@@ -117,6 +118,8 @@ internal fun ChatScreen(
     val jumpToken by viewModel.jumpToken.collectAsState()
     val jumpingLatest by viewModel.jumpingLatest.collectAsState()
     val composerState by viewModel.composer.collectAsState()
+    val followUpDefaultAdvertised by viewModel.followUpDefaultAdvertised.collectAsState()
+    val pendingSchedule by viewModel.pendingSchedule.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
@@ -124,6 +127,8 @@ internal fun ChatScreen(
     var configSheetOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
+    var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -182,6 +187,8 @@ internal fun ChatScreen(
         }
     }
     val slashSuggestions by viewModel.slashSuggestions.collectAsState()
+    val skillSuggestions by viewModel.skillSuggestions.collectAsState()
+    val mentionSuggestions by viewModel.mentionSuggestions.collectAsState()
 
     // --------------------------------------------------------- attachments --
     val attachmentItems by viewModel.attachments.items.collectAsState()
@@ -258,7 +265,7 @@ internal fun ChatScreen(
         if (granted) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, viewModel) {
+    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, state.historyGate, viewModel) {
         ChatInteractions(
             flavor = state.flavor,
             permissionOverrides = state.permissionOverrides,
@@ -267,6 +274,10 @@ internal fun ChatScreen(
             codexPlanActions = codexPlanActions,
             implementCodexPlan = viewModel::implementCodexPlan,
             continueCodexPlan = viewModel::continueCodexPlan,
+            historyGate = state.historyGate,
+            requestForkCurrent = viewModel::requestForkCurrent,
+            requestForkAtMessage = viewModel::requestForkAtMessage,
+            requestRewind = viewModel::requestRewind,
         )
     }
 
@@ -349,6 +360,11 @@ internal fun ChatScreen(
                         onTextChange = viewModel::setComposerText,
                         onSend = { viewModel.sendMessage() },
                         onSendSteer = { viewModel.sendMessage(steer = true) },
+                        onSendQueue = if (followUpDefaultAdvertised) {
+                            { viewModel.sendMessage(steer = false) }
+                        } else {
+                            null
+                        },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
                         onAddAttachment = { attachmentSheetOpen = true },
@@ -356,6 +372,13 @@ internal fun ChatScreen(
                         onAttachmentRemove = viewModel.attachments::remove,
                         slashSuggestions = slashSuggestions,
                         onSlashCommandSelected = viewModel::selectSlashCommand,
+                        skillSuggestions = skillSuggestions,
+                        onSkillSelected = viewModel::selectSkillSuggestion,
+                        mentionSuggestions = mentionSuggestions,
+                        onMentionSelected = viewModel::selectMentionSuggestion,
+                        pendingSchedule = pendingSchedule,
+                        onScheduleSelected = viewModel::setPendingSchedule,
+                        onClearSchedule = { viewModel.setPendingSchedule(null) },
                         dictation = if (dictationAvailable) dictationState else null,
                         onDictationToggle = onDictationToggle,
                         onDictationCancel = { dictation?.cancel() },
@@ -364,9 +387,17 @@ internal fun ChatScreen(
             }
         },
     ) { padding ->
+        // Markdown images pointing at absolute workspace paths are
+        // containment-checked against the session root (web `workspacePath`).
+        // The root arrives with the session detail after first composition,
+        // so it rides on the media object; keyed on the path itself so the
+        // media identity (and with it every LocalChatMedia reader) only
+        // changes when the root really changes.
+        val basePath = state.basePath
+        val scopedMedia = remember(media, basePath) { media.copy(workspacePath = { basePath }) }
         CompositionLocalProvider(
             LocalMarkdownRenderCache provides viewModel.markdownCache,
-            LocalChatMedia provides media,
+            LocalChatMedia provides scopedMedia,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
             LocalChatInteractions provides interactions,
         ) {
@@ -375,6 +406,8 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                val modelError by viewModel.modelError.collectAsState()
+                modelError?.let { ModelErrorBanner(it, viewModel::resolveModelError) }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
@@ -388,6 +421,9 @@ internal fun ChatScreen(
                             onRetryHistory = viewModel::loadOlder,
                             onJumpToLatest = viewModel::jumpToLatest,
                             listState = transcriptList, readingState = readingState,
+                            messageAggregates = state.messageAggregates,
+                            onShowMessageInfo = { messageInfoBlock = it },
+                            onShareTurn = { shareTurnBlock = it },
                         )
                     }
                     if (!state.loadFailed) state.warning?.let { warning ->
@@ -441,6 +477,44 @@ internal fun ChatScreen(
                 viewModel.deleteSession()
             },
             onDismiss = { deleteDialogOpen = false },
+        )
+    }
+    messageInfoBlock?.let { infoBlock ->
+        val labels = remember(infoBlock, state.messageAggregates) {
+            messageMetadataForBlock(infoBlock, state.messageAggregates)
+                ?.let(::buildMessageMetadataLabels)
+                .orEmpty()
+        }
+        if (labels.isNotEmpty()) {
+            MessageMetadataDialog(
+                labels = labels,
+                onDismiss = { messageInfoBlock = null },
+            )
+        }
+    }
+    shareTurnBlock?.let { shareBlock ->
+        ShareTurnDialog(
+            target = shareBlock,
+            blocks = state.blocks,
+            info = state.shareTurnInfo,
+            onDismiss = { shareTurnBlock = null },
+        )
+    }
+
+    val conversationHistory by viewModel.conversationHistory.collectAsState()
+    conversationHistory.dialog?.let { action ->
+        HistoryActionConfirmDialog(
+            action = action,
+            pending = conversationHistory.opPending,
+            onConfirm = viewModel::confirmHistoryAction,
+            onDismiss = viewModel::dismissHistoryDialog,
+        )
+    }
+    if (conversationHistory.rewindFallbackLocalId != null) {
+        RewindFallbackDialog(
+            pending = conversationHistory.opPending,
+            onConfirm = viewModel::confirmRewindFallback,
+            onDismiss = viewModel::dismissRewindFallback,
         )
     }
 }
@@ -662,6 +736,7 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     ChatNotice.QueuedAlreadyDelivered -> context.getString(R.string.chat_notice_already_delivered)
     ChatNotice.PermissionAlreadyHandled -> context.getString(R.string.chat_notice_request_already_handled)
     ChatNotice.DeleteConflictActive -> context.getString(R.string.sessions_error_delete_active)
+    is ChatNotice.ModelErrorFailed -> notice.detail ?: context.getString(R.string.chat_model_error_failed)
     is ChatNotice.AbortFailed -> notice.detail ?: context.getString(R.string.chat_notice_abort_failed)
     is ChatNotice.RenameFailed -> notice.detail ?: context.getString(R.string.chat_notice_rename_failed)
     is ChatNotice.DeleteFailed -> notice.detail ?: context.getString(R.string.chat_notice_delete_failed)
@@ -672,4 +747,7 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     is ChatNotice.ModelsLoadFailed -> notice.detail ?: context.getString(R.string.chat_notice_models_failed)
     is ChatNotice.ConfigUpdateFailed -> notice.detail ?: context.getString(R.string.chat_notice_config_failed)
     is ChatNotice.TranslateInputFailed -> notice.detail ?: context.getString(R.string.chat_notice_config_failed)
+    is ChatNotice.ForkFailed -> notice.detail ?: context.getString(R.string.chat_notice_fork_failed)
+    is ChatNotice.RewindFailed -> notice.detail ?: context.getString(R.string.chat_notice_rewind_failed)
+    ChatNotice.RewindDiverged -> context.getString(R.string.chat_notice_rewind_diverged)
 }

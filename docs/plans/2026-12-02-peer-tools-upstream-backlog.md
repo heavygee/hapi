@@ -143,6 +143,42 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 | Wave 1 archive_peer successor | https://github.com/tiann/hapi/pull/2740 (supersedes #2021; Fixes #2020) |
 | Wave 1 display_links successor | https://github.com/tiann/hapi/pull/2741 (supersedes #1564; Fixes #1516) |
 
+### Actions outage window (do not re-litigate “0 checks / CLEAN”)
+
+**Named incident:** [Incident with Webhooks and Actions](https://www.githubstatus.com/) — created **2026-12-02T16:26:01Z**, status `investigating`, impact `critical` (still open when last checked ~18:12Z). Component snapshot during window: **Actions = major_outage**, **Webhooks = degraded_performance** (overall Partial System Outage). Git Ops / API stayed up; PRs later also listed degraded in incident updates.
+
+**Do not misread suite counts on abandoned tips:** a PR can show suites>0 on an older tip and **0 on later tips** without any workflow/config breakage. That pattern is intermittent webhook/Actions delivery drop, not “tip12 broke CI.” Query **current head at recovery time**, never a hardcoded SHA from this note.
+
+| PR | Last tip with suites (content) | Zero-suite / burned tips during incident |
+|----|--------------------------------|------------------------------------------|
+| #2740 | `602e7d99f` (15:20Z product CI green; Codex Analyze hung×3 cancelled). Later queue drain attached some suites to `239257494` (~17:07Z) but tip-matched Approach never published. | **Retrigger/no-op:** `cf29f2482`. **Real docs clarify:** `239257494` (also 0 suites for a stretch + close/reopen no help). |
+| #2741 | `9656f699b` / `0d94bd625` earlier same day | **Retrigger:** `23445e947` (chore requeue). Suites later drained onto it; tip-matched still pending. |
+| #2739 | `b90fda49e` (CI green; prior tip-matched All-stages+Nit) | **Retrigger burns (0 suites):** `499932307` (empty chore), `af7c3354a` (docs nudge). Head moved here during outage — do not treat as CI-config regression. |
+
+**Ruled out (Meta + orchestrator):** fork approval gating, `paths` filters, broken workflow YAML on head, PR permissions. Sibling PRs getting suites does **not** disprove a partial outage (intermittent by definition).
+
+**Recovery sequence (locked — current head, not frozen SHAs):**
+
+```bash
+# per PR, only after githubstatus Actions AND Webhooks are operational:
+HEAD=$(gh pr view <N> -R tiann/hapi --json headRefOid --jq .headRefOid)
+gh api "repos/tiann/hapi/commits/$HEAD/check-suites" --jq .total_count
+# if non-zero → babysit tip-matched; spend no commits
+# if still 0 → Parent prescribes ONE trivial kick; if still 0 → Meta escalates
+```
+
+Until then: leaves idle; **no** fresh SHA; **no** CRC. Meta will not ask for another remat quiet window (operator owns impatient bounce); hub-on-`ad51ea786` ping is independent of outage state.
+
+**On Actions recovery (queue drain):** expect a burst of verdicts including stale OIDs, empty-tip/ghost reviews, and zero-finding “greens” that never read code. Leaves must **not act** until bot `commit_id` equals **current** `headRefOid` **and** Requirement/Approach/Code dimension lines are read. Thread count / chip / PR summary alone are not enough. Take latest by `submitted_at` when multiple land for one SHA. (Meta PR watcher 2026-12-02: webhooks recovered, Actions still major_outage, PRs newly degraded.)
+
+**Codex `startup_failure` playbook (0 jobs, cannot retry):** absence of a tip verdict ≠ queued — check run conclusion. Body-edit / synchronize / tip kicks **do not help** while the workflow fails at startup (0 jobs). Confirmed Meta PR watcher 2026-12-03; still failing through 2026-12-03T03:34Z across unrelated PRs (e.g. #2748).
+
+**2026-12-02 ~23:35Z onward — repo-wide Codex PR Review `startup_failure`:** `pull_request_target` blocked by GitHub's Dec 2 default Actions event policy ([changelog](https://github.blog/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/)). Product Test/fixtures still succeed. **Operational:** leaves fully idle; no requeues / body-edits / product tips; CRC only via **operator attestation**. #2737 already has a pre-breakage clean tip-matched banked — Lane B / operator TTY unchanged.
+
+**2026-12-03 — two maintainer-only breakages (Meta):** (1) Codex `pull_request_target` Actions policy; (2) iOS workflow red on `main` (runs 12-03T02:33 / 01:43 / 00:01 main failure + 12-02T23:20 unrelated branch). Four-for-four tip + main ⇒ **not a flake**; rerun cannot converge. Display peer cancelled attempt 5 and killed the auto-rerun watch. Do **not** prescribe iOS reruns / CRC / leaf wake / Lane B from this Parent - all three unblock paths are operator-only.
+
+Wave 1 tips at pause: #2739 `3608603e9` (last bot ✅ on older `af7c3354a`); #2740 `0f88bf15b` (Approach tip stands; last bot ⚠️ on older `239257494`); #2741 `253b689ba` (Majors/Minors tip stands; last bot ⚠️ on older `5a9eadaf0`; iOS red ≠ tip); #2737 CLEAN awaiting Lane B.
+
 ## Status
 
 - [x] Triage three open PRs
@@ -152,5 +188,5 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 - [x] Meta review of this plan
 - [x] Wave 0 lodged (#2737)
 - [x] Registry Discussion opened (#2738)
-- [ ] Wave 1: re-cut #2010 + supersede #2021; rebase #1564
+- [ ] Wave 1: re-cut #2010 + supersede #2021; rebase #1564 (PRs lodged; babysit paused on Actions outage)
 - [ ] Wave 2: search_content + link_issue (hub+CLI)

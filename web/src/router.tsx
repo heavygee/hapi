@@ -7,12 +7,13 @@ import {
     createRootRoute,
     createRoute,
     createRouter,
+    redirect,
     useLocation,
     useMatchRoute,
     useNavigate,
     useParams,
     useRouter,
-    useSearch,
+    useSearch
 } from '@tanstack/react-router'
 import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
 import {
@@ -1805,9 +1806,11 @@ function SessionPage() {
         getSuggestions: getSlashSuggestions,
     } = useSlashCommands(api, sessionId, agentType)
     const {
+        skills,
         getSuggestions: getSkillSuggestions,
     } = useSkills(api, sessionId)
     // Mention pool is stricter than sidebar (#1506): titled sessions only; match via sessionMatchesQuery.
+    // Mentionable sessions must have conversation content (#1506).
     const { sessions: allSessions } = useSessions(api)
     const { machines: mentionMachines } = useMachines(api, true)
     const mentionMachineLabelsById = useMachineLabels(mentionMachines)
@@ -2401,7 +2404,17 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: () => <Navigate to="/sessions" replace />,
+    // Redirect while the route loads, not from a one-shot <Navigate> render:
+    // a direct link like `/#hub=...&token=...` or `/?token=...` strips its
+    // sign-in params with a history replace that can race the index redirect.
+    // If the router settled on `/` after that race, the already-fired
+    // <Navigate> rendered nothing and the app stayed blank under a `/sessions`
+    // address bar. Keep search and hash so sign-in params survive until auth
+    // has read and cleared them.
+    beforeLoad: ({ search, location }) => {
+        const hash = location.hash ? location.hash.replace(/^#/, '') : undefined
+        throw redirect({ to: '/sessions', search, ...(hash ? { hash } : {}), replace: true })
+    },
 })
 
 const sessionsRoute = createRoute({
