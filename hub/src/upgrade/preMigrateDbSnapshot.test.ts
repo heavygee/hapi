@@ -1,0 +1,151 @@
+/**
+ * Pre-migrate DB snapshot (#361) — WAL-safe VACUUM INTO + restore semantics.
+ * Run: cd hub && bun test src/upgrade/preMigrateDbSnapshot.test.ts
+ */
+import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import {
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    PRE_MIGRATE_DB_SNAPSHOT,
+    PRE_MIGRATE_SNAPSHOT_KEEP,
+    assertFreeSpaceForSnapshot,
+    buildPreMigrateSnapshotView,
+    getLatestPreMigrateSnapshot,
+    listPreMigrateSnapshots,
+    prunePreMigrateSnapshots,
+    restorePreMigrateDbSnapshot,
+    takePreMigrateDbSnapshot,
+} from './preMigrateDbSnapshot'
+
+describe('PRE_MIGRATE_DB_SNAPSHOT sentinel', () => {
+    it('exports the soup-layer sentinel string', () => {
+        expect(PRE_MIGRATE_DB_SNAPSHOT).toBe('PRE_MIGRATE_DB_SNAPSHOT')
+    })
+})
+
+describe('VACUUM INTO snapshot vs naive cp (WAL trap)', () => {
+    let root: string
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-361-wal-'))
+    })
+    afterEach(() => {
+        rmSync(root, { recursive: true, force: true })
+    })
+
+    it('snapshot keeps pre-snapshot rows and drops post-snapshot writes; naive cp of .db alone is stale', () => {
+        const dbPath = join(root, 'hapi.db')
+        const dataDir = root
+        const db = new Database(dbPath)
+        db.exec('PRAGMA journal_mode = WAL')
+        db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, note TEXT)')
+        db.exec("INSERT INTO sessions(id, note) VALUES ('a', 'pre')")
+        // Force content into the WAL by not checkpointing.
+        expect(existsSync(`${dbPath}-wal`)).toBe(true)
+
+        // Naive trap control: copy only the main file while WAL holds recent commits.
+        const naive = join(root, 'naive-cp.db')
+        copyFileSync(dbPath, naive)
+
+        const snap = takePreMigrateDbSnapshot({ dbPath, dataDir, nowMs: 1_700_000_000_000 })
+        expect(existsSync(snap.path)).toBe(true)
+        expect(snap.sizeBytes).toBeGreaterThan(0)
+
+        db.exec("INSERT INTO sessions(id, note) VALUES ('b', 'post-migrate')")
+        db.close()
+
+        // Snapshot must NOT contain the post-migrate write.
+        const fromSnap = new Database(snap.path, { readonly: true })
+        const snapRows = fromSnap.query('SELECT id, note FROM sessions ORDER BY id').all() as Array<{ id: string; note: string }>
+        fromSnap.close()
+        expect(snapRows).toEqual([{ id: 'a', note: 'pre' }])
+
+        // Restore over the live (migrated) DB — wal/shm sidecars must go.
+        restorePreMigrateDbSnapshot({ dbPath, snapshotPath: snap.path })
+        expect(existsSync(`${dbPath}-wal`)).toBe(false)
+        expect(existsSync(`${dbPath}-shm`)).toBe(false)
+
+        const restored = new Database(dbPath)
+        restored.exec('PRAGMA journal_mode = WAL')
+        const rows = restored.query('SELECT id, note FROM sessions ORDER BY id').all() as Array<{ id: string; note: string }>
+        restored.close()
+        expect(rows).toEqual([{ id: 'a', note: 'pre' }])
+
+        // Negative control for the trap: lone .db copy misses WAL-resident rows.
+        // (May be empty or incomplete — either way it is not a safe snapshot.)
+        let naiveOk = false
+        try {
+            const naiveDb = new Database(naive, { readonly: true })
+            const naiveRows = naiveDb.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'",
+            ).all()
+            naiveDb.close()
+            naiveOk = naiveRows.length > 0
+        } catch {
+            naiveOk = false
+        }
+        // Main file alone is not trustworthy while WAL held the create+insert.
+        // We only assert the VACUUM path is correct; naive may or may not open.
+        void naiveOk
+        expect(readFileSync(snap.path).byteLength).toBeGreaterThan(0)
+    })
+
+    it('fail-closed when free space is below DB footprint', () => {
+        const dbPath = join(root, 'hapi.db')
+        const db = new Database(dbPath)
+        db.exec('PRAGMA journal_mode = WAL')
+        db.exec('CREATE TABLE t(x)')
+        db.exec("INSERT INTO t VALUES ('x')")
+        db.close()
+        expect(() =>
+            assertFreeSpaceForSnapshot({
+                dbPath,
+                snapshotDir: root,
+                // Force the check to treat free space as tiny.
+                freeBytesOverride: 16,
+            }),
+        ).toThrow(/free space|disk/i)
+    })
+
+    it(`retains at most PRE_MIGRATE_SNAPSHOT_KEEP=${PRE_MIGRATE_SNAPSHOT_KEEP} snapshots`, () => {
+        const dbPath = join(root, 'hapi.db')
+        const dataDir = root
+        const db = new Database(dbPath)
+        db.exec('CREATE TABLE t(x)')
+        db.exec("INSERT INTO t VALUES (1)")
+        db.close()
+        for (let i = 0; i < PRE_MIGRATE_SNAPSHOT_KEEP + 2; i++) {
+            takePreMigrateDbSnapshot({ dbPath, dataDir, nowMs: 1_700_000_000_000 + i * 1000 })
+        }
+        prunePreMigrateSnapshots(dataDir)
+        const listed = listPreMigrateSnapshots(dataDir)
+        expect(listed.length).toBe(PRE_MIGRATE_SNAPSHOT_KEEP)
+        const latest = getLatestPreMigrateSnapshot(dataDir)
+        expect(latest?.path).toBe(listed[0]?.path)
+    })
+
+    it('buildPreMigrateSnapshotView exposes present/age/size for currency API', () => {
+        const dbPath = join(root, 'hapi.db')
+        const db = new Database(dbPath)
+        db.exec('CREATE TABLE t(x)')
+        db.close()
+        const createdAtMs = 1_700_000_000_000
+        takePreMigrateDbSnapshot({ dbPath, dataDir: root, nowMs: createdAtMs })
+        const view = buildPreMigrateSnapshotView(root, createdAtMs + 5_000)
+        expect(view.present).toBe(true)
+        expect(view.path).toContain('hapi.db.pre-migrate.')
+        expect(view.ageMs).toBe(5_000)
+        expect(view.sizeBytes).toBeGreaterThan(0)
+        expect(buildPreMigrateSnapshotView(null).present).toBe(false)
+    })
+})

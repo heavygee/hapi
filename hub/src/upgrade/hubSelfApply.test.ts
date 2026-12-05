@@ -1,8 +1,9 @@
 /**
- * Layer B hub self-apply — verify + automatic rollback (#359).
+ * Layer B hub self-apply — verify + automatic rollback (#359 / #361).
  * Run: cd hub && bun test src/upgrade/hubSelfApply.test.ts
  */
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import {
     applyHubSelfUpgrade,
     isSoupPrimaryExecPath,
@@ -90,6 +91,9 @@ describe('applyHubSelfUpgrade', () => {
             systemctl: ['systemctl', '--user'],
             hubUnit: 'hapi-hub.service',
             runnerUnit: 'hapi-runner.service',
+            // Binary-only tests leave dbPath unset (snapshot skipped).
+            dbPath: null,
+            dataDir: null,
             fetchHealth: async () => healthQueue.length ? healthQueue.shift()! : false,
             runCommand: async () => ({ code: 0, stderr: '' }),
             sleep: async () => {},
@@ -152,9 +156,9 @@ describe('applyHubSelfUpgrade', () => {
         expect((result as { reason: string }).reason).toMatch(/schema-forward|human intervention/i)
     })
 
-    it('NEGATIVE: initial restart failure must verify rollback (not lie rolled-back)', async () => {
+    it('NEGATIVE: initial start failure must verify rollback (not lie rolled-back)', async () => {
         const bins = setupBins()
-        let restartCalls = 0
+        let startCalls = 0
         const result = await applyHubSelfUpgrade({
             resolveExecStartBin: () => bins.install,
             resolveStagedBin: () => bins.staged,
@@ -166,25 +170,30 @@ describe('applyHubSelfUpgrade', () => {
             systemctl: ['systemctl', '--user'],
             hubUnit: 'hapi-hub.service',
             runnerUnit: null,
+            dbPath: null,
+            dataDir: null,
             fetchHealth: async () => false,
-            // Every systemctl restart fails (apply + rollback).
+            // stop succeeds; every start fails (apply + rollback).
             runCommand: async (argv) => {
-                if (argv.includes('restart')) restartCalls += 1
-                return { code: 1, stderr: 'Job for hapi-hub.service failed' }
+                if (argv.includes('start')) {
+                    startCalls += 1
+                    return { code: 1, stderr: 'Job for hapi-hub.service failed' }
+                }
+                return { code: 0, stderr: '' }
             },
             sleep: async () => {},
             nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
         })
         expect(result.status).toBe('failed')
         expect((result as { reason: string }).reason).toMatch(/human intervention/i)
-        // Apply restart + rollback restart (reset-failed is best-effort).
-        expect(restartCalls).toBeGreaterThanOrEqual(2)
+        // Apply start + rollback start.
+        expect(startCalls).toBeGreaterThanOrEqual(2)
         expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
     })
 
-    it('initial restart failure that recovers after restore reports rolled-back', async () => {
+    it('initial start failure that recovers after restore reports rolled-back', async () => {
         const bins = setupBins()
-        let restartN = 0
+        let startN = 0
         const result = await applyHubSelfUpgrade({
             resolveExecStartBin: () => bins.install,
             resolveStagedBin: () => bins.staged,
@@ -196,12 +205,14 @@ describe('applyHubSelfUpgrade', () => {
             systemctl: ['systemctl', '--user'],
             hubUnit: 'hapi-hub.service',
             runnerUnit: null,
+            dbPath: null,
+            dataDir: null,
             fetchHealth: async () => true,
             runCommand: async (argv) => {
-                if (argv.includes('restart')) {
-                    restartN += 1
-                    // First apply restart fails; rollback restart succeeds.
-                    return restartN === 1
+                if (argv.includes('start')) {
+                    startN += 1
+                    // First apply start fails; rollback start succeeds.
+                    return startN === 1
                         ? { code: 1, stderr: 'failed' }
                         : { code: 0, stderr: '' }
                 }
@@ -212,5 +223,166 @@ describe('applyHubSelfUpgrade', () => {
         })
         expect(result.status).toBe('rolled-back')
         expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+    })
+
+    it('fail-closed: snapshot failure defers upgrade and restores previous binary', async () => {
+        const bins = setupBins()
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            dbPath: join(root, 'hapi.db'),
+            dataDir: root,
+            takeDbSnapshot: () => {
+                throw new Error('ENOSPC simulated')
+            },
+            fetchHealth: async () => true,
+            runCommand: async () => ({ code: 0, stderr: '' }),
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('failed')
+        expect((result as { reason: string }).reason).toMatch(/deferred|snapshot failed/i)
+        expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+    })
+})
+
+describe('applyHubSelfUpgrade pre-migrate DB restore (#361 decisive)', () => {
+    let root: string
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-361-apply-'))
+    })
+    afterEach(() => {
+        rmSync(root, { recursive: true, force: true })
+    })
+
+    function setupBinsAndDb() {
+        const install = join(root, 'bin', 'hapi')
+        const staged = join(root, 'tip', 'hapi')
+        const stageDir = join(root, 'cache')
+        const dataDir = join(root, 'home')
+        const dbPath = join(dataDir, 'hapi.db')
+        mkdirSync(join(root, 'bin'), { recursive: true })
+        mkdirSync(join(root, 'tip'), { recursive: true })
+        mkdirSync(dataDir, { recursive: true })
+        writeFileSync(install, 'OLD')
+        writeFileSync(staged, 'NEW')
+        chmodSync(staged, 0o755)
+
+        const db = new Database(dbPath)
+        db.exec('PRAGMA journal_mode = WAL')
+        db.exec('PRAGMA user_version = 36')
+        db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, note TEXT)')
+        db.exec("INSERT INTO sessions(id, note) VALUES ('s1', 'pre-migrate')")
+        db.close()
+        return { install, staged, stageDir, dataDir, dbPath }
+    }
+
+    it('unhealthy migrating apply restores DB openable at pre-migrate schema (old binary bytes)', async () => {
+        const bins = setupBinsAndDb()
+        let startCount = 0
+        let migrated = false
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            dbPath: bins.dbPath,
+            dataDir: bins.dataDir,
+            fetchHealth: async () => {
+                // Simulate new hub migrating schema then failing /health.
+                if (!migrated) {
+                    migrated = true
+                    const db = new Database(bins.dbPath)
+                    db.exec('PRAGMA user_version = 37')
+                    db.exec("INSERT INTO sessions(id, note) VALUES ('s2', 'post-migrate')")
+                    db.close()
+                }
+                // Unhealthy while the first (new) start is live; healthy after rollback start.
+                return startCount >= 2
+            },
+            runCommand: async (argv) => {
+                if (argv.includes('start')) startCount += 1
+                return { code: 0, stderr: '' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('rolled-back')
+        expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+        if (result.status === 'rolled-back') {
+            expect(result.dbSnapshotPath).toBeTruthy()
+            expect(existsSync(result.dbSnapshotPath!)).toBe(true)
+        }
+
+        const restored = new Database(bins.dbPath)
+        const version = (restored.query('PRAGMA user_version').get() as { user_version: number }).user_version
+        const rows = restored.query('SELECT id, note FROM sessions ORDER BY id').all() as Array<{ id: string; note: string }>
+        restored.close()
+        expect(version).toBe(36)
+        expect(rows).toEqual([{ id: 's1', note: 'pre-migrate' }])
+    })
+
+    it('NEGATIVE CONTROL: without DB restore the migrated schema remains (old binary would refuse)', async () => {
+        const bins = setupBinsAndDb()
+        let startCount = 0
+        let migrated = false
+        const result = await applyHubSelfUpgrade({
+            resolveExecStartBin: () => bins.install,
+            resolveStagedBin: () => bins.staged,
+            isSoupPrimaryEntrypoint: () => false,
+            stageDir: bins.stageDir,
+            healthUrl: 'http://127.0.0.1:9/health',
+            healthWaitMs: 40,
+            healthPollMs: 5,
+            systemctl: ['systemctl', '--user'],
+            hubUnit: 'hapi-hub.service',
+            runnerUnit: null,
+            dbPath: bins.dbPath,
+            dataDir: bins.dataDir,
+            // Snapshot still taken (fail-closed path), but restore is a no-op → hole.
+            restoreDbSnapshot: () => {
+                /* deliberately skip — proves binary-only rollback is insufficient */
+            },
+            fetchHealth: async () => {
+                if (!migrated) {
+                    migrated = true
+                    const db = new Database(bins.dbPath)
+                    db.exec('PRAGMA user_version = 37')
+                    db.exec("INSERT INTO sessions(id, note) VALUES ('s2', 'post-migrate')")
+                    db.close()
+                }
+                return startCount >= 2
+            },
+            runCommand: async (argv) => {
+                if (argv.includes('start')) startCount += 1
+                return { code: 0, stderr: '' }
+            },
+            sleep: async () => {},
+            nowMs: (() => { let t = 0; return () => { t += 20; return t } })(),
+        })
+        expect(result.status).toBe('rolled-back')
+        expect(readFileSync(bins.install, 'utf8')).toBe('OLD')
+
+        const left = new Database(bins.dbPath)
+        const version = (left.query('PRAGMA user_version').get() as { user_version: number }).user_version
+        const rows = left.query('SELECT id, note FROM sessions ORDER BY id').all() as Array<{ id: string; note: string }>
+        left.close()
+        // Binary restored, DB still at schema 37 — exactly the hole #361 closes.
+        expect(version).toBe(37)
+        expect(rows.map((r) => r.id)).toEqual(['s1', 's2'])
     })
 })
