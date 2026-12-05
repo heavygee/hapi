@@ -71,4 +71,18 @@ describe('armHubLayerBApply policy gate', () => {
         expect(result.status).toBe('skipped')
         expect(result.reason).toMatch(/alert/)
     })
+
+    it('skips Layer B when HAPI_UPGRADE_CHANNEL=off (hard kill)', async () => {
+        await setFleetUpgradePolicy('auto')
+        const prev = process.env.HAPI_UPGRADE_CHANNEL
+        process.env.HAPI_UPGRADE_CHANNEL = 'off'
+        try {
+            const result = await armHubLayerBApply()
+            expect(result.status).toBe('skipped')
+            expect(result.reason).toMatch(/HAPI_UPGRADE_CHANNEL=off/)
+        } finally {
+            if (prev === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = prev
+        }
+    })
 })

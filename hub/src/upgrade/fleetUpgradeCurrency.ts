@@ -111,7 +111,7 @@ export function observeFleetUpgradeCurrency(options: {
     }
 
     let row = cached.machines[id]
-    if (!row || row.tipKey !== tipKey) {
+    if (!row) {
         row = {
             machineId: id,
             tipKey,
@@ -120,6 +120,18 @@ export function observeFleetUpgradeCurrency(options: {
             cooldownUntilMs: null,
             lastWorkingAtMs: options.isWorking ? options.nowMs : null,
             idleSinceMs: options.isWorking ? null : options.nowMs,
+        }
+    } else if (row.tipKey !== tipKey) {
+        // Tip moved but install still trailing — keep the earliest outstanding
+        // A6.5 deadline so busy machines cannot postpone force forever (#360 P1).
+        row = {
+            ...row,
+            tipKey,
+            noticeArmedAtMs: null,
+            lastWorkingAtMs: options.isWorking ? options.nowMs : row.lastWorkingAtMs,
+            idleSinceMs: options.isWorking
+                ? null
+                : (row.idleSinceMs ?? options.nowMs),
         }
     } else if (options.isWorking) {
         row = {

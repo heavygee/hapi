@@ -259,9 +259,24 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
     }
 }
 
+/** Default root-owned launcher installed by fleet-binary profile (#360 P1). */
+export const DEFAULT_LAYER_B_PRIVILEGED_LAUNCHER = '/usr/local/sbin/hapi-layer-b-finalize-launch'
+
+/**
+ * Hard kill switch from shared upgradeChannel contract — `off` means no
+ * upgrades at all, including Layer B hub self-apply (#360 P1).
+ */
+export function isUpgradeChannelOff(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.HAPI_UPGRADE_CHANNEL?.trim().toLowerCase() === 'off'
+}
+
 /**
  * Launch `hapi layer-b-finalize` via systemd-run oneshot outside the hub cgroup.
  * Fail closed if systemd-run is unavailable — detached child is killed on stop.
+ *
+ * System scope (fleet-binary): unprivileged hub cannot create system-manager
+ * transient units (polkit). Use the narrowly authorized privileged launcher
+ * via `sudo -n` (installed + sudoers by fleet installer).
  */
 export async function launchLayerBFinalizeOutsideCgroup(options: {
     hapiBin: string
@@ -270,10 +285,56 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
     runCommandImpl?: typeof runCommand
 }): Promise<{ ok: boolean; reason: string }> {
     const run = options.runCommandImpl ?? runCommand
+
+    if (!options.userScope) {
+        const launcher = options.env.HAPI_LAYER_B_PRIVILEGED_LAUNCHER?.trim()
+            || DEFAULT_LAYER_B_PRIVILEGED_LAUNCHER
+        if (!existsSync(launcher)) {
+            return {
+                ok: false,
+                reason:
+                    `system-scope Layer B requires privileged launcher at ${launcher} `
+                    + '(install via fleet-binary profile). Unprivileged systemd-run into '
+                    + 'the system manager cannot satisfy polkit manage-units.',
+            }
+        }
+        const argv = [
+            'sudo', '-n', launcher,
+            '--bin', options.hapiBin,
+            '--hub-unit', options.env.HAPI_LAYER_B_HUB_UNIT || 'hapi-hub.service',
+            '--runner-unit', options.env.HAPI_LAYER_B_RUNNER_UNIT || 'hapi-runner.service',
+            '--stage-dir', options.env.HAPI_LAYER_B_STAGE_DIR || '',
+            '--health-url', options.env.HAPI_LAYER_B_HEALTH_URL || '',
+        ]
+        if (options.env.HAPI_LISTEN_PORT) {
+            argv.push('--listen-port', options.env.HAPI_LISTEN_PORT)
+        }
+        if (options.env.HAPI_HOME) {
+            argv.push('--home', options.env.HAPI_HOME)
+        }
+        if (options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL) {
+            argv.push('--webhook-url', options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL)
+        }
+        const result = await run(argv, 30_000)
+        if (result.code !== 0) {
+            return {
+                ok: false,
+                reason:
+                    `privileged Layer B launcher failed (rc ${result.code}): `
+                    + `${(result.stderr || result.stdout).slice(0, 400)}. `
+                    + 'Refuse to use a detached child — it dies with the hub cgroup on stop.',
+            }
+        }
+        return {
+            ok: true,
+            reason: `privileged launcher ${launcher} started layer-b-finalize for ${options.hapiBin}`,
+        }
+    }
+
     const unit = `hapi-layer-b-finalize-${Date.now()}`
     const argv = [
         'systemd-run',
-        ...(options.userScope ? ['--user'] : []),
+        '--user',
         '--collect',
         `--unit=${unit}`,
         '--property=Type=oneshot',
@@ -324,6 +385,12 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
 export async function armHubLayerBApply(): Promise<
     { status: 'skipped' | 'already-current' | 'armed' | 'failed'; reason: string }
 > {
+    if (isUpgradeChannelOff()) {
+        return {
+            status: 'skipped',
+            reason: 'HAPI_UPGRADE_CHANNEL=off (hard kill — no Layer B)',
+        }
+    }
     if (getFleetUpgradePolicy() !== 'auto') {
         return {
             status: 'skipped',
@@ -462,6 +529,9 @@ export async function tickHubLocalLayerBSchedule(
     nowMs = Date.now(),
     options?: { isWorking?: boolean },
 ): Promise<void> {
+    if (isUpgradeChannelOff()) {
+        return
+    }
     if (getFleetUpgradePolicy() !== 'auto') {
         return
     }

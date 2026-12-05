@@ -48,7 +48,7 @@ describe('fleetUpgradeCurrency', () => {
         expect(getFleetUpgradeCurrency('m1')?.newerAvailableSinceMs).toBe(t0)
     })
 
-    it('resets clock when tipKey moves', () => {
+    it('preserves outstanding deadline when tipKey moves while still trailing (#360)', () => {
         const t0 = 1_700_000_000_000
         observeFleetUpgradeCurrency({
             machineId: 'm1', tipKey: 'tip-a', trailing: true, nowMs: t0, isWorking: false,
@@ -56,7 +56,12 @@ describe('fleetUpgradeCurrency', () => {
         observeFleetUpgradeCurrency({
             machineId: 'm1', tipKey: 'tip-b', trailing: true, nowMs: t0 + 90_000, isWorking: false,
         })
-        expect(getFleetUpgradeCurrency('m1')?.newerAvailableSinceMs).toBe(t0 + 90_000)
+        const row = getFleetUpgradeCurrency('m1')
+        expect(row?.tipKey).toBe('tip-b')
+        // NEGATIVE: must NOT reset newerAvailableSinceMs — forever-busy boxes
+        // would otherwise postpone force indefinitely across daily seals.
+        expect(row?.newerAvailableSinceMs).toBe(t0)
+        expect(row?.noticeArmedAtMs).toBeNull()
     })
 
     it('clears clock when no longer trailing', () => {

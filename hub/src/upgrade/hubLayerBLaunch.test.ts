@@ -14,7 +14,7 @@ import {
 } from './fleetUpgradePolicy'
 
 describe('launchLayerBFinalizeOutsideCgroup', () => {
-    it('invokes systemd-run with hapi layer-b-finalize (not a .ts path)', async () => {
+    it('invokes systemd-run --user with hapi layer-b-finalize (not a .ts path)', async () => {
         const runCommandImpl = mock(async (argv: string[]) => {
             expect(argv[0]).toBe('systemd-run')
             expect(argv).toContain('--user')
@@ -51,6 +51,51 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
         })
         expect(result.ok).toBe(false)
         expect(result.reason).toMatch(/Refuse to use a detached child/)
+    })
+
+    it('system scope uses privileged launcher via sudo -n (not bare systemd-run)', async () => {
+        const { writeFileSync, chmodSync, mkdtempSync, rmSync } = await import('node:fs')
+        const { join } = await import('node:path')
+        const { tmpdir } = await import('node:os')
+        const root = mkdtempSync(join(tmpdir(), 'layerb-launcher-'))
+        const launcher = join(root, 'hapi-layer-b-finalize-launch')
+        writeFileSync(launcher, '#!/bin/sh\nexit 0\n')
+        chmodSync(launcher, 0o755)
+        try {
+            const runCommandImpl = mock(async (argv: string[]) => {
+                expect(argv[0]).toBe('sudo')
+                expect(argv).toContain('-n')
+                expect(argv).toContain(launcher)
+                expect(argv).toContain('--bin')
+                expect(argv).not.toContain('systemd-run')
+                return { code: 0, stderr: '', stdout: '' }
+            })
+            const result = await launchLayerBFinalizeOutsideCgroup({
+                hapiBin: '/opt/hapi/hapi',
+                userScope: false,
+                env: {
+                    HAPI_LAYER_B_PRIVILEGED_LAUNCHER: launcher,
+                    HAPI_LAYER_B_HUB_UNIT: 'hapi-hub.service',
+                    HAPI_LAYER_B_RUNNER_UNIT: 'hapi-runner.service',
+                },
+                runCommandImpl: runCommandImpl as never,
+            })
+            expect(result.ok).toBe(true)
+            expect(result.reason).toMatch(/privileged launcher/)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('NEGATIVE: system scope without launcher fails closed', async () => {
+        const result = await launchLayerBFinalizeOutsideCgroup({
+            hapiBin: '/opt/hapi/hapi',
+            userScope: false,
+            env: { HAPI_LAYER_B_PRIVILEGED_LAUNCHER: '/nonexistent/layer-b-launcher' },
+            runCommandImpl: async () => ({ code: 0, stderr: '', stdout: '' }),
+        })
+        expect(result.ok).toBe(false)
+        expect(result.reason).toMatch(/privileged launcher/)
     })
 })
 
@@ -108,23 +153,18 @@ describe('armHubLayerBApply restore on launch failure', () => {
     })
 
     it('NEGATIVE: launch failure restores previous install bytes', async () => {
-        // Force systemd-run to fail by pointing at a broken systemctl scope
+        // System scope requires privileged launcher — point at a missing path
+        // so arm fails after put-in-place and must restore.
         process.env.HAPI_LAYER_B_SYSTEMCTL = 'system'
-        // Mock via broken PATH for systemd-run — use a non-executable name by
-        // temporarily renaming expectation: armHubLayerBApply calls real systemd-run.
-        // Instead stub by making install path work and injecting via env that
-        // launch will fail: use HAPI_LAYER_B_SYSTEMCTL and rely on systemd-run
-        // missing in PATH under a fake PATH.
-        const prevPath = process.env.PATH
-        process.env.PATH = '/nonexistent'
+        process.env.HAPI_LAYER_B_PRIVILEGED_LAUNCHER = '/nonexistent/hapi-layer-b-finalize-launch'
         try {
             const result = await armHubLayerBApply()
             expect(result.status).toBe('failed')
             expect(result.reason).toMatch(/restored previous binary/)
             expect(readFileSync(process.env.HAPI_HUB_BIN!, 'utf8')).toBe('OLD')
         } finally {
-            process.env.PATH = prevPath
             delete process.env.HAPI_LAYER_B_SYSTEMCTL
+            delete process.env.HAPI_LAYER_B_PRIVILEGED_LAUNCHER
         }
     })
 })

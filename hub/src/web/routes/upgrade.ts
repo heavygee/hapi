@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { FLEET_UPGRADE_POLICIES, type HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+import {
+    FLEET_UPGRADE_POLICIES,
+    inferMachineArch,
+    machineTrailsUpgradeOffer,
+    type HubUpgradeOffer,
+} from '@hapi/protocol/upgradeChannel'
 import type { WebAppEnv } from '../middleware/auth'
 import { ensureCliArtifact, findArtifactMetaBySha256 } from '../../upgrade/cliArtifact'
 import { defaultHubPackageRoot, resolveUpgradeOffer } from '../../upgrade/resolveUpgradeOffer'
@@ -25,6 +30,8 @@ import {
 import {
     buildFleetUpgradeCurrencyView,
     continuousIdleMsFromCurrency,
+    fleetUpgradeHubLocalMachineId,
+    getFleetUpgradeCurrency,
     listFleetUpgradeCurrency,
 } from '../../upgrade/fleetUpgradeCurrency'
 import { cancelFleetUpgradeNotice } from '../../upgrade/fleetUpgradeOrchestrator'
@@ -35,6 +42,9 @@ import {
     evaluateFleetUpgradeSchedule,
     resolveFleetUpgradeScheduleKnobs,
 } from '../../upgrade/fleetUpgradeSchedule'
+import {
+    hubInstallTrailsStagedTip,
+} from '../../upgrade/hubLayerBRuntime'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -182,29 +192,91 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
         const drain = getFleetUpgradeDrainState()
         const engine = getSyncEngine()
         const namespace = c.get('namespace')
-        const rows = listFleetUpgradeCurrency().map((row) => {
-            const workingIds = engine?.listWorkingSessionIdsOnMachine(row.machineId, namespace) ?? []
-            const isWorking = workingIds.length > 0
-            const decision = evaluateFleetUpgradeSchedule({
-                nowMs,
-                newerAvailableSinceMs: row.newerAvailableSinceMs,
-                continuousIdleMs: continuousIdleMsFromCurrency(row, nowMs, isWorking),
-                isWorking,
-                noticeArmedAtMs: row.noticeArmedAtMs,
-                cooldownUntilMs: row.cooldownUntilMs,
-                noticeCancelled: false,
-                knobs,
+
+        // Enumerate known machines + hub-local independently of stored clocks
+        // so trailing-without-clock surfaces as currencyUnknown (#360 P2).
+        type Candidate = { machineId: string; trailing: boolean; tipKey: string | null; isWorking: boolean }
+        const candidates: Candidate[] = []
+        const seen = new Set<string>()
+
+        const hubTrail = hubInstallTrailsStagedTip()
+        const hubId = fleetUpgradeHubLocalMachineId()
+        candidates.push({
+            machineId: hubId,
+            trailing: hubTrail.trailing,
+            tipKey: hubTrail.trailing ? hubTrail.tipKey : null,
+            isWorking: engine?.hasAnyWorkingSessions() ?? false,
+        })
+        seen.add(hubId)
+
+        for (const machine of engine?.getMachines() ?? []) {
+            if (machine.namespace !== namespace) continue
+            const mid = machine.id
+            if (seen.has(mid)) continue
+            seen.add(mid)
+            const offer = engine.getHubUpgradeOffer(
+                machine.metadata?.platform ?? undefined,
+                machine.metadata?.arch ?? inferMachineArch(machine.metadata?.platform) ?? undefined,
+            )
+            let trailing = false
+            let tipKey: string | null = null
+            if (offer && offer.channel !== 'off') {
+                trailing = machineTrailsUpgradeOffer(
+                    offer,
+                    machine.metadata?.happyCliVersion,
+                    machine.metadata?.capabilities,
+                    machine.metadata?.cliArtifactGeneration,
+                )
+                tipKey = trailing
+                    ? `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+                    : null
+            }
+            const workingIds = engine.listWorkingSessionIdsOnMachine(mid, namespace)
+            candidates.push({
+                machineId: mid,
+                trailing,
+                tipKey,
+                isWorking: workingIds.length > 0,
             })
-            return buildFleetUpgradeCurrencyView({
+        }
+
+        // Also include any currency rows for machines no longer in cache
+        // (auditor should still see the clock until cleared).
+        for (const row of listFleetUpgradeCurrency()) {
+            if (seen.has(row.machineId)) continue
+            seen.add(row.machineId)
+            candidates.push({
                 machineId: row.machineId,
                 trailing: true,
                 tipKey: row.tipKey,
-                nowMs,
-                isWorking,
-                phase: decision.phase,
-                knobs,
+                isWorking: false,
             })
-        })
+        }
+
+        const rows = candidates
+            .filter((cnd) => cnd.trailing || getFleetUpgradeCurrency(cnd.machineId))
+            .map((cnd) => {
+                const row = getFleetUpgradeCurrency(cnd.machineId)
+                const decision = evaluateFleetUpgradeSchedule({
+                    nowMs,
+                    newerAvailableSinceMs: row?.newerAvailableSinceMs ?? null,
+                    continuousIdleMs: continuousIdleMsFromCurrency(row, nowMs, cnd.isWorking),
+                    isWorking: cnd.isWorking,
+                    noticeArmedAtMs: row?.noticeArmedAtMs ?? null,
+                    cooldownUntilMs: row?.cooldownUntilMs ?? null,
+                    noticeCancelled: false,
+                    knobs,
+                })
+                return buildFleetUpgradeCurrencyView({
+                    machineId: cnd.machineId,
+                    trailing: cnd.trailing,
+                    tipKey: cnd.tipKey ?? row?.tipKey ?? null,
+                    nowMs,
+                    isWorking: cnd.isWorking,
+                    phase: decision.phase,
+                    knobs,
+                })
+            })
         return c.json({
             at: new Date(nowMs).toISOString(),
             deadlineDays: knobs.deadlineDays,

@@ -286,8 +286,28 @@ visudo -cf "$SUDOERS_TMP" >/dev/null || {
 }
 install -m 0440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/hapi-watchdog
 rm -f "$SUDOERS_TMP"
-chown root:root /etc/sudoers.d/hapi-protect /etc/sudoers.d/hapi-watchdog
-if ! visudo -cf /etc/sudoers.d/hapi-protect || ! visudo -cf /etc/sudoers.d/hapi-watchdog; then
+
+# Layer B privileged finalize launcher (system-scope systemd-run for User=hapi).
+# Narrow: only /usr/local/sbin/hapi-layer-b-finalize-launch via sudo -n.
+install -m 0755 -o root -g root \
+    "$REPO_ROOT/scripts/tooling/hapi-layer-b-finalize-launch.sh" \
+    /usr/local/sbin/hapi-layer-b-finalize-launch
+LAYER_B_SUDOERS_TMP="$(mktemp)"
+render_hapi_systemd_unit \
+    "$REPO_ROOT/scripts/tooling/sudoers/hapi-layer-b.in" "$LAYER_B_SUDOERS_TMP" \
+    "SUDO_USER_NAME=$WATCHDOG_USER"
+visudo -cf "$LAYER_B_SUDOERS_TMP" >/dev/null || {
+    echo "ERROR: rendered hapi-layer-b sudoers failed visudo -cf" >&2
+    rm -f "$LAYER_B_SUDOERS_TMP"
+    exit 1
+}
+install -m 0440 -o root -g root "$LAYER_B_SUDOERS_TMP" /etc/sudoers.d/hapi-layer-b
+rm -f "$LAYER_B_SUDOERS_TMP"
+
+chown root:root /etc/sudoers.d/hapi-protect /etc/sudoers.d/hapi-watchdog /etc/sudoers.d/hapi-layer-b
+if ! visudo -cf /etc/sudoers.d/hapi-protect \
+    || ! visudo -cf /etc/sudoers.d/hapi-watchdog \
+    || ! visudo -cf /etc/sudoers.d/hapi-layer-b; then
     echo "ERROR: sudoers failed visudo -cf" >&2
     exit 1
 fi
