@@ -211,6 +211,38 @@ process_sha() {
         return 0
     fi
 
+    # Defer while a driver remat holds the stack. Both workloads run full
+    # typechecks and suites on the same 8-CPU box, and those suites contact the
+    # hub and runner that live on it — so overlapping them starves the services
+    # their own tests depend on. Measured 2026-12-05: three consecutive remats
+    # rolled back a GOOD tip on a different single cli test each time, and
+    # separately three concurrent `tsc --noEmit` (two from this bridge's
+    # workdir, one from driver/relay) put the box at load 10.4 while peer
+    # messaging failed on a 10s token-exchange timeout. See #365.
+    #
+    # The bridge defers rather than the remat because the asymmetry is clear:
+    # a remat is owner-driven and holds a lease, while this runs on a timer and
+    # loses nothing by waiting a tick. Deliberately BEFORE any post_status —
+    # leaving a `pending` behind would make a deferred SHA look like a run that
+    # hung, and `pending` suppresses the retry on the next tick.
+    if [[ "${HAPI_LOCAL_CI_IGNORE_DRIVER_BUSY:-0}" != "1" ]] \
+        && command -v hapi-driver-status >/dev/null 2>&1; then
+        # `|| driver_rc=$?` is required: hapi-driver-status signals BUSY with a
+        # non-zero exit (75), and this script runs under `set -e`, so a bare
+        # call would abort process_sha before it could defer or post anything.
+        # Note this is the shape that is WRONG for run_sha above — there the
+        # `||` would suppress errexit inside its subshell and mask a failing
+        # suite. Here it is right, because this is a simple command with no
+        # subshell whose internal failures need to propagate.
+        local driver_rc=0
+        hapi-driver-status --quiet >/dev/null 2>&1 || driver_rc=$?
+        # 0 idle, 75 busy, 2 stale. Stale must NOT defer forever.
+        if [[ $driver_rc -eq 75 ]]; then
+            echo "[hapi-local-ci] defer $sha (driver remat busy; retrying next tick)"
+            return 0
+        fi
+    fi
+
     # Do NOT "tidy" this into `run_sha "$sha" || rc=$?`. errexit suppression on
     # the left of `||` OVERRIDES the `set -e` inside run_sha's subshell, so that
     # shape silently restores the masked-failure bug with the guard line still

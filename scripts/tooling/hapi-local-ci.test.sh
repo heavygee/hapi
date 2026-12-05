@@ -49,6 +49,13 @@ EOF
 if [[ "\$*" == *"-X POST"* ]]; then printf '%s\n' "\$*" >> "$TMP/statuses.txt"; fi
 exit 0
 EOF
+    # MUST be stubbed, not inherited: the real one reports this machine's live
+    # remat state, which would make these cases pass or fail depending on
+    # whether a rebuild happens to be running.
+    cat > "$bin/hapi-driver-status" <<'EOF'
+#!/usr/bin/env bash
+exit ${DRIVER_STATUS_RC:-0}
+EOF
     for n in bunx docker node; do printf '#!/usr/bin/env bash\nexit 0\n' > "$bin/$n"; done
     chmod +x "$bin"/*
 }
@@ -56,6 +63,7 @@ EOF
 # Drive the REAL process_sha. Echoes the state of the last status it posted.
 run_gate() {
     local fail_typecheck="$1"
+    local driver_status_rc="${2:-0}"
     rm -rf "$TMP/root" "$TMP/state"
     mkdir -p "$TMP/root" "$TMP/state"
     : > "$TMP/statuses.txt"
@@ -65,6 +73,7 @@ run_gate() {
         export HAPI_LOCAL_CI_STATE="$TMP/state"
         export HAPI_LOCAL_CI_SKIP_E2E=1
         export FAIL_TYPECHECK="$fail_typecheck"
+        export DRIVER_STATUS_RC="$driver_status_rc"
         # Source the gate minus its trailing `main "$@"` so we can call one
         # function. `set --` first: `source` passes OUR positional args to it,
         # and its arg parser exits 2 on "unknown arg".
@@ -76,7 +85,10 @@ run_gate() {
         DRY=0
         process_sha "$SHA"
     ) >"$TMP/out.txt" 2>&1
-    grep -o 'state=[a-z]*' "$TMP/statuses.txt" | tail -n1 | cut -d= -f2
+    # `|| true` is required, not defensive: the defer case posts NOTHING, so
+    # grep exits 1, and under `set -euo pipefail` that kills this script with
+    # no output at all. Cost ten minutes to spot the first time.
+    grep -o 'state=[a-z]*' "$TMP/statuses.txt" 2>/dev/null | tail -n1 | cut -d= -f2 || true
 }
 
 new_stubs
@@ -103,4 +115,24 @@ grep -q 'at: typecheck' "$TMP/statuses.txt" || {
     cat "$TMP/statuses.txt" >&2; exit 1
 }
 
-echo "PASS hapi-local-ci errexit: early-suite failure posts red and names the suite"
+# Case 4: a driver remat holds the stack (hapi-driver-status 75) -> defer with
+# NO status posted at all. Posting `pending` and then not running would be worse
+# than not deferring: `pending` suppresses the retry on the next tick, so the
+# SHA would sit unexamined forever.
+got="$(run_gate 0 75)"
+[[ -z "$got" ]] || {
+    echo "FAIL defer: driver busy should post NOTHING, got '$got'" >&2
+    cat "$TMP/out.txt" >&2; exit 1
+}
+grep -q 'defer' "$TMP/out.txt" || {
+    echo "FAIL defer: should say it deferred" >&2; cat "$TMP/out.txt" >&2; exit 1; }
+
+# Case 5: a STALE driver lock (exit 2) must NOT defer — otherwise one stale
+# lockfile silently stops the fork's only pre-merge gate indefinitely.
+got="$(run_gate 0 2)"
+[[ "$got" == success ]] || {
+    echo "FAIL stale: driver-status 2 (stale) should still run, got '${got:-<nothing>}'" >&2
+    cat "$TMP/out.txt" >&2; exit 1
+}
+
+echo "PASS hapi-local-ci: errexit red-on-early-failure, suite named, defers to remat, ignores stale lock"
