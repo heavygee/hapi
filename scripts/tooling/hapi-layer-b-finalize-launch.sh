@@ -33,6 +33,7 @@
 #     [--health-url http://127.0.0.1:3006/health] \
 #     [--listen-port 3006] \
 #     [--home /var/lib/hapi] \
+#     [--db-path /var/lib/hapi/hapi.db] \
 #     [--webhook-url URL] \
 #     [--health-wait-ms 90000]
 #
@@ -165,6 +166,7 @@ STAGE_DIR=""
 HEALTH_URL=""
 LISTEN_PORT=""
 HAPI_HOME_DIR=""
+DB_PATH_ARG=""
 WEBHOOK_URL=""
 HEALTH_WAIT_MS=90000
 FINALIZE=0
@@ -182,10 +184,11 @@ while [[ $# -gt 0 ]]; do
         --health-url) HEALTH_URL="${2:-}"; shift 2 ;;
         --listen-port) LISTEN_PORT="${2:-}"; shift 2 ;;
         --home) HAPI_HOME_DIR="${2:-}"; shift 2 ;;
+        --db-path) DB_PATH_ARG="${2:-}"; shift 2 ;;
         --webhook-url) WEBHOOK_URL="${2:-}"; shift 2 ;;
         --health-wait-ms) HEALTH_WAIT_MS="${2:-}"; shift 2 ;;
         -h|--help)
-            sed -n '2,35p' "$0"
+            sed -n '2,36p' "$0"
             exit 0
             ;;
         *)
@@ -217,6 +220,19 @@ fi
 if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != "$CONF_HAPI_HOME" ]]; then
     echo "ERROR: --home must match installed HAPI_HOME ($CONF_HAPI_HOME) (got: ${HAPI_HOME_DIR})" >&2
     exit 2
+fi
+# DB_PATH must stay under the installed HAPI_HOME tree (same root-controlled
+# allowlist as --stage-dir). Hardcoding /var/lib/hapi rejects legitimate
+# --hapi-home installs (e.g. /srv/hapi) and aborts every Layer B upgrade.
+if [[ -n "$DB_PATH_ARG" ]]; then
+    if [[ "$DB_PATH_ARG" != "$CONF_HAPI_HOME"/* ]]; then
+        echo "ERROR: --db-path must be under $CONF_HAPI_HOME/ (got: ${DB_PATH_ARG})" >&2
+        exit 2
+    fi
+    if [[ "$DB_PATH_ARG" == *..* ]]; then
+        echo "ERROR: --db-path must not contain .." >&2
+        exit 2
+    fi
 fi
 if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/health$ ]]; then
     echo "ERROR: --health-url must be http://127.0.0.1:<port>/health" >&2
@@ -319,15 +335,174 @@ wait_health() {
 # must talk to real systemd (#360 P1).
 SYSTEMCTL_BIN=/bin/systemctl
 
-supervisor_restart() {
+layer_b_units() {
     local -a units=("$HUB_UNIT")
     [[ "$RUNNER_UNIT" != none ]] && units+=("$RUNNER_UNIT")
-    if [[ ! -x "$SYSTEMCTL_BIN" ]]; then
-        echo "ERROR: $SYSTEMCTL_BIN missing" >&2
+    printf '%s\n' "${units[@]}"
+}
+
+supervisor_reset_failed() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    "$SYSTEMCTL_BIN" reset-failed "${units[@]}" >/dev/null 2>&1 || true
+}
+
+supervisor_stop() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    "$SYSTEMCTL_BIN" stop "${units[@]}"
+}
+
+supervisor_start() {
+    local -a units
+    mapfile -t units < <(layer_b_units)
+    [[ ! -x "$SYSTEMCTL_BIN" ]] && return 1
+    supervisor_reset_failed
+    "$SYSTEMCTL_BIN" start "${units[@]}"
+}
+
+supervisor_restart() {
+    supervisor_stop && supervisor_start
+}
+
+resolve_db_path() {
+    if [[ -n "$DB_PATH_ARG" ]]; then
+        printf '%s' "$DB_PATH_ARG"
+    else
+        printf '%s' "${HAPI_HOME_DIR:-/var/lib/hapi}/hapi.db"
+    fi
+}
+
+# #361 — WAL-safe pre-migrate snapshot via VACUUM INTO (as service user).
+# Prints snapshot path on stdout; fails closed on error.
+take_pre_migrate_snapshot() {
+    local db home snap_dir snap
+    db="$(resolve_db_path)"
+    home="${HAPI_HOME_DIR:-/var/lib/hapi}"
+    snap_dir="${home}/upgrade-snapshots"
+    if ! as_service_user test -f "$db"; then
+        echo "ERROR: pre-migrate snapshot: database missing: $db" >&2
         return 1
     fi
-    "$SYSTEMCTL_BIN" reset-failed "${units[@]}" >/dev/null 2>&1 || true
-    "$SYSTEMCTL_BIN" restart "${units[@]}"
+    as_service_user mkdir -p -m 0700 -- "$snap_dir" || return 1
+    snap="${snap_dir}/hapi.db.pre-migrate.$(date -u +%Y%m%dT%H%M%S%NZ).db"
+    # Fail closed on free space: need 2× DB footprint (VACUUM INTO snapshot +
+    # staged restore copy while live+snapshot are retained — #362 Codex).
+    if ! as_service_user python3 - "$db" "$snap_dir" <<'PY'
+import os, sys
+db, snap_dir = sys.argv[1], sys.argv[2]
+footprint = 0
+for path in (db, db + "-wal", db + "-shm"):
+    try:
+        footprint += os.path.getsize(path)
+    except OSError:
+        pass
+footprint = max(footprint, 4096)
+need = footprint * 2
+st = os.statvfs(snap_dir)
+free = st.f_bavail * st.f_frsize
+if free < need:
+    raise SystemExit(
+        f"pre-migrate snapshot refused: free space {free} < snapshot+restore peak {need} "
+        f"(2× footprint {footprint})"
+    )
+PY
+    then
+        return 1
+    fi
+    if ! as_service_user python3 - "$db" "$snap" <<'PY'
+import os, sqlite3, sys
+db, snap = sys.argv[1], sys.argv[2]
+partial = snap + f".partial-{os.getpid()}"
+for path in (partial, partial + "-wal", partial + "-shm", snap):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+try:
+    # VACUUM INTO argument is a SQL string literal.
+    lit = "'" + partial.replace("'", "''") + "'"
+    conn.execute(f"VACUUM INTO {lit}")
+finally:
+    conn.close()
+check = sqlite3.connect(f"file:{partial}?mode=ro", uri=True)
+try:
+    row = check.execute("PRAGMA integrity_check").fetchone()
+    if not row or row[0] != "ok":
+        raise SystemExit(f"pre-migrate snapshot integrity_check failed: {row!r}")
+finally:
+    check.close()
+os.chmod(partial, 0o600)
+os.rename(partial, snap)
+# Retention N=2
+snap_dir = os.path.dirname(snap)
+names = sorted(
+    (n for n in os.listdir(snap_dir)
+     if n.startswith("hapi.db.pre-migrate.") and n.endswith(".db") and ".partial-" not in n),
+    reverse=True,
+)
+for extra in names[2:]:
+    try:
+        os.unlink(os.path.join(snap_dir, extra))
+    except OSError:
+        pass
+meta = os.path.join(snap_dir, "pre-migrate-latest.json")
+import json, time
+open(meta, "w").write(json.dumps({
+    "path": snap,
+    "createdAtMs": int(time.time() * 1000),
+    "sizeBytes": os.path.getsize(snap),
+    "dbPath": db,
+}, indent=2) + "\n")
+os.chmod(meta, 0o600)
+print(snap)
+PY
+    then
+        as_service_user rm -f -- "${snap}.partial-"* 2>/dev/null || true
+        echo "ERROR: pre-migrate VACUUM INTO failed" >&2
+        return 1
+    fi
+}
+
+restore_db_from_snapshot() {
+    local db="$1" snap="$2"
+    if [[ -z "$snap" ]] || ! as_service_user test -f "$snap"; then
+        echo "ERROR: pre-migrate restore: snapshot missing: ${snap:-<empty>}" >&2
+        return 1
+    fi
+    as_service_user python3 - "$db" "$snap" <<'PY'
+import os, shutil, sys
+db, snap = sys.argv[1], sys.argv[2]
+tmp = f"{db}.restore-{os.getpid()}"
+try:
+    os.unlink(tmp)
+except FileNotFoundError:
+    pass
+# Stage complete copy BEFORE deleting live files (ENOSPC must not wipe the DB).
+# On any failure before replace, drop the staged tmp — PID-suffixed debris is
+# invisible to snapshot retention and can exhaust the data FS (#362 Codex).
+promoted = False
+try:
+    shutil.copyfile(snap, tmp)
+    os.chmod(tmp, 0o600)
+    for side in (db + "-wal", db + "-shm"):
+        try:
+            os.unlink(side)
+        except FileNotFoundError:
+            pass
+    os.replace(tmp, db)
+    promoted = True
+    os.chmod(db, 0o600)
+finally:
+    if not promoted:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+PY
 }
 
 # Root-only staging beside /opt/hapi (same FS as INSTALL_BIN). Must NOT live
@@ -405,19 +580,63 @@ restore_previous() {
 
 do_finalize() {
     # Root-owned orchestration only — never exec INSTALL_BIN.
-    if ! supervisor_restart; then
-        echo "WARN: initial supervisor restart failed; attempting rollback" >&2
+    # #361 order: stop → VACUUM INTO snapshot → start → health;
+    # rollback: stop → restore DB → restore binary → start → health.
+    local db snap=""
+    db="$(resolve_db_path)"
+
+    if ! supervisor_stop; then
+        echo "ERROR: supervisor stop failed; refusing upgrade" >&2
+        notify upgrade-rollback "stop failed before snapshot" cooldown
+        currency_cooldown
+        exit 1
+    fi
+
+    if ! snap="$(take_pre_migrate_snapshot)"; then
+        # Staged tip binary is already on INSTALL_BIN — only restart after we
+        # have restored the previous binary. Starting the new bytes without a
+        # snapshot would migrate unprotected (#361 / Codex P2).
+        echo "ERROR: pre-migrate snapshot failed — upgrade deferred" >&2
         if ! restore_previous; then
-            notify upgrade-rollback "restart failed; previous missing" cooldown
+            notify upgrade-rollback "pre-migrate snapshot failed; previous restore also failed — left stopped" cooldown
             currency_cooldown
             exit 1
         fi
-        if ! supervisor_restart || ! wait_health; then
-            notify upgrade-rollback "restart failed; rollback health failed" cooldown
+        if ! supervisor_start || ! wait_health; then
+            notify upgrade-rollback "pre-migrate snapshot failed; recovery start/health failed" cooldown
             currency_cooldown
             exit 1
         fi
-        notify upgrade-rollback "restart failed; restored previous" cooldown
+        notify upgrade-rollback "pre-migrate snapshot failed; deferred with previous binary" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    echo "Layer B finalize: pre-migrate snapshot at $snap"
+
+    if ! supervisor_start; then
+        echo "WARN: initial supervisor start failed; attempting rollback" >&2
+        if ! supervisor_stop; then
+            notify upgrade-rollback "start failed; stop for restore refused" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        # Never install previous binary against a possibly-migrated DB (#361 / Codex P1).
+        if ! restore_db_from_snapshot "$db" "$snap"; then
+            notify upgrade-rollback "start failed; DB restore failed — left stopped" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        if ! restore_previous; then
+            notify upgrade-rollback "start failed; previous missing" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        if ! supervisor_start || ! wait_health; then
+            notify upgrade-rollback "start failed; rollback health failed" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        notify upgrade-rollback "start failed; restored previous+DB" cooldown
         currency_cooldown
         exit 0
     fi
@@ -429,20 +648,30 @@ do_finalize() {
         exit 0
     fi
 
-    echo "WARN: new hub unhealthy; restoring previous" >&2
+    echo "WARN: new hub unhealthy; restoring previous+DB" >&2
+    if ! supervisor_stop; then
+        notify upgrade-rollback "unhealthy; stop for restore refused" cooldown
+        currency_cooldown
+        exit 1
+    fi
+    if ! restore_db_from_snapshot "$db" "$snap"; then
+        notify upgrade-rollback "unhealthy; DB restore failed" cooldown
+        currency_cooldown
+        exit 1
+    fi
     if ! restore_previous; then
         notify upgrade-rollback "unhealthy; previous missing" cooldown
         currency_cooldown
         exit 1
     fi
-    if ! supervisor_restart || ! wait_health; then
+    if ! supervisor_start || ! wait_health; then
         notify upgrade-rollback "unhealthy; rollback health failed" cooldown
         currency_cooldown
         exit 1
     fi
-    notify upgrade-rollback "unhealthy; restored previous" cooldown
+    notify upgrade-rollback "unhealthy; restored previous+DB" cooldown
     currency_cooldown
-    echo "Layer B finalize: rolled back"
+    echo "Layer B finalize: rolled back (binary+DB)"
     exit 0
 }
 
@@ -468,6 +697,7 @@ ARGV=(
 )
 [[ -n "$LISTEN_PORT" ]] && ARGV+=(--listen-port "$LISTEN_PORT")
 [[ -n "$HAPI_HOME_DIR" ]] && ARGV+=(--home "$HAPI_HOME_DIR")
+[[ -n "$DB_PATH_ARG" ]] && ARGV+=(--db-path "$DB_PATH_ARG")
 [[ -n "$WEBHOOK_URL" ]] && ARGV+=(--webhook-url "$WEBHOOK_URL")
 
 exec "${ARGV[@]}"

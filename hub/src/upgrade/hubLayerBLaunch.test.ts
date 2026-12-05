@@ -23,6 +23,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
             expect(argv).toContain('layer-b-finalize')
             expect(argv).toContain('--setenv=HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service')
             expect(argv).toContain('--setenv=HAPI_LAYER_B_RUNNER_UNIT=none')
+            expect(argv).toContain('--setenv=DB_PATH=/var/lib/hapi/custom.db')
+            expect(argv).toContain('--setenv=HAPI_HOME=/var/lib/hapi')
             expect(argv.join(' ')).not.toMatch(/\.ts\b/)
             return { code: 0, stderr: '', stdout: 'Running as unit: hapi-layer-b-finalize-1.service' }
         })
@@ -35,6 +37,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
                 HAPI_LAYER_B_HEALTH_URL: 'http://127.0.0.1:3006/health',
                 HAPI_LAYER_B_HUB_UNIT: 'hapi-hub-oos.service',
                 HAPI_LAYER_B_RUNNER_UNIT: 'none',
+                HAPI_HOME: '/var/lib/hapi',
+                DB_PATH: '/var/lib/hapi/custom.db',
             },
             runCommandImpl: runCommandImpl as never,
         })
@@ -69,6 +73,11 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
                 // SECURITY: must never pass a caller-controlled --bin
                 expect(argv).not.toContain('--bin')
                 expect(argv).not.toContain('systemd-run')
+                // #361 — live DB path must reach the privileged finalize helper.
+                expect(argv).toContain('--db-path')
+                expect(argv).toContain('/var/lib/hapi/custom.db')
+                expect(argv).toContain('--home')
+                expect(argv).toContain('/var/lib/hapi')
                 return { code: 0, stderr: '', stdout: '' }
             })
             const result = await launchLayerBFinalizeOutsideCgroup({
@@ -78,6 +87,8 @@ describe('launchLayerBFinalizeOutsideCgroup', () => {
                     HAPI_LAYER_B_PRIVILEGED_LAUNCHER: launcher,
                     HAPI_LAYER_B_HUB_UNIT: 'hapi-hub.service',
                     HAPI_LAYER_B_RUNNER_UNIT: 'hapi-runner.service',
+                    HAPI_HOME: '/var/lib/hapi',
+                    DB_PATH: '/var/lib/hapi/custom.db',
                 },
                 runCommandImpl: runCommandImpl as never,
             })

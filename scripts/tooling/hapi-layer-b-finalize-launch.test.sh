@@ -147,11 +147,44 @@ else
     fail=1
 fi
 if grep -q 'SYSTEMCTL_BIN=/bin/systemctl' "$LAUNCHER" \
-    && grep -q '"\$SYSTEMCTL_BIN" restart' "$LAUNCHER"; then
+    && grep -q '"\$SYSTEMCTL_BIN" stop' "$LAUNCHER" \
+    && grep -q '"\$SYSTEMCTL_BIN" start' "$LAUNCHER"; then
     echo "ok - finalize uses /bin/systemctl not PATH wrapper"
 else
     echo "not ok - finalize uses /bin/systemctl not PATH wrapper"
     fail=1
+fi
+# #361 — system-scope finalize must snapshot+restore DB (not binary-only).
+if grep -q 'take_pre_migrate_snapshot' "$LAUNCHER" \
+    && grep -q 'restore_db_from_snapshot' "$LAUNCHER" \
+    && grep -q 'VACUUM INTO' "$LAUNCHER"; then
+    echo "ok - finalize snapshots DB via VACUUM INTO before migrate"
+else
+    echo "not ok - finalize snapshots DB via VACUUM INTO before migrate"
+    fail=1
+fi
+if grep -q 'need = footprint \* 2' "$LAUNCHER" \
+    && grep -q 'snapshot+restore peak' "$LAUNCHER"; then
+    echo "ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+else
+    echo "not ok - finalize free-space preflight budgets 2x footprint (snapshot+restore)"
+    fail=1
+fi
+# Fail-closed: never start new bytes without a restored previous after snapshot fail,
+# and never restore previous against a DB whose snapshot restore failed.
+if grep -A12 'pre-migrate snapshot failed — upgrade deferred' "$LAUNCHER" \
+    | grep -q 'if ! restore_previous; then'; then
+    echo "ok - snapshot-fail requires successful previous restore before start"
+else
+    echo "not ok - snapshot-fail requires successful previous restore before start"
+    fail=1
+fi
+if grep -q 'restore_previous || true' "$LAUNCHER" \
+    || grep -qE 'restore_db_from_snapshot.*"\$snap" \|\| true' "$LAUNCHER"; then
+    echo "not ok - start-fail does not ignore DB restore errors"
+    fail=1
+else
+    echo "ok - start-fail does not ignore DB restore errors"
 fi
 if grep -q 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" \
     && grep -A5 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" | grep -q 'touchFleetUpgradeWorkingState'; then
@@ -160,6 +193,75 @@ else
     echo "not ok - queued prompt resets upgrade idle clocks"
     fail=1
 fi
+
+# DB_PATH must stay under installed CONF_HAPI_HOME (#361 / Codex P2)
+out="$("$LAUNCHER" --db-path /tmp/evil.db 2>&1)" && rc=0 || rc=$?
+check "rejects /tmp --db-path" test "$rc" -eq 2
+
+out="$("$LAUNCHER" --db-path '/var/lib/hapi/../tmp/evil.db' 2>&1)" && rc=0 || rc=$?
+check "rejects --db-path with .." test "$rc" -eq 2
+
+if grep -Fq 'DB_PATH_ARG" != "$CONF_HAPI_HOME"/*' "$LAUNCHER"; then
+    echo "ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+else
+    echo "not ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+    fail=1
+fi
+if grep -Eq 'DB_PATH_ARG" != /var/lib/hapi/\*' "$LAUNCHER"; then
+    echo "not ok - --db-path must not hardcode /var/lib/hapi allowlist"
+    fail=1
+else
+    echo "ok - --db-path must not hardcode /var/lib/hapi allowlist"
+fi
+# Staged restore tmp must be unlinked when copy/promote fails (ENOSPC debris).
+if grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'promoted = False' \
+    && grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'if not promoted' \
+    && grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'os.unlink(tmp)'; then
+    echo "ok - restore_db cleans staged *.restore-<pid> on failure"
+else
+    echo "not ok - restore_db cleans staged *.restore-<pid> on failure"
+    fail=1
+fi
+
+# Functional NEGATIVE: mid-copy failure must not leave *.restore-<pid> debris.
+restore_sim="$(mktemp -d)"
+if out="$(python3 - "$LAUNCHER" "$restore_sim" <<'PY'
+import pathlib, re, resource, subprocess, sys
+src, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text()
+# Anchor on restore_db_from_snapshot — earlier VACUUM INTO also uses "$db" "$snap".
+fn = text.index("restore_db_from_snapshot()")
+m = re.search(r"<<'PY'\n(.*)\nPY\n", text[fn:], re.S)
+assert m, "restore_db python block missing"
+py = m.group(1)
+assert "promoted = False" in py and "shutil.copyfile" in py, py[:200]
+db = root / "hapi.db"
+snap = root / "snap.db"
+db.write_bytes(b"LIVE-DB")
+snap.write_bytes(b"X" * (2 * 1024 * 1024))  # 2 MiB
+# Soft file-size limit 1 MiB — copyfile should fail mid-write.
+resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+proc = subprocess.run(
+    [sys.executable, "-", str(db), str(snap)],
+    input=py,
+    text=True,
+    capture_output=True,
+)
+debris = list(root.glob("hapi.db.restore-*"))
+assert proc.returncode != 0, f"expected restore copy to fail under RLIMIT_FSIZE; stderr={proc.stderr!r}"
+assert "IndentationError" not in (proc.stderr or ""), proc.stderr
+assert debris == [], f"staged restore debris left behind: {debris}"
+assert db.read_bytes() == b"LIVE-DB", "live DB must stay untouched"
+print("restore-cleanup-ok")
+PY
+)" && [[ "$out" == *restore-cleanup-ok* ]]; then
+    echo "ok - restore_db ENOSPC/size-limit leaves no staged debris"
+else
+    echo "not ok - restore_db ENOSPC/size-limit leaves no staged debris"
+    printf '%s\n' "$out" >&2
+    fail=1
+fi
+rm -rf "$restore_sim"
 
 # Functional: plant a symlink at the naive tmp path; root-owned dir restore must
 # not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
