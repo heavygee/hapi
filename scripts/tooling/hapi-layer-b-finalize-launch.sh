@@ -575,10 +575,21 @@ do_finalize() {
     fi
 
     if ! snap="$(take_pre_migrate_snapshot)"; then
+        # Staged tip binary is already on INSTALL_BIN — only restart after we
+        # have restored the previous binary. Starting the new bytes without a
+        # snapshot would migrate unprotected (#361 / Codex P2).
         echo "ERROR: pre-migrate snapshot failed — upgrade deferred" >&2
-        restore_previous || true
-        supervisor_start || true
-        notify upgrade-rollback "pre-migrate snapshot failed; deferred" cooldown
+        if ! restore_previous; then
+            notify upgrade-rollback "pre-migrate snapshot failed; previous restore also failed — left stopped" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        if ! supervisor_start || ! wait_health; then
+            notify upgrade-rollback "pre-migrate snapshot failed; recovery start/health failed" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        notify upgrade-rollback "pre-migrate snapshot failed; deferred with previous binary" cooldown
         currency_cooldown
         exit 1
     fi
@@ -591,7 +602,12 @@ do_finalize() {
             currency_cooldown
             exit 1
         fi
-        restore_db_from_snapshot "$db" "$snap" || true
+        # Never install previous binary against a possibly-migrated DB (#361 / Codex P1).
+        if ! restore_db_from_snapshot "$db" "$snap"; then
+            notify upgrade-rollback "start failed; DB restore failed — left stopped" cooldown
+            currency_cooldown
+            exit 1
+        fi
         if ! restore_previous; then
             notify upgrade-rollback "start failed; previous missing" cooldown
             currency_cooldown

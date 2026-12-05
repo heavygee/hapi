@@ -163,6 +163,22 @@ else
     echo "not ok - finalize snapshots DB via VACUUM INTO before migrate"
     fail=1
 fi
+# Fail-closed: never start new bytes without a restored previous after snapshot fail,
+# and never restore previous against a DB whose snapshot restore failed.
+if grep -A12 'pre-migrate snapshot failed — upgrade deferred' "$LAUNCHER" \
+    | grep -q 'if ! restore_previous; then'; then
+    echo "ok - snapshot-fail requires successful previous restore before start"
+else
+    echo "not ok - snapshot-fail requires successful previous restore before start"
+    fail=1
+fi
+if grep -q 'restore_previous || true' "$LAUNCHER" \
+    || grep -qE 'restore_db_from_snapshot.*"\$snap" \|\| true' "$LAUNCHER"; then
+    echo "not ok - start-fail does not ignore DB restore errors"
+    fail=1
+else
+    echo "ok - start-fail does not ignore DB restore errors"
+fi
 if grep -q 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" \
     && grep -A5 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" | grep -q 'touchFleetUpgradeWorkingState'; then
     echo "ok - queued prompt resets upgrade idle clocks"
