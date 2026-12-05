@@ -185,7 +185,9 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         try {
-            const result = await runOverseerTool(engine.getOverseer(), tool, body ?? {})
+            // JWT namespace must scope the Overseer entity — bare getOverseer() is
+            // the default namespace and would leak cross-namespace session data.
+            const result = await runOverseerTool(engine.getOverseer(c.get('namespace')), tool, body ?? {})
             return c.json({ tool, result })
         } catch (error) {
             if (error instanceof z.ZodError || (error as { name?: string })?.name === 'ZodError') {
@@ -249,14 +251,15 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         try {
+            const overseer = engine.getOverseer(c.get('namespace'))
             const { reply, toolTrace } = await runOverseerConverse({
-                overseer: engine.getOverseer(),
+                overseer,
                 config,
                 messages
             })
 
             const lastOperator = [...messages].reverse().find((m) => m.role === 'operator')?.content ?? ''
-            engine.getOverseer().recordConvoTurn({
+            overseer.recordConvoTurn({
                 operatorText: lastOperator,
                 overseerText: reply,
                 relatedSessionId: parsed.data.relatedSessionId ?? null,
@@ -313,7 +316,7 @@ export function createOverseerRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'operatorText or overseerText is required' }, 400)
         }
 
-        const event = engine.getOverseer().recordConvoTurn({
+        const event = engine.getOverseer(c.get('namespace')).recordConvoTurn({
             operatorText: parsed.data.operatorText,
             overseerText: parsed.data.overseerText,
             relatedSessionId: parsed.data.relatedSessionId ?? null,
