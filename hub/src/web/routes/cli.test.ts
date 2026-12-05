@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
+import { createConfiguration, getConfiguration } from '../../configuration'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
@@ -8,6 +9,8 @@ import { join } from 'node:path'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
+import { MachineTagConflictError } from '../../store/machines'
+import { hashRunnerProof } from '../../utils/runnerProof'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
@@ -341,11 +344,17 @@ describe('cli lazy session creation', () => {
         })
 
         expect(response.status).toBe(200)
+        // The trailing two are the fork's enrollment arguments — machine tag
+        // and runnerProof (#2038 / #287, which also added
+        // MachineTagConflictError) — absent from upstream's four-arg call and
+        // undefined here because this request carries neither.
         expect(getOrCreateMachine).toHaveBeenCalledWith(
             'machine-1',
             { host: 'localhost' },
             null,
-            'default'
+            'default',
+            undefined,
+            undefined
         )
         expect(getOrCreateSession).toHaveBeenCalledWith(
             'lazy-tag',
@@ -539,6 +548,10 @@ describe('cli lazy session creation', () => {
 
 describe('cli features and external-refs read', () => {
     it('returns githubPrAwareness for CLI token auth', async () => {
+        // Upstream's configuration now exposes `sources`, and readGithubPrAwareness
+        // reads it — an uninitialised config makes the route throw a 500. The
+        // other tests in this file already initialise; this one predated that.
+        await createConfiguration()
         const app = createApp({} as never)
         const response = await app.request('/cli/features', { headers: authHeaders() })
         expect(response.status).toBe(200)
@@ -609,6 +622,10 @@ describe('cli autoBridgeTransientModelErrors namespace gate', () => {
 })
 
 describe('cli HTTP gzip compression', () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111'
+    const sourceId = '6212dae5-8a60-4284-b7a5-c09aa3571ce4'
+    const targetId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+
     it('compresses large /cli responses with gzip and honors q=0 refusal', async () => {
         const sessionId = '33333333-3333-4333-8333-333333333333'
         const messages = Array.from({ length: 40 }, (_, index) => ({
@@ -653,5 +670,640 @@ describe('cli HTTP gzip compression', () => {
         expect(refusedRes.headers.get('content-encoding')).toBeNull()
         expect(refusedRes.headers.get('vary')).toContain('Accept-Encoding')
         expect(await refusedRes.json()).toEqual({ messages })
+    })
+
+    it('forwards embedded machine tag and runnerProof into getOrCreateMachine', async () => {
+        const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine,
+            getOrCreateSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'lazy-tag',
+                metadata: {},
+                machine: {
+                    id: 'machine-1',
+                    tag: 'secret-tag',
+                    runnerProof: 'proof-1',
+                    metadata: { host: 'localhost' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateMachine).toHaveBeenCalledWith(
+            'machine-1',
+            { host: 'localhost' },
+            null,
+            'default',
+            'secret-tag',
+            'proof-1'
+        )
+    })
+
+    it('GET returns stored external refs for a namespace session', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = true
+
+        const prRef = {
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary' as const,
+            source: 'agent' as const,
+            linkedAt: 1
+        }
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: { externalRefs: [prRef] } }
+            })
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs`, {
+            headers: authHeaders()
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ externalRefs: [prRef] })
+    })
+
+    it('PUT updates external refs when github PR awareness is enabled', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = true
+
+        const prRef = {
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 42,
+            url: 'https://github.com/tiann/hapi/pull/42',
+            role: 'primary' as const,
+            source: 'agent' as const,
+            linkedAt: 2
+        }
+        let updated: unknown
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: { externalRefs: [] } }
+            }),
+            setSessionExternalRefs: async (_id: string, externalRefs: unknown) => {
+                updated = externalRefs
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs`, {
+            method: 'PUT',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ externalRefs: [prRef] })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, externalRefs: [prRef] })
+        expect(updated).toEqual([prRef])
+    })
+
+    it('PUT returns 403 when github PR awareness is disabled', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = false
+
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: {} }
+            }),
+            setSessionExternalRefs: async () => {
+                throw new Error('should not update')
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs`, {
+            method: 'PUT',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ externalRefs: [] })
+        })
+
+        expect(response.status).toBe(403)
+    })
+
+    it('GET returns 403 when github PR awareness is disabled', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = false
+
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: {} }
+            })
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs`, {
+            headers: authHeaders()
+        })
+
+        expect(response.status).toBe(403)
+    })
+
+    it('POST upsert merges a github PR ref', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = true
+
+        const prRef = {
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 99,
+            url: 'https://github.com/tiann/hapi/pull/99',
+            role: 'primary' as const,
+            source: 'agent' as const,
+            linkedAt: 3
+        }
+        let updated: unknown
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: { externalRefs: [] } }
+            }),
+            mutateSessionExternalRefs: async (_id: string, mutate: (current: unknown[]) => unknown[]) => {
+                updated = mutate([])
+                return updated
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs/upsert`, {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ ref: prRef })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, externalRefs: [prRef] })
+        expect(updated).toEqual([prRef])
+    })
+
+    it('POST remove-primary drops primary github PR refs', async () => {
+        const config = await createConfiguration()
+        config.githubPrAwareness = true
+
+        const primary = {
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1,
+            url: 'https://github.com/tiann/hapi/pull/1',
+            role: 'primary' as const,
+            source: 'agent' as const,
+            linkedAt: 1
+        }
+        const secondary = {
+            ...primary,
+            number: 2,
+            url: 'https://github.com/tiann/hapi/pull/2',
+            role: 'secondary' as const
+        }
+        let updated: unknown
+        const app = createApp({
+            resolveSessionAccess: () => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, metadata: { externalRefs: [primary, secondary] } }
+            }),
+            mutateSessionExternalRefs: async (_id: string, mutate: (current: unknown[]) => unknown[]) => {
+                updated = mutate([primary, secondary])
+                return updated
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sessionId}/external-refs/remove-primary`, {
+            method: 'POST',
+            headers: authHeaders()
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, externalRefs: [secondary] })
+        expect(updated).toEqual([secondary])
+    })
+
+    it('attributes peer delivery from the path source session id', async () => {
+        const sentMessages: Array<{ sessionId: string; payload: unknown }> = []
+        const app = createApp({
+            resolveSessionAccess: (id: string, _namespace: string) => {
+                if (id === sourceId) {
+                    return {
+                        ok: true as const,
+                        sessionId: sourceId,
+                        session: { id: sourceId, active: true, metadata: { name: 'Orchestrator' } }
+                    }
+                }
+                if (id === targetId) {
+                    return {
+                        ok: true as const,
+                        sessionId: targetId,
+                        session: { id: targetId, active: true, metadata: { name: 'Target' } }
+                    }
+                }
+                return { ok: false as const, reason: 'not-found' as const }
+            },
+            sendMessage: async (sessionId: string, payload: unknown) => {
+                sentMessages.push({ sessionId, payload })
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sourceId}/peer-messages`, {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                targetSessionId: targetId,
+                text: 'handoff'
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(sentMessages).toEqual([{
+            sessionId: targetId,
+            payload: {
+                text: 'handoff',
+                localId: undefined,
+                sentFrom: 'peer',
+                peer: { sourceSessionId: sourceId, sourceName: 'Orchestrator' },
+            }
+        }])
+    })
+
+    it('rejects delivery when the target is inactive', async () => {
+        const app = createApp({
+            resolveSessionAccess: (id: string) => {
+                if (id === sourceId) {
+                    return {
+                        ok: true as const,
+                        sessionId: sourceId,
+                        session: { id: sourceId, active: true, metadata: { name: 'Source' } }
+                    }
+                }
+                if (id === targetId) {
+                    return {
+                        ok: true as const,
+                        sessionId: targetId,
+                        session: { id: targetId, active: false, metadata: { name: 'Target' } }
+                    }
+                }
+                return { ok: false as const, reason: 'not-found' as const }
+            },
+            sendMessage: async () => {
+                throw new Error('should not send')
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sourceId}/peer-messages`, {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ targetSessionId: targetId, text: 'handoff' })
+        })
+
+        expect(response.status).toBe(409)
+    })
+
+    it('rejects deliveryMode on peer-messages (queue+/steer ACK contract)', async () => {
+        const app = createApp({
+            resolveSessionAccess: (id: string) => {
+                if (id === sourceId || id === targetId) {
+                    return {
+                        ok: true as const,
+                        sessionId: id,
+                        session: { id, active: true, metadata: { name: 'S' } }
+                    }
+                }
+                return { ok: false as const, reason: 'not-found' as const }
+            },
+            sendMessage: async () => {
+                throw new Error('should not send')
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sourceId}/peer-messages`, {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                targetSessionId: targetId,
+                text: 'handoff',
+                deliveryMode: 'steer'
+            })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects forged peer body fields on peer-messages (path source only)', async () => {
+        const app = createApp({
+            resolveSessionAccess: (id: string) => {
+                if (id === sourceId || id === targetId) {
+                    return {
+                        ok: true as const,
+                        sessionId: id,
+                        session: { id, active: true, metadata: { name: 'S' } }
+                    }
+                }
+                return { ok: false as const, reason: 'not-found' as const }
+            },
+            sendMessage: async () => {
+                throw new Error('should not send')
+            }
+        } as never)
+
+        const response = await app.request(`/cli/sessions/${sourceId}/peer-messages`, {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                targetSessionId: targetId,
+                text: 'handoff',
+                peer: { sourceSessionId: targetId, sourceName: 'forged' }
+            })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
+    it('forwards tag and runnerProof on happy tagged rebind', async () => {
+        const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine
+        } as never)
+
+        const response = await app.request('/cli/machines', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: 'machine-1',
+                tag: 'secret-tag',
+                runnerProof: 'proof-restart',
+                metadata: { host: 'dl-in-linux' },
+                runnerState: { status: 'offline', pid: 1 }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateMachine).toHaveBeenCalledWith(
+            'machine-1',
+            { host: 'dl-in-linux' },
+            { status: 'offline', pid: 1 },
+            'default',
+            'secret-tag',
+            'proof-restart'
+        )
+    })
+
+    it('returns 409 when tag is omitted against a tagged machine', async () => {
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine: () => {
+                throw new MachineTagConflictError()
+            }
+        } as never)
+
+        const response = await app.request('/cli/machines', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: 'machine-1',
+                metadata: { host: 'dl-in-linux' },
+                runnerState: { status: 'offline', pid: 1 }
+            })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Machine tag mismatch' })
+    })
+
+    it('returns 409 when the presented tag does not match', async () => {
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine: () => {
+                throw new MachineTagConflictError('Machine tag mismatch')
+            }
+        } as never)
+
+        const response = await app.request('/cli/machines', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: 'machine-1',
+                tag: 'wrong-tag',
+                metadata: { host: 'dl-in-linux' },
+                runnerState: { status: 'offline', pid: 1 }
+            })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Machine tag mismatch' })
+    })
+
+    it('checks a machine tag without creating or rebinding the row', async () => {
+        const getOrCreateMachine = mock(() => {
+            throw new Error('check-tag must not register')
+        })
+        const app = createApp({
+            getMachineAuthMaterial: (id: string) => id === 'machine-1'
+                ? { namespace: 'default', tag: 'secret-tag', runnerProofHash: 'hash' }
+                : null,
+            getOrCreateMachine,
+        } as never)
+
+        const ok = await app.request('/cli/machines/machine-1/check-tag', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({ tag: 'secret-tag' }),
+        })
+        expect(ok.status).toBe(200)
+        expect(await ok.json()).toEqual({ ok: true })
+
+        const mismatch = await app.request('/cli/machines/machine-1/check-tag', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({ tag: 'wrong-tag' }),
+        })
+        expect(mismatch.status).toBe(409)
+        expect(await mismatch.json()).toEqual({ error: 'Machine tag mismatch' })
+        expect(getOrCreateMachine).not.toHaveBeenCalled()
+    })
+
+    it('moves sessions onto a proven destination machine', async () => {
+        const migrateSessionsMachineId = mock(() => 2)
+        const proof = 'proof-restart'
+        const app = createApp({
+            getMachineAuthMaterial: (id: string) => {
+                if (id === 'machine-new') {
+                    return {
+                        namespace: 'default',
+                        tag: 'secret-tag',
+                        runnerProofHash: hashRunnerProof(proof),
+                    }
+                }
+                if (id === 'machine-old') {
+                    return { namespace: 'default', tag: null, runnerProofHash: null }
+                }
+                return null
+            },
+            migrateSessionsMachineId,
+        } as never)
+
+        const response = await app.request('/cli/machines/machine-new/migrate-sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                fromMachineId: 'machine-old',
+                machineTag: 'secret-tag',
+                runnerProof: proof,
+            }),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ migrated: 2 })
+        expect(migrateSessionsMachineId).toHaveBeenCalledWith('machine-old', 'machine-new', 'default')
+
+        const rejected = await app.request('/cli/machines/machine-new/migrate-sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                fromMachineId: 'machine-old',
+                machineTag: 'secret-tag',
+                runnerProof: 'wrong-proof',
+            }),
+        })
+        expect(rejected.status).toBe(403)
+        expect(await rejected.json()).toEqual({ error: 'Runner proof mismatch' })
+    })
+
+    it('refuses proof-less migration from a live tagged source', async () => {
+        const migrateSessionsMachineId = mock(() => 1)
+        const destProof = 'proof-dest'
+        const sourceProof = 'proof-source'
+        const app = createApp({
+            getMachineAuthMaterial: (id: string) => {
+                if (id === 'machine-new') {
+                    return {
+                        namespace: 'default',
+                        tag: 'dest-tag',
+                        runnerProofHash: hashRunnerProof(destProof),
+                    }
+                }
+                if (id === 'machine-live') {
+                    return {
+                        namespace: 'default',
+                        tag: 'source-tag',
+                        runnerProofHash: hashRunnerProof(sourceProof),
+                    }
+                }
+                return null
+            },
+            migrateSessionsMachineId,
+        } as never)
+
+        const stolen = await app.request('/cli/machines/machine-new/migrate-sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                fromMachineId: 'machine-live',
+                machineTag: 'dest-tag',
+                runnerProof: destProof,
+            }),
+        })
+        expect(stolen.status).toBe(403)
+        expect(await stolen.json()).toEqual({ error: 'Source machine continuity not proven' })
+        expect(migrateSessionsMachineId).not.toHaveBeenCalled()
+
+        const ok = await app.request('/cli/machines/machine-new/migrate-sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                fromMachineId: 'machine-live',
+                machineTag: 'dest-tag',
+                runnerProof: destProof,
+                sourceMachineTag: 'source-tag',
+                sourceRunnerProof: sourceProof,
+            }),
+        })
+        expect(ok.status).toBe(200)
+        expect(await ok.json()).toEqual({ migrated: 1 })
+        expect(migrateSessionsMachineId).toHaveBeenCalledWith('machine-live', 'machine-new', 'default')
+    })
+
+    it('reports githubPrAwareness to a CLI token, reflecting settings', async () => {
+        const app = createApp({})
+        const config = getConfiguration()
+
+        config.githubPrAwareness = true
+        const on = await app.request('/cli/features', { headers: authHeaders() })
+        expect(on.status).toBe(200)
+        expect((await on.json() as any).githubPrAwareness.enabled).toBe(true)
+
+        config.githubPrAwareness = false
+        const off = await app.request('/cli/features', { headers: authHeaders() })
+        expect(off.status).toBe(200)
+        expect((await off.json() as any).githubPrAwareness.enabled).toBe(false)
+
+        config.githubPrAwareness = true
+    })
+
+    it('requires the CLI token', async () => {
+        const app = createApp({})
+        const anon = await app.request('/cli/features')
+        expect(anon.status).toBe(401)
+    })
+
+    it('does not expose PATCH on the CLI router', async () => {
+        // createFeaturesRoutes also serves PATCH. Mounting that router wholesale
+        // under /cli would put a settings mutation behind the CLI token instead
+        // of the web JWT, so this route is GET-only by construction.
+        const app = createApp({})
+        const patched = await app.request('/cli/features', {
+            method: 'PATCH',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({ githubPrAwareness: false })
+        })
+        expect(patched.status).toBe(404)
     })
 })

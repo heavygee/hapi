@@ -3,10 +3,11 @@ import type { SessionEndReason } from '@hapi/protocol'
 import type {
     ModelErrorNotification,
     NotificationChannel,
-    NotificationHubOptions
+    NotificationHubOptions,
+    TaskNotification
 } from './notificationTypes'
 import type { NotificationSendContext } from './notificationSendContext'
-import { extractMessageEventType } from './eventParsing'
+import { extractMessageEventType, extractTaskNotification } from './eventParsing'
 
 export class NotificationHub {
     private readonly channels: NotificationChannel[]
@@ -134,6 +135,13 @@ export class NotificationHub {
                     console.error('[NotificationHub] Failed to send ready notification:', error)
                 })
             }
+
+            const taskNotification = extractTaskNotification(event)
+            if (taskNotification) {
+                this.sendTaskNotification(event.sessionId, taskNotification).catch((error) => {
+                    console.error('[NotificationHub] Failed to send task notification:', error)
+                })
+            }
         }
     }
 
@@ -182,6 +190,22 @@ export class NotificationHub {
         if (typeof lastModelError.notifiedAt === 'number') {
             this.lastModelErrorNotifiedId.set(session.id, lastModelError.eventId)
             this.clearModelErrorRetry(session.id)
+            return
+        }
+        // Recoverable transient errors (and successful bridges) stay in-session
+        // only: banner + chat event. Push/Telegram/overseer-adjacent channels
+        // fire only for non-transient failures, or a bridge that retried and
+        // failed. This is the fork's contract — notificationTypes.ts states it
+        // and upstream's copy of that file never mentions retriedAndFailed —
+        // and it survived here as DOCUMENTATION with nothing implementing it,
+        // so every transient error pushed. Re-keyed from the fork's
+        // `bridgedForAtTs` to bridgedForEventId, the only field the schema
+        // still carries, matching upstream's move off wall-clock identity.
+        const bridged = lastModelError.bridgedForEventId === lastModelError.eventId
+        if (lastModelError.transient && !lastModelError.retriedAndFailed) {
+            return
+        }
+        if (bridged && !lastModelError.retriedAndFailed) {
             return
         }
         const lastNotifiedId = this.lastModelErrorNotifiedId.get(session.id)
@@ -397,6 +421,15 @@ export class NotificationHub {
         await this.notifyReady(session)
     }
 
+    private async sendTaskNotification(sessionId: string, notification: TaskNotification): Promise<void> {
+        const session = this.getNotifiableSession(sessionId)
+        if (!session) {
+            return
+        }
+
+        await this.notifyTask(session, notification)
+    }
+
     private async sendSessionCompletion(sessionId: string, reason: SessionEndReason): Promise<void> {
         const session = this.syncEngine.getSession(sessionId)
         if (!session) {
@@ -424,6 +457,17 @@ export class NotificationHub {
                 await channel.sendPermissionRequest(session, ctx)
             } catch (error) {
                 console.error('[NotificationHub] Failed to send permission notification:', error)
+            }
+        }
+    }
+
+    private async notifyTask(session: Session, notification: TaskNotification): Promise<void> {
+        const ctx: NotificationSendContext = { nativeGate: { sent: false } }
+        for (const channel of this.channels) {
+            try {
+                await channel.sendTaskNotification(session, notification, ctx)
+            } catch (error) {
+                console.error('[NotificationHub] Failed to send task notification:', error)
             }
         }
     }

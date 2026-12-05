@@ -57,8 +57,8 @@ describe('OpenCode compaction storage scans', () => {
         const fixedTime = new Date(10000);await utimes(file, fixedTime, fixedTime);
         await f.start();expect(f.onSummary).not.toHaveBeenCalled();
         await f.write('part/summary/two.json', f.part('two', 'Second'));await utimes(file, fixedTime, fixedTime);
-        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'));
-    });
+        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'), { timeout: 15_000 });
+    }, 30_000);
     it('keeps old structural markers for a compaction finishing after attachment without replaying old output', async () => {
         const f = await fixture();
         await f.write('part/summary/one.json', f.part('one', 'Old partial'));
@@ -66,9 +66,9 @@ describe('OpenCode compaction storage scans', () => {
         await f.write('part/old-user/text.json', { id: 'old-text', sessionID: 'ses', messageID: 'old-user', type: 'text', text: 'Old user input' });
         await f.start(Date.now());expect(f.onSummary).not.toHaveBeenCalled();expect(f.onText).not.toHaveBeenCalled();
         await f.write('part/summary/one.json', f.part('one', 'Finished after attachment'));
-        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'Finished after attachment', 'auto'));
+        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'Finished after attachment', 'auto'), { timeout: 15_000 });
         expect(f.onText).not.toHaveBeenCalled();
-    });
+    }, 30_000);
     it('does not advance a failed SQLite part version or finalize a truncated checkpoint', async () => {
         const f = await fixture();database.enabled = true;
         const row = (id: string, data: unknown) => ({ id, session_id: 'ses', time_created: 1, time_updated: 10, data: JSON.stringify(data) });
@@ -80,8 +80,8 @@ describe('OpenCode compaction storage scans', () => {
         ];
         await f.start();expect(f.onSummary).not.toHaveBeenCalled();
         database.parts[2].data = JSON.stringify(f.part('two', 'Second'));
-        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'));
-    });
+        await vi.waitFor(() => expect(f.onSummary).toHaveBeenCalledExactlyOnceWith('marker', 'First\n\nSecond', 'auto'), { timeout: 15_000 });
+    }, 30_000);
 
     it('does not attribute an old scan completion to a new session while its multipart prime is pending', async () => {
         const f = await fixture();
@@ -105,8 +105,8 @@ describe('OpenCode compaction storage scans', () => {
         };
         const aGate = gate(aFile);const bGate = gate(bFile);
         try {
-            // Full CLI suite load can delay the 20ms poll; bump mtime so the
-            // version gate always re-enters readFile (#323).
+            // Full CLI suite load can delay the 20ms poll; keep the test patient
+            // and bump mtime so the version gate always re-enters readFile.
             const base = Date.now() + 60_000;
             await f.write('part/summary/one.json', f.part('one', 'Updated A'));
             await utimes(aFile, new Date(base), new Date(base));
@@ -114,7 +114,7 @@ describe('OpenCode compaction storage scans', () => {
             scanner.onNewSession('other');await bGate.started;
             aGate.release();await new Promise(resolve => setTimeout(resolve, 30));
             expect(onSummary).not.toHaveBeenCalled();
-            bGate.release();await vi.waitFor(() => expect(onSummary).toHaveBeenCalledExactlyOnceWith('b-marker', 'First\n\nSecond', 'auto'));
+            bGate.release();await vi.waitFor(() => expect(onSummary).toHaveBeenCalledExactlyOnceWith('b-marker', 'First\n\nSecond', 'auto'), { timeout: 15_000 });
         } finally { aGate.release();bGate.release(); }
     }, 20_000);
 
@@ -128,16 +128,16 @@ describe('OpenCode compaction storage scans', () => {
         let release!: () => void;const wait = new Promise<void>(resolve => { release = resolve; });const entered = vi.fn();reads.set(file, { wait, entered });
         try {
             // Fast machines can rewrite with the same mtimeMs; bump above the
-            // already-recorded version so the scanner re-enters readFile (#323).
+            // already-recorded version so the scanner re-enters readFile.
             const base = Date.now() + 60_000;
             await f.write('part/summary/one.json', f.part('one', 'Stale A'));
             await utimes(file, new Date(base), new Date(base));
-            await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1));
-            scanner.onNewSession('other');await vi.waitFor(() => expect(found).toHaveBeenCalledWith('other'));
+            await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1), { timeout: 15_000 });
+            scanner.onNewSession('other');await vi.waitFor(() => expect(found).toHaveBeenCalledWith('other'), { timeout: 15_000 });
             await f.write('part/summary/one.json', f.part('one', 'Current A'));
             await utimes(file, new Date(base + 60_000), new Date(base + 60_000));
-            scanner.onNewSession('ses');await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2));
-            release();await vi.waitFor(() => expect(events).toContain('Current A'));
+            scanner.onNewSession('ses');await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2), { timeout: 15_000 });
+            release();await vi.waitFor(() => expect(events).toContain('Current A'), { timeout: 15_000 });
             expect(events).not.toContain('Stale A');
         } finally { release(); }
     }, 20_000);

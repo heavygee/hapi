@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, usesNativePermissionSelect, usesSharedPermissionModeState, getEffortRequestWireField, isEffortLaunchGatedBySelectedModel, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -12,9 +12,6 @@ import { useSpawnSession } from '@/hooks/mutations/useSpawnSession'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
 import { useCursorModelsForMachine } from '@/hooks/queries/useCursorModelsForMachine'
 import { useAgyModels } from '@/hooks/queries/useAgyModels'
-import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
-import { getClaudeLaunchModelOptions } from '@/components/AssistantChat/modelOptions'
-import { getClaudeComposerEffortOptions } from '@/components/AssistantChat/claudeEffortOptions'
 import { useDshModelsForMachine } from '@/hooks/queries/useDshModels'
 import { useOpencodeModelsForCwd } from '@/hooks/queries/useOpencodeModelsForCwd'
 import { useOpencodeModelVariants } from '@/hooks/queries/useOpencodeModelVariants'
@@ -27,6 +24,7 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useActiveSuggestions, type Suggestion } from '@/hooks/useActiveSuggestions'
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
+import { seedComposerDraftIfEmpty } from '@/lib/seedComposerDraft'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
@@ -68,14 +66,14 @@ import { ModelSelector } from './ModelSelector'
 import { OpencodeModelSelector } from './OpencodeModelSelector'
 import { EffortField } from './EffortField'
 import { shouldEnableOpencodeModelDiscovery } from './opencodeModelsGate'
-import { buildGrokEffortOptions, buildGrokModelOptions, shouldEnableGrokModelDiscovery } from './grokModels'
-import { buildKimiModelOptions, shouldEnableKimiModelDiscovery } from './grokModels'
+import { buildGrokEffortOptions, buildGrokModelOptions, shouldEnableGrokModelDiscovery, buildKimiModelOptions, shouldEnableKimiModelDiscovery } from './grokModels'
 import { groupModelsByProvider } from '@/components/AssistantChat/piModelGroups'
 import { isThinkingLevelSupported } from '@/components/AssistantChat/piThinkingLevelOptions'
 import {
     loadPreferredAgent,
     loadPreferredLaunchSettings,
     loadPreferredYoloMode,
+    hasSavedPreferredYoloMode,
     resolvePreferredLaunchSettings,
     savePreferredAgent,
     savePreferredLaunchSettings,
@@ -106,10 +104,22 @@ export function NewSession(props: {
     machines: Machine[]
     isLoading?: boolean
     onSuccess: (sessionId: string) => void
+    /**
+     * Fires only for a genuine fresh spawn (the plain create-session success
+     * path) — never for the Codex duplicate-merge redirect, Codex-import
+     * resume, or Pi-import reopen paths, which `onSuccess` also covers.
+     * Those three represent unrelated operator actions reachable from the
+     * same /sessions/new page a board-spawn navigated to; delivering a
+     * board's briefing to whatever session one of them produces would send
+     * the wrong content to the wrong session (Codex review, hapi#238).
+     */
+    onSessionCreated?: (sessionId: string) => void
     onCancel: () => void
     onChooseFolder?: (args: { machineId: string | null; directory: string }) => void
     initialDirectory?: string
     initialMachineId?: string
+    /** Seeds the new session's composer draft (editable, not sent automatically) once creation succeeds — e.g. a to-do item's title/URL/body (hapi#235/#238). */
+    initialMessage?: string
 }) {
     const { haptic } = usePlatform()
     const { t } = useTranslation()
@@ -129,9 +139,9 @@ export function NewSession(props: {
     // restrictive hub config. Errors unlock Create with local/sticky defaults.
     const hubDefaultsPending = hubSettingsQuery.isPending
     const seededFromHubRef = useRef(false)
-    // Snapshot sticky localStorage keys before the mount effect persists the
-    // agent. Only explicit toggle edits persist a Yolo preference; mounting or
-    // seeding hub defaults must not manufacture a legacy migration candidate.
+    // Snapshot sticky localStorage keys before mount effects call
+    // savePreferredAgent / savePreferredYoloMode (those write keys even on a
+    // fresh browser, which would permanently skip hub seeding).
     const [initialStickyPreferences] = useState(() => {
         try {
             return {
@@ -154,6 +164,17 @@ export function NewSession(props: {
     const [suppressSuggestions, setSuppressSuggestions] = useState(false)
     const [isDirectoryFocused, setIsDirectoryFocused] = useState(false)
     const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
+    // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
+    // native-select move). null = no sticky key; true/false = migrate into native mode.
+    const [legacyYoloBridge] = useState(() => {
+        if (!hasSavedPreferredYoloMode()) {
+            return null
+        }
+        return {
+            agent: loadPreferredAgent(),
+            enabled: loadPreferredYoloMode()
+        }
+    })
     const [model, setModel] = useState('auto')
     const editedPermissionRef = useRef(false)
     const editedAgentRef = useRef(false)
@@ -195,6 +216,7 @@ export function NewSession(props: {
     const [isImportingPiSession, setIsImportingPiSession] = useState(false)
     const [isBulkImportingPiSessions, setIsBulkImportingPiSessions] = useState(false)
     const [isPiImportDialogOpen, setIsPiImportDialogOpen] = useState(false)
+    const piLoadGenerationRef = useRef(0)
     const opencodeImportApiAdapter = useMemo<LocalSessionImportApi>(() => ({
         getLocalSessions: (_flavor, cwd, adapterMachineId) => props.api.getOpencodeSessions(cwd ?? null, adapterMachineId ?? null),
         importLocalSessions: (_flavor, payload) => props.api.importOpencodeSessions(payload)
@@ -393,8 +415,23 @@ export function NewSession(props: {
             hubPeerSpawnDefaults.permissionMode,
             targetAgent
         )
-        if (!editedPermissionRef.current) {
-            if (usesSharedPermissionModeState(targetAgent)) {
+        const savedLaunch = machineId
+            ? loadPreferredLaunchSettings(machineId, targetAgent)
+            : null
+        if (!editedPermissionRef.current && !savedLaunch?.permissionMode) {
+            const migrationMode = getYoloToggleMigrationMode(targetAgent)
+            if (
+                legacyYoloBridge?.agent === targetAgent
+                && usesSharedPermissionModeState(targetAgent)
+                && migrationMode !== null
+            ) {
+                const bridged = legacyYoloBridge.enabled
+                    ? migrationMode
+                    : resolvePermissionModeForFlavor('default', targetAgent)
+                if (bridged) {
+                    setNativePermissionMode(bridged)
+                }
+            } else if (usesSharedPermissionModeState(targetAgent)) {
                 setNativePermissionMode(remappedPermission)
             } else if (targetAgent === 'grok') {
                 if (
@@ -410,13 +447,11 @@ export function NewSession(props: {
             }
         }
         const hubModelForTarget = hubPeerSpawnDefaults.models[targetAgent]?.trim()
-        if (!editedModelRef.current && hubModelForTarget) {
+        if (!editedModelRef.current && !savedLaunch?.model && hubModelForTarget) {
             if (targetAgent === 'opencode') {
                 setOpencodeSelectedModel(hubModelForTarget)
             } else if (targetAgent === 'agy') {
                 setAgySelectedModel(hubModelForTarget)
-            } else if (targetAgent === 'dsh') {
-                setDshSelectedModel(hubModelForTarget)
             } else {
                 setModel(hubModelForTarget)
                 if (targetAgent === 'cursor') {
@@ -427,7 +462,7 @@ export function NewSession(props: {
         if (!hasStickyYolo && !editedPermissionRef.current) {
             setYoloMode(isYoloStylePermissionMode(remappedPermission))
         }
-    }, [agent, hubPeerSpawnDefaults, initialStickyPreferences])
+    }, [agent, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId])
 
     useEffect(() => {
         if (props.machines.length === 0) return
@@ -455,24 +490,11 @@ export function NewSession(props: {
         api: props.api,
         machineId,
     })
-    const agentOptions = useMemo<AgentAvailabilityEntry[]>(() => {
-        if (!machineId || agentAvailability.isLoading || agentAvailability.error) return []
-
-        const availabilityByAgent = new Map(
-            agentAvailability.agents.map((entry) => [entry.agent, entry])
-        )
-        return CREATABLE_AGENT_FLAVORS
-            .map((agentFlavor) => availabilityByAgent.get(agentFlavor) ?? {
-                agent: agentFlavor,
-                available: false,
-                reason: 'not_found' as const,
-            })
-    }, [agentAvailability.agents, agentAvailability.error, agentAvailability.isLoading, machineId])
     const availableAgents = useMemo(
-        () => agentOptions
-            .filter((entry) => entry.available)
+        () => agentAvailability.agents
+            .filter((entry) => entry.available && entry.agent !== 'gemini')
             .map((entry) => entry.agent as AgentType),
-        [agentOptions]
+        [agentAvailability.agents]
     )
     const selectedAgentAvailable = availableAgents.includes(agent)
 
@@ -870,15 +892,6 @@ export function NewSession(props: {
         machineId,
         enabled: agent === 'agy' && Boolean(machineId)
     })
-    const agyModelChoices = useMemo(
-        () => getAgyModelChoices(agyModelsState.availableModels),
-        [agyModelsState.availableModels]
-    )
-    const agySelectedChoice = agyModelChoices.find((choice) => choice.modelId === agySelectedModel)
-    const agyEffortOptions = agySelectedChoice?.supportedEfforts.map((level) => ({
-        value: level,
-        label: level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
-    })) ?? []
     const dshModelsState = useDshModelsForMachine({
         api: props.api,
         machineId,
@@ -889,36 +902,6 @@ export function NewSession(props: {
         machineId,
         enabled: agent === 'pi' && Boolean(machineId)
     })
-    const claudeModelsState = useClaudeModels({
-        api: props.api,
-        machineId,
-        enabled: agent === 'claude' && Boolean(machineId)
-    })
-    const claudeModelOptions = useMemo(() => (
-        agent === 'claude'
-            ? getClaudeLaunchModelOptions(claudeModelsState.availableModels, model, t('newSession.claudeModel.notListed'), t('misc.otherModels'))
-            : undefined
-    ), [agent, claudeModelsState.availableModels, model, t])
-    const claudeEffortOptions = useMemo(() => {
-        const levels = getClaudeEffortLevelsForModel(model === 'auto' ? null : model, claudeModelsState.availableModels)
-        return levels
-            ? getClaudeComposerEffortOptions(effort, levels).map((option) => ({ value: option.value ?? 'auto', label: option.label }))
-            : undefined
-    }, [claudeModelsState.availableModels, model, effort])
-    // However the model got here (picked, restored from a preference or a
-    // draft, or the catalog arriving after it), an effort that model does not
-    // offer is dropped. Only the Claude catalog carries effort levels, so other
-    // agents keep their effort.
-    useEffect(() => {
-        const nextEffort = resolveClaudeEffortForModel(
-            effort === 'auto' ? null : effort,
-            model === 'auto' ? null : model,
-            claudeModelsState.availableModels
-        )
-        if ((nextEffort ?? 'auto') !== effort) {
-            setEffort('auto')
-        }
-    }, [claudeModelsState.availableModels, model, effort])
     // Pi models are grouped by provider (optionSource: 'machine' in the agent
     // config descriptor). Option values are provider-qualified
     // (`provider/modelId`) so two providers sharing a modelId stay distinct;
@@ -1032,32 +1015,28 @@ export function NewSession(props: {
     ])
 
     useEffect(() => {
-        if (agent !== 'agy' || agyModelsState.isLoading || agyModelsState.error
-            || agyModelsState.availableModels.length === 0) return
-        if (agySelectedModel === null) {
-            if (effort !== 'auto') setEffort('auto')
+        if (
+            agent !== 'agy'
+            || agyModelsState.isLoading
+            || agyModelsState.error
+            || agySelectedModel === null
+            || agyModelPickedByUserRef.current
+        ) {
             return
         }
-        const selection = splitAgyModelSelection(agySelectedModel)
-        const choice = agyModelChoices.find((candidate) => candidate.modelId === agySelectedModel)
-            ?? agyModelChoices.find((candidate) => candidate.modelId === selection.model)
-        if (!choice) {
-            if (!agyModelPickedByUserRef.current) {
-                setAgySelectedModel(null)
-                setEffort('auto')
-            }
-            return
+        if (!agyModelsState.availableModels.some((candidate) => candidate.modelId === agySelectedModel)) {
+            setAgySelectedModel(null)
         }
-        if (choice.modelId !== agySelectedModel) setAgySelectedModel(choice.modelId)
-        const nextEffort = effort === 'auto' && choice.modelId !== agySelectedModel
-            ? selection.effort ?? 'auto'
-            : effort
-        setEffort(choice.supportedEfforts.some((level) => level === nextEffort) ? nextEffort : 'auto')
-    }, [agent, agyModelsState.availableModels, agyModelsState.error, agyModelsState.isLoading,
-        agyModelChoices, agySelectedModel, effort])
+    }, [
+        agent,
+        agyModelsState.availableModels,
+        agyModelsState.error,
+        agyModelsState.isLoading,
+        agySelectedModel
+    ])
 
     useEffect(() => {
-        // Prefer the hub default model when it is advertised for this cwd;
+        // Restore a remembered model when it is still advertised for this cwd;
         // otherwise auto-pick the backend default.
         if (
             agent !== 'opencode'
@@ -1081,10 +1060,15 @@ export function NewSession(props: {
         ) {
             return
         }
-        const hubModel = hubModelsRef.current?.opencode?.trim()
-        const hubModelAdvertised = hubModel
-            && opencodeModelsState.availableModels.some((candidate) => candidate.modelId === hubModel)
-        const fallback = (hubModelAdvertised ? hubModel : null)
+        const rememberedModel = machineId
+            ? loadPreferredLaunchSettings(machineId, 'opencode')?.model
+            : null
+        const rememberedModelAvailable = rememberedModel
+            && rememberedModel !== 'auto'
+            && opencodeModelsState.availableModels.some(
+                (candidate) => candidate.modelId === rememberedModel
+            )
+        const fallback = (rememberedModelAvailable ? rememberedModel : null)
             ?? opencodeModelsState.currentModelId
             ?? opencodeModelsState.availableModels[0]?.modelId
             ?? null
@@ -1120,17 +1104,28 @@ export function NewSession(props: {
         const preferred = resolvePreferredLaunchSettings(
             agent,
             savedLaunch,
+            legacyYoloBridge?.agent === agent ? legacyYoloBridge.enabled : null,
             hubPermissionModeRef.current
         )
 
-        // Model always seeds from the hub flavor default (Settings → Agents), never last-used.
         const hubModel = hubModelsRef.current?.[agent]?.trim()
-        const nextModel = agent === 'opencode' ? 'auto' : (hubModel || 'auto')
+        // Explicit saved `auto` is native Default — do not replace with hub model.
+        // Absent saved model may still inherit the hub flavor model.
+        const nextModel = agent === 'opencode'
+            ? 'auto'
+            : savedLaunch?.model !== undefined
+                ? preferred.model
+                : (hubModel || preferred.model)
         setModel(nextModel)
-        setCursorSelectedBase(agent === 'cursor' && hubModel ? hubModel : 'auto')
+        setCursorSelectedBase(
+            preferred.cursorSelectedBase !== 'auto'
+                ? preferred.cursorSelectedBase
+                : savedLaunch?.cursorSelectedBase !== undefined
+                    ? preferred.cursorSelectedBase
+                    : (agent === 'cursor' && hubModel ? hubModel : preferred.cursorSelectedBase)
+        )
         setEffort(preferred.effort)
         setModelReasoningEffort(preferred.modelReasoningEffort)
-        setServiceTier(agent === 'codex' ? preferred.serviceTier ?? 'standard' : 'standard')
         if (usesSharedPermissionMode) {
             setNativePermissionMode(preferred.permissionMode ?? resolvePermissionModeForFlavor('default', agent))
         }
@@ -1147,15 +1142,37 @@ export function NewSession(props: {
                 setGrokPermissionMode('bypassPermissions')
             }
         }
-        // Flavor-specific selectors own the spawn model for OpenCode / AGY: hub, else native Default (null).
-        setOpencodeSelectedModel(agent === 'opencode' ? hubModel || null : null)
+        // Flavor-specific selectors own the spawn model for OpenCode / AGY.
+        // Prefer a concrete saved model, else hub, else native Default (null).
+        if (agent === 'opencode') {
+            if (savedLaunch?.model !== undefined && savedLaunch.model !== 'auto') {
+                setOpencodeSelectedModel(savedLaunch.model)
+            } else if (savedLaunch?.model === 'auto') {
+                setOpencodeSelectedModel(null)
+            } else {
+                setOpencodeSelectedModel(hubModel || null)
+            }
+        } else {
+            setOpencodeSelectedModel(null)
+        }
         agyModelPickedByUserRef.current = false
-        setAgySelectedModel(agent === 'agy' ? hubModel || null : null)
-        // Validate restored DSH models against the selected machine's catalog.
+        if (agent === 'agy') {
+            if (savedLaunch?.model !== undefined && savedLaunch.model !== 'auto') {
+                setAgySelectedModel(savedLaunch.model)
+            } else if (savedLaunch?.model === 'auto') {
+                setAgySelectedModel(null)
+            } else {
+                setAgySelectedModel(hubModel || null)
+            }
+        } else {
+            setAgySelectedModel(null)
+        }
+        // Restored DSH tuples are validated against the machine catalog by the
+        // effect above (drops selections the catalog no longer advertises).
         setDshSelectedModel(
-            agent === 'dsh' && nextModel !== 'auto' ? nextModel : null
+            agent === 'dsh' && preferred.model !== 'auto' ? preferred.model : null
         )
-    }, [agent, machineId, usesSharedPermissionMode])
+    }, [agent, legacyYoloBridge, machineId, usesSharedPermissionMode])
 
     useEffect(() => {
         if (
@@ -1512,6 +1529,17 @@ export function NewSession(props: {
         trimmedDirectory
     ])
 
+    // Every success path (plain spawn, Codex import, Pi import, duplicate
+    // merge) must seed the composer draft the same way — four call sites
+    // independently doing this already produced a missed spot (hapi#238
+    // Codex review, caught twice across two review passes), so centralize it
+    // here instead of leaving a fifth success path to copy-paste wrong.
+    // See seedComposerDraftIfEmpty's doc comment for why an existing draft
+    // at the target session id is preserved, not overwritten.
+    const seedInitialMessageDraft = useCallback((sessionId: string) => {
+        seedComposerDraftIfEmpty(sessionId, props.initialMessage)
+    }, [props.initialMessage])
+
     const handleMergeDuplicateSessions = useCallback(async () => {
         if (isMergingDuplicateSessions || pendingDuplicateSessionIds.length === 0) return
 
@@ -1840,6 +1868,12 @@ export function NewSession(props: {
         setCodexImportSessions([])
         setCodexImportMachineId(null)
         setSelectedPiImportSessionId(null)
+        // setPiImportSessions([]) / setPiImportMachineId(null) stood here. The
+        // fork held those as two useState pairs; this tree (like upstream) reads
+        // Pi sessions from the `piImport` hook instead — `piImport.sessions` at
+        // the dialog. The merge kept the setter CALLS and dropped the state, so
+        // both were undefined names (TS2552). Upstream's handleMachineChange is
+        // this list without those two lines.
         setSelectedOpencodeImportSessionId(null)
         setSelectedClaudeImportSessionId(null)
         const paths = getRecentPaths(newMachineId)
@@ -2062,24 +2096,24 @@ export function NewSession(props: {
                         : agent === 'cursor'
                         ? (model === 'auto' || !model ? 'auto' : model)
                         : (model !== 'auto' ? model : undefined)
-            const effortWireField = getEffortRequestWireField(agent)
-            const launchGatedByModel = isEffortLaunchGatedBySelectedModel(agent)
-            // Flavors that gate launch effort on the selected model only offer
-            // the levels that model advertises; the model choices the form
-            // supports today are the AGY catalog.
-            const selectedModelSupportedEfforts = agySelectedChoice?.supportedEfforts ?? null
-            const resolvedEffort = effortWireField === 'effort' && effort !== 'auto'
-                && (!launchGatedByModel || (agySelectedModel !== null
-                    && (!selectedModelSupportedEfforts || selectedModelSupportedEfforts.some((level) => level === effort))))
+            const resolvedEffort = (agent === 'claude' || agent === 'grok' || agent === 'pi') && effort !== 'auto'
                 ? effort
                 : undefined
-            const resolvedModelReasoningEffort = effortWireField === 'modelReasoningEffort' && modelReasoningEffort !== 'default'
+            const resolvedModelReasoningEffort = (agent === 'codex' || agent === 'opencode') && modelReasoningEffort !== 'default'
                 ? modelReasoningEffort
                 : undefined
             const preferredLaunchSettings = {
+                model: agent === 'agy'
+                    ? (agySelectedModel ?? 'auto')
+                    : agent === 'dsh'
+                        ? (dshSelectedModel ?? 'auto')
+                        : agent === 'opencode'
+                        ? (opencodeSelectedModel ?? 'auto')
+                        : model,
+                cursorSelectedBase,
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {})
+                ...(usesSharedPermissionMode ? { permissionMode: nativePermissionMode } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier
@@ -2263,6 +2297,9 @@ export function NewSession(props: {
                 clearNewSessionFormDraft()
                 setLastUsedMachineId(machineId)
                 addRecentPath(machineId, trimmedDirectory)
+    
+                seedInitialMessageDraft(result.sessionId)
+                props.onSessionCreated?.(result.sessionId)
                 props.onSuccess(result.sessionId)
                 return
             }
@@ -2384,7 +2421,7 @@ export function NewSession(props: {
             />
             <AgentSelector
                 agent={agent}
-                agents={agentOptions}
+                agents={availableAgents}
                 isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
                 onAgentChange={handleAgentChange}
             />
@@ -2403,7 +2440,7 @@ export function NewSession(props: {
                         {t('button.retry')}
                     </button>
                 </div>
-            ) : machineId && availableAgents.length === 0 ? (
+            ) : availableAgents.length === 0 ? (
                 <div className="px-3 py-2 text-xs text-red-600">
                     {t('newSession.noAvailableAgents')}
                 </div>
@@ -2490,7 +2527,6 @@ export function NewSession(props: {
                         ? `${t('newSession.model.loadFailed')}: ${dshModelsState.error}`
                         : null}
                     onModelChange={(value) => {
-                        editedModelRef.current = true
                         setDshSelectedModel(value === 'auto' ? null : value)
                     }}
                 />
@@ -2501,14 +2537,12 @@ export function NewSession(props: {
                     error={agyModelsState.error}
                     warning={agyModelsState.warning}
                     isFetching={agyModelsState.isFetching}
-                    availableModels={agyModelChoices}
+                    availableModels={agyModelsState.availableModels}
                     selectedModel={agySelectedModel}
                     onModelChange={(modelId) => {
                         editedModelRef.current = true
                         agyModelPickedByUserRef.current = modelId !== null
                         setAgySelectedModel(modelId)
-                        const levels = agyModelChoices.find((choice) => choice.modelId === modelId)?.supportedEfforts ?? []
-                        if (!levels.some((level) => level === effort)) setEffort('auto')
                     }}
                     onRetry={agyModelsState.refetch}
                 />
@@ -2583,7 +2617,7 @@ export function NewSession(props: {
                                             ? kimiModelOptions
                                             : agent === 'pi'
                                                 ? (showPiLaunchConfig ? piModelOptions : undefined)
-                                        : claudeModelOptions
+                                        : undefined
                         }
                         isDisabled={
                             isFormDisabled
@@ -2625,8 +2659,6 @@ export function NewSession(props: {
                     onReasoningEffortChange={setModelReasoningEffort}
                     isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
                     grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
-                    agyOptions={agyEffortOptions}
-                    claudeOptions={claudeEffortOptions}
                     codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
                     opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
                     piSelectedModel={agent === 'pi' ? piSelectedModel : null}

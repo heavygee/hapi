@@ -18,7 +18,12 @@ import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } f
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
-import { formatAttachmentsForClaude, formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import {
+    annotatePeerDeliveryForAgent,
+    formatAttachmentsForClaude,
+    formatMessageWithAttachments,
+    formatUserMessageForAgent
+} from '@/utils/attachmentFormatter';
 import { normalizeClaudeSessionModel } from './model';
 import { normalizeClaudeSessionEffort } from './effort';
 import { normalizeHookPermissionMode } from './utils/hookPermissionMode';
@@ -204,8 +209,10 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // no fork, and REJECTED, leaving onSessionFound to skip
                         // the id commit entirely. The hub then kept
                         // claudeSessionId pointing at the transcript the user had
-                        // just discarded. The guard must not fire on the user's
-                        // own /clear.
+                        // just discarded, which is a worse version of the hazard
+                        // the comment above exists to prevent. The guard protects
+                        // against Claude silently resuming something else; it must
+                        // not fire when the rotation is the user's own /clear.
                         currentSession.armResumeGuard(null);
                     }
                     currentSession.onSessionFound(sessionId);
@@ -277,7 +284,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     // The interactive TUI gets a separate settings file that also forwards
     // UserPromptSubmit/PreToolUse (their payloads carry permission_mode), so a
     // mode picked via shift+tab is inherited on local→remote switch. The
-    // remote SDK process keeps only the session/compaction observers: these extra hooks
+    // remote SDK process keeps the SessionStart-only file: these extra hooks
     // block Claude per prompt/tool call, and remote mode state is owned by the
     // hub/RPC path.
     const localHookSettingsPath = generateHookSettingsFile(hookServer.port, hookServer.token, {
@@ -904,17 +911,26 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             logger.debug(`[loop] User message received with no disallowed tools override, using current: ${currentDisallowedTools ? currentDisallowedTools.join(', ') : 'none'}`);
         }
 
-        // Check for special commands before processing
-        const specialCommand = parseSpecialCommand(message.content.text);
+        // Peer delivery must stay literal text — never receiver control syntax (#1203).
+        const isPeerDelivery = message.meta?.sentFrom === 'peer'
+        const specialCommand = isPeerDelivery
+            ? { type: null }
+            : parseSpecialCommand(message.content.text);
 
         // Native slash skills must stay at the start of the prompt. Regular
-        // messages keep the existing attachment-first format.
+        // messages keep the existing attachment-first format. Peer text must
+        // not run expandSkillReference ($skill → /skill) either.
         const attachmentText = formatAttachmentsForClaude(message.content.attachments);
-        const expandedText = currentSessionRef.current?.expandSkillReference(message.content.text, attachmentText)
-            ?? message.content.text;
-        const formattedText = expandedText !== message.content.text
-            ? expandedText
-            : formatMessageWithAttachments(message.content.text, message.content.attachments);
+        const expandedText = isPeerDelivery
+            ? message.content.text
+            : (currentSessionRef.current?.expandSkillReference(message.content.text, attachmentText)
+                ?? message.content.text);
+        const formattedText = annotatePeerDeliveryForAgent(
+            expandedText !== message.content.text
+                ? expandedText
+                : formatMessageWithAttachments(message.content.text, message.content.attachments),
+            message.meta
+        );
 
         if (specialCommand.type === 'compact') {
             logger.debug('[start] Detected /compact command');
@@ -983,7 +999,11 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 return;
             }
 
-            const planPrompt = formatMessageWithAttachments(specialCommand.prompt, message.content.attachments);
+            const planPrompt = formatUserMessageForAgent(
+                specialCommand.prompt,
+                message.content.attachments,
+                message.meta
+            );
             messageQueue.push(planPrompt, enhancedMode, localId);
             logger.debugLargeJson('[start] /plan command prompt pushed to queue:', message);
             return;
@@ -1200,12 +1220,6 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             throw new Error('Invalid session config payload');
         }
         const config = payload as { permissionMode?: unknown; model?: unknown; effort?: unknown };
-
-        // The remote launcher reverts the session mode when Claude refuses one.
-        const sessionPermissionMode = currentSessionRef.current?.getPermissionMode();
-        if (sessionPermissionMode && isPermissionModeAllowedForFlavor(sessionPermissionMode, 'claude')) {
-            currentPermissionMode = sessionPermissionMode as PermissionMode;
-        }
 
         if (config.permissionMode !== undefined) {
             currentPermissionMode = resolvePermissionMode(config.permissionMode);

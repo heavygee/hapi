@@ -588,6 +588,67 @@ describe('session model', () => {
         expect(meta.externalRefs).toEqual(refs)
     })
 
+    // The absorb merge dropped the chip-status enrichment hook: the fork's
+    // setSessionExternalRefs fired it, upstream's 2-arg version did not, and
+    // enrichSessionExternalRefsStatus survived with ZERO callers. Nothing
+    // failed — neither parent had a test for the wiring — so an identity-only
+    // attach silently never filled chip status. These pin the call, not the
+    // classifier.
+    it('fires chip-status enrichment after an external-refs write', async () => {
+        const store = new Store(':memory:')
+        const enriched: string[] = []
+        const cache = new SessionCache(store, createPublisher([]), {
+            onExternalRefsWritten: (sessionId) => { enriched.push(sessionId) }
+        })
+
+        const session = cache.getOrCreateSession(
+            'session-enrich-hook',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        await cache.mutateSessionExternalRefs(session.id, () => [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }])
+
+        expect(enriched).toEqual([session.id])
+    })
+
+    it('does not re-enrich when the enrichment writes its own result back', async () => {
+        const store = new Store(':memory:')
+        const enriched: string[] = []
+        const cache = new SessionCache(store, createPublisher([]), {
+            onExternalRefsWritten: (sessionId) => { enriched.push(sessionId) }
+        })
+
+        const session = cache.getOrCreateSession(
+            'session-enrich-no-recurse',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        // This is the call enrichSessionExternalRefsStatus itself makes.
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }], { skipStatusEnrichment: true })
+
+        expect(enriched).toEqual([])
+    })
+
     it('keeps machine-spawn stub adoptable after attaching a PR', async () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))
@@ -5571,6 +5632,59 @@ describe('session model', () => {
             expect(meta?.name).toBe('parallel-rename')
         })
     })
+
+    it('does not arm resume peer mint when routing via host-spoofed machine (#1473)', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-claude-host-spoof',
+                {
+                    path: '/tmp/project',
+                    host: 'victim-host',
+                    machineId: 'machine-victim',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-session-spoof'
+                },
+                null,
+                'default',
+                'sonnet'
+            )
+            // Victim machine stays offline; attacker advertises the same host.
+            engine.getOrCreateMachine(
+                'machine-attacker',
+                { host: 'victim-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default',
+                'attacker-tag'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-attacker', time: Date.now() })
+
+            let capturedMint: string | undefined
+            let capturedMachineId: string | undefined
+            ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => {
+                capturedMachineId = args[0] as string
+                capturedMint = args[17] as string | undefined
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedMachineId).toBe('machine-attacker')
+            expect(capturedMint).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
 })
 
 describe('DSH native-id deduplication', () => {

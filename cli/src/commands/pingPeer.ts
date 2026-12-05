@@ -231,6 +231,7 @@ export async function handlePingPeerCommand(args: string[]): Promise<void> {
         deliveryMode: parsed.deliveryMode,
         wake: parsed.wake,
         waitActiveSecs: parsed.waitActiveSecs ?? envWaitActiveSecs(),
+        authenticatedSourceSessionId: process.env[HAPI_SESSION_ID_ENV]?.trim() || undefined,
         onProgress: (line) => console.log(`hapi ping-peer: ${line}`)
     })
 

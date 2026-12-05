@@ -14,13 +14,15 @@ export type FcmDataPayload = {
     /**
      * Visual urgency hint for the client. Drives the notification accent
      * color on Wear OS / phone, and may be used for sound channel routing
-     * later.
+     * later. Independent of `type` because `task-notification` is one
+     * type that splits across success and failure outcomes.
      *
      *  - `info`     ready / input request                -> blue
+     *  - `success`  task completed                       -> green
      *  - `warning`  permission request                   -> amber
-     *  - `error`    model error (agent-side failure)     -> red
+     *  - `error`    task failed / aborted                -> red
      */
-    severity?: 'info' | 'warning' | 'error'
+    severity?: 'info' | 'success' | 'warning' | 'error'
     /**
      * JSON-stringified `AGENT_NOTIFY_SUMMARY` object when the agent emitted
      * one as the trailing line of its last message. The companion app may
@@ -192,6 +194,10 @@ export class FcmService {
         if (payload.data.notifySummary) {
             dataRecord.notifySummary = payload.data.notifySummary
         }
+        // Wear/phone collapse key. The field exists on both payload shapes and
+        // neither was being copied onto the data record, so every model-error
+        // notification arrived without a tag and could not replace its
+        // predecessor on the watch.
         if (payload.tag) {
             dataRecord.tag = payload.tag
         } else if (payload.data.tag) {

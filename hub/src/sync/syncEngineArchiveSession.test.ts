@@ -308,19 +308,6 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(timeoutMs).toBeLessThanOrEqual(90_000)
     })
 
-    it('does not archive when the runner confirms still_alive after KillSession miss', async () => {
-        const sessionId = insertActiveSession('sess-still-alive', 'machine-x')
-        setKillSessionMissingTarget()
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => 'still_alive'
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        const session = cache().getSession(sessionId)
-        expect(session?.active).toBe(true)
-        expect(session?.metadata?.lifecycleState).not.toBe('archived')
-    })
-
     it('always calls stopRunnerSession after a successful KillSession', async () => {
         const sessionId = insertActiveSession('sess-kill-ok', 'machine-x')
         setKillSessionOk()
@@ -433,72 +420,6 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(session?.metadata?.lifecycleState).not.toBe('archived')
     })
 
-    it('does NOT archive when the runner reports unknown after KillSession miss', async () => {
-        const sessionId = insertActiveSession('sess-unknown-to-runner', 'machine-x')
-        setKillSessionMissingTarget()
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => 'unknown'
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        const session = cache().getSession(sessionId)
-        expect(session?.active).toBe(true)
-        expect(session?.metadata?.lifecycleState).not.toBe('archived')
-    })
-
-    it('does NOT archive when KillSession succeeded but StopSession stays unknown without a confirmable pid', async () => {
-        // KillSession ack alone is not exit proof; without a pid the runner
-        // cannot confirm termination of an untracked CLI (#1910).
-        const sessionId = insertActiveSession('sess-kill-ok-unknown-no-pid', 'machine-x')
-        setKillSessionOk()
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => 'unknown'
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        const session = cache().getSession(sessionId)
-        expect(session?.active).toBe(true)
-        expect(session?.metadata?.lifecycleState).not.toBe('archived')
-    })
-
-    it('does NOT archive when KillSession pid confirm lacks a start marker (PID reuse guard)', async () => {
-        const sessionId = insertActiveSession('sess-kill-ok-pid-no-marker', 'machine-x')
-        setKillSessionOk({ pid: 4242 })
-        const stopCalls: Array<{ sid: string; marker?: string }> = []
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async (_machineId: string, sid: string, opts?: { processStartMarker?: string }) => {
-                stopCalls.push({ sid, marker: opts?.processStartMarker })
-                return 'unknown'
-            }
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        // Without a marker, do not attempt the raw-PID confirm kill.
-        expect(stopCalls).toEqual([{ sid: sessionId, marker: undefined }])
-        expect(cache().getSession(sessionId)?.active).toBe(true)
-    })
-
-    it('does NOT archive when KillSession pid confirm still reports unknown (socket drop is not exit)', async () => {
-        const sessionId = insertActiveSession('sess-kill-ok-pid-unknown', 'machine-x')
-        setKillSessionOk({ pid: 4242, processStartMarker: 'started-at-1' })
-        const stopCalls: Array<{ sid: string; marker?: string }> = []
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async (_machineId: string, sid: string, opts?: { processStartMarker?: string }) => {
-                stopCalls.push({ sid, marker: opts?.processStartMarker })
-                return 'unknown'
-            }
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        expect(stopCalls).toEqual([
-            { sid: sessionId, marker: undefined },
-            { sid: 'PID-4242', marker: 'started-at-1' },
-        ])
-        const session = cache().getSession(sessionId)
-        expect(session?.active).toBe(true)
-        expect(session?.metadata?.lifecycleState).not.toBe('archived')
-    })
-
     it('archives when KillSession pid confirm returns already_gone after session-id unknown', async () => {
         const sessionId = insertActiveSession('sess-kill-ok-pid-gone', 'machine-x')
         setKillSessionOk({ pid: 4242, processStartMarker: 'started-at-1' })
@@ -538,23 +459,6 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         ])
         expect(cache().getSession(sessionId)?.active).toBe(false)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-    })
-
-    it('does NOT archive when metadata.hostPid confirm reports still_alive', async () => {
-        const sessionId = insertActiveSession('sess-hostpid-alive', 'machine-x', 3704400)
-        setKillSessionMissingTarget()
-        const stopCalls: string[] = []
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async (_machineId: string, sid: string) => {
-                stopCalls.push(sid)
-                return sid === 'PID-3704400' ? 'still_alive' : 'unknown'
-            }
-
-        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
-
-        expect(stopCalls).toEqual([sessionId, 'PID-3704400'])
-        expect(cache().getSession(sessionId)?.active).toBe(true)
-        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
     })
 
     it('does NOT archive when StopSession fails ambiguously', async () => {
@@ -619,13 +523,255 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(stubId)?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('does NOT archive a non-stub runner session on unknown without hostPid', async () => {
+    it('does not archive when the runner confirms still_alive after KillSession miss for a WORKING peer', async () => {
+        const sessionId = insertActiveSession('sess-still-alive', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('archives a still-connected non-thinking Peer Done when StopSession still reports still_alive (#2020)', async () => {
+        // Soft stand-down: KillSession+StopSession could not confirm death, but
+        // transport is still alive and the agent is not WORKING — hub-author
+        // archive instead of forcing DELETE.
+        const sessionId = insertActiveSession('sess-peer-done-alive', 'machine-x')
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await engine.archiveSession(sessionId)
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(false)
+        expect(session?.metadata?.lifecycleState).toBe('archived')
+        expect(session?.metadata?.archivedBy).toBe('hub')
+    })
+
+    it('still refuses still_alive when the peer is thinking (WORKING) (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-working-alive', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow(/not controllable|still running/)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
+    it('refuses still_alive when thinking was cleared by heartbeat expiry (disconnected mid-turn) (#2021 Major)', async () => {
+        // expireInactive flips active=false and thinking=false after missed
+        // keepalives — that is NOT positive idle evidence. Soft stand-down
+        // must refuse so reconnect does not hub-archive a mid-turn worker.
+        const sessionId = insertActiveSession('sess-expired-thinking', 'machine-x')
+        const live = cache().getSession(sessionId)!
+        live.thinking = true
+        live.activeAt = Date.now() - 600_000
+        expect(cache().expireInactive(Date.now())).toContain(sessionId)
+        expect(live.active).toBe(false)
+        expect(live.thinking).toBe(false)
+
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow(/not controllable|still running/)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('refuses still_alive when lifecycle is idle but transport already expired (#2021 Major)', async () => {
+        // Stale lifecycleState=idle after disconnect is not fresh idle evidence:
+        // the OS process may have started local work while the hub still shows
+        // idle + thinking=false (expireInactive / cache restore).
+        const sessionId = insertActiveSession('sess-idle-lifecycle-stale', 'machine-x')
+        const live = cache().getSession(sessionId)!
+        live.active = false
+        live.thinking = false
+        live.metadata = { ...live.metadata!, lifecycleState: 'idle' }
+
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow(/not controllable|still running/)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('idle')
+    })
+
+    it('archives still-connected keepalive-idle Peer Done when StopSession is still_alive (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-idle-lifecycle-connected', 'machine-x')
+        const live = cache().getSession(sessionId)!
+        live.thinking = false
+        live.metadata = { ...live.metadata!, lifecycleState: 'idle' }
+        expect(live.active).toBe(true)
+
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('does NOT archive when both KillSession and machine StopSession targets are missing for a WORKING peer', async () => {
+        // #1911 bot Major: both RPC targets missing is not proof the detached
+        // CLI exited (KillMode=process orphans survive). Keep the row
+        // unconfirmed until StopSession can run after the runner reconnects.
+        // #2020: only Peer Done (non-thinking) may soft stand-down past this.
+        const sessionId = insertActiveSession('sess-machine-unreachable', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RpcTargetMissingError('StopSession', 'handler-not-registered') }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('does NOT archive when machine StopSession is missing but KillSession was reachable for a WORKING peer', async () => {
+        // Machine socket alone missing is not proof the detached child is gone
+        // (KillMode=process). KillSession succeeded → refuse without confirm while WORKING.
+        const sessionId = insertActiveSession('sess-machine-only-missing', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionOk()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RpcTargetMissingError('StopSession', 'handler-not-registered') }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('does NOT archive when the runner reports unknown after KillSession miss for a WORKING peer', async () => {
+        const sessionId = insertActiveSession('sess-unknown-to-runner', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'unknown'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('archives Peer Done when KillSession succeeded but StopSession stays unknown without a confirmable pid (#2020)', async () => {
+        // KillSession ack alone is not exit proof (#1910), but a non-thinking
+        // Peer Done may soft stand-down with hub-authored archive (#2020).
+        const sessionId = insertActiveSession('sess-kill-ok-unknown-no-pid', 'machine-x')
+        setKillSessionOk()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'unknown'
+
+        await engine.archiveSession(sessionId)
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(false)
+        expect(session?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('does NOT archive when KillSession pid confirm lacks a start marker for a WORKING peer (PID reuse guard)', async () => {
+        const sessionId = insertActiveSession('sess-kill-ok-pid-no-marker', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionOk({ pid: 4242 })
+        const stopCalls: Array<{ sid: string; marker?: string }> = []
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string, opts?: { processStartMarker?: string }) => {
+                stopCalls.push({ sid, marker: opts?.processStartMarker })
+                return 'unknown'
+            }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        // Without a marker, do not attempt the raw-PID confirm kill.
+        expect(stopCalls).toEqual([{ sid: sessionId, marker: undefined }])
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
+    it('does NOT archive when KillSession pid confirm still reports unknown for a WORKING peer', async () => {
+        const sessionId = insertActiveSession('sess-kill-ok-pid-unknown', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionOk({ pid: 4242, processStartMarker: 'started-at-1' })
+        const stopCalls: Array<{ sid: string; marker?: string }> = []
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string, opts?: { processStartMarker?: string }) => {
+                stopCalls.push({ sid, marker: opts?.processStartMarker })
+                return 'unknown'
+            }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        expect(stopCalls).toEqual([
+            { sid: sessionId, marker: undefined },
+            { sid: 'PID-4242', marker: 'started-at-1' },
+        ])
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('does NOT archive when metadata.hostPid confirm reports still_alive for a WORKING peer', async () => {
+        const sessionId = insertActiveSession('sess-hostpid-alive', 'machine-x', 3704400)
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        const stopCalls: string[] = []
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopCalls.push(sid)
+                return sid === 'PID-3704400' ? 'still_alive' : 'unknown'
+            }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        expect(stopCalls).toEqual([sessionId, 'PID-3704400'])
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('does NOT archive when StopSession fails ambiguously for a WORKING peer', async () => {
+        const sessionId = insertActiveSession('sess-machine-ambiguous-failure', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new Error('ack timeout') }
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow()
+
+        const session = cache().getSession(sessionId)
+        expect(session?.active).toBe(true)
+        expect(session?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('does NOT archive a WORKING non-stub runner session on unknown without hostPid', async () => {
         const sessionId = insertActiveSession('sess-live-unknown-no-pid', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
         setKillSessionMissingTarget()
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
             async () => 'unknown'
 
         await expect(engine.archiveSession(sessionId)).rejects.toThrow()
         expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
+    it('archives a Peer Done non-stub runner session on unknown without hostPid (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-peer-done-unknown-no-pid', 'machine-x')
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'unknown'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 })

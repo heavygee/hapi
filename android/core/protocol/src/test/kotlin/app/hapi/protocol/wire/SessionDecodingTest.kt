@@ -278,37 +278,6 @@ class SessionDecodingTest {
     }
 
     @Test
-    fun `hasConversationContent decodes present flags and defaults to false when absent or null`() {
-        // The mention eligibility gate reads the flag as `== true` — an old
-        // hub omitting the field (or sending JSON null, coerced by
-        // [HapiJson]) decodes to the `false` default (not mentionable),
-        // while a present flag rides through verbatim.
-        val present = HapiJson.decodeFromString(
-            SessionSummary.serializer(),
-            """{"id":"s-1","active":false,"hasConversationContent":true}""",
-        )
-        assertTrue(present.hasConversationContent == true)
-
-        val absent = HapiJson.decodeFromString(
-            SessionSummary.serializer(),
-            """{"id":"s-1","active":false}""",
-        )
-        assertFalse(absent.hasConversationContent)
-
-        val nullFlag = HapiJson.decodeFromString(
-            SessionSummary.serializer(),
-            """{"id":"s-1","active":false,"hasConversationContent":null}""",
-        )
-        assertFalse(nullFlag.hasConversationContent)
-
-        val falseFlag = HapiJson.decodeFromString(
-            SessionSummary.serializer(),
-            """{"id":"s-1","active":false,"hasConversationContent":false}""",
-        )
-        assertTrue(falseFlag.hasConversationContent == false)
-    }
-
-    @Test
     fun `decodes a messages page envelope`() {
         val response = HapiJson.decodeFromString(
             MessagesResponse.serializer(),

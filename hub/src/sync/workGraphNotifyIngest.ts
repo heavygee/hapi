@@ -5,9 +5,13 @@ import {
     detectNotifySummaryNearMiss,
     extractAssistantPlainText,
     extractNotifySummary,
+    isBlockedNotifyStatus,
+    normalizeNotifyStatus,
+    pickNotifyNote,
     isLiveStreamSnapshot,
     unwrapRoleWrappedRecordEnvelope,
     type NotifySummary,
+    type SessionNotifySignal,
     type WorkGraphEvent,
     type WorkGraphEventCreate
 } from '@hapi/protocol'
@@ -156,6 +160,16 @@ function isInboundUserMessage(content: unknown): boolean {
     return asRecord(content)?.role === 'user'
 }
 
+/**
+ * True for a real operator prompt — the thing that answers a blocked agent.
+ * Excludes the Claude jsonl transcript echo, which replays the same prompt as
+ * a second `role=user` row and would otherwise look like a fresh reply.
+ */
+export function isOperatorReplyMessage(content: unknown): boolean {
+    if (!isInboundUserMessage(content)) return false
+    return asRecord(asRecord(content)?.meta)?.isTranscriptEcho !== true
+}
+
 function isCauseCandidate(message: StoredMessage, now: number = Date.now()): boolean {
     if (!isInboundUserMessage(message.content)) return false
     const meta = asRecord(asRecord(message.content)?.meta)
@@ -238,20 +252,6 @@ function loadMessagesForCause(
         if (cursorSeq != null) {
             return store.messages.getMessagesAfterSeq(sessionId, cursorSeq)
         }
-        // Retention may trim the cursor row while the ledger row (and its
-        // numeric causeSeq watermark) survives: resume after causeSeq instead
-        // of degrading to a full session read on every later notify. The
-        // watermark is only trustworthy while every remaining row sits above
-        // it — a history move (mergeSessionHistory) empties the session and
-        // restarts its seq space, leaving stale low watermarks that would
-        // skip freshly appended rows.
-        const trimmedSeq = readCauseSeq(previous?.payloadJson)
-        if (trimmedSeq != null) {
-            const minSeq = store.messages.getMinSeq(sessionId)
-            if (minSeq == null || minSeq > trimmedSeq) {
-                return store.messages.getMessagesAfterSeq(sessionId, trimmedSeq)
-            }
-        }
         return store.messages.getAllMessages(sessionId)
     }
     const afterSeq = readCauseSeq(previous?.payloadJson)
@@ -310,9 +310,7 @@ function consumedInboundIds(
  * Sequential rule: first unconsumed invoked inbound is the cause identity.
  * causeSeq advances past other invoked inbounds before this assistant (one
  * Claude batch can join several same-mode prompts). Uninvoked leftovers wait.
- * No new invoked inbound → sticky copy of the previous event's cause, with the
- * resume point (causeSeq + causeCursorMessageId) advanced past this assistant
- * turn when no waiting inbound below it can still mature into a cause.
+ * No new invoked inbound → sticky copy of the previous event's cause.
  */
 function batchCauseCursor(
     messages: StoredMessage[],
@@ -332,32 +330,10 @@ function batchCauseCursor(
     return { causeSeq: maxSeq, causeCursorMessageId: cursorId }
 }
 
-/**
- * An inbound below the resume watermark that can still mature into a cause
- * later (queued/not yet invoked, or unmatured scheduled). While any exist, the
- * resume point must not advance past them or they would never be attributed.
- * Transcript echoes and already-consumed rows are dead ends.
- */
-function hasWaitingInbound(
-    messages: StoredMessage[],
-    watermark: number,
-    consumed: Set<string>,
-    now: number = Date.now()
-): boolean {
-    return messages.some((message) => (
-        message.seq < watermark
-        && !consumed.has(message.id)
-        && isInboundUserMessage(message.content)
-        && asRecord(asRecord(message.content)?.meta)?.isTranscriptEcho !== true
-        && (message.invokedAt === null || (message.scheduledAt != null && message.scheduledAt > now))
-    ))
-}
-
 export function resolveWorkAdCause(params: {
     messages: StoredMessage[]
     previousWorkAds: WorkGraphEvent[]
     assistantSeq?: number | null
-    assistantMessageId?: string | null
 }): { cause: WorkAdCause | null; previousEventId: string | null } {
     const previous = params.previousWorkAds.at(-1) ?? null
     const consumed = consumedInboundIds(params.messages, params.previousWorkAds)
@@ -389,25 +365,6 @@ export function resolveWorkAdCause(params: {
     if (previous) {
         const sticky = readCauseFromPayload(previous.payloadJson)
         if (sticky) {
-            // Sticky copy keeps the cause identity but should still advance the
-            // resume point past this assistant turn when nothing below it can
-            // mature into a future cause. Automation-style sessions emit many
-            // notifies with no new invoked inbound; without the advance the
-            // resume point stays frozen at the original inbound and every
-            // notify re-reads and re-parses the whole session tail (zstd +
-            // JSON per row), growing without bound as the session grows.
-            const watermark = params.assistantSeq ?? null
-            const resumeMessageId = params.assistantMessageId ?? null
-            const canAdvance = watermark != null
-                && resumeMessageId != null
-                && watermark > (sticky.causeSeq ?? Number.NEGATIVE_INFINITY)
-                && !hasWaitingInbound(params.messages, watermark, consumed)
-            if (canAdvance) {
-                return {
-                    cause: { ...sticky, causeSeq: watermark, causeCursorMessageId: resumeMessageId },
-                    previousEventId: previous.id
-                }
-            }
             return { cause: sticky, previousEventId: previous.id }
         }
     }
@@ -536,6 +493,50 @@ function warnOnNotifySummaryNearMiss(input: NotifyIngestInput, plainText: string
  * Ledger rows are append-only audit: deleting the related session does not
  * delete work_ad rows (cold review M1).
  */
+/**
+ * Parse an agent message down to the compact signal the session list renders
+ * (#1717 blocked chrome).
+ *
+ * Shares the agent-message gating and footer extraction with the work-graph
+ * ingest below so both surfaces agree on what counts as a footer — the list
+ * must never light up on something the ledger ignored, or vice versa.
+ *
+ * `note` is only carried for blocked statuses: it exists to give the row
+ * tooltip something actionable, and storing it for every `done` footer would
+ * grow the /sessions payload for nothing.
+ */
+export function extractSessionNotifySignal(
+    content: unknown,
+    ts: number
+): SessionNotifySignal | null {
+    if (!isAgentMessageContent(content)) {
+        return null
+    }
+
+    const agentBody = unwrapRoleWrappedRecordEnvelope(content)
+    const agentContent = agentBody?.role === 'agent' ? agentBody.content : content
+    const plainText = extractAssistantPlainText(agentContent)
+    if (!plainText) {
+        return null
+    }
+
+    const notify = extractNotifySummary(plainText)
+    if (!notify) {
+        return null
+    }
+
+    const status = normalizeNotifyStatus(notify.status)
+    if (!status) {
+        return null
+    }
+
+    return {
+        status,
+        at: ts,
+        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
+    }
+}
+
 export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): NotifyIngestResult {
     if (!isAgentMessageContent(input.content)) {
         return null
@@ -557,14 +558,11 @@ export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): Notify
     // Cause is hub-derived from session messages SQL (no REST 200 cap).
     const previousWorkAds = listPreviousWorkAds(input.store, input.namespace, input.sessionId)
     const messages = loadMessagesForCause(input.store, input.sessionId, previousWorkAds)
-    // Direct seq lookup: the window above is incremental, so the notify-bearing
-    // assistant row (and its seq) is not guaranteed to be inside it.
-    const assistantSeq = input.store.messages.getSeqById(input.sessionId, input.messageId)
+    const assistantSeq = messages.find((message) => message.id === input.messageId)?.seq ?? null
     const { cause, previousEventId } = resolveWorkAdCause({
         messages,
         previousWorkAds,
-        assistantSeq,
-        assistantMessageId: input.messageId
+        assistantSeq
     })
 
     const create = buildWorkAdFromNotify({
@@ -598,5 +596,43 @@ export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): Notify
             return null
         }
         throw error
+    }
+}
+
+/**
+ * Ledger event for an operator's manual unblock (#1717).
+ *
+ * Pure so the payload the overseer reasons about is testable without standing
+ * up a SyncEngine. Carries the agent's prior claim alongside the operator's
+ * rationale, so a reader can distinguish "operator disagreed with the agent"
+ * from "operator resolved it elsewhere" — the two have very different
+ * implications for whether the agent's judgement should be trusted next time.
+ */
+export function buildOperatorUnblockEvent(input: {
+    sessionId: string
+    ownerUserId: string | number
+    reason: string
+    acknowledgedAt: number
+    priorNotify: NotifySummary | SessionNotifySignal | null
+}): WorkGraphEventCreate {
+    const principalId = String(input.ownerUserId)
+    const prior = input.priorNotify
+    return {
+        source_kind: 'operator',
+        source_ref: principalId,
+        sink_kind: 'session',
+        sink_ref: input.sessionId,
+        event_type: 'operator_unblock',
+        summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
+        related_session_id: input.sessionId,
+        provenance: 'hapi-web/session-action-menu',
+        payload_json: {
+            reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
+            acknowledged_at: input.acknowledgedAt,
+            prior_status: prior?.status ?? null,
+            prior_note: (prior && 'note' in prior ? prior.note : null) ?? null,
+            prior_at: (prior && 'at' in prior ? prior.at : null) ?? null
+        },
+        principal: { kind: 'human', id: principalId }
     }
 }

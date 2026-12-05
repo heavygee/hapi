@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'bun:test'
-import { WORK_GRAPH_MAX_STRING, WORK_GRAPH_MAX_SUMMARY } from '@hapi/protocol'
+import { WORK_GRAPH_MAX_STRING, WORK_GRAPH_MAX_SUMMARY, WorkGraphEventCreateSchema } from '@hapi/protocol'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
 import {
     WORK_AD_DEFAULT_TTL_MS,
+    buildOperatorUnblockEvent,
     buildWorkAdFromNotify,
+    extractSessionNotifySignal,
     ingestNotifySummaryFromMessage,
+    isOperatorReplyMessage,
     mapNotifyStatusToWorkAdStatus
 } from './workGraphNotifyIngest'
 
@@ -1051,155 +1054,123 @@ describe('ingestNotifySummaryFromMessage cause stamping', () => {
     })
 })
 
-describe('notify cause consumption watermark', () => {
-    it('sticky notify advances causeSeq to the assistant seq so the window stays bounded', () => {
-        const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('sess-watermark-sticky', {}, null, 'default')
+describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () => {
+    const ts = 1_700_000_000_000
 
-        const user = store.messages.addMessage(session.id, userInbound('the only prompt'))
-        const firstAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Turn one')))
-        const first = ingestNotify(store, session.id, 'default', firstAssistant.content, firstAssistant.id)
-        expect(first?.event.payloadJson).toMatchObject({ causeMessageId: user.id, causeSeq: user.seq })
-
-        // Automation-style follow-ups: every turn ends with a notify footer but
-        // no new invoked inbound arrives. The sticky copies must keep the
-        // identity but advance the watermark past each assistant turn —
-        // otherwise the frozen causeSeq makes every later notify re-read the
-        // whole session tail.
-        const secondAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Auto step')))
-        const second = ingestNotify(store, session.id, 'default', secondAssistant.content, secondAssistant.id)
-        expect(second?.event.payloadJson).toMatchObject({
-            causeMessageId: user.id,
-            causeText: 'the only prompt',
-            causeKind: 'webapp',
-            causeSeq: secondAssistant.seq
-        })
-
-        const thirdAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Auto step two')))
-        const third = ingestNotify(store, session.id, 'default', thirdAssistant.content, thirdAssistant.id)
-        expect(third?.event.payloadJson).toMatchObject({
-            causeMessageId: user.id,
-            causeText: 'the only prompt',
-            causeSeq: thirdAssistant.seq
-        })
-        expect((third?.event.payloadJson as { causeSeq?: number })?.causeSeq)
-            .toBeGreaterThan((second?.event.payloadJson as { causeSeq?: number })?.causeSeq ?? 0)
-    })
-
-    it('sticky chain resumes each load after the previous watermark, not the original inbound', () => {
-        const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('sess-watermark-resume', {}, null, 'default')
-
-        const user = store.messages.addMessage(session.id, userInbound('prompt'))
-        const firstAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('First')))
-        ingestNotify(store, session.id, 'default', firstAssistant.content, firstAssistant.id)
-
-        // Long agent tail without footers, then a sticky notify.
-        for (let i = 0; i < 20; i += 1) {
-            store.messages.addMessage(session.id, agentToolRow())
-        }
-
-        const loadCalls: string[] = []
-        const messageStore = store.messages as unknown as {
-            getMessagesAfterSeq: (sessionId: string, afterSeq: number) => unknown[]
-            getAllMessages: (sessionId: string) => unknown[]
-        }
-        const realAfterSeq = messageStore.getMessagesAfterSeq.bind(messageStore)
-        const realAll = messageStore.getAllMessages.bind(messageStore)
-        messageStore.getMessagesAfterSeq = (sessionId, afterSeq) => {
-            loadCalls.push(`after:${afterSeq}`)
-            return realAfterSeq(sessionId, afterSeq)
-        }
-        messageStore.getAllMessages = (sessionId) => {
-            loadCalls.push('all')
-            return realAll(sessionId)
-        }
-
-        const stickyAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Sticky')))
-        ingestNotify(store, session.id, 'default', stickyAssistant.content, stickyAssistant.id)
-        // Sticky notify loads incrementally from the previous cause (the only
-        // stamped resume point so far), never the full session.
-        expect(loadCalls).toEqual([`after:${user.seq}`])
-
-        const stickyTwo = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Sticky two')))
-        ingestNotify(store, session.id, 'default', stickyTwo.content, stickyTwo.id)
-        // The next load resumes after the advanced watermark (the previous
-        // sticky assistant), not after the original frozen inbound seq.
-        expect(loadCalls).toEqual([`after:${user.seq}`, `after:${stickyAssistant.seq}`])
-    })
-
-    it('retention-trimmed cursor row still loads incrementally via causeSeq', () => {
-        const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('sess-watermark-trimmed', {}, null, 'default')
-
-        const user = store.messages.addMessage(session.id, userInbound('prompt'))
-        const firstAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('First')))
-        const first = ingestNotify(store, session.id, 'default', firstAssistant.content, firstAssistant.id)
-        expect(first?.event.payloadJson).toMatchObject({
-            causeMessageId: user.id,
-            causeCursorMessageId: user.id
-        })
-
-        // Retention trims old rows: the cursor message disappears while the
-        // ledger row (and its causeSeq watermark) survives. A dangling cursor
-        // id must not degrade the next notify into a full session read.
-        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
-            'DELETE FROM messages WHERE session_id = ? AND seq <= ?',
-            session.id,
-            user.seq
+    it('lowercases the status and carries the action as the operator note', () => {
+        const signal = extractSessionNotifySignal(
+            assistantOutput('Stuck.\nAGENT_NOTIFY_SUMMARY {"version":1,"status":"BLOCKED","action":"need prod creds","summary":"cannot deploy"}'),
+            ts
         )
-        expect(store.messages.getSeqById(session.id, user.id)).toBeNull()
-
-        const fullReads = { count: 0 }
-        const messageStore = store.messages as unknown as { getAllMessages: (sessionId: string) => unknown[] }
-        const realAll = messageStore.getAllMessages.bind(messageStore)
-        messageStore.getAllMessages = (sessionId) => {
-            fullReads.count += 1
-            return realAll(sessionId)
-        }
-
-        const nextUser = store.messages.addMessage(session.id, userInbound('after trim'))
-        const nextAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('After trim')))
-        const next = ingestNotify(store, session.id, 'default', nextAssistant.content, nextAssistant.id)
-        expect(next?.event.payloadJson).toMatchObject({ causeMessageId: nextUser.id, causeText: 'after trim' })
-
-        const stickyAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Sticky')))
-        const sticky = ingestNotify(store, session.id, 'default', stickyAssistant.content, stickyAssistant.id)
-        expect(sticky?.event.payloadJson).toMatchObject({
-            causeMessageId: nextUser.id,
-            causeSeq: stickyAssistant.seq
-        })
-        expect(fullReads.count).toBe(0)
+        expect(signal).toEqual({ status: 'blocked', at: ts, note: 'need prod creds' })
     })
 
-    it('legacy row without causeSeq or cursor still full-reads and consumes correctly', () => {
-        const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('sess-watermark-legacy', {}, null, 'default')
-        const oldUser = store.messages.addMessage(session.id, userInbound('old prompt'))
-        const oldAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Legacy')))
-        store.workGraph.insertEvent('default', {
-            source_kind: 'session',
-            source_ref: session.id,
-            event_type: 'work_ad',
-            related_session_id: session.id,
-            summary: 'legacy',
-            provenance: 'AGENT_NOTIFY_SUMMARY',
-            payload_json: {
-                status: 'done',
-                messageId: oldAssistant.id,
-                causeMessageId: oldUser.id,
-                causeText: 'old prompt',
-                causeKind: 'webapp'
-            },
-            principal: { kind: 'agent', id: `session:${session.id}`, on_behalf_of: '1' }
+    it('falls back to summary when the footer carries no action', () => {
+        const signal = extractSessionNotifySignal(
+            assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"stalled","summary":"waiting on review"}'),
+            ts
+        )
+        expect(signal).toEqual({ status: 'stalled', at: ts, note: 'waiting on review' })
+    })
+
+    it('keeps non-blocking statuses but stores no note for them', () => {
+        // `done` must still be recorded: it is what clears a stale `blocked`.
+        const signal = extractSessionNotifySignal(
+            assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"done","action":"nothing","summary":"shipped"}'),
+            ts
+        )
+        expect(signal).toEqual({ status: 'done', at: ts, note: null })
+    })
+
+    it('ignores user messages and footerless agent prose', () => {
+        expect(extractSessionNotifySignal(
+            userInbound('AGENT_NOTIFY_SUMMARY {"version":1,"status":"blocked"}'),
+            ts
+        )).toBeNull()
+        expect(extractSessionNotifySignal(assistantOutput('just some prose'), ts)).toBeNull()
+    })
+
+    it('ignores a footer with no status', () => {
+        expect(extractSessionNotifySignal(
+            assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"summary":"no status here"}'),
+            ts
+        )).toBeNull()
+    })
+})
+
+describe('isOperatorReplyMessage (#1717 backfill boundary)', () => {
+    it('recognises a real operator prompt', () => {
+        expect(isOperatorReplyMessage(userInbound('unblocked: use the staging key'))).toBe(true)
+    })
+
+    it('ignores the Claude transcript echo of that same prompt', () => {
+        // The echo replays the prompt as a second role=user row; treating it as
+        // a fresh reply would move the backfill boundary past a real footer.
+        expect(isOperatorReplyMessage(
+            userInbound('unblocked: use the staging key', 'cli', { isTranscriptEcho: true })
+        )).toBe(false)
+    })
+
+    it('ignores agent output', () => {
+        expect(isOperatorReplyMessage(assistantOutput('working on it'))).toBe(false)
+    })
+})
+
+describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
+    it('records the operator rationale against the session, as a human principal', () => {
+        const event = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 42,
+            reason: 'handled outside HAPI',
+            acknowledgedAt: 1700,
+            priorNotify: { status: 'blocked', at: 1000, note: 'needs prod creds' }
         })
 
-        // No causeSeq and no causeCursorMessageId: the loader must fall back to
-        // the full read and still consume the already-attributed inbound.
-        const nextUser = store.messages.addMessage(session.id, userInbound('new prompt'))
-        const nextAssistant = store.messages.addMessage(session.id, assistantOutput(notifyFooter('Next')))
-        const next = ingestNotify(store, session.id, 'default', nextAssistant.content, nextAssistant.id)
-        expect(next?.event.payloadJson).toMatchObject({ causeMessageId: nextUser.id, causeText: 'new prompt' })
-        expect((next?.event.payloadJson as { causeSeq?: number })?.causeSeq).toBe(nextUser.seq)
+        expect(event.event_type).toBe('operator_unblock')
+        expect(event.related_session_id).toBe('sess-1')
+        expect(event.summary).toBe('handled outside HAPI')
+        expect(event.principal).toEqual({ kind: 'human', id: '42' })
+        expect(event.payload_json).toEqual({
+            reason: 'handled outside HAPI',
+            acknowledged_at: 1700,
+            // The agent's claim travels with the dismissal so a reader can tell
+            // "operator disagreed" from "resolved elsewhere".
+            prior_status: 'blocked',
+            prior_note: 'needs prod creds',
+            prior_at: 1000
+        })
+    })
+
+    it('is valid against the work-graph create schema', () => {
+        const event = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 'owner-abc',
+            reason: 'not actually blocked',
+            acknowledgedAt: 1700,
+            priorNotify: null
+        })
+        expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
+    })
+
+    it('survives an oversized rationale without breaking ledger bounds', () => {
+        const event = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 1,
+            reason: 'x'.repeat(WORK_GRAPH_MAX_SUMMARY * 2),
+            acknowledgedAt: 1,
+            priorNotify: null
+        })
+        expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
+    })
+
+    it('nulls the prior claim when no footer was stored', () => {
+        const event = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 1,
+            reason: 'abandoning this work',
+            acknowledgedAt: 5,
+            priorNotify: null
+        })
+        expect(event.payload_json).toMatchObject({ prior_status: null, prior_note: null, prior_at: null })
     })
 })

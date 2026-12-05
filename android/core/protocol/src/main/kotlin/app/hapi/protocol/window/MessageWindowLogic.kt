@@ -309,7 +309,6 @@ object MessageWindowLogic {
             else -> previous.oldestPosition
         }
         return previous.withMessages(kept).copy(
-            readThroughRevision = maxOf(previous.readThroughRevision ?: 0, page.readThroughRevision ?: 0, kept.maxOfOrNull { it.wire.contentRevision ?: 0 } ?: 0),
             hasMore = page.hasMore || (!replaceServerRows && previous.hasMore) || dropped.isNotEmpty(),
             epoch = page.epoch,
             oldestPosition = oldest,
@@ -363,7 +362,6 @@ object MessageWindowLogic {
         }
         val newest = maxPosition(nextAfter, merged.newestPosition)
         return merged.copy(
-            readThroughRevision = maxOf(merged.readThroughRevision ?: 0, page.readThroughRevision ?: 0, merged.messages.maxOfOrNull { it.wire.contentRevision ?: 0 } ?: 0),
             epoch = page.epoch,
             newestPosition = newest,
             warning = null,
@@ -552,8 +550,7 @@ object MessageWindowLogic {
         } else {
             currentNewest
         }
-        return merged.copy(newestPosition = newest,
-            readThroughRevision = merged.readThroughRevision?.let { revision -> maxOf(revision, incoming.maxOfOrNull { it.wire.contentRevision ?: 0 } ?: 0) })
+        return merged.copy(newestPosition = newest)
     }
 
     /** Optimistic append (web `appendOptimisticMessage`): never advances the newest cursor. */
@@ -748,7 +745,7 @@ object MessageWindowLogic {
      */
     fun seededState(source: MessageWindowState, target: MessageWindowState): MessageWindowState =
         createState(target.sessionId)
-            .withMessages(source.messages.map { it.copy(wire = it.wire.copy(contentRevision = null)) })
+            .withMessages(source.messages.toList())
             .copy(
                 hasMore = source.hasMore,
                 tailRevision = source.tailRevision,

@@ -4,14 +4,9 @@
  * Lower `keep` stays on the row longer. Higher `keep` moves into More first.
  * Rank is survival, not paint order. Search is not a slot: it never sheds.
  *
- * Paint order groups by purpose: list controls next to search (machine menu,
- * sort and filter), then New, then navigation (browse, settings). Mark all
- * read comes last because it only shows with unread sessions; at the end its
- * coming and going never shifts the controls before it.
- *
  * Upstream controls:
  *   4 New
- *   5 Sort and filter
+ *   5 Session filter (unread lens)
  *   6 Settings
  *   7 Mark all read (#1773 bulk hygiene — reachable, not a neighbor of New)
  *   8 Browse
@@ -62,42 +57,26 @@ export function toolbarActionBudget(headerRowWidth: number, hasQuery: boolean): 
     return Math.max(0, headerRowWidth - searchReserve - rowPadding)
 }
 
-export type ToolbarShedMetrics = {
-    /** Rendered More button width. Defaults to TOOLBAR_MORE_PX. */
-    morePx?: number
-    /** Rendered column gap. Defaults to TOOLBAR_GAP_PX. */
-    gapPx?: number
-}
-
-function clusterWidth(
-    slots: readonly ToolbarShedSlot[],
-    includeMore: boolean,
-    metrics: ToolbarShedMetrics
-): number {
-    const morePx = metrics.morePx ?? TOOLBAR_MORE_PX
-    const gapPx = metrics.gapPx ?? TOOLBAR_GAP_PX
+function clusterWidth(slots: readonly ToolbarShedSlot[], includeMore: boolean): number {
     const itemCount = slots.length + (includeMore ? 1 : 0)
     if (itemCount === 0) return 0
-    const icons = slots.reduce((sum, slot) => sum + slot.widthPx, 0) + (includeMore ? morePx : 0)
-    return icons + gapPx * (itemCount - 1)
+    const icons = slots.reduce((sum, slot) => sum + slot.widthPx, 0) + (includeMore ? TOOLBAR_MORE_PX : 0)
+    return icons + TOOLBAR_GAP_PX * (itemCount - 1)
 }
 
 /**
  * Drop the highest `keep` until the cluster fits. Paint order of survivors
- * matches input order. `metrics` must be the rendered More width and gap
- * (font scale), not the 16px constants.
+ * matches input order.
  */
 export function shedToolbarSlots(
     slots: readonly ToolbarShedSlot[],
-    budgetPx: number,
-    metrics: ToolbarShedMetrics = {}
+    budgetPx: number
 ): { visibleIds: string[]; overflowIds: string[] } {
     const overflow: ToolbarShedSlot[] = []
     let visible = [...slots]
-    const gapPx = metrics.gapPx ?? TOOLBAR_GAP_PX
     // Tolerate one column-gap. Otherwise a hole the size of the next icon
     // (short by only the gap) stays empty, which reads as wasted space.
-    while (visible.length > 0 && clusterWidth(visible, overflow.length > 0, metrics) - gapPx > budgetPx) {
+    while (visible.length > 0 && clusterWidth(visible, overflow.length > 0) - TOOLBAR_GAP_PX > budgetPx) {
         let worstIndex = 0
         for (let index = 1; index < visible.length; index += 1) {
             const candidate = visible[index]

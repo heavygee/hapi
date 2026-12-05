@@ -35,6 +35,14 @@ export const MACHINE_CAPABILITIES = {
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
     ClaudeTranscriptStatus: RPC_METHODS.ClaudeTranscriptStatus,
     StopRunner: RPC_METHODS.StopRunner,
+    RunnerSelfUpgrade: RPC_METHODS.RunnerSelfUpgrade,
+    /**
+     * Marker (not an RPC): this runner understands hub-artifact
+     * `targetGeneration` fingerprints. Pre-generation binaries omit it, so the
+     * hub's offer still forces an apply at the same semver instead of a false
+     * "Already at X" no-op that leaves the skew banner stuck forever.
+     */
+    CliArtifactGeneration: 'cli-artifact-generation',
     UsageQuery: RPC_METHODS.UsageQuery,
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
     WorkspaceFileAccess: 'workspace-file-access',
@@ -53,6 +61,8 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.CursorChatStoreStatus,
     MACHINE_CAPABILITIES.ClaudeTranscriptStatus,
     MACHINE_CAPABILITIES.StopRunner,
+    MACHINE_CAPABILITIES.RunnerSelfUpgrade,
+    MACHINE_CAPABILITIES.CliArtifactGeneration,
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
     MACHINE_CAPABILITIES.LocalSessionImport,
@@ -60,8 +70,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
 
 /**
  * Capabilities the hub requires on every connected runner for features it
- * hard-depends on. Missing entries → operator-visible skew banner (+ optional
- * stop-runner ensure when a newer binary is already on disk).
+ * hard-depends on. Missing entries → operator-visible skew banner.
  */
 export const REQUIRED_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.AgentAvailability,

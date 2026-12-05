@@ -22,7 +22,6 @@ const STATIC_SPA_PATHS = new Set([
     '/settings/general',
     '/settings/display',
     '/settings/chat',
-    '/settings/shortcuts',
     '/settings/voice',
     '/settings/voice/voices',
     '/settings/voice/advanced',
@@ -228,9 +227,8 @@ export function classifyNoSchemeHref(
 }
 
 /**
- * Resolve a relative href/src against the directory of the Markdown file that
- * contains it. Returns null for URLs, absolute/home paths, fragment-only hrefs,
- * paths that `..` out of the file's root, and absolute results outside the workspace.
+ * Resolve a relative markdown href against the markdown file's own directory,
+ * refusing anything that escapes the workspace.
  */
 export function resolveMarkdownRelativePath(
     markdownFilePath: string,

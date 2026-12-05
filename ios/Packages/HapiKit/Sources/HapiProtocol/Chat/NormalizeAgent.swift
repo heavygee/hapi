@@ -1092,11 +1092,9 @@ func normalizeAgentRecord(
                 id: messageId,
                 localId: localId,
                 createdAt: createdAt,
-                content: .event(.compactSummary(
-                    summary: "",
-                    tokensBefore: asNumber(jsCoalesce(data["preTokens"], data["pre_tokens"])),
-                    estimatedTokensAfter: nil,
-                    compactionId: asString(data["id"])
+                content: .event(.compact(
+                    trigger: asString(data["trigger"]) ?? "auto",
+                    preTokens: asNumber(jsCoalesce(data["preTokens"], data["pre_tokens"])) ?? 0
                 )),
                 isSidechain: false,
                 meta: meta
@@ -1111,9 +1109,7 @@ func normalizeAgentRecord(
                 content: .event(.compactSummary(
                     summary: summary,
                     tokensBefore: asNumber(data["tokensBefore"]),
-                    estimatedTokensAfter: asNumber(data["estimatedTokensAfter"]),
-                    tokensAfter: asNumber(data["tokensAfter"]),
-                    compactionId: asString(data["compactionId"])
+                    estimatedTokensAfter: asNumber(data["estimatedTokensAfter"])
                 )),
                 isSidechain: false,
                 meta: meta

@@ -7,7 +7,7 @@ import {
     codexCollaborationSpawnAgentInstructions,
     supportsReasoningSummary
 } from './appServerConfig';
-import { getCodexSystemPrompt } from './systemPrompt';
+import { codexSystemPrompt, getCodexSystemPrompt } from './systemPrompt';
 
 describe('appServerConfig', () => {
     const mcpServers = { hapi: { command: 'node', args: ['mcp'] } };
@@ -154,6 +154,17 @@ describe('appServerConfig', () => {
                 mcp_elicitations: true
             }
         });
+    });
+
+    it('keeps supported escalation approvals for safe-yolo threads', () => {
+        const params = buildThreadStartParams({
+            cwd: '/workspace/project',
+            mode: { permissionMode: 'safe-yolo', collaborationMode: 'default' },
+            mcpServers
+        });
+
+        expect(params.sandbox).toBe('workspace-write');
+        expect(params.approvalPolicy).toBe('on-request');
     });
 
     it('allows MCP elicitation without enabling sandbox prompts for read-only threads', () => {
@@ -572,7 +583,7 @@ describe('appServerConfig', () => {
             threadId: 'thread-1',
             message: 'hello',
             cwd: '/workspace/project',
-            mode: { permissionMode: 'autoReview', model: 'o3', collaborationMode: 'default' },
+            mode: { permissionMode: 'safe-yolo', model: 'o3', collaborationMode: 'default' },
             cliOverrides: { sandbox: 'read-only', approvalPolicy: 'never' }
         });
 

@@ -128,6 +128,11 @@ describe('resumeCommand', () => {
         await resumeCommand.run(createContext(['hapi-session-1']))
 
         expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        // assertCodexLocalSupportedMock was never declared in this file's
+        // vi.hoisted block, so this line was a ReferenceError, not an assertion.
+        // Upstream deleted codex/utils/codexVersion.ts and assertCodexLocalSupported
+        // with it, and neither parent's resume.ts ever called it — the mock belonged
+        // to the fork's codex.test.ts. Dropped; this file now matches upstream exactly.
         expect(runCodexMock).toHaveBeenCalledWith({
             existingSessionId: 'hapi-session-1',
             workingDirectory: '/tmp/project',

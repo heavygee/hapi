@@ -1,5 +1,4 @@
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
-import { isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from "@hapi/protocol"
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { TeamState } from '@hapi/protocol/types'
 

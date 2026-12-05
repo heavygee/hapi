@@ -1,12 +1,14 @@
 import type { ToolViewComponent, ToolViewProps } from '@/components/ToolCard/views/_all'
 import type { ToolCallBlock } from '@/chat/types'
 import type { ReactNode } from 'react'
-import { isObject, safeStringify } from '@hapi/protocol'
+import { isObject, safeStringify, stripAgentContract } from '@hapi/protocol'
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { ChecklistList, extractTodoChecklist } from '@/components/ToolCard/checklist'
 import { basename, resolveDisplayPath } from '@/utils/path'
 import { getInputStringAny } from '@/lib/toolInputUtils'
+import { useShowAgentContract } from '@/hooks/useShowAgentContract'
+import { isSubagentToolName } from '@/chat/subagentTool'
 import { isGoalToolName, parseGoalToolResult } from '@/components/ToolCard/goalTools'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
@@ -400,7 +402,7 @@ function isReadFileToolCall(toolName: string, input: unknown): boolean {
 function extractReadPathFromInput(input: unknown): string | null {
     if (!isObject(input)) return null
 
-    const directPath = getInputStringAny(input, ['file_path', 'filePath', 'path', 'name'])
+    const directPath = getInputStringAny(input, ['file_path', 'path', 'name'])
     if (directPath) return directPath
 
     if (Array.isArray(input.parsed_cmd)) {
@@ -588,12 +590,16 @@ const CodexBashResultView: ToolViewComponent = (props: ToolViewProps) => {
 
 const MarkdownResultView: ToolViewComponent = (props: ToolViewProps) => {
     const result = props.block.tool.result
+    const { showAgentContract } = useShowAgentContract()
 
     if (result === undefined || result === null) {
         return <ResultStatusPill text={placeholderForState(props.block)} />
     }
 
-    const text = extractTextFromResult(result)
+    const rawText = extractTextFromResult(result)
+    const text = rawText
+        ? (showAgentContract ? rawText : stripAgentContract(rawText))
+        : null
     if (text) {
         return (
             <>
@@ -837,6 +843,8 @@ function AgentIdPill(props: { label: string; value: string }) {
 const CodexAgentResultView: ToolViewComponent = (props: ToolViewProps) => {
     const { name, state, result, input } = props.block.tool
     const showDetails = props.surface === 'dialog'
+    const { showAgentContract } = useShowAgentContract()
+    const visibleText = (text: string) => (showAgentContract ? text : stripAgentContract(text))
 
     if (result === undefined || result === null) {
         return <ResultStatusPill text={getCodexAgentActivity(input) ?? placeholderForState(props.block)} />
@@ -844,9 +852,10 @@ const CodexAgentResultView: ToolViewComponent = (props: ToolViewProps) => {
 
     if (state === 'error') {
         const text = extractTextFromResult(result)
+        const display = text ? visibleText(text) : null
         return (
             <div className="text-sm text-red-600">
-                {text?.trim() ? text : 'Agent tool failed'}
+                {display?.trim() ? display : 'Agent tool failed'}
             </div>
         )
     }
@@ -895,7 +904,7 @@ const CodexAgentResultView: ToolViewComponent = (props: ToolViewProps) => {
                                     </div>
                                     {status.text ? (
                                         <div className="text-sm text-[var(--app-fg)]">
-                                            {renderText(status.text, { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
+                                            {renderText(visibleText(status.text), { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
                                         </div>
                                     ) : null}
                                 </div>
@@ -921,7 +930,7 @@ const CodexAgentResultView: ToolViewComponent = (props: ToolViewProps) => {
                     </div>
                     {showDetails && parsed.text ? (
                         <div className="text-sm text-[var(--app-fg)]">
-                            {renderText(parsed.text, { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
+                            {renderText(visibleText(parsed.text), { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
                         </div>
                     ) : null}
                     {showDetails ? <RawJsonDevOnly value={result} surface={props.surface} /> : null}
@@ -971,7 +980,7 @@ const CodexAgentResultView: ToolViewComponent = (props: ToolViewProps) => {
 
         return (
             <>
-                {renderText(text, { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
+                {renderText(visibleText(text), { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
                 {typeof result === 'object' ? <RawJsonDevOnly value={result} surface={props.surface} /> : null}
             </>
         )
@@ -1045,15 +1054,7 @@ const GenericResultView: ToolViewComponent = (props: ToolViewProps) => {
         return (
             <>
                 {isReadFileToolCall(props.block.tool.name, props.block.tool.input)
-                    ? (() => {
-                        const unwrapped = unwrapOpencodeReadOutput(text)
-                        return renderReadTextResult(
-                            unwrapped.body,
-                            unwrapped.path ?? extractReadPathFromInput(props.block.tool.input),
-                            props.surface,
-                            unwrapped.isOpencodeRead || props.block.tool.nativeKind === 'agy-numbered-read'
-                        )
-                    })()
+                    ? renderReadTextResult(text, extractReadPathFromInput(props.block.tool.input), props.surface, props.block.tool.nativeKind === 'agy-numbered-read')
                     : renderText(text, { mode: 'auto', collapseLongContent: props.surface === 'inline', surface: props.surface })}
                 {typeof result === 'object' ? <RawJsonDevOnly value={result} surface={props.surface} /> : null}
             </>
@@ -1117,6 +1118,13 @@ export function getToolResultViewComponent(toolName: string, block?: ToolCallBlo
     if (toolName.startsWith('mcp__')) {
         return GenericResultView
     }
+    // Claude Task/Agent (and Task:*/Agent:* variants) share MarkdownResultView so
+    // show-contract stripping applies to every subagent final response.
+    if (isSubagentToolName(toolName)) {
+        return MarkdownResultView
+    }
+    // The fork's OPENCODE_RESULT_VIEW_ALIASES table was hoisted upstream into
+    // toolNameAliases.ts with identical mappings — one lookup now covers both.
     const resolved = toolResultViewRegistry[toolName]
         ?? toolResultViewRegistry[resolveToolNameAlias(toolName)]
     if (resolved) return resolved

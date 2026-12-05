@@ -13,7 +13,7 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { getLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -278,7 +278,7 @@ export function createMachinesRoutes(
         }
         if (
             parsed.data.permissionMode !== undefined
-            && !getPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
+            && !getLaunchPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -300,7 +300,7 @@ export function createMachinesRoutes(
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
-                : getPermissionModesForFlavor(resolved.agent).length === 0
+                : getLaunchPermissionModesForFlavor(resolved.agent).length === 0
                     ? undefined
                     : resolved.permissionMode
 
@@ -489,6 +489,39 @@ export function createMachinesRoutes(
         }
     })
 
+    // The engine method has been here all along (listClaudeModelsForMachine,
+    // and syncEngine itself calls it internally) — only this HTTP route was
+    // missing, so web's getMachineClaudeModels had nothing to reach. Base and
+    // upstream both have it. Shaped like its dsh/agy neighbours below.
+    app.get('/machines/:id/claude-models', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ success: false, error: 'Not connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        try {
+            return c.json(await engine.listClaudeModelsForMachine(machineId))
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                return c.json({
+                    success: false,
+                    error: error.message,
+                    code: RPC_TARGET_MISSING_ERROR_CODE
+                }, 503)
+            }
+            return c.json({
+                success: false,
+                error: error instanceof Error ? error.message : 'Failed to list Claude models'
+            }, 500)
+        }
+    })
+
     app.get('/machines/:id/dsh-models', async (c) => {
         const engine = getSyncEngine()
         if (!engine) {
@@ -544,36 +577,6 @@ export function createMachinesRoutes(
             return c.json({
                 success: false,
                 error: error instanceof Error ? error.message : 'Failed to list Pi models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/claude-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        try {
-            const result = await engine.listClaudeModelsForMachine(machineId)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
-                return c.json({
-                    success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
-            }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Claude models'
             }, 500)
         }
     })
@@ -784,6 +787,31 @@ export function createMachinesRoutes(
             return c.json({ error: result.message, code: result.code }, status)
         }
         return c.json({ message: result.message })
+    })
+
+    // Deliberate one-shot upgrade (banner Upgrade / operator push). Restored
+    // after edaf743e2 accidentally deleted this route during a peer-spawn edit.
+    app.post('/machines/:id/upgrade-runner', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        const result = await engine.upgradeMachineRunner(machineId, c.get('namespace'))
+        if (result.type === 'error') {
+            const status = result.code === 'machine_not_found' ? 404
+                : result.code === 'machine_offline' ? 503
+                    : result.code === 'upgrade_unavailable' || result.code === 'upgrade_deferred' ? 503
+                        : 502
+            return c.json({ error: result.message, code: result.code }, status)
+        }
+        return c.json({ message: result.message, response: result.response })
     })
 
     return app

@@ -31,38 +31,6 @@ export function CloseIcon(props: IconProps) {
     )
 }
 
-export function ArrowLeftIcon(props: IconProps) {
-    return createIcon(
-        <path d="M19 12H5m7-7-7 7 7 7" />,
-        props,
-        2
-    )
-}
-
-export function ArrowRightIcon(props: IconProps) {
-    return createIcon(
-        <path d="M5 12h14m-7-7 7 7-7 7" />,
-        props,
-        2
-    )
-}
-
-export function MinusIcon(props: IconProps) {
-    return createIcon(
-        <path d="M5 12h14" />,
-        props,
-        2
-    )
-}
-
-export function PlusIcon(props: IconProps) {
-    return createIcon(
-        <path d="M12 5v14M5 12h14" />,
-        props,
-        2
-    )
-}
-
 export function ShareIcon(props: IconProps) {
     return createIcon(
         <path d="M9 8.25H7.5a2.25 2.25 0 0 0-2.25 2.25v9a2.25 2.25 0 0 0 2.25 2.25h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25H15m0-3-3-3m0 0-3 3m3-3v12" />,
@@ -70,10 +38,70 @@ export function ShareIcon(props: IconProps) {
     )
 }
 
+export function FilterIcon(props: IconProps) {
+    return createIcon(
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />,
+        props,
+        2
+    )
+}
+
+export function ExternalLinkIcon(props: IconProps) {
+    return createIcon(
+        <path d="M13.5 6H18m0 0v4.5M18 6l-7.5 7.5M8.25 6H7.5a2.25 2.25 0 0 0-2.25 2.25v9A2.25 2.25 0 0 0 7.5 19.5h9a2.25 2.25 0 0 0 2.25-2.25v-.75" />,
+        props
+    )
+}
+
+export function PlusIcon(props: IconProps) {
+    return createIcon(
+        <path d="M12 5v14m-7-7h14" />,
+        props,
+        2
+    )
+}
+
 export function PlusCircleIcon(props: IconProps) {
     return createIcon(
         <path d="M12 9v6m3-3H9m12 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />,
         props
+    )
+}
+
+/** Lucide square-plus — outlined "new card" affordance (not bare +). */
+export function SquarePlusIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M8 12h8m-4-4v8" />
+        </>,
+        props,
+        2
+    )
+}
+
+export function PinIcon(props: IconProps & { filled?: boolean }) {
+    const { filled = false, className } = props
+    if (filled) {
+        return (
+            <svg
+                className={className ?? 'h-4 w-4'}
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                stroke="none"
+                aria-hidden="true"
+            >
+                <path d="M16 4a2 2 0 0 0-2-2H10a2 2 0 0 0-2 2v.5a1 1 0 0 1-1 1 2 2 0 0 0 0 4 1 1 0 0 1 1 1v2.26a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 4 15.24V16a1 1 0 0 0 1 1h6v5a1 1 0 1 0 2 0v-5h6a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 12.76V10.5a1 1 0 0 1 1-1 2 2 0 0 0 0-4 1 1 0 0 1-1-1Z" />
+            </svg>
+        )
+    }
+    return createIcon(
+        <>
+            <path d="M12 17v5" />
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+        </>,
+        props,
+        2
     )
 }
 
@@ -174,17 +202,6 @@ export function RewindIcon(props: IconProps) {
     )
 }
 
-export function RefreshIcon(props: IconProps) {
-    return createIcon(
-        <>
-            <path d="M21 12a9 9 0 1 1-3-6.7" />
-            <polyline points="21 3 21 9 15 9" />
-        </>,
-        props,
-        2
-    )
-}
-
 /** Composer schedule-send clock — circle + hands (matches ComposerButtons). */
 export function ScheduleIcon(props: IconProps) {
     return createIcon(
@@ -197,10 +214,7 @@ export function ScheduleIcon(props: IconProps) {
     )
 }
 
-/**
- * Power/standby mark — a stopped or archived session's presence badge. Drawn
- * heavier than the other icons (stroke 3.6 of 24) because it renders at 10px.
- */
+/** Spinner spokes; callers add the spin animation and color. */
 export function StoppedBadgeIcon(props: IconProps) {
     return createIcon(
         <>
@@ -209,6 +223,30 @@ export function StoppedBadgeIcon(props: IconProps) {
         </>,
         props,
         3.6
+    )
+}
+
+export function ArrowLeftIcon(props: IconProps) {
+    return createIcon(
+        <path d="M19 12H5m7-7-7 7 7 7" />,
+        props,
+        2
+    )
+}
+
+export function ArrowRightIcon(props: IconProps) {
+    return createIcon(
+        <path d="M5 12h14m-7-7 7 7-7 7" />,
+        props,
+        2
+    )
+}
+
+export function MinusIcon(props: IconProps) {
+    return createIcon(
+        <path d="M5 12h14" />,
+        props,
+        2
     )
 }
 
@@ -235,7 +273,6 @@ export function MessageIcon(props: IconProps) {
     )
 }
 
-/** Spinner spokes; callers add the spin animation and color. */
 export function LoaderIcon(props: IconProps) {
     return createIcon(
         <>
@@ -262,6 +299,28 @@ export function WrapIcon(props: IconProps) {
             <polyline points="15 15 12 18 15 21" />
             <path d="M3 18h4" />
         </>,
+        props,
+        2
+    )
+}
+
+export function RefreshIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <path d="M3 12a9 9 0 1 0 3-6.7" />
+            <polyline points="3 4 3 10 9 10" />
+        </>,
+        props,
+        2
+    )
+}
+
+// Shared between a board card's "Session" badge and the detail pane's "Open
+// session" action (hapi#238: both must read as the same affordance wherever
+// they appear, not two different-looking buttons for the same action).
+export function SessionLinkedIcon(props: IconProps) {
+    return createIcon(
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
         props,
         2
     )

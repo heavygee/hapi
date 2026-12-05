@@ -1,29 +1,34 @@
-import { useCallback, useContext, useLayoutEffect, useRef, useState } from 'react'
-import {
-    AttachmentPrimitive,
-    useAui,
-    useAuiState,
-} from '@assistant-ui/react'
+import { AttachmentPrimitive, useAuiState } from '@assistant-ui/react'
 import type { PendingAttachment } from '@assistant-ui/react'
-import type {
-    KeyboardEventHandler,
-    MouseEventHandler,
-    MutableRefObject,
-    PointerEventHandler,
-    PointerEvent as ReactPointerEvent,
-} from 'react'
+import type { KeyboardEventHandler, MouseEventHandler, PointerEventHandler, PointerEvent as ReactPointerEvent } from 'react'
 import { ImagePreview } from '@/components/ImagePreview'
 import { Spinner } from '@/components/Spinner'
-import { RefreshIcon } from '@/components/icons'
 import { useComposerParking } from '@/components/AssistantChat/composerParkingContext'
-import { I18nContext } from '@/lib/i18n-context'
 
 type ComposerAttachmentWithPreview = PendingAttachment & {
     previewUrl?: string
-    retryable?: boolean
 }
 
-const TRUNCATED_REMOVE_MARGIN_LEFT = '-7px'
+/**
+ * Upstream's attachment upload-retry handler. SortableComposerAttachments in
+ * this tree already imports and threads this type through nine sites, so the
+ * type has to exist for that file to compile — but the FEATURE is inert here:
+ * upstream supplies it from HappyComposer (`onRetry={handleAttachmentRetry}`)
+ * and renders a retry button in AttachmentItem's error branch, and this tree
+ * has neither. AttachmentItem.tsx is 184 lines here against 315 in BOTH the
+ * merge-base and upstream.
+ *
+ * Not half-wired on purpose: porting upstream's retry (a retryUpload callback
+ * with pending state and attachment-adapter interplay) into the fork's
+ * attachment layout is a reconciliation, not a splice — taking upstream's file
+ * wholesale broke 6 fork tests that pin this tree's image-preview, zoomable
+ * viewer and filename-chip layouts. See absorb-decision-ledger.md C7.
+ */
+export type AttachmentRetryHandler = (
+    originalId: string,
+    retryId: string,
+    originalIndex: number,
+) => void
 
 export type AttachmentDragHandleProps = {
     onPointerDown: PointerEventHandler<HTMLButtonElement>
@@ -33,22 +38,6 @@ export type AttachmentDragHandleProps = {
     onSurfacePointerDown?: PointerEventHandler<HTMLElement>
     onSurfaceContextMenu?: MouseEventHandler<HTMLElement>
     onSurfaceClick?: MouseEventHandler<HTMLElement>
-}
-
-export type AttachmentRetryHandler = (
-    originalId: string,
-    retryId: string,
-    originalIndex: number,
-) => void
-
-const fallbackTranslations: Record<string, string> = {
-    'attachment.retryUpload': 'Retry upload',
-    'attachment.uploadFailed': 'Upload failed',
-}
-
-function useAttachmentTranslation() {
-    const context = useContext(I18nContext)
-    return context?.t ?? ((key: string) => fallbackTranslations[key] ?? key)
 }
 
 function ErrorIcon() {
@@ -126,40 +115,11 @@ function DragHandle(props: AttachmentDragHandleProps & { isFile?: boolean }) {
     )
 }
 
-export function AttachmentItem(props: {
-    dragHandleProps?: AttachmentDragHandleProps
-    attachmentOrderRef?: MutableRefObject<string[]>
-    retryingAttachmentIdsRef?: MutableRefObject<Set<string>>
-    onRetry?: AttachmentRetryHandler
-} = {}) {
-    const { id, name, file, status, previewUrl, retryable } = useAuiState((s) => s.attachment) as ComposerAttachmentWithPreview
-    const aui = useAui()
-    const composer = aui.composer()
+export function AttachmentItem(props: { dragHandleProps?: AttachmentDragHandleProps } = {}) {
+    const { name, status, previewUrl } = useAuiState((s) => s.attachment) as ComposerAttachmentWithPreview
     const isParking = useComposerParking()
-    const t = useAttachmentTranslation()
-    const [isRetrying, setIsRetrying] = useState(false)
-    const filenameRef = useRef<HTMLSpanElement>(null)
-    const [isFilenameTruncated, setIsFilenameTruncated] = useState(false)
     const isUploading = status.type === 'running'
     const isError = status.type === 'incomplete'
-    const showRetry = isError && retryable !== false && !isParking
-    const isRetryPending = isRetrying || props.retryingAttachmentIdsRef?.current.has(id) === true
-
-    useLayoutEffect(() => {
-        const element = filenameRef.current
-        if (!element) return
-
-        const updateTruncation = () => {
-            const next = element.scrollWidth > element.clientWidth
-            setIsFilenameTruncated((current) => current === next ? current : next)
-        }
-        updateTruncation()
-
-        if (typeof ResizeObserver === 'undefined') return
-        const observer = new ResizeObserver(updateTruncation)
-        observer.observe(element)
-        return () => observer.disconnect()
-    }, [name, isError])
     const surfacePointerDown = props.dragHandleProps?.onSurfacePointerDown
         ? (event: ReactPointerEvent<HTMLElement>) => {
             const target = event.target
@@ -169,54 +129,6 @@ export function AttachmentItem(props: {
             props.dragHandleProps?.onSurfacePointerDown?.(event)
         }
         : undefined
-
-    const retryUpload = useCallback(async () => {
-        if (isRetryPending || isParking) return
-
-        props.retryingAttachmentIdsRef?.current.add(id)
-        setIsRetrying(true)
-        try {
-            const originalIndex = props.attachmentOrderRef?.current.indexOf(id) ?? -1
-            const retryFile = new File([file], file.name, {
-                type: file.type,
-                lastModified: file.lastModified,
-            })
-            let unsubscribe: (() => void) | undefined
-            if (props.onRetry) {
-                unsubscribe = aui.subscribe(() => {
-                    const retryAttachment = composer.getState().attachments.find(
-                        (attachment) => attachment.file === retryFile,
-                    )
-                    if (!retryAttachment) return
-                    unsubscribe?.()
-                    unsubscribe = undefined
-                    if (!composer.getState().attachments.some((attachment) => attachment.id === id)) {
-                        void composer.attachment({ id: retryAttachment.id }).remove().catch((error) => {
-                            console.error('Failed to cancel replacement attachment', error)
-                        })
-                        return
-                    }
-                    props.onRetry?.(id, retryAttachment.id, originalIndex)
-                    void composer.attachment({ id }).remove().catch((error) => {
-                        console.error('Failed to remove replaced attachment', error)
-                    })
-                })
-            }
-            try {
-                if (!props.onRetry) {
-                    await composer.attachment({ id }).remove()
-                }
-                await composer.addAttachment(retryFile)
-            } finally {
-                unsubscribe?.()
-            }
-        } catch (error) {
-            console.error('Failed to retry attachment upload', error)
-        } finally {
-            props.retryingAttachmentIdsRef?.current.delete(id)
-            setIsRetrying(false)
-        }
-    }, [aui, composer, file, id, isParking, isRetryPending, props.attachmentOrderRef, props.onRetry, props.retryingAttachmentIdsRef])
 
     if (previewUrl && !isError) {
         return (
@@ -229,7 +141,6 @@ export function AttachmentItem(props: {
                     src={previewUrl}
                     fileName={name}
                     label={name}
-                    fileSize={file?.size}
                     galleryId="composer-attachments"
                     buttonClassName={`group h-full w-full cursor-zoom-in overflow-hidden rounded-lg text-left ${props.dragHandleProps ? 'touch-none' : ''}`}
                     imageClassName="h-full w-full object-cover"
@@ -267,45 +178,24 @@ export function AttachmentItem(props: {
 
     return (
         <AttachmentPrimitive.Root
-            className={`relative flex items-center gap-1.5 rounded-lg bg-[var(--app-subtle-bg)] py-2 pr-2 text-base text-[var(--app-fg)] ${!props.dragHandleProps && !isParking ? 'pl-3' : 'pl-2'}`}
+            className="relative flex items-center gap-1.5 rounded-lg bg-[var(--app-subtle-bg)] px-2 py-2 text-base text-[var(--app-fg)]"
             onPointerDown={surfacePointerDown}
             onContextMenu={props.dragHandleProps?.onSurfaceContextMenu}
         >
-            {showRetry ? (
-                <button
-                    type="button"
-                    className="hapi-composer-attachment-control hapi-composer-attachment-file-control -mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-transparent text-red-500 transition-colors hover:text-red-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--app-link)] disabled:cursor-wait disabled:opacity-60"
-                    aria-label={t('attachment.retryUpload')}
-                    title={t('attachment.retryUpload')}
-                    disabled={isRetryPending}
-                    onClick={() => { void retryUpload() }}
-                >
-                    <RefreshIcon className="h-[18px] w-[18px]" />
-                </button>
-            ) : props.dragHandleProps && !isError ? (
-                <DragHandle {...props.dragHandleProps} isFile />
-            ) : null}
+            {props.dragHandleProps ? <DragHandle {...props.dragHandleProps} isFile /> : null}
             {isUploading ? <Spinner size="sm" label={null} className="text-[var(--app-hint)]" /> : null}
-            {isError && (!showRetry || isParking) ? (
-                <span data-testid="attachment-error-icon" className="text-red-500">
-                    <span aria-hidden="true">
-                        <ErrorIcon />
-                    </span>
-                    <span className="sr-only">{t('attachment.uploadFailed')}</span>
+            {isError ? (
+                <span className="text-red-500">
+                    <ErrorIcon />
                 </span>
             ) : null}
-            <span
-                ref={filenameRef}
-                className={`max-w-[150px] truncate ${isError ? 'text-red-500 line-through' : ''}`}
-            >
-                {name}
-            </span>
+            <span className={`max-w-[150px] truncate ${isError ? 'text-red-500 line-through' : ''}`}>{name}</span>
+            {isError ? <span className="text-xs text-red-500 whitespace-nowrap">Upload failed</span> : null}
             {!isParking ? (
                 <AttachmentPrimitive.Remove
                     className="hapi-composer-attachment-control hapi-composer-attachment-file-control -mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--app-link)]"
                     aria-label="Remove attachment"
                     title="Remove attachment"
-                    style={isError && isFilenameTruncated ? { marginLeft: TRUNCATED_REMOVE_MARGIN_LEFT } : undefined}
                 >
                     <RemoveIcon />
                 </AttachmentPrimitive.Remove>

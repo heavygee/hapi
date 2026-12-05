@@ -10,25 +10,26 @@ import {
     type UsageQueryTemplate
 } from '@hapi/protocol/usageQuery'
 import {
+    ListOpencodeSessionsRpcResponseSchema,
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
     AgentQuotasResponseSchema,
     CursorChatStoreStatusSchema,
     ClaudeTranscriptStatusSchema,
     ListCodexSessionsRpcResponseSchema,
-    ListOpencodeSessionsRpcResponseSchema,
+    ListClaudeSessionsRpcResponseSchema,
+    ListCursorImportableSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     PrepareCursorImportRpcResponseSchema
 } from '@hapi/protocol/apiTypes'
-import type { PrepareCursorImportRpcResponse } from '@hapi/protocol/apiTypes'
 import { ListLocalSessionsRpcResponseSchema } from '@hapi/protocol/localTranscript'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type {
     AbortChunkedUploadResponse,
     AgyModelsResponse,
-    ClaudeModelsResponse,
     AgentAvailabilityResponse,
     AgentQuotasResponse,
+    ClaudeModelsResponse,
     CodexModelSummary,
     CodexModelsResponse,
     CommandResponse,
@@ -52,7 +53,10 @@ import type {
     GrokReasoningEffortResponse,
     ListDirectoryResponse,
     ListCodexSessionsRpcResponse,
+    ListClaudeSessionsRpcResponse,
+    ListCursorImportableSessionsRpcResponse,
     ListPiSessionsRpcResponse,
+    PrepareCursorImportRpcResponse,
     ListOpencodeSessionsRpcResponse,
     ArchiveCodexSessionRpcResponse,
     OpencodeModelsResponse,
@@ -74,19 +78,13 @@ import type {
     WorkspaceRipgrepRequest
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
+import { getConfiguredSessionStartTimeoutMs } from '../config/sessionStartTimeout'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
-
-export class RunnerStopRpcError extends Error {
-    constructor(readonly timedOut: boolean, cause: unknown) {
-        super('Runner stop acknowledgement was not received', { cause })
-        this.name = 'RunnerStopRpcError'
-    }
-}
 
 /**
  * tiann/hapi#916: thrown by {@link RpcGateway.rpcCall} when the target CLI is
@@ -114,6 +112,13 @@ export class RpcTargetMissingError extends Error {
  * it was already answered, or canceled on the agent side (e.g. Claude Code
  * sent a control_cancel_request for it) before this answer arrived.
  */
+export class RunnerStopRpcError extends Error {
+    constructor(readonly timedOut: boolean, cause: unknown) {
+        super('Runner stop acknowledgement was not received', { cause })
+        this.name = 'RunnerStopRpcError'
+    }
+}
+
 export class PermissionRequestNotFoundError extends Error {
     constructor(requestId: string) {
         super(`Permission request is no longer active: ${requestId}`)
@@ -146,7 +151,6 @@ export type RpcPathExistsResponse = PathExistsResponse
 export type RpcCodexModel = CodexModelSummary
 export type RpcListCodexModelsResponse = CodexModelsResponse
 export type RpcListCodexSessionsResponse = ListCodexSessionsRpcResponse
-export type RpcListPiSessionsResponse = ListPiSessionsRpcResponse
 export type RpcListOpencodeSessionsResponse = ListOpencodeSessionsRpcResponse
 export type RpcArchiveCodexSessionResponse = ArchiveCodexSessionRpcResponse
 export type RpcCursorModel = CursorModelSummary
@@ -171,7 +175,9 @@ export type RpcUsageQueryResult = UsageQueryResult
 export class RpcGateway {
     constructor(
         private readonly io: Server,
-        private readonly rpcRegistry: RpcRegistry
+        private readonly rpcRegistry: RpcRegistry,
+        /** Injectable for unit tests — avoids initialising the hub configuration singleton. */
+        private readonly resolveSessionStartTimeoutMs: () => Promise<number | null> = getConfiguredSessionStartTimeoutMs
     ) {
     }
 
@@ -223,8 +229,8 @@ export class RpcGateway {
             modelReasoningEffort?: string | null
             effort?: string | null
             collaborationMode?: CodexCollaborationMode
-            copilotAgentMode?: CopilotAgentMode
             autoBridgeTransientModelErrors?: boolean
+            copilotAgentMode?: CopilotAgentMode
         }
     ): Promise<unknown> {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
@@ -325,9 +331,9 @@ export class RpcGateway {
         collaborationMode?: CodexCollaborationMode,
         copilotAgentMode?: CopilotAgentMode,
         startingMode?: 'remote' | 'pty',
-        // Hub session id for this spawn (preallocated stub or reopen). Runner
-        // stamps `--existing-session-id` or `--hapi-session-id` by flavor; the
-        // latter is adopt-stub (create/getOrCreate with id), not reopen.
+        // Hub session id to reuse for this spawn. When set, the runner boots the
+        // CLI with `--hapi-session-id`, so the child reuses the existing hub
+        // session row (same id) instead of minting a new one.
         forkSession?: boolean,
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
@@ -345,6 +351,11 @@ export class RpcGateway {
         }
     > {
         try {
+            // Hub-configured wait for the session-start webhook (#2062). The
+            // runner clamps it and still lets HAPI_RUNNER_WEBHOOK_TIMEOUT_MS on
+            // the runner host win, so this is a hub-wide default rather than a
+            // value the hub imposes on a machine.
+            const sessionStartTimeoutMs = await this.resolveSessionStartTimeoutMs()
             const result = await this.machineRpc(
                 machineId,
                 RPC_METHODS.SpawnHappySession,
@@ -370,7 +381,14 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    // The fork's #2062 hub-wide session-start wait. It was
+                    // RESOLVED above and then never put on the wire, so the
+                    // runner never received it and the setting did nothing.
+                    // Spread conditionally: with nothing configured the field
+                    // must be ABSENT, not null, so the runner keeps its own
+                    // HAPI_RUNNER_WEBHOOK_TIMEOUT_MS default.
+                    ...(typeof sessionStartTimeoutMs === 'number' ? { sessionStartTimeoutMs } : {})
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -418,8 +436,6 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
-            // Ambiguous: the machine RPC may have started a child before failing.
-            // Do not claim childStarted: false — hub keeps the stub.
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
     }
@@ -534,6 +550,12 @@ export class RpcGateway {
         await this.machineRpc(machineId, RPC_METHODS.StopRunner, {})
     }
 
+    async runnerSelfUpgrade(machineId: string, offer: unknown): Promise<unknown> {
+        // Upgrades can take minutes (npm install / artifact download).
+        return await this.machineRpc(machineId, RPC_METHODS.RunnerSelfUpgrade, { offer }, 10 * 60_000)
+    }
+
+
     async getGitStatus(sessionId: string, cwd?: string): Promise<RpcCommandResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.GitStatus, { cwd }) as RpcCommandResponse
     }
@@ -546,6 +568,11 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.GitDiffFile, options) as RpcCommandResponse
     }
 
+    // `options` (maxBytes) is forwarded into the RPC payload. Both ends already
+    // implement this bound — web's client sends it, routes/git.ts parses it, and
+    // the CLI's files.ts handler reads data.maxBytes — but these two hub layers
+    // had dropped the parameter, so every read went out unbounded and the
+    // caller's limit was silently discarded.
     async readSessionFile(sessionId: string, path: string, options?: { maxBytes?: number }): Promise<RpcReadFileResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ReadFile, { path, ...options }) as RpcReadFileResponse
     }
@@ -596,36 +623,8 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.DeleteUpload, { sessionId, path }) as RpcDeleteUploadResponse
     }
 
-    async readWorkspaceFile(machineId: string, request: WorkspaceReadFileRequest): Promise<RpcReadFileResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFile, request) as RpcReadFileResponse
-    }
-
-    async listWorkspaceDirectory(machineId: string, request: WorkspaceListDirectoryRequest): Promise<RpcListDirectoryResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceListDirectory, request) as RpcListDirectoryResponse
-    }
-
-    async statWorkspaceFiles(machineId: string, request: WorkspaceStatFilesRequest): Promise<RpcStatFilesResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceStatFiles, request) as RpcStatFilesResponse
-    }
-
-    async getWorkspaceGitStatus(machineId: string, request: WorkspaceGitStatusRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitStatus, request) as RpcCommandResponse
-    }
-
-    async getWorkspaceGitDiffNumstat(machineId: string, request: WorkspaceGitDiffNumstatRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffNumstat, request) as RpcCommandResponse
-    }
-
-    async getWorkspaceGitDiffFile(machineId: string, request: WorkspaceGitDiffFileRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffFile, request) as RpcCommandResponse
-    }
-
     async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions): Promise<RpcCommandResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.Ripgrep, { args, cwd, fileSearch }) as RpcCommandResponse
-    }
-
-    async runWorkspaceRipgrep(machineId: string, request: WorkspaceRipgrepRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceRipgrep, request) as RpcCommandResponse
     }
 
     async listSlashCommands(sessionId: string, agent: string): Promise<SlashCommandsResponse> {
@@ -644,6 +643,10 @@ export class RpcGateway {
         }
     }
 
+    async listCodexModelsForSession(sessionId: string): Promise<RpcListCodexModelsResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ListCodexModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCodexModelsResponse
+    }
+
     async listCodexModelsForMachine(machineId: string): Promise<RpcListCodexModelsResponse> {
         return await this.machineRpc(machineId, RPC_METHODS.ListCodexModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCodexModelsResponse
     }
@@ -652,25 +655,55 @@ export class RpcGateway {
         return await this.machineRpc(machineId, RPC_METHODS.ListOpencodeModelVariants, { cwd: cwd ?? null }, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListOpencodeModelVariantsResponse
     }
 
-    async listCodexModelsForSession(sessionId: string): Promise<RpcListCodexModelsResponse> {
-        return await this.sessionRpc(
-            sessionId,
-            RPC_METHODS.ListCodexModels,
-            {},
-            MODEL_LIST_RPC_TIMEOUT_MS
-        ) as RpcListCodexModelsResponse
-    }
-
     async listCodexSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListCodexSessionsResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListCodexSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
         return ListCodexSessionsRpcResponseSchema.parse(result)
     }
 
-    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListPiSessionsResponse> {
+    async listClaudeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<ListClaudeSessionsRpcResponse> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.ListClaudeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
+        return ListClaudeSessionsRpcResponseSchema.parse(result)
+    }
+
+    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<ListPiSessionsRpcResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListPiSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
         return ListPiSessionsRpcResponseSchema.parse(result)
     }
 
+    async listCursorImportableSessionsForMachine(
+        machineId: string,
+        candidateWorkspacePaths?: string[],
+        limit?: number
+    ): Promise<ListCursorImportableSessionsRpcResponse> {
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.ListCursorImportableSessions,
+            { candidateWorkspacePaths, limit },
+            MODEL_LIST_RPC_TIMEOUT_MS
+        )
+        return ListCursorImportableSessionsRpcResponseSchema.parse(result)
+    }
+
+    async prepareCursorImportForMachine(
+        machineId: string,
+        uuid: string,
+        workspacePath?: string | null
+    ): Promise<PrepareCursorImportRpcResponse> {
+        // ACP verify can take tens of seconds; reuse the long list timeout.
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.PrepareCursorImport,
+            { uuid, workspacePath: workspacePath ?? null },
+            MODEL_LIST_RPC_TIMEOUT_MS
+        )
+        return PrepareCursorImportRpcResponseSchema.parse(result)
+    }
+
+    // Missing entirely while THREE route sites called it through syncEngine
+    // (opencodeSessions.ts x2, localSessions/sources.ts) — those routes would
+    // have thrown "not a function". Ten test mocks stood in for it, which is
+    // why the suite stayed green. RPC method and schemas were already in
+    // shared; only these two hub layers were gone.
     async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListOpencodeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
         return ListOpencodeSessionsRpcResponseSchema.parse(result)
@@ -695,20 +728,6 @@ export class RpcGateway {
         return ListLocalSessionsRpcResponseSchema.parse(result)
     }
 
-    async prepareCursorImportForMachine(
-        machineId: string,
-        uuid: string,
-        workspacePath?: string | null
-    ): Promise<PrepareCursorImportRpcResponse> {
-        // ACP verify can take tens of seconds; reuse the long list timeout.
-        const result = await this.machineRpc(
-            machineId,
-            RPC_METHODS.PrepareCursorImport,
-            { uuid, workspacePath: workspacePath ?? null },
-            MODEL_LIST_RPC_TIMEOUT_MS
-        )
-        return PrepareCursorImportRpcResponseSchema.parse(result)
-    }
 
     async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
@@ -912,6 +931,15 @@ export class RpcGateway {
         return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
     }
 
+    /** True when a live /cli socket owns the RPC method (hub-side provenance signal). */
+    hasLiveHandler(method: string): boolean {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+        if (!socketId) {
+            return false
+        }
+        return this.io.of('/cli').sockets.has(socketId)
+    }
+
     private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
@@ -938,4 +966,42 @@ export class RpcGateway {
             return response
         }
     }
+
+
+
+
+
+
+    // Machine-scoped workspace RPC (upstream). The request types were already
+    // imported here and unused — the methods themselves were dropped, leaving
+    // syncEngine's inactive-session fallback with nothing to call.
+
+    async readWorkspaceFile(machineId: string, request: WorkspaceReadFileRequest): Promise<RpcReadFileResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFile, request) as RpcReadFileResponse
+    }
+
+    async listWorkspaceDirectory(machineId: string, request: WorkspaceListDirectoryRequest): Promise<RpcListDirectoryResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceListDirectory, request) as RpcListDirectoryResponse
+    }
+
+    async statWorkspaceFiles(machineId: string, request: WorkspaceStatFilesRequest): Promise<RpcStatFilesResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceStatFiles, request) as RpcStatFilesResponse
+    }
+
+    async runWorkspaceRipgrep(machineId: string, request: WorkspaceRipgrepRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceRipgrep, request) as RpcCommandResponse
+    }
+
+    async getWorkspaceGitStatus(machineId: string, request: WorkspaceGitStatusRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitStatus, request) as RpcCommandResponse
+    }
+
+    async getWorkspaceGitDiffNumstat(machineId: string, request: WorkspaceGitDiffNumstatRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffNumstat, request) as RpcCommandResponse
+    }
+
+    async getWorkspaceGitDiffFile(machineId: string, request: WorkspaceGitDiffFileRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffFile, request) as RpcCommandResponse
+    }
+
 }

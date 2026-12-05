@@ -1298,6 +1298,41 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
+    it('normalizes top-level scope_role on Codex token_count into usage for reducer filtering', () => {
+        // Local launcher stamps scope_role: 'child' when a foreign thread_id is
+        // the only child signal; web latestUsage must keep ignoring those.
+        const message = makeMessage({
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: {
+                    type: 'token_count',
+                    thread_id: 'child-thread',
+                    scope_role: 'child',
+                    info: {
+                        total_token_usage: {
+                            input_tokens: 111,
+                            output_tokens: 2,
+                            total_tokens: 113
+                        },
+                        model_context_window: 128_000
+                    }
+                }
+            }
+        })
+
+        const normalized = normalizeDecryptedMessage(message)
+
+        expect(normalized).toMatchObject({
+            role: 'event',
+            isSidechain: false,
+            usage: {
+                thread_id: 'child-thread',
+                scope_role: 'child'
+            }
+        })
+    })
+
     it('normalizes token_count payloads with explicit contextTokens', () => {
         const message = makeMessage({
             role: 'agent',
@@ -1334,6 +1369,16 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
+    // Absorb adjudication: the soup tip asserted `{ type: 'compact', trigger,
+    // preTokens }` here under the name "normalizes Codex context_compacted as a
+    // compact event". Both merge parents — the merge-base AND upstream — map the
+    // codex envelope to `compact-summary`; no non-merge fork commit ever authored
+    // the `compact` mapping; and 11 golden fixtures under shared/fixtures/chat
+    // expect compact-summary. So the tip's shape is base content reverted by a
+    // keep-tip remat, and the rename is what kept it quiet. Upstream's body and
+    // name are restored. The `compact` event type itself is untouched: its other
+    // producer (the non-codex path) and its presentation consumer are identical
+    // in both parents.
     it('normalizes reported Codex boundary facts for the common presentation', () => {
         const message = makeMessage({
             role: 'agent',

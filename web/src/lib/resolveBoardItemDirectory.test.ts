@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest'
+import type { SessionSummary } from '@/types/api'
+import { resolveBoardItemDirectory } from './resolveBoardItemDirectory'
+
+function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
+    return {
+        active: false,
+        thinking: false,
+        activeAt: 0,
+        updatedAt: 0,
+        metadata: null,
+        metadataVersion: 0,
+        agentStateVersion: 0,
+        todosUpdatedAt: 0,
+        todoProgress: null,
+        pendingRequestsCount: 0,
+        pendingRequestKinds: [],
+        pendingRequests: [],
+        backgroundTaskCount: 0,
+        futureScheduledMessageCount: 0,
+        nextScheduledAt: null,
+        model: null,
+        effort: null,
+        attachedJob: null,
+        attachedJobUpdatedAt: 0,
+        ...overrides
+    }
+}
+
+const ALL_ONLINE = new Set(['m1', 'm2', 'machine-1'])
+
+describe('resolveBoardItemDirectory', () => {
+    it('returns null when the item has no repo', () => {
+        expect(resolveBoardItemDirectory(null, [], ALL_ONLINE)).toBeNull()
+    })
+
+    it('returns null when no known directory matches the repo name', () => {
+        const sessions = [makeSession({ id: 's1', metadata: { path: '/home/user/some-other-project', machineId: 'm1' } })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toBeNull()
+    })
+
+    it('resolves a single matching directory by its final path segment', () => {
+        const sessions = [makeSession({ id: 's1', metadata: { path: '/home/user/hapi-demo-board', machineId: 'machine-1' } })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toEqual({
+            directory: '/home/user/hapi-demo-board',
+            machineId: 'machine-1'
+        })
+    })
+
+    it('matches case-insensitively', () => {
+        const sessions = [makeSession({ id: 's1', metadata: { path: '/home/user/Hapi-Demo-Board', machineId: 'm1' } })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toEqual({
+            directory: '/home/user/Hapi-Demo-Board',
+            machineId: 'm1'
+        })
+    })
+
+    it('treats a matching directory with an unknown machine as no match, not a guess with a null machineId', () => {
+        // A directory/machine mismatch (NewSession auto-picking an unrelated
+        // host while initialDirectory still points at a real path elsewhere)
+        // is worse than just leaving the form blank.
+        const sessions = [makeSession({ id: 's1', metadata: { path: '/home/user/hapi-demo-board' } })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toBeNull()
+    })
+
+    it('treats a matching directory on an offline machine as no match', () => {
+        // Same failure mode as the unknown-machine case: /api/machines only
+        // lists online runners, so a basename match whose machine isn't in
+        // that set is a historical session on a now-offline host — returning
+        // it would let NewSession pair this directory with a different
+        // (online) machine instead (hapi#238 Codex review).
+        const sessions = [makeSession({ id: 's1', metadata: { path: '/home/user/hapi-demo-board', machineId: 'offline-machine' } })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toBeNull()
+    })
+
+    // RESTATED (absorb redo, upstream 01dabad20). This set only `updatedAt` and
+    // expected the newer one to win. It never actually tested that: the picker
+    // takes the first group from groupSessionsByDirectory's default order, which
+    // has never keyed on updatedAt — it passed because 'new' sorts before 'old'
+    // on the id tiebreak. Now that groups order on the view's sort key
+    // (lastUserMessageAt ?? createdAt), the tie resolves on the group key and
+    // m1 would win. Restated to drive the key the ordering really uses, with
+    // the old updatedAt values kept as a decoy: agent output must not decide
+    // which directory the board item opens.
+    it('picks the directory with the most recent user input when multiple match', () => {
+        const sessions = [
+            makeSession({ id: 'old', metadata: { path: '/home/user/hapi-demo-board', machineId: 'm1' }, updatedAt: 999, lastUserMessageAt: 100 }),
+            makeSession({ id: 'new', metadata: { path: '/srv/worktrees/hapi-demo-board', machineId: 'm2' }, updatedAt: 100, lastUserMessageAt: 999 }),
+        ]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toEqual({
+            directory: '/srv/worktrees/hapi-demo-board',
+            machineId: 'm2'
+        })
+    })
+
+    it('prefers a worktree basePath over the session path, same as session grouping', () => {
+        const sessions = [makeSession({
+            id: 's1',
+            metadata: {
+                path: '/home/user/some-checkout-dir',
+                machineId: 'm1',
+                worktree: { basePath: '/home/user/hapi-demo-board', branch: 'main', name: 'hapi-demo-board' }
+            }
+        })]
+        expect(resolveBoardItemDirectory('heavygee/hapi-demo-board', sessions, ALL_ONLINE)).toEqual({
+            directory: '/home/user/hapi-demo-board',
+            machineId: 'm1'
+        })
+    })
+})

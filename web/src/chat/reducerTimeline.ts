@@ -1,4 +1,4 @@
-import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, CliOutputBlock, CodexReviewBlock, RoundSummary, ToolCallBlock, ToolPermission, UserTextBlock } from '@/chat/types'
+import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, CliOutputBlock, CodexReviewBlock, DisplayLinksBlock, RoundSummary, ToolCallBlock, ToolPermission, UserTextBlock } from '@/chat/types'
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
@@ -107,10 +107,11 @@ function mapAgentRunStatusToToolState(status: string | null): ToolCallBlock['too
 }
 
 function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: RoundSummary): void {
-    type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock>
+    type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock | DisplayLinksBlock>
     const isSummaryTarget = (block: ChatBlock): block is SummaryTargetBlock =>
         block.kind !== 'user-text'
         && block.kind !== 'agent-event'
+        && block.kind !== 'display-links'
         && !(block.kind === 'cli-output' && block.source === 'user')
 
     let targetIndex = summary.turnId
@@ -570,10 +571,17 @@ export function reduceTimeline(
                     && msg.usage.scope_role !== 'child'
                 ) {
                     const model = tokenCount.model ?? undefined
+                    const displayUsage = model
+                        ? msg.usage
+                        : {
+                            ...msg.usage,
+                            cache_creation_input_tokens: undefined,
+                            cache_read_input_tokens: undefined
+                        }
                     attachCodexRoundSummaryToLatestGroup(blocks, {
                         provider: 'codex',
                         turnId: tokenCount.turnId,
-                        usage: msg.usage,
+                        usage: displayUsage,
                         modelUsage: model
                             ? {
                                 [model]: {
@@ -594,10 +602,11 @@ export function reduceTimeline(
             }
             if (msg.content.type === 'turn-summary') {
                 const summary = msg.content.summary as RoundSummary
-                type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock>
+                type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock | DisplayLinksBlock>
                 const isSummaryTarget = (block: ChatBlock): block is SummaryTargetBlock =>
                     block.kind !== 'user-text'
                     && block.kind !== 'agent-event'
+                    && block.kind !== 'display-links'
                     && !(block.kind === 'cli-output' && block.source === 'user')
                 let firstIndex = -1
                 for (let index = blocks.length - 1; index >= 0; index -= 1) {
@@ -955,7 +964,7 @@ export function reduceTimeline(
                     if (streamId) {
                         const existing = textBlocksByStreamId.get(streamId)
                         if (existing) {
-                            existing.sourceMessageIds ??= []
+                            existing.sourceMessageIds ??= [existing.id.slice(0, existing.id.lastIndexOf(':'))]
                             if (!existing.sourceMessageIds.includes(msg.id)) {
                                 existing.sourceMessageIds.push(msg.id)
                             }
@@ -970,9 +979,12 @@ export function reduceTimeline(
 
                     const block: AgentTextBlock = {
                         kind: 'agent-text',
-                        // Stream-stable identity keeps the rendered component
-                        // mounted while retaining every raw message ID for
-                        // content-search navigation.
+                        // Streamed snapshots under one stream id arrive as
+                        // separate message rows that the window keeps swapping
+                        // for newer rows. Deriving the id from the stream id
+                        // (unique per stream) keeps the block identity stable
+                        // across snapshots so the rendered component is
+                        // updated in place instead of being remounted.
                         id: streamId ?? `${msg.id}:${idx}`,
                         sourceMessageIds: [msg.id],
                         localId: msg.localId,
@@ -1006,12 +1018,26 @@ export function reduceTimeline(
                     continue
                 }
 
+                if (c.type === 'display-links') {
+                    blocks.push({
+                        kind: 'display-links',
+                        id: `${msg.id}:${idx}`,
+                        localId: msg.localId,
+                        createdAt: msg.createdAt,
+                        invokedAt: msg.invokedAt,
+                        urls: c.urls,
+                        texts: c.texts ?? [],
+                        meta: msg.meta
+                    })
+                    continue
+                }
+
                 if (c.type === 'reasoning') {
                     const streamId = nonBlank(c.streamId)
                     if (streamId) {
                         const existing = reasoningBlocksByStreamId.get(streamId)
                         if (existing) {
-                            existing.sourceMessageIds ??= []
+                            existing.sourceMessageIds ??= [existing.id.slice(0, existing.id.lastIndexOf(':'))]
                             if (!existing.sourceMessageIds.includes(msg.id)) {
                                 existing.sourceMessageIds.push(msg.id)
                             }
@@ -1024,15 +1050,12 @@ export function reduceTimeline(
                         }
                     }
 
-                    // Claude Code stores thinking with an empty body when the
-                    // content is not displayed. An empty block renders nothing
-                    // but still splits adjacent tool calls out of their group.
-                    if (c.text.trim().length === 0) continue
-
                     const block: AgentReasoningBlock = {
                         kind: 'agent-reasoning',
-                        // Keep the reasoning panel mounted across snapshots,
-                        // while preserving every source row for search jumps.
+                        // Same as agent-text above: a stream-stable id keeps
+                        // the reasoning panel mounted while its snapshots
+                        // arrive, so the smooth streaming continues from the
+                        // previous text instead of replaying from a remount.
                         id: streamId ?? `${msg.id}:${idx}`,
                         sourceMessageIds: [msg.id],
                         localId: msg.localId,
@@ -1133,7 +1156,6 @@ export function reduceTimeline(
                     // null exec timestamp is a no-op, leaving exec start unset so
                     // toolDurationMs falls back to hub times on both sides.
                     setEarliestStartedAt(block, msg.createdAt)
-                    if (block.tool.startUnavailable) block.tool = { ...block.tool, startUnavailable: false }
                     setEarliestExecStartedAt(block, msg.agentTimestamp ?? null)
 
                     if (isSubagentToolName(c.name) && !context.consumedGroupIds.has(msg.id)) {

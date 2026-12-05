@@ -15,6 +15,10 @@ const SYSTEM_INJECTION_PREFIXES = [
     '<command-name>',
     '<local-command-caveat>',
     '<system-reminder>',
+    // Mermaid parse-failure feedback (driver/feat-mermaid-parse-failure-feedback):
+    // hub/src/sync/mermaid.ts wraps render hints in these tags and injects
+    // them as user messages, so they are bookkeeping, not human text.
+    '<render-issue>',
 ]
 
 export function extractRawUserTextContent(content: unknown): string | null {

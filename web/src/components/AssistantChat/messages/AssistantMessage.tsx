@@ -71,7 +71,7 @@ export function HappyAssistantMessage() {
         !historyLocked
         && (history?.forkCurrent || ctx.allowInactiveFork)
         && ctx.isLatestCompletedBoundary?.(messageId)
-        && (!ctx.disabled || ctx.allowInactiveFork === true)
+        && !ctx.disabled
         && ctx.onForkConversation
     )
     const showHistoricalFork = Boolean(
@@ -101,6 +101,7 @@ export function HappyAssistantMessage() {
             <MessageActions
                 align="start"
                 copyText={copyText || undefined}
+                messageId={messageId}
                 metadata={metadata}
                 messageElementId={elementId}
                 onBranch={!historyLocked && ctx.onBranchConversation && ctx.isLatestCompletedBoundary?.(messageId) === true

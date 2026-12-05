@@ -5,11 +5,39 @@ import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
 import { MessageAttachments } from '@/components/AssistantChat/messages/MessageAttachments'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
+import { PeerSenderChip } from '@/components/AssistantChat/messages/PeerSenderChip'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
+
+type AuiMessageSnapshot = {
+    message: {
+        role: string
+        metadata: { custom?: Partial<HappyChatMessageMetadata> }
+    }
+}
+
+/** Exported for Object.is stability tests (useSyncExternalStore / useAuiState). */
+export function selectIsPeerDelivery(s: AuiMessageSnapshot): boolean {
+    if (s.message.role !== 'user') return false
+    return s.message.metadata.custom?.sentFrom === 'peer'
+}
+
+export function selectPeerSourceId(s: AuiMessageSnapshot): string | null {
+    if (s.message.role !== 'user') return null
+    if (s.message.metadata.custom?.sentFrom !== 'peer') return null
+    const id = s.message.metadata.custom?.peer?.sourceSessionId
+    return typeof id === 'string' && id.trim() ? id.trim() : null
+}
+
+export function selectPeerSourceName(s: AuiMessageSnapshot): string | null {
+    if (s.message.role !== 'user') return null
+    if (s.message.metadata.custom?.sentFrom !== 'peer') return null
+    const name = s.message.metadata.custom?.peer?.sourceName
+    return typeof name === 'string' && name.trim() ? name.trim() : null
+}
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
@@ -18,10 +46,6 @@ export function HappyUserMessage() {
     const messageId = useAuiState((s) => s.message.id)
     const threadIsRunning = useAuiState((s) => s.thread.isRunning)
     const elementId = getConversationMessageAnchorId(messageId)
-    const sourceMessageIds = useAuiState((s) => {
-        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
-        return custom?.sourceMessageIds
-    })
     const text = useAuiState((s) => {
         if (s.message.role !== 'user') return ''
         return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
@@ -50,6 +74,11 @@ export function HappyUserMessage() {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.attachments
     })
+    // Primitives only — object literals from useAuiState break useSyncExternalStore
+    // Object.is caching (assistant-ui store contract).
+    const isPeerDelivery = useAuiState((s) => selectIsPeerDelivery(s))
+    const peerSourceId = useAuiState((s) => selectPeerSourceId(s))
+    const peerSourceName = useAuiState((s) => selectPeerSourceName(s))
     const isCliOutput = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.kind === 'cli-output'
@@ -136,12 +165,11 @@ export function HappyUserMessage() {
             <MessagePrimitive.Root
                 id={elementId}
                 data-hapi-message-role="user"
-                data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
                 className="happy-message scroll-mt-4 px-1 min-w-0 max-w-full overflow-x-hidden"
             >
                 <div className="ml-auto w-full max-w-[92%]">
                     <CliOutputBlock text={cliText} />
-                    <MessageActions align="end" copyText={cliText} messageElementId={elementId} />
+                    <MessageActions align="end" copyText={cliText} messageId={messageId} messageElementId={elementId} />
                 </div>
             </MessagePrimitive.Root>
         )
@@ -163,13 +191,25 @@ export function HappyUserMessage() {
         <MessagePrimitive.Root
             id={elementId}
             data-hapi-message-role="user"
-            data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
             className="happy-message flex flex-col items-end scroll-mt-4"
         >
             <div className={getUserBubbleClassName(status)}>
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
+                        {isPeerDelivery ? (
+                            <div className="mb-1.5">
+                                <PeerSenderChip
+                                    sourceSessionId={peerSourceId}
+                                    sourceName={peerSourceName}
+                                />
+                            </div>
+                        ) : null}
                         {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {/* importedReference was computed above and never rendered: a
+                            branched message's carried-over context got sliced off the
+                            visible text and then discarded, so the reader saw only the
+                            new instruction with no way to see what it branched from.
+                            The branch.importedReference locale key already existed. */}
                         {importedReference ? <details className="mt-2 text-xs">
                             <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
                             <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>
@@ -220,6 +260,7 @@ export function HappyUserMessage() {
             <MessageActions
                 align="end"
                 copyText={hasText ? (isTranslated ? visibleText : text) : undefined}
+                messageId={messageId}
                 messageElementId={elementId}
                 onBranch={!historyLocked && ctx.onBranchConversation && !isTranscriptEcho && (localId || sourceMessageId) && invokedAt != null
                     ? () => localId ? ctx.onBranchConversation?.(localId) : ctx.onBranchConversation?.(undefined, sourceMessageId) : undefined}

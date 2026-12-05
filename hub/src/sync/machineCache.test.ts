@@ -67,7 +67,14 @@ describe('MachineCache.renameMachine', () => {
         cache.reloadAll()
 
         await cache.renameMachine('machine-1', 'Workstation')
-        store.machines.getOrCreateMachine('machine-1', { ...BASE_METADATA, host: 'renamed-host' }, null, 'ns')
+        // Non-null runnerState marks a runner registration. Terminal bootstrap
+        // uses null and must not refresh identity (masks a still-old live runner).
+        store.machines.getOrCreateMachine(
+            'machine-1',
+            { ...BASE_METADATA, host: 'renamed-host' },
+            { status: 'running' },
+            'ns',
+        )
 
         const metadata = store.machines.getMachine('machine-1')?.metadata as Record<string, unknown>
         expect(metadata.displayName).toBe('Workstation')
@@ -168,5 +175,18 @@ describe('MachineCache.refreshMachine activity merge', () => {
         const refreshed = cache.refreshMachine(machine.id)
         expect(refreshed?.active).toBe(true)
         expect((refreshed?.activeAt ?? 0) > (machine.activeAt ?? machine.createdAt)).toBe(true)
+    })
+})
+
+describe('MachineCache.expireInactive', () => {
+    it('returns machine ids that transitioned active→inactive (#360 offline drain)', () => {
+        const { cache } = createCache()
+        const machine = cache.getOrCreateMachine('machine-offline', BASE_METADATA, null, 'ns')
+        machine.active = true
+        machine.activeAt = Date.now() - 60_000
+        const expired = cache.expireInactive(Date.now())
+        expect(expired).toEqual(['machine-offline'])
+        expect(cache.getMachine('machine-offline')?.active).toBe(false)
+        expect(cache.expireInactive(Date.now())).toEqual([])
     })
 })

@@ -4,7 +4,8 @@ import type { SessionEndReason } from '@hapi/protocol'
 import type {
     ModelErrorNotification,
     ModelErrorSendOutcome,
-    NotificationChannel
+    NotificationChannel,
+    TaskNotification
 } from './notificationTypes'
 import { NotificationHub } from './notificationHub'
 
@@ -79,6 +80,7 @@ class FakeSyncEngine {
 class StubChannel implements NotificationChannel {
     readonly readySessions: Session[] = []
     readonly permissionSessions: Session[] = []
+    readonly taskNotifications: Array<{ session: Session; notification: TaskNotification }> = []
     readonly sessionCompletions: Session[] = []
     readonly modelErrors: Array<{ session: Session; notification: ModelErrorNotification }> = []
 
@@ -88,6 +90,10 @@ class StubChannel implements NotificationChannel {
 
     async sendPermissionRequest(session: Session): Promise<void> {
         this.permissionSessions.push(session)
+    }
+
+    async sendTaskNotification(session: Session, notification: TaskNotification): Promise<void> {
+        this.taskNotifications.push({ session, notification })
     }
 
     async sendSessionCompletion(session: Session): Promise<void> {
@@ -290,7 +296,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-2000',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'WritableIterable is closed',
                     atTs: 2000,
                     priorAssistantClaimsDone: false
@@ -336,7 +342,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-2000',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'second',
                     atTs: 2000,
                     priorAssistantClaimsDone: false
@@ -451,7 +457,8 @@ describe('NotificationHub', () => {
         // Channel WITHOUT sendModelError -- should silently skip, no throw.
         const minimalChannel: NotificationChannel = {
             async sendReady() {},
-            async sendPermissionRequest() {}
+            async sendPermissionRequest() {},
+            async sendTaskNotification() {}
         }
         const hub = new NotificationHub(engine as unknown as SyncEngine, [minimalChannel])
 
@@ -484,6 +491,7 @@ describe('NotificationHub', () => {
         const fcmChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 fcmCalls.push(notification)
                 if (ctx?.nativeGate) {
@@ -495,6 +503,7 @@ describe('NotificationHub', () => {
         const pushChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 if (ctx?.nativeGate?.sent) {
                     return 'unavailable'
@@ -534,6 +543,7 @@ describe('NotificationHub', () => {
         const fcmChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 // Delivered zero - leave nativeGate.sent false
                 return 'failed'
@@ -542,6 +552,7 @@ describe('NotificationHub', () => {
         const pushChannel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification, ctx) {
                 if (ctx?.nativeGate?.sent) {
                     return 'unavailable'
@@ -557,7 +568,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-5000',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'fallback-test',
                     atTs: 5000,
                     priorAssistantClaimsDone: false
@@ -580,6 +591,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 attempts++
                 throw new Error('transient outage')
@@ -626,6 +638,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 attempts++
                 return 'failed'
@@ -667,6 +680,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(session) {
                 attempts++
                 // Production channels used to return unavailable when !active —
@@ -687,7 +701,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-6600',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'status 429',
                     atTs: 6600,
                     priorAssistantClaimsDone: false
@@ -714,6 +728,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError(_session, notification) {
                 outcomes.push(notification.atTs)
                 // First error always fails; second succeeds.
@@ -730,7 +745,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-7000',
                     kind: 'canceled',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'first',
                     atTs: 7000,
                     priorAssistantClaimsDone: false
@@ -780,7 +795,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-7000',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'status 429',
                     atTs: 7000,
                     priorAssistantClaimsDone: false
@@ -834,7 +849,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-clock-low',
                     kind: 'transport_closed',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'second',
                     atTs: 1_000,
                     priorAssistantClaimsDone: false
@@ -859,6 +874,7 @@ describe('NotificationHub', () => {
         const channel: NotificationChannel = {
             async sendReady() {},
             async sendPermissionRequest() {},
+            async sendTaskNotification() {},
             async sendModelError() {
                 sends++
                 return 'delivered'
@@ -872,7 +888,7 @@ describe('NotificationHub', () => {
                 lastModelError: {
                     eventId: 'evt-wm-1',
                     kind: 'rate_limited',
-                    transient: true,
+                    transient: false,
                     rawSnippet: 'wm-retry',
                     atTs: 9000,
                     priorAssistantClaimsDone: false
@@ -893,6 +909,208 @@ describe('NotificationHub', () => {
         expect(engine.getSession(session.id)?.metadata?.lastModelError?.notifiedAt).toEqual(
             expect.any(Number)
         )
+
+        hub.stop()
+    })
+
+    it('sends task notifications for task_notification system messages', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel], {
+            permissionDebounceMs: 1,
+            readyCooldownMs: 20
+        })
+
+        const session = createSession()
+        engine.setSession(session)
+
+        const taskEvent: SyncEvent = {
+            type: 'message-received',
+            sessionId: session.id,
+            message: {
+                id: 'message-task',
+                seq: 2,
+                localId: null,
+                createdAt: 0,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'system',
+                            subtype: 'task_notification',
+                            status: 'completed',
+                            summary: 'Commit T4 finished'
+                        }
+                    }
+                }
+            }
+        }
+
+        engine.emit(taskEvent)
+        await sleep(5)
+
+        expect(channel.taskNotifications).toHaveLength(1)
+        expect(channel.taskNotifications[0]?.notification).toEqual({
+            status: 'completed',
+            summary: 'Commit T4 finished'
+        })
+
+        hub.stop()
+    })
+
+    it('does not fire model-error for recoverable transient errors', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: true,
+                    rawSnippet: 'WritableIterable is closed',
+                    atTs: 2000,
+                    priorAssistantClaimsDone: false
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(0)
+
+        hub.stop()
+    })
+
+    it('does not fire model-error after a successful bridge of a transient error', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: true,
+                    rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-2000',
+                    atTs: 2000,
+                    priorAssistantClaimsDone: false,
+                    // Was `bridgedForAtTs`, the fork's wall-clock-keyed name.
+                    // The schema carries only bridgedForEventId, so the old
+                    // key was stripped on persist and this fixture described
+                    // a state that could not exist.
+                    bridgedForEventId: 'evt-2000'
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(0)
+
+        hub.stop()
+    })
+
+    // The case above is satisfied by the transient gate alone
+    // (notificationHub.ts:205), so it never reached the bridge gate at :208 —
+    // and nothing else in the suite referenced bridgedForEventId at all. This
+    // covers the gate itself: non-transient, so only the bridge match can
+    // suppress it.
+    it('does not fire model-error for a non-transient error whose bridge succeeded', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: false,
+                    rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-3000',
+                    atTs: 3000,
+                    priorAssistantClaimsDone: false,
+                    bridgedForEventId: 'evt-3000'
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(0)
+
+        hub.stop()
+    })
+
+    // Counterpart: a bridge recorded against an OLDER event must not suppress
+    // a new one. `bridged` compares bridgedForEventId to the current eventId,
+    // so a stale value has to fall through and notify.
+    it('fires model-error when the bridge was for a different event', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: false,
+                    rawSnippet: 'WritableIterable is closed',
+                    eventId: 'evt-4000',
+                    atTs: 4000,
+                    priorAssistantClaimsDone: false,
+                    bridgedForEventId: 'evt-3000'
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(1)
+        expect(channel.modelErrors[0].notification.eventId).toBe('evt-4000')
+
+        hub.stop()
+    })
+
+    it('fires model-error when a bridge retry persistently fails', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel])
+
+        const session = createSession({
+            metadata: {
+                lastModelError: {
+                    kind: 'transport_closed',
+                    transient: true,
+                    rawSnippet: 'WritableIterable is closed',
+                    // eventId added for upstream's identity rule: notification
+                    // identity moved off wall-clock atTs (clocks can move
+                    // backwards) and the hub now ignores an error without one.
+                    eventId: 'evt-bridge-retry-failed',
+                    atTs: 3000,
+                    priorAssistantClaimsDone: false,
+                    retriedAndFailed: true
+                }
+            } as Session['metadata']
+        })
+
+        engine.setSession(session)
+        engine.emit({ type: 'session-updated', sessionId: session.id })
+        await sleep(5)
+
+        expect(channel.modelErrors).toHaveLength(1)
+        expect(channel.modelErrors[0]?.notification.atTs).toBe(3000)
 
         hub.stop()
     })

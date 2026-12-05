@@ -9,6 +9,12 @@ import {
 } from './runnerCapabilities'
 
 describe('runnerCapabilities', () => {
+    it('advertises cli-artifact-generation so pre-generation runners still apply at same semver', () => {
+        expect(CURRENT_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.CliArtifactGeneration)
+        // Marker only — not an RPC the hub hard-requires for product features.
+        expect(REQUIRED_MACHINE_CAPABILITIES).not.toContain(MACHINE_CAPABILITIES.CliArtifactGeneration)
+    })
+
     it('requires machine RPCs that session creation hard-depends on', () => {
         expect(REQUIRED_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.AgentAvailability)
         expect(REQUIRED_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.CursorChatStoreStatus)
@@ -16,7 +22,6 @@ describe('runnerCapabilities', () => {
         expect(CURRENT_MACHINE_CAPABILITIES).toEqual(expect.arrayContaining([
             ...REQUIRED_MACHINE_CAPABILITIES,
             MACHINE_CAPABILITIES.ClaudeTranscriptStatus,
-            MACHINE_CAPABILITIES.WorkspaceFileAccess,
         ]))
         // Optional probe (#1933): advertised by current runners, not required
         // (soft-fail on skew like Cursor #1084), so older runners still reopen.

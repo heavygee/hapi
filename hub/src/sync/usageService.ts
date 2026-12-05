@@ -1,7 +1,6 @@
 import type { UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
-import type { StoredMessage, StoredSession } from '../store'
+import type { StoredMessage, StoredSession, Store } from '../store'
 import type { UsageEvent } from '../store/usage'
-import type { Store } from '../store'
 
 type RecordValue = Record<string, unknown>
 

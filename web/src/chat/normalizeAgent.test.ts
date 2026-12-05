@@ -281,6 +281,43 @@ describe('normalizeAgentRecord — Codex usage provenance', () => {
     })
 })
 
+describe('normalizeAgentRecord — display-links', () => {
+    it('round-trips a concatenated landmine href as agent content, not a user turn', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const normalized = normalizeAgentRecord('msg-links', null, 1, {
+            type: 'codex',
+            data: {
+                type: 'display-links',
+                id: 'link-1',
+                urls: [{ href, title: 'Issue 1516' }]
+            }
+        })
+
+        expect(normalized).toMatchObject({
+            role: 'agent',
+            content: [{
+                type: 'display-links',
+                urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }]
+            }]
+        })
+        expect(normalized?.role).not.toBe('user')
+        const urls = normalized && normalized.role === 'agent'
+            ? normalized.content.filter((c) => c.type === 'display-links')
+            : []
+        expect(urls[0] && urls[0].type === 'display-links' ? urls[0].urls[0]?.href : null).toBe(href)
+    })
+
+    it('drops display-links payloads that contain only denied schemes', () => {
+        const normalized = normalizeAgentRecord('msg-evil', null, 1, {
+            type: 'codex',
+            data: {
+                type: 'display-links',
+                urls: [{ href: 'javascript:alert(1)' }]
+            }
+        })
+        expect(normalized).toBeNull()
+    })
+})
 
 describe('persisted Codex duration provenance', () => {
     it('accepts an observed zero-duration Codex turn', () => {
@@ -303,18 +340,4 @@ describe('persisted Codex duration provenance', () => {
             type: 'turn_duration', flavor: 'codex', turn_id: 'turn', durationMs: 123, hapiUsageScope: 'imported-history'
         } })).toBeNull()
     })
-})
-
-describe('compact-summary exact and estimated token propagation', () => {
-    it.each(['event', 'codex'])('preserves distinct exact and estimated facts in the %s envelope', type => {
-        const data = { type: 'compact-summary', summary: '', tokensBefore: 300, tokensAfter: 20, estimatedTokensAfter: 25 }
-        const normalized = normalizeAgentRecord('compact-facts', null, 1, { type, data })
-        expect(normalized).toMatchObject({ role: 'event', content: data })
-    })
-})
-
-it('does not invent content or a zero before count for a native completion boundary', () => {
-    const normalized = normalizeAgentRecord('boundary', null, 1, { type: 'codex', data: { type: 'context_compacted', id: 'native-compact' } })
-    expect(normalized).toMatchObject({ role: 'event', content: { type: 'compact-summary', summary: '', compactionId: 'native-compact' } })
-    expect(normalized?.role === 'event' && normalized.content).not.toHaveProperty('tokensBefore', 0)
 })

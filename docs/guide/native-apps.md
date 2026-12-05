@@ -4,34 +4,25 @@ description: "Paid native HAPI apps for iOS, Android and macOS (Mac Catalyst): p
 
 # Native apps (iOS / Android)
 
-HAPI offers native iOS and Android apps for controlling sessions on a hub
+HAPI includes native iOS and Android clients for controlling sessions on a hub
 you run. Agents execute on your CLI/Runner machines; the hub stores the session
 history. The apps connect directly to that hub and share the same conversations
 as the [Web/PWA](./pwa.md).
 
-The native apps are paid downloads. The [Web/PWA](./pwa.md) is free, works in
-any phone browser and includes features the apps do not have yet; see
-[Features available through the web](#features-available-through-the-web).
+## Build and install
 
-## Install
+The repository provides these build paths:
 
-| Platform | Device requirement | Download |
+| Platform | Device requirement | Build instructions |
 |---|---|---|
 | iOS / iPadOS | iOS 17 or newer | [App Store](https://apps.apple.com/app/id6805699104) |
 | macOS | macOS 14 or newer, Apple silicon (same App Store purchase as iOS, runs via Mac Catalyst) | [App Store](https://apps.apple.com/app/id6805699104) |
 | Android | Android 8.0 (API 26) or newer | [Google Play](https://play.google.com/store/apps/details?id=run.hapi.companion) |
 
-Store builds include native push through the encrypted push relay; no Firebase
-or Apple developer setup is needed on your hub. See [Notifications](#notifications).
-
-### Build from source (developers)
-
-The app source is in the repository. Development builds follow the
-[iOS README](https://github.com/tiann/hapi/blob/main/ios/README.md) (Xcode 27.1
-or newer, shared `Hapi` scheme; device builds require signing) or the
-[Android README](https://github.com/tiann/hapi/blob/main/android/README.md)
-(JDK 17+, Android SDK, Gradle wrapper). Self-built apps need their own push
-configuration; see [Notifications](#notifications).
+Maintainers can use the [Android Official Build workflow](https://github.com/tiann/hapi/blob/main/.github/workflows/android-release.yml)
+to produce signed APK/AAB artifacts with the official Firebase configuration.
+That workflow does not publish to Google Play. Push setup depends on the build
+you install; see [Notifications](#notifications).
 
 ## Pair with your hub
 
@@ -99,9 +90,8 @@ directory browsing and session creation.
 | Capability | Current native behavior |
 |---|---|
 | Chat and permissions | Streaming messages, history, tool inspection, approvals and question answering on both platforms. |
-| Composer | Text, photos/camera/files, drafts, queued-message actions, `/` command suggestions and steering when supported by the session. iOS also offers `@` session references, plus file references for Codex/Copilot (editable text, not inline chips). |
-| Android incoming shares | Share files, photos, text or links to HAPI, choose a session and confirm sending from its composer. The picker can switch paired hubs and explicitly restore stopped sessions. |
-| Session controls | Both support pin, rename, stopping a turn and sending to resume an inactive session. Active sessions can be archived; inactive sessions can be reopened explicitly or deleted. |
+| Composer | Text, photos/camera/files, drafts, queued-message actions and steering when supported by the session. |
+| Session controls | Both support pin/archive, stopping a turn and sending to resume an inactive session. Android also exposes Rename, Delete and explicit Reopen actions; iOS currently has no corresponding UI for those three actions. |
 | Files and Git | Open **Session files** from the chat menu to browse/search files, inspect Git status and read diffs. |
 | Remote terminal | On iOS, open **Terminal** from an active session's … menu (`⌘⇧T` on iPad/Mac) for a native interactive shell in the session workspace and live Agent PTY view/control on active PTY sessions, with scrollback, quick keys and **Send to Chat** excerpts. |
 | Scratchlist | On iOS, tap the tray beside the composer attachment button to enter **Save draft** mode; Android uses the chat menu. Text and attachments sync within the session. |
@@ -179,9 +169,8 @@ separate from exporting an entire session.
 
 ## Multiple hubs and sign-out
 
-On iOS, Settings lists your hubs: add or switch hubs and sign out there. On
-Android, the home screen's hub menu lets you add or switch hubs, open Settings,
-and sign out. You can keep several hubs paired, with one active at a time; session
+The home screen's hub menu lets you add or switch hubs, open Settings, and
+sign out. You can keep several hubs paired, with one active at a time; session
 lists and drafts belong to their hub. Signing out removes that hub's stored
 credentials and attempts to unregister its push token.
 
@@ -197,8 +186,8 @@ is suppressed locally because the conversation is already visible.
 
 | App build | Push requirements |
 |---|---|
-| Google Play build | A current hub uses the encrypted push relay by default when no private FCM credentials are configured. Google Play services and FCM connectivity are required. |
-| App Store build | A current hub uses the encrypted push relay by default. No Apple developer credentials are needed on the user's hub. |
+| Official Android Firebase configuration | A current hub uses the encrypted push relay by default when no private FCM credentials are configured. Google Play services and FCM connectivity are required. |
+| Official iOS signing | A current hub uses the encrypted push relay by default. No Apple developer credentials are needed on the user's hub. |
 | Private Android Firebase project | Bundle that project's client configuration and configure matching Firebase service-account credentials on the hub for direct FCM. |
 | Android without Firebase configuration | Session features work; FCM push is unavailable. |
 | Self-signed iOS build | Configure direct APNs or a self-hosted push relay with credentials matching the app's developer account, bundle ID and APNs environment. Follow the iOS README's signing instructions. |
@@ -210,18 +199,17 @@ FCM delivery uses an unencrypted notification data payload; direct APNs remains
 encrypted. See [Notifications](./notifications.md#native-app-notifications)
 and the [push contract](../api/native-companion-contract.md) for configuration.
 
-Push registration covers every paired hub. On iOS, a notification tap finds
-the hub that owns the session (active hub first) and switches to it before
-opening the chat. Android opens the session against the active hub; if it
-cannot be found, switch to its owning hub. Background notification actions on
-both platforms try paired hubs to resolve the session.
+Push registration covers every paired hub. Notification taps currently open
+the session against the active hub; if the session cannot be found, switch to
+its owning hub. Background notification actions try paired hubs to resolve
+the session.
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
 | Pairing cannot reach the hub | Use the HTTPS hub origin, verify phone network access and certificate trust, and check the hub's listening address or reverse proxy. |
-| Protocol mismatch | Update the app from the App Store / Google Play and update the hub; both apps require the hub protocol version to equal their supported version. |
+| Protocol mismatch | Update the app/hub to compatible builds; both apps require the hub protocol version to equal their supported version. |
 | Re-pairing requested | Use the current access token, including the intended namespace suffix. |
 | No machines for New Session | Start the Runner, verify its connection and namespace, and check agent availability on that machine. |
 | Microphone missing | Configure a standard transcription provider and ensure the hub is reachable. |

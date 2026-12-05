@@ -457,10 +457,324 @@ expect to push commits that are not yours.
 6. Only then hand the post-absorb SHA to the umbrella (`c89dc806`) for the
    #1717 / #2520 re-thin. It is deliberately withheld until the completeness
    gate passes.
-7. Restore `ProjectGroupRow.tsx` **and its importer** together (the redo should
-   do this naturally; verify it, since the serving tip lost the feature).
-8. Stale comment: `hub/src/store/index.ts:165` claims "Soup tip keeps
-   SCHEMA_VERSION=23"; actual is **35**. Fix while in there.
+7. ~~Restore `ProjectGroupRow.tsx` **and its importer** together~~ — **settled
+   2026-11-22, differently.** The file is present and the feature is NOT lost,
+   but nothing renders `ProjectGroupRow`: the fork's local `ProjectGroupHeader`
+   in `SessionList.tsx` supersedes it, with the same long-press/right-click
+   menu, archive-all and copy-path, plus delete-group via
+   `useProjectGroupActions`. `ProjectGroupRow.tsx` has no test and no caller in
+   this tree. Removed the dead import from `SessionList.tsx` — an import of an
+   unrendered component reads as half-wired and would invite a later pass to
+   "restore" the render and end up with two rows. Left the file: it is
+   upstream's and upstream renders it, so it will be referenced again on the
+   next absorb.
+8. ~~Stale comment: `hub/src/store/index.ts` SCHEMA_VERSION~~ — **settled
+   2026-11-22.** The comment said 23 and this checkpoint said 35; it is **36**.
+   Rewrote the comment to point at the constant rather than restate a number
+   that has now gone stale twice.
+
+## Justified single-parent drift (as of 2026-11-22)
+
+`hapi-sentinel-check --single-parent 9a4822484` exits 1 with exactly one DRIFT.
+Recorded here so a future run does not read it as a fresh resolution error —
+the check reports drift and leaves the judgement to the operator, which is the
+point of it.
+
+- `web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx`
+  (upstream-only, 45 diff lines). Wrapped its five `render()` calls in a
+  `QueryClientProvider`. The merged `MessageActions` carries the fork's
+  session-pins feature, which reads through react-query; upstream's component
+  does not, so upstream's bare render has no client to find in THIS tree and
+  every case failed with "No QueryClient set". Same options as the sibling
+  `UserMessage.test.tsx` already uses.
+
+- `cli/src/commands/cliHelp.test.ts` (fork-only). Made its `resolveCommand`
+  assertions `await`. Upstream turned `resolveCommand` async so commands load
+  lazily; this test was written against the fork's synchronous version, so every
+  assertion was inspecting a Promise. Behaviour asserted is unchanged.
+
+- `docs/operator/2026-11-19-absorb-redo-checkpoint.md` (fork-only) — this file.
+  It will always drift once it is being maintained during the absorb it
+  describes; not worth chasing.
+
+Anything beyond these entries is new and should be treated as a resolution
+error until shown otherwise.
+
+## Completeness proof: where it actually stands (2026-11-22)
+
+What is PROVEN:
+
+- **Single-parent files: strong.** `hapi-sentinel-check --single-parent 9a4822484`
+  checks all 905 files that exist on exactly one side of the merge and requires
+  them byte-identical to that parent. 3 diverged, all mine and all justified
+  above. A file that had nothing to conflict with cannot have been mangled.
+- **Service boot.** The hub reaches "HAPI Hub is ready!" and stays up; the CLI
+  runs and `hapi help` resolves. The first absorb's tip could not boot at all
+  and no gate said so.
+
+What is NOT yet proven, and the honest size of the gap:
+
+- **Declared sentinels are thin, not "throughout".** The required surface is
+  **30 symbols**. Only **3 of 84 manifest layers** declare a `sentinel:`. That
+  is nowhere near per-feature coverage and should not be quoted as if it were.
+- **`--auto` is the mode with breadth** — it derives the check from each
+  layer's own diff, so it needs no foresight. First full run on this tree:
+  **79 layers checked, 12 with absent identifiers.** That is an UPPER BOUND on
+  losses, not a count of them: the check cannot tell a loss from a deliberate
+  supersession, by design.
+- **Presence audit: 497 identifiers across 63 files still unaccounted** on the
+  316 dual-touched files. I have been triaging these reactively as tests
+  surface them rather than closing the list.
+
+### Adjudications of `--auto` findings
+
+- `driver/238-github-pr-schema-reconcile` — `KNOWN_GITHUB_PR_STATUSES`,
+  `knownStatus`, `toKnownGithubPrStatus`: **SUPERSEDED, not lost.** The fork
+  narrowed a free-form `ref.status` string to a known set before display.
+  Upstream replaced that with a typed snapshot model
+  (`openState`/`checks`/`merge`/`estateCode`) in `shared/src/prChipDisplay.ts`,
+  which never reads `ref.status`, so there is no free-form value left to
+  narrow. Meta writes the snapshot fields (asserted by the hapi#238 cases in
+  `schemas.externalRefs.test.ts`), `preserveGithubPrStatusCache` still keeps
+  `status` for compatibility, and `SessionPrChip.test.ts` is 9/9. No action.
+
+The remaining 11 need the same treatment, one at a time. Until each is either
+restored or written down as superseded, this tree is NOT provably complete and
+must not be promoted.
+
+## Inherited CI: #2574 is NOT this absorb's (2026-11-23)
+
+Meta's PR-watcher seat flagged that upstream main's `browser` check has been red
+since 05:16Z, bisected to `6989fd0a9` (the #2519 merge, which added
+`e2e/auth-network-recovery.spec.ts`), tracked at tiann/hapi#2574 — and warned
+that the absorb would inherit it once it took upstream's `test.yml` allowlist.
+
+Checked, and it does not apply to this merge:
+
+- `6989fd0a9` is **not** an ancestor of this absorb's upstream parent
+  `f288d8511` (2026-11-19). Upstream is 35 commits beyond that parent.
+- In the composed tree, `.github/workflows/test.yml` has **0**
+  `auth-network-recovery` references and `e2e/auth-network-recovery.spec.ts`
+  does not exist. Only current `upstream/main` (`fe6de3d26`) has either.
+- The remat does not change it: `6989fd0a9` is not an ancestor of
+  `origin/main` either, and fork main has neither the allowlist line nor the
+  spec file.
+
+So fork `browser` staying GREEN after this absorb is the expected result and is
+not evidence against the bisect. #2574 arrives with the next upstream absorb —
+the one that moves the base past `f288d8511`. Whoever holds that should not
+spend repair budget on `:141` / `:257` / `:91` of that spec.
+
+## Shadow ref removed (2026-11-23)
+
+`refs/heads/upstream/main` (`f24d04f67`) was shadowing
+`refs/remotes/upstream/main` (`fe6de3d26`), because git resolves `refs/heads`
+first; bare `upstream/main` silently meant a base 2 commits stale, with only a
+`warning: refname 'upstream/main' is ambiguous` on stderr that `--quiet` hides.
+Deleted from this seat after re-deriving the evidence (0 unique commits, strict
+ancestor, 0 worktree checkouts). Reversible: `git branch upstream/main f24d04f67`.
+
+It had also been feeding one measurement in this absorb: the per-layer commit
+counts taken with `git rev-list --count <layer> ^upstream/main`. No decision
+changed — the conclusion there (that `--auto` pooled only `${ref}^`, the
+layer's last commit) came from reading the script, and the finding that
+mattered was re-verified against explicit shas — but it is a reminder that a
+shadow ref contaminates every consumer of the bare name, not just the tool that
+surfaces it.
+
+## Known remaining gap: HappyThread search-target scrolling (2026-11-23)
+
+Six failures in `web/src/components/AssistantChat/HappyThread.mobile-scroll.test.ts`
+are NOT the "one missing wire" shape the rest of this absorb has been. Both
+sides independently evolved the same subsystem:
+
+- 116 lines present only in this tree (fork), including
+  `searchTargetProgrammaticScrollRef`, `searchTargetScrollTimersRef`, and
+  comments like "After a search jump, delayed settle scrolls must not fight"
+  and "Long delayed re-centers (formerly up to 45s) fought".
+- 100 lines present only upstream, including `activeSearchMatchRequestIdRef`
+  (4 sites, one of which gates `activeSearchTargetId` and therefore the whole
+  target flow) and `cancelSearchRecentering` (7 call sites).
+
+Taking either side wholesale loses real work; the file is ~3000 lines and the
+surrounding code differs on both sides, so splicing 11 interwoven sites would
+mean inventing scroll semantics rather than restoring them. Deliberately left
+for a focused pass with the behaviour decided first, not merged by guesswork.
+
+Already done in this area, and worth keeping separate from the above because
+these WERE single missing wires:
+
+- `useConsumedMessageTarget.ts` was the fork's 42-line subset of upstream's 59;
+  it lacked `searchRequestId`, which increments when the
+  (session, message, query) target changes so re-opening the SAME result is a
+  new request. Upstream's version taken — the fork's had nothing unique.
+- `router.tsx` neither destructured nor passed `searchRequestId`, so even with
+  the hook computing it the value never reached SessionChat/HappyThread.
+  Both sites wired; `useConsumedMessageTarget.test.tsx` now passes.
+
+## Markdown image/file-base resolution restored (2026-11-23)
+
+`MarkdownRenderer.tsx` was missing upstream's entire `MarkdownFileBaseContext`
+feature (the sessionId/filePath/workspacePath/fileSearch props and the
+provider). The only fork-unique content was a combined type import and two
+`as NonNullable<Components[...]>` casts, so upstream's file was taken whole.
+
+`markdown-text.tsx` mapped `img` to a plain `<img>` — the fork's version — so a
+workspace-relative image in a conversation (`![Chart](images/chart.png)`)
+resolved against the web origin and silently rendered broken. Upstream's
+`SessionFileImage` (reads the file through the session and inlines it as a data
+URL, bounded by MAX_MARKDOWN_IMAGE_BYTES) and its `Image` dispatcher restored.
+Every dependency already existed in the tree — useAppContext, queryKeys,
+useSessionDirectory, resolveImageMimeType, ChatMarkdownImage — none were
+imported here. MAX_MARKDOWN_IMAGE_BYTES is imported from
+`@/lib/markdown-file-assets` rather than redeclared locally as upstream does,
+because the test asserts against that module's value.
+
+MarkdownRenderer.file-base + markdown-image: 18/18, from 8 failures.
+
+## Runner note: `npx vitest` lies in web
+
+Scoping a web suite with `npx vitest run <file>` uses vitest 4.0.16 from the
+hoisted root, not the workspace version, and it reported 17 fabricated failures
+("Invalid Chai property: toBeInTheDocument / toHaveAttribute / toBeDisabled")
+for suites that are fine. `bun run test <file>` inside `web/` uses the right
+runner and accepts the same path filter. The real errors under that runner were
+completely different — null elements, not missing matchers — so the fabricated
+output would have sent a repair pass after a nonexistent jest-dom setup bug.
+
+## The baseline I should have measured first (2026-11-23)
+
+Every failure count in this document until now was measured against ZERO. That
+is the wrong bar. The question that decides promotion is whether the composed
+tree is as good as **what is running right now**, and the live driver is
+360c9d58d — the absorb's own fork parent, deps installed, tree clean.
+
+Measured directly, in the live driver worktree:
+
+| package | LIVE DRIVER (360c9d58d) | this tree |
+|---------|-------------------------|-----------|
+| hub     | 2318 pass / **0 fail** (2329 tests, 185 files) | 2871 pass / **0 fail** (2882 tests, 225 files) |
+| cli     | 5031 pass / **0 fail** (5057 tests, 377 files) | 6256 pass / **41 fail** (6335 tests, 426 files) |
+| web     | 4720 pass / **0 fail** (4722 tests, 432 files) | 5152 pass / **46 fail** (5200 tests, 473 files) |
+
+**The live driver is 100% green on all three.** So "fewer failures than last
+week" was never the bar — the bar is zero, because that is what is deployed.
+
+Splitting this tree's 87 failures by whether the same test exists in the live
+driver (name match against its src/, a proxy but a sound one):
+
+- **31 TRUE REGRESSIONS** — 12 cli + 19 web tests that exist in the live
+  driver, pass there, and fail here. These are strictly worse. This is the
+  promotion blocker and the number that must reach zero.
+- **56 newly-visible gaps** — 29 cli + 27 web tests that do not exist in the
+  live driver at all (upstream tests this tree gained). Failing them is not a
+  regression: the live driver does not test that behaviour, so its green is
+  silence, not proof. They still need fixing, but they do not make the tree
+  worse than what is deployed.
+
+Note the hub row cuts the other way and is worth keeping in view: this tree
+runs 553 MORE hub tests across 40 more files and is still at zero. The
+restorations are real, they are just not yet matched in cli/web.
+
+Promotion gate, restated honestly: **31 regressions to zero**, then the 56,
+then the 28 remaining upstream-addition lines.
+
+## Gate note: a bare `hapi-sentinel-check --auto` reports false losses (2026-11-24)
+
+`--adjudications` and `--parents` have **no defaults** (`ADJUDICATIONS=""` at
+hapi-sentinel-check.sh:54, read only at :235). Invoked bare, `--auto` reported
+**8 layers with missing content** and exit 1 on a tree that is actually clean.
+The same run with both flags supplied reports `84 layer(s) checked in full
+against their own diffs, 0 with missing content`, exit 0.
+
+The gate invocation is therefore:
+
+```sh
+hapi-sentinel-check --auto \
+    --adjudications config/absorb-adjudications.tsv \
+    --parents 360c9d58d,f288d8511          # fork ^1, upstream ^2 of merge 9a4822484
+```
+
+The false report is convincing, which is the danger: every one of the 8 named a
+real layer with specific absent identifiers. Two were checked by hand before the
+flags were spotted, and both were already-settled renames —
+`fix/runner-agent-context`'s `sessionStartCommand` is this tree's
+`buildHookSettings(command, ...)` parameter, building an identical `SessionStart`
+hook, and `driver/doctor-provenance`'s `restart_unsupported` is ledger row A2
+(the fork's `restart_unavailable` superset) and already has a row in
+`config/absorb-adjudications.tsv`. Acting on the bare output would have meant
+"restoring" names the tree deliberately renamed.
+
+The tell is cheap and worth checking first: with `--adjudications` wired the run
+prints every entry as `adjudged`. **No `adjudged` lines at all means the file was
+never read**, not that nothing is adjudicated.
+
+Worth proposing as a tooling change rather than doing mid-absorb: default
+`--adjudications` to `config/absorb-adjudications.tsv` when it exists, or refuse
+`--auto` without it, since the flagless form is strictly misleading — it cannot
+distinguish a rename from a loss, which is the one job the adjudications file
+exists to do.
+
+## Completeness check: `__tests__/` layouts can never pair (2026-11-24)
+
+`hapi-soup-base-completeness-check.mjs` derives an implementation path by
+stripping `.test` from the **test's own path**:
+
+```js
+const impl = path.replace(/\.(test|spec)(\.tsx?)$/, '$2')
+```
+
+So `cli/src/codex/__tests__/emitReadyIfIdle.test.ts` maps to
+`cli/src/codex/__tests__/emitReadyIfIdle.ts`, which never existed. Every test
+under a `__tests__/` directory is therefore structurally unpairable, and its
+loss reports only as the soft note "N test file(s) gone or hollow … none paired
+with their implementation" — which reads like reassurance.
+
+That hid a real loss on this WIP. Hand-listing the 8 lost test files against
+`driver/integration` found `cli/src/codex/utils/emitReadyIfIdle.ts` alive with
+three call sites in the fork-only `codexRemoteLauncher.ts` while its test was
+gone — live code with nothing watching it, the B14 shape. Upstream had deleted
+implementation and test together in `175b768ff`, but both consumers are
+fork-only files absent from upstream, so the fork still needs the helper.
+
+Until the heuristic improves, **enumerate the lost test files by hand** rather
+than trusting the note:
+
+```sh
+git ls-tree -r --name-only driver/integration -- cli/src hub/src web/src shared/src relay/src \
+    | grep -E '\.(test|spec)\.tsx?$' | sort > /tmp/live_tests.txt
+git ls-tree -r --name-only HEAD -- cli/src hub/src web/src shared/src relay/src \
+    | grep -E '\.(test|spec)\.tsx?$' | sort > /tmp/wip_tests.txt
+comm -23 /tmp/live_tests.txt /tmp/wip_tests.txt
+```
+
+Then for each: does its implementation survive, and does anything still call
+it? Three of the 8 here were `__tests__/` cases; two were the same upstream
+deletion (`175b768ff`'s bullet: "cli: drop the PTY wrapper (runAgentPty,
+AgentPtyManager, bracketedPaste)") and one was already an orphan test with no
+implementation even on the live tip.
+
+Proposed fix, deliberately **not** made mid-absorb — changing a gate script
+while the gate is in use is how you get an unexplainable result: match
+candidate implementations by basename within the same top-level package rather
+than by exact path. A basename collision would at worst add a hit to
+adjudicate, which is the safe direction for this check.
+
+## Completeness check exit 0 is narrower than it reads
+
+The same run prints:
+
+```
+soup-base-completeness OK: 2664 source files, none empty
+  (origin/main not yet merged into this tip — absence/symbol checks not applicable)
+```
+
+The file-absence and per-symbol checks are **inactive** here, because
+`origin/main` has not been composed into this tip. Only the empty-file and
+paired-vanish checks ran. That is tied to the rebuild tool's own refusal that
+fork main trails upstream: until the fork-main sync happens and `origin/main`
+is composed in, this gate's strongest two checks stay switched off, and its
+exit 0 should not be read as full completeness.
 
 ## SWEEP 2 — missing locale keys (the heal-94 class): CLEAN
 

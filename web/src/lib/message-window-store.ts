@@ -70,9 +70,21 @@ export type MessageWindowState = {
      * reader can keep going forward instead of only paging backward.
      */
     hasMoreNewer: boolean
+    /**
+     * Authoritative session-head cursor (tail sync / snapshot head). Paired
+     * with `contextNewest*` so a seek/context window can page forward across
+     * the gap without confusing the live tip cursor.
+     */
+    newestPositionAt: number | null
+    newestPositionSeq: number | null
+    /** Newest row actually loaded by a context/around jump (forward-paging cursor). */
+    contextNewestAt: number | null
+    contextNewestSeq: number | null
     messagesVersion: number
     historyVersion: number
     tailRevision: number
+    /** True after Session Log / seek replaced the window with a historical slice. */
+    historySeekActive: boolean
 }
 
 export const VISIBLE_WINDOW_SIZE = 400
@@ -84,9 +96,10 @@ const PAGE_SIZE = 200
 const CACHED_REENTRY_PAGE_SIZE = 20
 // ponytail: fixed budget suggested in #2045, not field-measured; tune from load timings.
 const INITIAL_CONTEXT_WAIT_MS = 500
-// Gap recovery refreshes at most this many retained non-terminal tool-call
-// rows through the message-context endpoint (newest first). Live calls are a
-// handful; the bound keeps a pathological window from fanning out requests.
+
+// Gap recovery refreshes non-terminal tool-call rows through the
+// message-context endpoint (newest first). Live calls are a handful; the bound
+// keeps a pathological window from fanning out requests.
 const GAP_ROW_REFRESH_LIMIT = 20
 
 type MessagePosition = {
@@ -97,14 +110,6 @@ type MessagePosition = {
 type InternalState = MessageWindowState & {
     oldestPositionAt: number | null
     oldestPositionSeq: number | null
-    newestPositionAt: number | null
-    newestPositionSeq: number | null
-    // Newest row actually loaded by a context jump. newestPosition* holds the
-    // session head so tail sync stays correct; this is the forward-paging
-    // cursor for the gap between the two.
-    contextNewestAt: number | null
-    contextNewestSeq: number | null
-    requiresLatestReset: boolean
     // A gap resume asked for an authoritative latest page applied as an
     // upsert: rows the window holds are replaced by id, but already-loaded
     // history outside the latest page and the oldest cursor survive the
@@ -132,7 +137,6 @@ type TailSyncController = {
     running: Promise<void> | null
     trailingRequested: boolean
     runningPrefersLatest: boolean
-    runningPendingRecovery: boolean
 }
 
 const states = new Map<string, InternalState>()
@@ -447,6 +451,7 @@ function createState(sessionId: string): InternalState {
         messagesVersion: 0,
         historyVersion: 0,
         tailRevision: 0,
+        historySeekActive: false,
         oldestPositionAt: null,
         oldestPositionSeq: null,
         newestPositionAt: null,
@@ -641,6 +646,7 @@ function buildState(
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
+        | 'historySeekActive'
     >>
 ): InternalState {
     const messages = updates.messages ?? previous.messages
@@ -822,7 +828,7 @@ function mergeIntoWindow(
     const regularLimit = options.regularLimit
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
+    const { kept, dropped } = trimPreservingQueued(merged, regularLimit, mode)
     let next = buildState(previous, {
         messages: kept,
         ...(options.advanceTailRevision
@@ -833,19 +839,15 @@ function mergeIntoWindow(
         return next
     }
     if (mode === 'append') {
+        const oldest = derivePosition(kept, 'oldest')
         return buildState(next, {
             hasMore: true,
-            oldestPositionAt: oldestKept?.at ?? next.oldestPositionAt,
-            oldestPositionSeq: oldestKept?.seq ?? next.oldestPositionSeq
+            oldestPositionAt: oldest?.at ?? next.oldestPositionAt,
+            oldestPositionSeq: oldest?.seq ?? next.oldestPositionSeq
         })
     }
     const forwardCursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
-    // A hit already inside the rendered window skips loadMessageContext, so it
-    // has no cursor yet. Once older paging trims newer rows off such a
-    // search-locked window those messages become unreachable, so seed the
-    // cursor here from what is retained.
-    const searchLocked = messageWindowTargetLocks.has(previous.sessionId)
-    if (forwardCursor || searchLocked) {
+    if (forwardCursor) {
         // A context window deliberately keeps the authoritative session head
         // in newestPosition*. Replacing it with the retained boundary (as the
         // ordinary tail case does below) would make forward reading believe it
@@ -858,11 +860,10 @@ function mergeIntoWindow(
             )),
             'newest'
         )
-        const clamped = !forwardCursor
+        const clamped = contiguousNewest
+            && comparePosition(contiguousNewest, forwardCursor) < 0
             ? contiguousNewest
-            : contiguousNewest && comparePosition(contiguousNewest, forwardCursor) < 0
-                ? contiguousNewest
-                : forwardCursor
+            : forwardCursor
         const head = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
         return buildState(next, {
             requiresLatestReset: true,
@@ -993,23 +994,6 @@ function finishTailSync(sessionId: string, generation: number, warning: string |
         }
         return buildState(previous, { isSyncingTail: false, warning })
     })
-}
-
-/** A cached tool-call row that can still be enriched in place: its payload is
- *  a live `tool-call` whose merged status has not reached a terminal tier.
- *  Terminal rows are done; unknown or missing status reads as pending. */
-function isNonTerminalToolCallRow(message: DecryptedMessage): boolean {
-    const record = unwrapRoleWrappedRecordEnvelope(message.content)
-    if (record?.role !== 'agent') return false
-    const content = record.content
-    if (!content || typeof content !== 'object') return false
-    const payload = content as { type?: unknown; data?: unknown }
-    if (payload.type !== AGENT_MESSAGE_PAYLOAD_TYPE || !payload.data || typeof payload.data !== 'object') {
-        return false
-    }
-    const data = payload.data as { type?: unknown; status?: unknown }
-    if (data.type !== 'tool-call') return false
-    return data.status !== 'completed' && data.status !== 'failed'
 }
 
 function isToolOnlyPage(messages: DecryptedMessage[]): boolean {
@@ -1338,18 +1322,15 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
 
 function startTailSync(sessionId: string, controller: TailSyncController): Promise<void> {
     const runningPrefersLatest = getState(sessionId).preferLatestOnActivation
-    const runningPendingRecovery = getState(sessionId).pendingGapRecovery
     const running = runTailSync(controller.api, sessionId)
     controller.running = running
     controller.runningPrefersLatest = runningPrefersLatest
-    controller.runningPendingRecovery = runningPendingRecovery
     const finish = () => {
         if (tailSyncControllers.get(sessionId) !== controller || controller.running !== running) {
             return
         }
         controller.running = null
         controller.runningPrefersLatest = false
-        controller.runningPendingRecovery = false
         if (!controller.trailingRequested) {
             return
         }
@@ -1376,10 +1357,10 @@ async function waitForTailSyncDrain(
 }
 
 function enterTailMode(previous: InternalState): InternalState {
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, dropped } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
     const forceLatest = previous.requiresLatestReset
     const oldest = dropped.length > 0
-        ? oldestKept
+        ? derivePosition(kept, 'oldest')
         : readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     return buildState(previous, {
         messages: kept,
@@ -1389,14 +1370,7 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
-        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
-        // The context window is being left behind; its forward cursor must not
-        // outlive it, or a later hit that is already inside the latest window
-        // would page from the old historical position and splice disconnected
-        // messages in ahead of the tail.
-        contextNewestAt: null,
-        contextNewestSeq: null,
-        hasMoreNewer: false
+        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq
     })
 }
 
@@ -1465,8 +1439,7 @@ export function syncTailMessages(
             api,
             running: null,
             trailingRequested: false,
-            runningPrefersLatest: false,
-            runningPendingRecovery: false
+            runningPrefersLatest: false
         }
         tailSyncControllers.set(sessionId, controller)
     }
@@ -1474,16 +1447,8 @@ export function syncTailMessages(
     if (!controller.running) {
         return startTailSync(sessionId, controller)
     }
-    const state = getState(sessionId)
-    if (state.preferLatestOnActivation || state.pendingGapRecovery) {
-        // A running sync snapshotted its mode at start; a newly requested
-        // latest reconciliation (cached re-entry or gap recovery) must not
-        // let that older run commit a plain cursor merge or a full
-        // replacement over it.
-        if (controller.runningPrefersLatest && !state.pendingGapRecovery) {
-            return controller.running
-        }
-        if (controller.runningPendingRecovery && state.pendingGapRecovery) {
+    if (getState(sessionId).preferLatestOnActivation) {
+        if (controller.runningPrefersLatest) {
             return controller.running
         }
         controller.trailingRequested = false
@@ -1498,31 +1463,28 @@ export function syncTailMessages(
 }
 
 /**
- * One gap-recovery step for a session message window.
- *
- * A resumed-with-gap connection (`resume: 'gap'`) cannot prove continuity,
- * and in-place row updates (merged tool-call ticks) keep the row's original
- * cursor position, so a plain cursor sync re-delivers new rows but never the
- * merged content of rows the window already holds. Force an authoritative
- * latest page and apply it as an upsert instead of replacing the window: rows
- * present in the response are replaced by id, while already-loaded rows older
- * than the latest page and the hasMore/oldest cursor and context survive. An
- * older load caught in flight is invalidated like on every tail sync (the
- * generation bump) and is simply re-requested by the user's scroll. Rows
- * older than the latest page are not re-fetched — a live tool-call tick
- * always updates a row inside the newest page, so in-place updates are
- * recovered without discarding scrolled-back history. A failed recovery
- * fetch leaves the flag set, so the next sync retries the latest page. Cold
- * or structurally invalidated windows have nothing to preserve and keep the
- * plain reset choreography.
- *
- * The latest page only covers the newest rows, so a warm window whose cached
- * tail sits below the page's oldest row would keep a permanent hole between
- * the two (the advanced newest cursor never fills it). The catch-up therefore
- * runs first: a plain cursor sync pulls every row the window missed, then the
- * upsert refreshes in-place merged rows. Cost: one extra round trip on
- * reconnect.
+ * A resume after a dropped connection: catch up the missed interval, then
+ * reconcile an authoritative latest page as an UPSERT so already-loaded
+ * history outside that page (and the oldest cursor) survives. Falls back to a
+ * plain tail sync when there is no usable window to recover into.
  */
+/** A cached tool-call row that can still be enriched in place: its payload is
+ *  a live `tool-call` whose merged status has not reached a terminal tier.
+ *  Terminal rows are done; unknown or missing status reads as pending. */
+function isNonTerminalToolCallRow(message: DecryptedMessage): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(message.content)
+    if (record?.role !== 'agent') return false
+    const content = record.content
+    if (!content || typeof content !== 'object') return false
+    const payload = content as { type?: unknown; data?: unknown }
+    if (payload.type !== AGENT_MESSAGE_PAYLOAD_TYPE || !payload.data || typeof payload.data !== 'object') {
+        return false
+    }
+    const data = payload.data as { type?: unknown; status?: unknown }
+    if (data.type !== 'tool-call') return false
+    return data.status !== 'completed' && data.status !== 'failed'
+}
+
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
         return Promise.resolve()
@@ -1615,6 +1577,8 @@ export async function fetchOlderMessages(
             if (current.olderGeneration !== generation) {
                 return { kind: 'stopped', reason: 'invalidated' }
             }
+            // Same path as the newer-page epoch branch / main: release any
+            // historical search target lock so tail sync can refresh (#360 P1).
             markMessageWindowForLatestReset(sessionId, current.messages)
             await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
             return { kind: 'stopped', reason: 'epoch-reset' }
@@ -1834,12 +1798,19 @@ export async function fetchNewerMessages(
     sessionId: string,
     options: {
         /**
-         * Resolves the row the reader is anchored to, read at apply time
-         * rather than request time. Forward paging trims from the old end, and
-         * the reader can scroll during a slow page — a value captured when the
-         * request started would protect the row they have already left.
+         * Row the reader is currently anchored to. Forward paging trims from
+         * the old end, so without this a reader who scrolled back into the
+         * oldest rows would have their anchor evicted and be dropped at a
+         * different message.
          */
-        resolvePreserveMessageId?: () => string | null
+        preserveMessageId?: string | null
+        /**
+         * Apply-time resolver for the same anchor. Prefer this when the reader
+         * can keep scrolling while the request is in flight — the request-time
+         * `preserveMessageId` snapshot would otherwise trim against a stale
+         * position (#360 P2).
+         */
+        resolvePreserveMessageId?: () => string | null | undefined
     } = {}
 ): Promise<NewerLoadOutcome> {
     const initial = getState(sessionId)
@@ -1888,7 +1859,9 @@ export async function fetchNewerMessages(
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep
             // the window longer rather than moving them.
-            const preserveMessageId = options.resolvePreserveMessageId?.() ?? null
+            const preserveMessageId = options.resolvePreserveMessageId?.()
+                ?? options.preserveMessageId
+                ?? null
             const anchorIndex = preserveMessageId
                 ? merged.findIndex((message) => (
                     message.id === preserveMessageId
@@ -1974,6 +1947,10 @@ export function cancelOlderMessageLoad(sessionId: string): void {
     }, true)
 }
 
+export function getMessageWindowState(sessionId: string): MessageWindowState {
+    return getState(sessionId)
+}
+
 export function setMessageViewMode(sessionId: string, mode: MessageViewMode): void {
     if (mode === 'tail') {
         messageWindowTargetLocks.delete(sessionId)
@@ -1987,6 +1964,96 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
         }
         return enterTailMode(previous)
     }, true)
+}
+
+/**
+ * Replace the visible window with a bounded slice centered on `aroundId`.
+ * Session Log / pin jump — avoids unbounded load-older walks on long sessions.
+ */
+export async function seekToMessage(
+    api: ApiClient,
+    sessionId: string,
+    aroundId: string
+): Promise<boolean> {
+    const generation = beginTailSync(sessionId)
+    try {
+        const response = await api.getMessages(sessionId, { aroundId, limit: PAGE_SIZE })
+        if (!isCurrentTailSync(sessionId, generation)) {
+            return false
+        }
+        if (response.messages.length === 0) {
+            finishTailSync(sessionId, generation, 'Message not found in history')
+            return false
+        }
+
+        const retained = response.messages.filter(shouldRetainWindowMessage)
+        const { kept } = trimPreservingQueued(retained, VISIBLE_WINDOW_SIZE, 'append')
+        const oldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+        // Same split as loadMessageContext: snapshot head stays the tail sync
+        // cursor; the sought window's own newest row drives forward paging.
+        const contiguous = retained.filter((message) => (
+            !isQueuedForInvocation(message) && !optimisticMessage(message)
+        ))
+        const contextNewest = derivePosition(contiguous, 'newest')
+        const snapshotHead = pagePosition(
+            response.page.snapshotHeadAt,
+            response.page.snapshotHeadSeq
+        )
+        const hasMoreNewer = typeof response.page.hasMoreNewer === 'boolean'
+            ? response.page.hasMoreNewer
+            : contextNewest !== null
+                && snapshotHead !== null
+                && comparePosition(contextNewest, snapshotHead) < 0
+
+        updateState(sessionId, (previous) => {
+            if (previous.syncGeneration !== generation) {
+                return previous
+            }
+            return buildState(previous, {
+                messages: kept,
+                hasMore: response.page.hasMore,
+                oldestPositionAt: oldest?.at ?? null,
+                oldestPositionSeq: oldest?.seq ?? null,
+                newestPositionAt: snapshotHead?.at ?? null,
+                newestPositionSeq: snapshotHead?.seq ?? null,
+                contextNewestAt: contextNewest?.at ?? null,
+                contextNewestSeq: contextNewest?.seq ?? null,
+                hasMoreNewer,
+                viewMode: 'history',
+                historySeekActive: true,
+                requiresLatestReset: true,
+                epoch: response.page.epoch ?? previous.epoch,
+                tailRevision: previous.tailRevision + 1,
+                isSyncingTail: false,
+                warning: null
+            })
+        }, true)
+        return kept.length > 0
+    } catch (error) {
+        if (!isCurrentTailSync(sessionId, generation)) {
+            return false
+        }
+        finishTailSync(
+            sessionId,
+            generation,
+            error instanceof Error ? error.message : 'Failed to seek message'
+        )
+        return false
+    }
+}
+
+/** Leave a history seek and reload the live tip window. */
+export async function returnToLatestMessages(api: ApiClient, sessionId: string): Promise<void> {
+    // Seek / Session Log can leave a search-target lock armed; drop it so
+    // syncTailMessages actually fetches the latest page (#360 P2).
+    messageWindowTargetLocks.delete(sessionId)
+    updateState(sessionId, (previous) => buildState(previous, {
+        historySeekActive: false,
+        viewMode: 'tail',
+        requiresLatestReset: true,
+        preferLatestOnActivation: true
+    }), true)
+    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
 }
 
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
@@ -2011,10 +2078,6 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
         })
         return merged
     })
-}
-
-export function getMessageWindowState(sessionId: string): MessageWindowState {
-    return getState(sessionId)
 }
 
 export function subscribeMessageWindow(sessionId: string, listener: () => void): () => void {
@@ -2274,11 +2337,16 @@ export function markMessagesConsumed(
             const needsStatus = message.status !== 'sent'
             const needsInvokedAt = message.invokedAt === null
             const needsSteered = steered === true && message.steered !== true
-            const needsClearDismiss = message.queueDismissed === true || message.deliveryState !== undefined || message.deliveryPending === true
-            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
+            const needsClearDismiss = message.queueDismissed === true
+            const needsClearDeliveryPending = message.deliveryPending === true
+            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss && !needsClearDeliveryPending) return message
             changed = true
-            const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
+            const {
+                deliveryState: _deliveryState,
+                deliveryPending: _deliveryPending,
+                queueDismissed: _queueDismissed,
+                ...withoutClientHold
+            } = message
             return {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),

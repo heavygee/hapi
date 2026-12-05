@@ -2,7 +2,6 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import {
     MachineFilterBar,
-    MachineFilterMenu,
     MachineSummaryRow,
     getMachineFilterMenuClampStyle,
     getCenteredFilterMenuLeft,
@@ -31,20 +30,6 @@ function renderBar(props: Partial<Parameters<typeof MachineFilterBar>[0]> = {}) 
     return render(
         <I18nProvider>
             <MachineFilterBar
-                machines={defaultMachines}
-                totalCount={5}
-                value={null}
-                onChange={vi.fn()}
-                {...props}
-            />
-        </I18nProvider>
-    )
-}
-
-function renderMenu(props: Partial<Parameters<typeof MachineFilterMenu>[0]> = {}) {
-    return render(
-        <I18nProvider>
-            <MachineFilterMenu
                 machines={defaultMachines}
                 totalCount={5}
                 value={null}
@@ -123,7 +108,7 @@ describe('MachineFilterBar', () => {
     it('is hidden below the md breakpoint (mobile uses MachineFilterMenu)', () => {
         renderBar()
 
-        expect(screen.getByRole('group', { name: 'Filter sessions by machine' }).className).toContain('max-md:hidden')
+        expect(screen.getByRole('group', { name: 'Filter by machine' }).className).toContain('max-md:hidden')
     })
 })
 
@@ -183,136 +168,18 @@ describe('MachineSummaryRow', () => {
     })
 })
 
-describe('MachineFilterMenu', () => {
-    it('renders a compact icon button only below the md breakpoint', () => {
-        const { container } = renderMenu()
-
-        const button = screen.getByRole('button', { name: 'Filter sessions by machine' })
-        expect(button.getAttribute('aria-haspopup')).toBe('menu')
-        expect(button.getAttribute('aria-expanded')).toBe('false')
-        expect(container.firstElementChild!.className).toContain('md:hidden')
-        // Menu stays closed until the button is pressed
-        expect(screen.queryByRole('menu')).toBeNull()
+describe('centered content-sized menu positioning', () => {
+    it('centers over its trigger when there is enough room', () => {
+        expect(getCenteredFilterMenuLeft({ left: 200, width: 36 }, 140, 600)).toBe(-52)
     })
-
-    it('shows an active-filter dot only when a machine is selected', () => {
-        const { unmount } = renderMenu()
-        const button = screen.getByRole('button', { name: 'Filter sessions by machine' })
-        expect(button.querySelector('span')).toBeNull()
-        unmount()
-
-        renderMenu({ value: 'machine-1' })
-        expect(screen.getByRole('button', { name: 'Filter sessions by machine' }).querySelector('span')).toBeTruthy()
+    it('retains an eight pixel viewport margin at either edge', () => {
+        expect(getCenteredFilterMenuLeft({ left: 10, width: 36 }, 180, 393)).toBe(-2)
+        expect(getCenteredFilterMenuLeft({ left: 350, width: 36 }, 180, 393)).toBe(-145)
     })
-
-    it('opens a radio menu listing All plus every machine with counts', () => {
-        renderMenu({ value: 'machine-1' })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-
-        expect(screen.getByRole('button', { name: 'Filter sessions by machine' }).getAttribute('aria-expanded')).toBe('true')
-        const all = screen.getByRole('menuitemradio', { name: /All \(5\)/ })
-        const mint = screen.getByRole('menuitemradio', { name: /Mint \(3\)/ })
-        const teemo = screen.getByRole('menuitemradio', { name: /Teemo \(2\)/ })
-        expect(all.getAttribute('aria-checked')).toBe('false')
-        expect(mint.getAttribute('aria-checked')).toBe('true')
-        expect(teemo.getAttribute('aria-checked')).toBe('false')
-    })
-
-    it('reports machine selection and closes the menu', () => {
-        const onChange = vi.fn()
-        renderMenu({ onChange })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-        fireEvent.click(screen.getByRole('menuitemradio', { name: /Teemo \(2\)/ }))
-
-        expect(onChange).toHaveBeenCalledWith('machine-2')
-        expect(screen.queryByRole('menu')).toBeNull()
-    })
-
-    it('reports reset to All and closes via the backdrop', () => {
-        const onChange = vi.fn()
-        renderMenu({ value: 'machine-1', onChange })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-        fireEvent.click(screen.getByRole('menuitemradio', { name: /All \(5\)/ }))
-        expect(onChange).toHaveBeenCalledWith(null)
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-        const backdrop = screen.getByRole('button', { name: 'Close' })
-        // The invisible full-screen backdrop must not be a Tab stop
-        expect(backdrop.getAttribute('tabindex')).toBe('-1')
-        fireEvent.click(backdrop)
-        expect(screen.queryByRole('menu')).toBeNull()
-    })
-
-    it('shows a compact inline health summary (touch devices have no hover tooltip)', () => {
-        renderMenu()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-
-        const teemo = screen.getByRole('menuitemradio', { name: /Teemo \(2\)/ })
-        expect(teemo.textContent).toContain('CPU 12%')
-        expect(teemo.textContent).toContain('RAM 88%')
-    })
-
-    it('clamps the menu to the wider horizontal pocket around the trigger', () => {
-        // Trigger near the left edge (More popover): right-only clamp would be tiny.
-        const style = getMachineFilterMenuClampStyle({ left: 24, right: 48, bottom: 100 })
-
-        expect(style.maxWidth).toContain('min(16rem, max(')
-        expect(style.maxWidth).toContain('calc(40px - env(safe-area-inset-left))')
-        expect(style.maxWidth).toContain('calc(100vw - 24px - 8px - env(safe-area-inset-right))')
-        expect(style.maxHeight).toContain('min(20rem, calc(')
-        // mt-1 gap (4px) below the trigger is part of the clamp
-        expect(style.maxHeight).toContain('- 104px')
-        expect(style.maxHeight).toContain('--app-viewport-height')
-        expect(style.maxHeight).toContain('env(safe-area-inset-bottom)')
-    })
-
-    it('left-aligns when more room opens to the right of the trigger', () => {
-        expect(machineFilterMenuAlignsStart({ left: 16, right: 40 }, 320)).toBe(true)
-        expect(machineFilterMenuAlignsStart({ left: 260, right: 300 }, 320)).toBe(false)
-    })
-
-    it('focuses the selected row when the menu opens', async () => {
-        renderMenu({ value: 'machine-1' })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-
-        await vi.waitFor(() => {
-            expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: /Mint \(3\)/ }))
-        })
-    })
-
-    it('moves focus with Arrow keys, wrapping at both ends', async () => {
-        renderMenu()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Filter sessions by machine' }))
-        const all = screen.getByRole('menuitemradio', { name: /All \(5\)/ })
-        await vi.waitFor(() => expect(document.activeElement).toBe(all))
-
-        fireEvent.keyDown(document, { key: 'ArrowUp' })
-        expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: /Teemo \(2\)/ }))
-
-        fireEvent.keyDown(document, { key: 'ArrowDown' })
-        expect(document.activeElement).toBe(all)
-
-        fireEvent.keyDown(document, { key: 'ArrowDown' })
-        expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: /Mint \(3\)/ }))
-    })
-
-    it('closes on Escape and restores focus to the trigger', async () => {
-        renderMenu()
-        const trigger = screen.getByRole('button', { name: 'Filter sessions by machine' })
-
-        fireEvent.click(trigger)
-        await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: /All \(5\)/ })))
-
-        fireEvent.keyDown(document, { key: 'Escape' })
-
-        expect(screen.queryByRole('menu')).toBeNull()
-        expect(document.activeElement).toBe(trigger)
+    it('allows centered content to use the full available width without a rem cap', () => {
+        const style = getMachineFilterMenuClampStyle({ left: 200, right: 236, bottom: 40 }, { horizontal: 'center', maxHeightRem: null })
+        expect(style.maxWidth).toBe('calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right))')
+        expect(style.maxHeight).not.toContain('min(20rem')
     })
 })
 

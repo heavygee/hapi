@@ -4,7 +4,17 @@ import { usePwaUpdateContext } from '@/lib/pwa-update-context'
 import { useTranslation } from '@/lib/use-translation'
 import { useVoiceOptional } from '@/lib/voice-context'
 
-export function PwaUpdateBanner({ topClassName, inStatusStack = false }: { topClassName?: string; inStatusStack?: boolean } = {}) {
+export function PwaUpdateBanner({
+    topClassName,
+    stacked = false,
+    inStatusStack = false,
+}: {
+    topClassName?: string
+    /** Fork: rendered inside TopFleetBanners, which lays out full-width rows. */
+    stacked?: boolean
+    /** Upstream: rendered inside the status stack, which spaces its own children. */
+    inStatusStack?: boolean
+} = {}) {
     const { t } = useTranslation()
     const { needRefresh, reload } = usePwaUpdateContext()
     const isOnline = useOnlineStatus()
@@ -14,10 +24,21 @@ export function PwaUpdateBanner({ topClassName, inStatusStack = false }: { topCl
         return null
     }
 
-    const topClass = topClassName ?? (isOnline
-        ? 'top-[calc(env(safe-area-inset-top)+0.5rem)]'
-        : 'top-[calc(env(safe-area-inset-top)+2.5rem)]')
-    const placement = inStatusStack ? 'mx-4 mt-2 shrink-0' : `fixed left-4 right-4 z-50 ${topClass}`
+    // Both stacked modes exist because their containers differ: the fork's
+    // TopFleetBanners expects a full-width relative row, upstream's status stack
+    // spaces its own children. Keeping one prop would have silently re-laid-out
+    // the other caller.
+    const topClass = (stacked || inStatusStack)
+        ? ''
+        : topClassName ?? (isOnline
+            ? 'top-[calc(env(safe-area-inset-top)+0.5rem)]'
+            : 'top-[calc(env(safe-area-inset-top)+2.5rem)]')
+
+    const placement = stacked
+        ? 'relative w-full'
+        : inStatusStack
+            ? 'mx-4 mt-2 shrink-0'
+            : `fixed left-4 right-4 z-50 ${topClass}`
 
     return (
         <div

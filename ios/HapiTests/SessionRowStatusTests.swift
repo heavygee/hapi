@@ -92,10 +92,9 @@ final class SessionRowStatusTests: XCTestCase {
                        "A frozen job is not passed off as live")
     }
 
-    func testReadingDoesNotResolveAttentionAndResolutionKeepsTheProject() async throws {
+    func testReadingDoesNotResolveAttentionAndResolutionKeepsTheProject() {
         var summary = HomeFilterTestData.summary("a", machine: "mac")
         summary.metadata?.summary = .init(text: "Keep the session context visible")
-        summary.contentRevision = 1
         summary.pendingRequestsCount = 2
         summary.pendingRequestKinds = [.permission]
         let sessions = HomeFilterTestSessions([summary])
@@ -103,8 +102,7 @@ final class SessionRowStatusTests: XCTestCase {
         XCTAssertTrue(model.rows[0].unread)
         XCTAssertEqual(model.rows[0].status, .needsApproval(2))
 
-        model.markAllRead()
-        try await Task.sleep(for: .milliseconds(30))
+        model.onSessionOpened("a")
         XCTAssertFalse(model.rows[0].unread)
         XCTAssertEqual(model.rows[0].status, .needsApproval(2))
         XCTAssertEqual(model.rows[0].project, "hapi")
@@ -117,7 +115,7 @@ final class SessionRowStatusTests: XCTestCase {
         XCTAssertNil(model.rows[0].status)
         XCTAssertEqual(model.rows[0].presence, .working)
         sessions.sessions[0].updatedAt += 1
-        XCTAssertFalse(model.rows[0].unread, "Metadata changes do not create unread output")
+        XCTAssertTrue(model.rows[0].unread, "Existing updatedAt-based unread semantics stay intact")
     }
 
     func testMissingMetadataDoesNotCreatePlaceholderContent() {

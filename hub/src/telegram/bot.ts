@@ -13,7 +13,8 @@ import { getAgentName, getSessionName } from '../notifications/sessionInfo'
 import type {
     ModelErrorNotification,
     ModelErrorSendOutcome,
-    NotificationChannel
+    NotificationChannel,
+    TaskNotification
 } from '../notifications/notificationTypes'
 import type { NotificationSendContext } from '../notifications/notificationSendContext'
 import { formatModelErrorBody, formatModelErrorTitle } from '../notifications/modelErrorCopy'
@@ -275,8 +276,9 @@ export class HappyBot implements NotificationChannel {
         notification: ModelErrorNotification,
         _ctx?: NotificationSendContext
     ): Promise<ModelErrorSendOutcome> {
-        // No active-session guard: bounded retries must still reach Telegram
-        // if the session ended between the first attempt and the timer.
+        if (!session.active) {
+            return 'unavailable'
+        }
 
         const agentName = getAgentName(session)
         const sessionName = getSessionName(session)
@@ -305,6 +307,36 @@ export class HappyBot implements NotificationChannel {
             }
         }
         return delivered > 0 ? 'delivered' : 'failed'
+    }
+
+    async sendTaskNotification(session: Session, notification: TaskNotification): Promise<void> {
+        if (!session.active) {
+            return
+        }
+
+        const agentName = getAgentName(session)
+        const status = notification.status?.trim().toLowerCase()
+        const prefix = status === 'failed' || status === 'error' || status === 'killed' || status === 'aborted'
+            ? 'Task failed'
+            : 'Task completed'
+        const url = buildMiniAppDeepLink(this.publicUrl, `session_${session.id}`)
+        const keyboard = new InlineKeyboard()
+            .webApp('Open Session', url)
+
+        const chatIds = this.getBoundChatIds(session.namespace)
+        if (chatIds.length === 0) {
+            return
+        }
+
+        for (const chatId of chatIds) {
+            try {
+                await this.bot.api.sendMessage(chatId, `${prefix}\n\n${agentName}: ${notification.summary}`, {
+                    reply_markup: keyboard
+                })
+            } catch (error) {
+                console.error(`[HAPIBot] Failed to send task notification to chat ${chatId}:`, error)
+            }
+        }
     }
 }
 

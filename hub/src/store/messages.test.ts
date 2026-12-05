@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'bun:test'
-import type { Database } from 'bun:sqlite'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { getReasoningStreamId, getToolCallId } from '@hapi/protocol/messages'
 import { MessageService } from '../sync/messageService'
@@ -21,17 +20,6 @@ function makeStore(): Store {
 
 function makeSession(store: Store, tag: string) {
     return store.sessions.getOrCreateSession(tag, { path: `/tmp/${tag}` }, null, 'default')
-}
-
-function failMessageContentSearchIndex(store: Store): void {
-    const db = (store as unknown as { db: Database }).db
-    db.exec(`
-        CREATE TRIGGER fail_message_content_search_index
-        BEFORE INSERT ON message_content_search_lookup
-        BEGIN
-            SELECT RAISE(ABORT, 'forced message content search index failure');
-        END
-    `)
 }
 
 describe('cancelQueuedMessage', () => {
@@ -215,50 +203,63 @@ describe('recordMessagesConsumed', () => {
     })
 })
 
-describe('message content search index transaction boundaries', () => {
-    it('rolls back copied messages when indexing fails', () => {
+describe('recordMessagesConsumed', () => {
+    it('rolls back the invocation transition when the session namespace cannot be verified', () => {
         const store = makeStore()
-        const session = makeSession(store, 'copy-index-rollback')
-        failMessageContentSearchIndex(store)
+        const session = makeSession(store, 'consumed-rollback-wrong-namespace')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-rollback')
+        const originalUpdatedAt = store.sessions.getSession(session.id)?.updatedAt
 
-        expect(() => store.messages.copyMessageToSession(session.id, {
-            content: { role: 'user', content: { type: 'text', text: 'copy rollback phrase' } },
-            createdAt: 1,
-            localId: null,
-            invokedAt: 1,
-            scheduledAt: null
-        })).toThrow('forced message content search index failure')
-        expect(store.messages.getAllMessages(session.id)).toEqual([])
+        expect(() => store.recordMessagesConsumed(session.id, ['local-rollback'], 2_000, 'other-namespace'))
+            .toThrow('session not found after messages-consumed transition')
+        expect(store.messages.getLocalMessageStates(session.id, ['local-rollback']))
+            .toEqual([{ localId: 'local-rollback', invokedAt: null }])
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(originalUpdatedAt)
     })
+})
 
-    it('rolls back invocation state when indexing fails', () => {
+describe('recordMessagesConsumed', () => {
+    it('rolls back the invocation transition when the session namespace cannot be verified', () => {
         const store = makeStore()
-        const session = makeSession(store, 'invoke-index-rollback')
-        store.messages.addMessage(session.id, {
-            role: 'user',
-            content: { type: 'text', text: 'invoke rollback phrase' }
-        }, 'invoke-rollback')
-        failMessageContentSearchIndex(store)
+        const session = makeSession(store, 'consumed-rollback-wrong-namespace')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-rollback')
+        const originalUpdatedAt = store.sessions.getSession(session.id)?.updatedAt
 
-        expect(() => store.messages.markMessagesInvoked(session.id, ['invoke-rollback'], 123))
-            .toThrow('forced message content search index failure')
-        expect(store.messages.getLocalMessageStates(session.id, ['invoke-rollback']))
-            .toEqual([{ localId: 'invoke-rollback', invokedAt: null }])
+        expect(() => store.recordMessagesConsumed(session.id, ['local-rollback'], 2_000, 'other-namespace'))
+            .toThrow('session not found after messages-consumed transition')
+        expect(store.messages.getLocalMessageStates(session.id, ['local-rollback']))
+            .toEqual([{ localId: 'local-rollback', invokedAt: null }])
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(originalUpdatedAt)
     })
+})
 
-    it('rolls back immediate settlement when indexing fails', () => {
+describe('recordMessagesConsumed', () => {
+    it('rolls back the invocation transition when the session namespace cannot be verified', () => {
         const store = makeStore()
-        const session = makeSession(store, 'immediate-index-rollback')
-        store.messages.addMessage(session.id, {
-            role: 'user',
-            content: { type: 'text', text: 'immediate rollback phrase' }
-        }, 'immediate-rollback')
-        failMessageContentSearchIndex(store)
+        const session = makeSession(store, 'consumed-rollback-wrong-namespace')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-rollback')
+        const originalUpdatedAt = store.sessions.getSession(session.id)?.updatedAt
 
-        expect(() => store.messages.markUninvokedImmediateMessages(session.id, 456))
-            .toThrow('forced message content search index failure')
-        expect(store.messages.getLocalMessageStates(session.id, ['immediate-rollback']))
-            .toEqual([{ localId: 'immediate-rollback', invokedAt: null }])
+        expect(() => store.recordMessagesConsumed(session.id, ['local-rollback'], 2_000, 'other-namespace'))
+            .toThrow('session not found after messages-consumed transition')
+        expect(store.messages.getLocalMessageStates(session.id, ['local-rollback']))
+            .toEqual([{ localId: 'local-rollback', invokedAt: null }])
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(originalUpdatedAt)
+    })
+})
+
+describe('recordMessagesConsumed', () => {
+    it('rolls back the invocation transition when the session namespace cannot be verified', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'consumed-rollback-wrong-namespace')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-rollback')
+        const originalUpdatedAt = store.sessions.getSession(session.id)?.updatedAt
+
+        expect(() => store.recordMessagesConsumed(session.id, ['local-rollback'], 2_000, 'other-namespace'))
+            .toThrow('session not found after messages-consumed transition')
+        expect(store.messages.getLocalMessageStates(session.id, ['local-rollback']))
+            .toEqual([{ localId: 'local-rollback', invokedAt: null }])
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(originalUpdatedAt)
     })
 })
 

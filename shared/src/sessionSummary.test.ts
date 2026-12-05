@@ -15,6 +15,10 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     return {
         id: 'session-1',
         namespace: 'default',
+        // Session requires both; the factory omitted them, so Partial's spread
+        // left them undefined.
+        seq: 1,
+        createdAt: 1000,
         active: true,
         activeAt: 1000,
         updatedAt: 2000,
@@ -114,20 +118,6 @@ describe('toSessionSummary', () => {
         }))
 
         expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
-    })
-
-    it('uses the DSH native session id as the resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'dsh',
-                codexSessionId: 'stale-codex-id',
-                dshSessionId: 'dsh-session-1'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBe('dsh-session-1')
     })
 
     it('does not fall back to a stale cross-agent id for a known flavor', () => {

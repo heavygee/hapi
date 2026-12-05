@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { createContext, useContext, useState } from 'react'
 import { ChatCodeWrapScrollContext, type ChatCodeWrapScroll } from './code-wrap-scroll-context'
 import type { ApiClient } from '@/api/client'
-import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import type { TerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
 import type { SessionMetadataSummary } from '@/types/api'
 
 export type OlderHistoryLoadResult = 'loaded' | 'transient-stop' | 'terminal-stop'

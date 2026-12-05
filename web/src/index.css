@@ -2,6 +2,16 @@
 @import "katex/dist/katex.min.css";
 @config "../tailwind.config.ts";
 
+/*
+ * Appearance is html[data-theme=light|dark|oled] (useTheme). Tailwind's default
+ * dark: variant is prefers-color-scheme, which desyncs when the operator picks
+ * Light while the OS/browser is dark (Quest) — e.g. dark:text-amber-50 on
+ * bg-amber-100 → light-on-light. Bind dark: to our appearance attribute instead.
+ * OLED is a dark surface; include it so dark: utilities apply there too.
+ * See heavygee/hapi#250.
+ */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, [data-theme=oled], [data-theme=oled] *));
+
 :root {
     --app-bg: var(--tg-theme-bg-color, #ffffff);
     --app-fg: var(--tg-theme-text-color, #111827);
@@ -343,29 +353,6 @@ html:has(.chat-scroll-y) #root {
     touch-action: pan-y;
 }
 
-/* Keep file-preview content aligned to the previous left edge while reserving
- * the scrollbar slot on the right on both touch and pointer devices. */
-.file-preview-scroll-y {
-    overflow-x: hidden;
-    scrollbar-gutter: stable;
-}
-
-/* Older WebViews without scrollbar-gutter still need a stable right slot. */
-@supports not (scrollbar-gutter: stable) {
-    .file-preview-scroll-y {
-        overflow-y: scroll;
-    }
-}
-
-/* Include the reserved scrollbar width in the visible content width so the
- * outer left and right edge spacing remains equal. */
-.file-preview-scroll-content {
-    position: relative;
-    width: calc(100% + var(--file-preview-scrollbar-compensation, 0px));
-    max-width: calc(var(--content-max-w, 960px) + var(--file-preview-scrollbar-compensation, 0px));
-    left: var(--file-preview-scroll-content-offset, 0px);
-}
-
 /* Keep only the two primary session surfaces visually quiet while idle.
  * Preserve scrollbar width/gutters so hiding the thumb cannot shift content. */
 .scrollbar-auto-hide {
@@ -468,15 +455,10 @@ html:has(.chat-scroll-y) #root {
 }
 
 @media (hover: hover) and (pointer: fine) {
-    .session-list-row:hover,
+    .session-list-item:hover,
     .session-list-new-button:hover {
         background-color: var(--app-subtle-bg);
     }
-}
-
-.session-list-row:has(> .session-list-item[aria-current="page"]) {
-    background-color: color-mix(in srgb, var(--app-fg) 16%, var(--app-bg));
-    --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
 }
 
 /* Row quick actions (unpin, archive): replace the time/progress cluster on
@@ -574,6 +556,28 @@ html:has(.chat-scroll-y) #root {
     padding-left: 8px;
 }
 
+/*
+ * Open-session position mark on the left scrollbar gutter.
+ * Visual-only: a tiny hover target for the native title tooltip, not a jump
+ * button — the scrollbar beside it stays the click-to-seek surface. Sits in the
+ * outer 3px of the 10px rail so it never hides under the thumb (left 3px, 4px
+ * wide). Sibling of the scroll container inside the relative session-list
+ * shell, so `top` maps onto the visible rail.
+ */
+.session-list-open-tick {
+    position: absolute;
+    left: 0;
+    z-index: 10;
+    width: 3px;
+    height: 6px;
+    margin-top: -3px;
+    pointer-events: auto;
+    border-radius: 1px;
+    background: var(--app-link);
+    opacity: 0.9;
+    box-shadow: 0 0 0 1px var(--app-bg);
+}
+
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on
@@ -587,13 +591,6 @@ html:has(.chat-scroll-y) #root {
        is a no-op on desktop where 100vw - 424px exceeds the stored width. */
     div[style*="--sidebar-w"] {
         width: min(var(--sidebar-w), calc(100vw - 424px)) !important;
-    }
-    /* While the session files panel is open beside the chat, also reserve its
-       320px minimum and its 4px handle (424 + 324 = 748), so a wide saved
-       sidebar can't squeeze the panel below its minimum at the 1200px
-       breakpoint. The saved width returns once the panel closes. */
-    body:has([data-session-files-panel]) div[style*="--sidebar-w"] {
-        width: min(var(--sidebar-w), calc(100vw - 748px)) !important;
     }
 }
 
@@ -612,6 +609,15 @@ html:has(.chat-scroll-y) #root {
 
 .sidebar-resize-handle[data-dragging] {
     opacity: 0.6;
+}
+
+/*
+ * Keep message layout fully realized while scrolling. `content-visibility: auto`
+ * made Chromium replace rough intrinsic heights as older messages entered view,
+ * which could change scrollTop and bounce the chat away from the user's target.
+ */
+.happy-thread-messages > * {
+    overflow-anchor: none;
 }
 
 .sidebar-show-button {
@@ -968,4 +974,21 @@ html[data-theme="oled"] .shiki span:not([data-line-number]) {
     pointer-events: auto;
     transition: none;
   }
+}
+
+/* #1717 — blocked-arrival alert on the session-list counter.
+   Medium cadence on purpose: fast enough to catch peripheral vision, slow
+   enough not to read as an error state or trigger motion sensitivity. */
+@keyframes blocked-alert {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.55; transform: scale(1.08); }
+}
+
+.animate-blocked-alert {
+    animation: blocked-alert 0.9s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    /* Keep the colour change, drop the movement. */
+    .animate-blocked-alert { animation: none; }
 }

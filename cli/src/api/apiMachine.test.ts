@@ -50,6 +50,7 @@ vi.mock('../modules/common/opencodeSessions', () => ({
     listLocalOpencodeSessionsWithMessagesByIds: vi.fn().mockResolvedValue([])
 }))
 
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { ApiMachineClient, normalizeWindowsDriveRoot } from './apiMachine'
 import { registerLocalSessionSource } from '../modules/common/localSessions/registry'
 import { codexLocalSessionSource } from '../modules/common/localSessions/sources/codex'
@@ -144,6 +145,23 @@ describe('ApiMachineClient ListLocalSessions wiring', () => {
             expect(result).toMatchObject({ success: false, error: 'disk on fire' })
         } finally {
             registerLocalSessionSource(codexLocalSessionSource)
+            client.shutdown()
+        }
+    })
+})
+
+describe('ApiMachineClient workspace file handlers', () => {
+    it('registers machine-scoped Workspace* RPCs in the constructor', () => {
+        const machine = makeMachine('workspace-handlers')
+        const client = new ApiMachineClient('cli-token', machine, ['/tmp'])
+        try {
+            const manager = (client as unknown as {
+                rpcHandlerManager: { hasHandler: (method: string) => boolean }
+            }).rpcHandlerManager
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceReadFile)).toBe(true)
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceListDirectory)).toBe(true)
+            expect(manager.hasHandler(RPC_METHODS.WorkspaceRipgrep)).toBe(true)
+        } finally {
             client.shutdown()
         }
     })
@@ -828,6 +846,40 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
                 agent: 'codex',
                 serviceTier: 'fast',
                 collaborationMode: 'plan'
+            }))
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('forwards a hub-configured sessionStartTimeoutMs, and omits junk', async () => {
+        const machine = makeMachine('machine-spawn-timeout')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 'session-1' }))
+
+        client.setRPCHandlers({
+            spawnSession,
+            stopSession: vi.fn(async () => 'stopped' as const),
+            requestShutdown: vi.fn()
+        })
+
+        try {
+            await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                sessionStartTimeoutMs: 90_000
+            })
+            expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+                sessionStartTimeoutMs: 90_000
+            }))
+
+            await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                sessionStartTimeoutMs: 'soon'
+            })
+            expect(spawnSession).toHaveBeenLastCalledWith(expect.objectContaining({
+                sessionStartTimeoutMs: undefined
             }))
         } finally {
             client.shutdown()

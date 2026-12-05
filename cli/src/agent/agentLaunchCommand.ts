@@ -1,5 +1,4 @@
-import { accessSync, existsSync, statSync } from 'node:fs'
-import { constants } from 'node:fs'
+import { accessSync, existsSync, statSync, constants } from 'node:fs'
 import { delimiter, posix, win32 } from 'node:path'
 import type { AgentFlavor } from '@hapi/protocol'
 

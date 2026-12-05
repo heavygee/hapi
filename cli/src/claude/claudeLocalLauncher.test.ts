@@ -73,13 +73,6 @@ function createSessionStub() {
         hookSettingsPath: null,
         localHookSettingsPath: null,
         queue: { size: () => 0, reset: () => {}, setOnMessage: () => {} },
-        // Hoisted out of `client`. claudeLocalLauncher reads these off the
-        // Session; nesting under client left getClaudeResumeSessionId as
-        // "not a function", BaseLocalLauncher swallowed it, and four tests
-        // saw harness.launches[0] undefined. Dynamic sessionId: two tests
-        // reassign session.sessionId then assert the launch carries it.
-        armResumeGuard: vi.fn(),
-        getClaudeResumeSessionId: () => session.sessionId,
         client: {
             getMetadata: () => metadata,
             sendClaudeSessionMessage: (msg: Record<string, unknown>) => { sentMessages.push(msg) },
@@ -89,9 +82,23 @@ function createSessionStub() {
             addSessionFoundCallback: () => {},
             removeSessionFoundCallback: () => {},
             consumeOneTimeFlags: () => {},
-            recordLocalLaunchFailure: () => {},
             rpcHandlerManager: { registerHandler: () => {} }
         },
+        // Hoisted out of `client` above. claudeLocalLauncher.ts reads these off
+        // the SESSION (lines 112/111) and Session declares them, so nesting them
+        // under client left session.getClaudeResumeSessionId() as "not a
+        // function". The mocked BaseLocalLauncher swallows that throw, so four
+        // tests failed as `harness.launches[0]` being undefined rather than as a
+        // TypeError. Upstream's own stub at f288d8511 has the same nesting
+        // against the same launcher, so these four are red upstream too; the
+        // fork's stub had them at session level. Worth reporting upstream.
+        // (recordLocalLaunchFailure was already present at session level below.)
+        armResumeGuard: vi.fn(),
+        // Dynamic, not the literal 'test-session' the nested copy used: the real
+        // Session returns its durableResumeId, which tracks the live session id,
+        // and two tests reassign session.sessionId then assert the launch carries
+        // it. A fixed string made those assert the stub's constant instead.
+        getClaudeResumeSessionId: () => session.sessionId,
         addSessionFoundCallback: () => {},
         removeSessionFoundCallback: () => {},
         consumeOneTimeFlags: () => {

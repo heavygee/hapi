@@ -3,11 +3,11 @@ import { useCallback, useEffect, useState } from 'react'
 export type SessionHeaderMetadataKey =
     | 'showLabels'
     | 'agent'
-    | 'project'
     | 'model'
     | 'reasoning'
     | 'fastMode'
     | 'machine'
+    | 'project'
     | 'lastActive'
     | 'createdAt'
     | 'updatedAt'
@@ -18,11 +18,11 @@ export type SessionHeaderMetadataPreferences = Record<SessionHeaderMetadataKey, 
 export const DEFAULT_SESSION_HEADER_METADATA: SessionHeaderMetadataPreferences = {
     showLabels: true,
     agent: true,
-    project: true,
     model: true,
     reasoning: true,
     fastMode: true,
     machine: true,
+    project: true,
     lastActive: true,
     createdAt: false,
     updatedAt: false,

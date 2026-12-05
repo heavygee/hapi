@@ -1,7 +1,7 @@
+import { join, basename } from 'node:path'
 import React from 'react';
 import { settleAcpLauncherShutdown } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import { randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
@@ -44,8 +44,9 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import {
-    cursorHapiMcpServerId,
+    CURSOR_HAPI_MCP_SERVER_ID,
     installCursorMcpOverlay,
+    resolveCursorMcpConfigDir,
     type CursorMcpOverlayHandle,
 } from './utils/cursorMcpOverlay';
 import {
@@ -61,6 +62,7 @@ import {
     isRetryableCursorError,
     stripRetryableCursorError
 } from './cursorAutoRetry';
+import { classifyCursorAgentMessage, classifyAcpRpcRejection, isCompletionClaim, mapAcpStderrToFailure, rawSnippetForFailure, type CursorAgentStreamFailure } from './cursorAgentMessageClassifier'
 import { formatUnexpectedStopBlockedFooter } from './unexpectedStopBlockedFooter';
 import {
     CURSOR_POST_TOOL_INTERRUPT_AUTO_CONTINUE_STATUS,
@@ -69,6 +71,10 @@ import {
     CURSOR_POST_TOOL_INTERRUPT_STEER_TIMEOUT_MESSAGE
 } from './cursorPostToolInterruptContinue';
 import {
+    applyCanonicalCursorApiKeyToProcessEnv,
+    cursorApiKeyLogPrefix
+} from './utils/cursorCredentialEnv';
+import {
     clearPostCloseGateForNewUserPrompt,
     createPostCloseHarnessGate,
     noteAssistantTextForPostCloseGate,
@@ -76,14 +82,6 @@ import {
     shouldSuppressPostCloseHarnessThinking,
     truncateCoalescedHarnessAfterDoneFooter
 } from './postCloseHarnessSilence';
-import {
-    classifyAcpRpcRejection,
-    classifyCursorAgentMessage,
-    isCompletionClaim,
-    mapAcpStderrToFailure,
-    rawSnippetForFailure,
-    type CursorAgentStreamFailure
-} from './cursorAgentMessageClassifier';
 import {
     buildModelErrorBridgePrompt,
     canBridgeModelError,
@@ -141,6 +139,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private pendingRetryableError: string | null = null;
     private pendingRetryableFromStderr = false;
     private pendingInlineRetryableError = false;
+    /**
+     * Classified inline Cursor failure that is NOT auto-retried (e.g.
+     * `Error: T: [resource_exhausted]` hard quota). Text may already be in
+     * chat; after the prompt returns we stamp Blocked via lastNotify footer.
+     */
     private attemptProducedToolActivity = false;
     /**
      * Soft-steer accepted newer user text into the active turn. Bridge must
@@ -172,6 +175,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
      * keeps deliberate Abort/Exit/Switch out of the emergency model-error path.
      */
     private userAbortRequested = false;
+    /** Last hub cursorCredentialRefreshAt we already acted on (dedupe). */
+    private lastCredentialRefreshAt: string | null = null;
+    private onCredentialRefresh = (nonce: string): void => {
+        void this.handleCredentialRefreshRequest(nonce);
+    };
     /**
      * #2267: after `AGENT_NOTIFY_SUMMARY` status:"done", drop Cursor harness
      * resume ("Briefly inform…") user-visible traffic until the next HAPI prompt.
@@ -276,22 +284,40 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         const hapiBridge = mcpServers.hapi;
+        let overlayInstalled = false;
         if (hapiBridge) {
             try {
                 this.cursorMcpOverlay = installCursorMcpOverlay(session.path, {
                     command: hapiBridge.command,
                     args: hapiBridge.args,
                 }, {
-                    serverId: cursorHapiMcpServerId(session.client.sessionId),
+                    serverId: CURSOR_HAPI_MCP_SERVER_ID,
+                    overlaySessionId: session.client.sessionId,
+                    mcpConfigDir: join(session.path, '.cursor'),
+                    userMcpConfigDir: resolveCursorMcpConfigDir(),
                 });
+                overlayInstalled = true;
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
+                // #1856: Cursor still merges project `.cursor/mcp.json`. Catch-and-continue
+                // after a same-cwd refuse leaves the *other* session's `hapi` mailbox
+                // callable, so ping_peer stamps the wrong sourceSessionId. Hard-fail.
+                if (/second live HAPI MCP mailbox/i.test(detail)) {
+                    throw new Error(
+                        `HAPI MCP mailbox collision: ${detail} `
+                        + 'Stop the other Cursor session in this cwd, or use a separate worktree.',
+                    );
+                }
                 if (session.startedBy === 'runner') {
                     throw new Error(`HAPI MCP overlay required for runner-spawned Cursor sessions (${detail})`);
                 }
                 logger.warn(
                     '[cursor-acp] failed to install HAPI MCP overlay; continuing without inline media',
                     error,
+                );
+                messageBuffer.addMessage(
+                    `HAPI MCP overlay unavailable (${detail}). Inline media / peer MCP tools disabled for this session.`,
+                    'status',
                 );
                 this.cursorMcpOverlay = { cleanup: () => {} };
             }
@@ -407,8 +433,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         );
 
         const resumeSessionId = session.sessionId;
-        // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
-        const mcpServerList: McpServerStdio[] = [];
+        // Overlay isolates one project `hapi` mailbox. Also pass ACP mcpServers so a
+        // Cursor build that honors session/new attaches the same HappyServer (same name).
+        // Fail closed on overlay install failure: do not attach ACP MCP either — otherwise
+        // a same-cwd collision can still bridge while project `hapi` belongs to another session.
+        const mcpServerList: McpServerStdio[] = (!hapiBridge || overlayInstalled)
+            ? Object.entries(mcpServers).map(([name, entry]) => ({
+                name,
+                command: entry.command,
+                args: entry.args,
+                env: [],
+            }))
+            : [];
         let acpSessionId: string | undefined;
 
         for (let loadAttempt = 0; loadAttempt < 2; loadAttempt += 1) {
@@ -596,6 +632,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.emitSessionReady();
 
         this.installLiveSessionConfigSync(previousSetModel);
+        this.lastCredentialRefreshAt =
+            session.client.getMetadata?.()?.cursorCredentialRefreshAt ?? null;
+        session.client.on?.('cursor-credential-refresh', this.onCredentialRefresh);
 
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode);
 
@@ -726,7 +765,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     await restoreQueuedReservation();
                     return { steered: false, error: 'Active turn changed' };
                 }
-                let steer: { dispatched: Promise<void>; completed: Promise<string | null> };
+                // Track the backend's shape: upstream widened completed to the
+                // ACP stopReason and added `answered` (#2319).
+                let steer: ReturnType<typeof backend.beginSoftSteerPrompt>;
                 try {
                     // Mark before dispatch so a 429 that settles after steer
                     // start still fail-closes Bridge (lastUserMessage is A).
@@ -783,6 +824,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     // Abort answers an unfinished soft steer with `cancelled`.
                     // Cursor may or may not have folded it into the turn, so
                     // hold it for explicit Retry/Cancel instead of claiming it.
+                    // The stopReason was being discarded here, so an aborted
+                    // soft steer was ACKed as consumed-and-steered regardless.
                     if (stopReason === 'cancelled') {
                         if (session.queue.markReservationIndeterminate(taken)) {
                             session.client.emitSteerIndeterminate([localId]);
@@ -1378,6 +1421,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!bridgeQueued) this.stampBlockedFooter(CURSOR_POST_TOOL_INTERRUPT_GIVE_UP_MESSAGE);
                             break;
                         }
+                        // The merge kept two copies of the #1724 one-shot block on
+                        // the same `if (postToolAutoContinueUsed)` condition: the
+                        // richer one above (settleFailure + recordModelError
+                        // bridgeable:false + stampBlockedFooter) and the fork's
+                        // older thin one here (surfacePromptFailure + break). The
+                        // first always breaks, so this copy was unreachable — and it
+                        // would have skipped the footer stamp and the model-error
+                        // record if it ever ran. Removed rather than left to be
+                        // read as the live contract.
                         if (retryAttempt < CURSOR_AUTO_RETRY_LIMIT) {
                             this.surfaceRetry(retryAttempt + 1);
                             continue;
@@ -1526,6 +1578,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.softSteerWaiters = [];
             this.unregisterModelApplyHandler?.();
             this.unregisterModelApplyHandler = null;
+            this.session.client.off?.('cursor-credential-refresh', this.onCredentialRefresh);
 
             if (this.acpRelaunchPromise) {
                 await this.acpRelaunchPromise.catch(() => {});
@@ -1560,6 +1613,16 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+
+    // surfaceBlockedNotify() stood here. Its sole caller was the
+    // pendingTerminalClassifiedFailure branch removed above: a narrower duplicate
+    // of upstream's settled-text path that `break`s first and so made upstream's
+    // branch unreachable. Measured rather than argued — deleting the branch took
+    // this suite 4 failures -> 1 with all three fork-only "stamps Blocked" tests
+    // still passing, i.e. upstream's path already emits the Blocked footer this
+    // produced, plus the chat error row and the recordModelError this skipped.
+    // #1717 estate chrome still keys off the footer, now stamped via
+    // stampBlockedFooter(). See absorb-decision-ledger.md C4.
     private wireStderrErrorListener(
         backend: AcpSdkBackend,
         onHint: (hint: string | null) => void
@@ -1744,6 +1807,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 if (!visibleText) return;
                 message = { ...message, text: visibleText };
             }
+            // The `else if` that stood here classified a non-retryable failure into
+            // pendingTerminalClassifiedFailure. With that branch's only reader gone
+            // the field was write-only, and the classification it produced is what
+            // handleTextMessageClassification() below derives anyway — upstream has
+            // neither the field nor this branch. Matching upstream's shape.
         }
         // Classify the settled text BEFORE the footer truncation and post-close
         // gate below. Both legitimately drop text the operator should not see,
@@ -2491,6 +2559,46 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.acpRelaunchPromise === relaunchDone) {
                 this.acpRelaunchPromise = null;
             }
+        }
+    }
+
+    /**
+     * Credential twin of #1909: refresh CURSOR_API_KEY from ~/.hapi/cursor.env,
+     * then relaunch ACP under the same hub + agent session id via session/load.
+     */
+    private async handleCredentialRefreshRequest(nonce: string): Promise<void> {
+        if (this.sessionTeardownStarted || this.shouldExit) return;
+        if (nonce === this.lastCredentialRefreshAt) return;
+        if (this.promptInFlight) {
+            logger.info('[cursor-acp] Deferring credential refresh until prompt completes');
+            // Best-effort: retry once the current turn settles via relaunch lock.
+        }
+
+        const applyResult = applyCanonicalCursorApiKeyToProcessEnv();
+        if (applyResult.applied === false && applyResult.reason === 'missing_or_invalid') {
+            logger.warn('[cursor-acp] Credential refresh skipped — no canonical CURSOR_API_KEY on disk');
+            return;
+        }
+
+        const spawnModel = this.spawnedWithCliAuto
+            ? CURSOR_AUTO_MODEL_ID
+            : resolveCursorSpawnModel(this.currentBackendModel ?? this.session.model);
+
+        try {
+            await this.relaunchAcpWithSpawnModel(spawnModel ?? CURSOR_AUTO_MODEL_ID);
+            this.lastCredentialRefreshAt = nonce;
+            const prefix = applyResult.applied
+                ? applyResult.keyPrefix
+                : applyResult.keyPrefix;
+            logger.info(
+                `[cursor-acp] In-place credential relaunch complete (key=${prefix}…, nonce=${nonce})`
+            );
+            this.messageBuffer.addMessage(
+                `[AUTH:cursor-key-refreshed ${cursorApiKeyLogPrefix(process.env.CURSOR_API_KEY ?? '')}…]`,
+                'system'
+            );
+        } catch (error) {
+            logger.warn('[cursor-acp] In-place credential relaunch failed', error);
         }
     }
 

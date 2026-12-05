@@ -48,8 +48,6 @@ public struct ComposerAttachmentUI: Equatable, Sendable, Identifiable {
     /// JPEG thumbnail bytes for image picks; nil renders a file glyph.
     public let previewBytes: Data?
     public let status: ComposerAttachmentStatus
-    /// Upload failure detail, never the request body or file contents.
-    public let errorMessage: String?
 
     public init(
         id: String,
@@ -57,8 +55,7 @@ public struct ComposerAttachmentUI: Equatable, Sendable, Identifiable {
         mimeType: String,
         sizeBytes: Int,
         previewBytes: Data?,
-        status: ComposerAttachmentStatus,
-        errorMessage: String? = nil
+        status: ComposerAttachmentStatus
     ) {
         self.id = id
         self.filename = filename
@@ -66,18 +63,16 @@ public struct ComposerAttachmentUI: Equatable, Sendable, Identifiable {
         self.sizeBytes = sizeBytes
         self.previewBytes = previewBytes
         self.status = status
-        self.errorMessage = errorMessage
     }
 
-    func with(status: ComposerAttachmentStatus, errorMessage: String? = nil) -> ComposerAttachmentUI {
+    func with(status: ComposerAttachmentStatus) -> ComposerAttachmentUI {
         ComposerAttachmentUI(
             id: id,
             filename: filename,
             mimeType: mimeType,
             sizeBytes: sizeBytes,
             previewBytes: previewBytes,
-            status: status,
-            errorMessage: errorMessage
+            status: status
         )
     }
 }
@@ -115,9 +110,9 @@ extension APIClient: AttachmentUploading {}
 /// separately track unsaved hub uploads and unconsumed chat uploads.
 ///
 /// - ``add(_:)`` uploads immediately (`POST upload`, JSON + base64) and
-///   tracks the chip through ``ComposerAttachmentStatus``; retains the
-///   payload bytes for ``retry(_:)`` and session-ID migration until send or
-///   removal. Upload paths are session-scoped, so migration must re-upload.
+///   tracks the chip through ``ComposerAttachmentStatus``; failures keep the
+///   payload bytes for ``retry(_:)``, successes drop them (only the small
+///   preview stays resident).
 /// - ``remove(_:)`` deletes the uploaded file best-effort
 ///   (`POST upload/delete`); removing a chip whose upload is still in flight
 ///   lets the upload finish and then deletes the orphan (web
@@ -133,17 +128,19 @@ extension APIClient: AttachmentUploading {}
 ///   deallocates and `deinit` deletes the un-sent uploads best-effort — the
 ///   Android `discardAllDetached` (holder `onCleared`) analogue.
 ///   ``discardAllDetached()`` stays callable for an explicit discard.
-/// - **Inactive sessions**: the owning interactor supplies resume recovery.
-///   A `session_inactive` response resumes once, then retries the upload. A
-///   superseding session receives the same tray, with old uploads re-staged
-///   under the new ID and cleanup still scoped to each upload's owner.
+/// - **Inactive sessions (v1 simplification)**: the hub's upload route
+///   requires an active session, and unlike the web this tray does not
+///   resume-then-upload — a pick on an inactive session settles Failed;
+///   sending any text auto-resumes (A-M3ab), after which the chip's retry
+///   succeeds. Uploaded paths are absolute on the agent machine, so they
+///   stay readable across a resume (even one that supersedes the id).
 @MainActor @Observable
 public final class ComposerAttachments {
     private struct Entry {
         var ui: ComposerAttachmentUI
         /// Hub upload path once Ready.
         var path: String?
-        /// Retained until consumption/removal for retries and session-ID migration.
+        /// Upload payload, retained only until the upload succeeds (retry source).
         var bytes: Data?
         var scratchlist: ScratchlistAttachment?
         var uploadsToScratchlist = false
@@ -152,14 +149,11 @@ public final class ComposerAttachments {
     private var entries: [Entry] = []
 
     private let api: any AttachmentUploading
-    private var sessionId: String
+    private let sessionId: String
     /// Nonisolated shadow of the Ready chips' hub paths, so `deinit` (which
     /// cannot touch main-actor state) can schedule the orphan cleanup.
-    private let uploadedPaths = UploadedPathBox<OwnedUpload>()
-    private let ownedScratchlistIds = UploadedPathBox<OwnedUpload>()
-    @ObservationIgnored var resumeInactiveSession: (@MainActor (String) async throws -> String)?
-    @ObservationIgnored private var recoveryTask: Task<String, Error>?
-    private var sessionRevision = 0
+    private let uploadedPaths = UploadedPathBox()
+    private let ownedScratchlistIds = UploadedPathBox()
 
     public init(api: any AttachmentUploading, sessionId: String) {
         self.api = api
@@ -172,8 +166,8 @@ public final class ComposerAttachments {
         // `discardAllDetached` from the holder's `onCleared`). Only Sendable
         // stored lets are touched here.
         let paths = uploadedPaths.drain()
-        Self.deleteDetached(api: api, uploads: paths)
-        Self.deleteScratchlistDetached(api: api, uploads: ownedScratchlistIds.drain())
+        Self.deleteDetached(api: api, sessionId: sessionId, paths: paths)
+        Self.deleteScratchlistDetached(api: api, sessionId: sessionId, ids: ownedScratchlistIds.drain())
     }
 
     // MARK: - Read surface
@@ -286,13 +280,14 @@ public final class ComposerAttachments {
         guard let index = entries.firstIndex(where: { $0.ui.id == id }) else { return }
         let removed = entries.remove(at: index)
         if let owned = ownedScratchlistIds.remove(id: id) {
-            Self.deleteScratchlistDetached(api: api, uploads: [owned])
+            Self.deleteScratchlistDetached(api: api, sessionId: sessionId, ids: [owned])
         }
         let ownedPath = uploadedPaths.remove(id: id)
         guard let path = ownedPath, removed.path != nil else { return }
         let api = api
+        let sessionId = sessionId
         Task {
-            _ = try? await api.deleteUpload(sessionId: path.sessionId, path: path.path)
+            _ = try? await api.deleteUpload(sessionId: sessionId, path: path)
         }
     }
 
@@ -334,135 +329,80 @@ public final class ComposerAttachments {
     public func discardAllDetached() {
         entries = []
         let paths = uploadedPaths.drain()
-        Self.deleteDetached(api: api, uploads: paths)
-        Self.deleteScratchlistDetached(api: api, uploads: ownedScratchlistIds.drain())
+        Self.deleteDetached(api: api, sessionId: sessionId, paths: paths)
+        Self.deleteScratchlistDetached(api: api, sessionId: sessionId, ids: ownedScratchlistIds.drain())
     }
 
     // MARK: - Internals
 
     private func uploadScratchlist(id: String, filename: String, mimeType: String, bytes: Data) {
-        let sessionId = sessionId
         Task {
             let attachment: ScratchlistAttachment?
-            var errorMessage: String?
             do {
                 let result = try await api.uploadScratchlistAttachment(sessionId: sessionId, filename: filename, data: bytes, mimeType: mimeType)
                 attachment = result.success ? result.attachment : nil
-                if attachment == nil {
-                    errorMessage = result.error ?? "Invalid upload response"
-                }
-            } catch {
-                attachment = nil
-                errorMessage = error.localizedDescription
-            }
+            } catch { attachment = nil }
             guard let index = entries.firstIndex(where: { $0.ui.id == id }) else {
                 if let attachment { try? await api.deleteScratchlistAttachment(sessionId: sessionId, attachmentId: attachment.id) }
                 return
             }
-            entries[index].ui = entries[index].ui.with(status: attachment == nil ? .failed : .ready, errorMessage: errorMessage)
+            entries[index].ui = entries[index].ui.with(status: attachment == nil ? .failed : .ready)
             entries[index].scratchlist = attachment
             if let attachment {
                 entries[index].bytes = nil
-                ownedScratchlistIds.set(id: id, path: OwnedUpload(sessionId: sessionId, path: attachment.id))
+                ownedScratchlistIds.set(id: id, path: attachment.id)
             }
         }
     }
 
-    private nonisolated static func deleteScratchlistDetached(api: any AttachmentUploading, uploads: [OwnedUpload]) {
-        guard !uploads.isEmpty else { return }
+    private nonisolated static func deleteScratchlistDetached(api: any AttachmentUploading, sessionId: String, ids: [String]) {
+        guard !ids.isEmpty else { return }
         Task.detached {
-            for upload in uploads {
-                try? await api.deleteScratchlistAttachment(sessionId: upload.sessionId, attachmentId: upload.path)
-            }
+            for id in ids { try? await api.deleteScratchlistAttachment(sessionId: sessionId, attachmentId: id) }
         }
-    }
-
-    /// Called before the navigation handoff. Ready paths from the source
-    /// session cannot be sent or deleted through the replacement session.
-    func retarget(to target: String) {
-        sessionRevision += 1
-        guard target != sessionId else { return }
-        sessionId = target
-        for index in entries.indices where entries[index].path != nil {
-            let entry = entries[index]
-            guard let bytes = entry.bytes else { continue }
-            if let owned = uploadedPaths.remove(id: entry.ui.id) {
-                Self.deleteDetached(api: api, uploads: [owned])
-            }
-            entries[index].path = nil
-            entries[index].ui = entry.ui.with(status: .uploading)
-            upload(id: entry.ui.id, filename: entry.ui.filename, mimeType: entry.ui.mimeType, bytes: bytes)
-        }
-    }
-
-    private func recoverSession(from source: String, revision: Int) async throws -> String {
-        // An older in-flight upload can report 409 after a concurrent pick
-        // already resumed this very ID. Don't start a second agent process.
-        if revision != sessionRevision { return sessionId }
-        if let recoveryTask { return try await recoveryTask.value }
-        guard let resumeInactiveSession else {
-            throw APIError(status: 409, code: "session_inactive")
-        }
-        let task = Task { try await resumeInactiveSession(source) }
-        recoveryTask = task
-        defer { recoveryTask = nil }
-        return try await task.value
     }
 
     private func upload(id: String, filename: String, mimeType: String, bytes: Data) {
-        // Keep the tray alive until completion so removal/deallocation never
-        // leaves a successful in-flight upload without orphan cleanup.
+        // Strong self on purpose: the upload finishes (and settles or deletes
+        // its orphan) even while the screen is being dismantled — Android's
+        // scope.launch keeps its ViewModel alive the same way.
         Task {
-            var target = sessionId
-            let revision = sessionRevision
+            // `APIClient.uploadFile` is a nonisolated async function, so the
+            // base64 encode of up to 50 MB inside it runs off the main actor
+            // (SE-0338 executor hopping).
             var path: String?
-            var errorMessage: String?
             do {
-                let response: UploadFileResponse
-                do {
-                    response = try await api.uploadFile(sessionId: target, filename: filename, data: bytes, mimeType: mimeType)
-                } catch let error as APIError where error.status == 409 && error.code == "session_inactive" && resumeInactiveSession != nil {
-                    target = try await recoverSession(from: target, revision: revision)
-                    // Removal while /resume was in flight must not upload or
-                    // resurrect the cancelled chip.
-                    guard entries.contains(where: { $0.ui.id == id }) else { return }
-                    response = try await api.uploadFile(sessionId: target, filename: filename, data: bytes, mimeType: mimeType)
-                }
+                let response = try await api.uploadFile(
+                    sessionId: sessionId,
+                    filename: filename,
+                    data: bytes,
+                    mimeType: mimeType
+                )
                 path = response.success ? response.path : nil
-                if path?.isEmpty == true { path = nil }
-                if path == nil { errorMessage = response.error ?? "Invalid upload response" }
             } catch {
-                errorMessage = error.localizedDescription
+                path = nil
             }
 
-            // Another pick may have rotated the ID while this request was
-            // in flight. Re-upload its payload, never publish an old path.
-            if target != sessionId {
-                if let path { Self.deleteDetached(api: api, uploads: [OwnedUpload(sessionId: target, path: path)]) }
-                if entries.contains(where: { $0.ui.id == id }) {
-                    upload(id: id, filename: filename, mimeType: mimeType, bytes: bytes)
-                }
-                return
-            }
-            let applied = settleUpload(id: id, sessionId: target, path: path, errorMessage: errorMessage)
+            let applied = settleUpload(id: id, path: path)
+            // Removed while uploading: the hub file just became an orphan.
             if !applied, let path {
-                _ = try? await api.deleteUpload(sessionId: target, path: path)
+                _ = try? await api.deleteUpload(sessionId: sessionId, path: path)
             }
         }
     }
 
     /// Applies the upload outcome to the chip; false when the chip is gone.
-    private func settleUpload(id: String, sessionId: String, path: String?, errorMessage: String?) -> Bool {
+    private func settleUpload(id: String, path: String?) -> Bool {
         guard let index = entries.firstIndex(where: { $0.ui.id == id }) else {
             return false
         }
         if let path {
-            entries[index].ui = entries[index].ui.with(status: .ready)
-            entries[index].path = path
-            uploadedPaths.set(id: id, path: OwnedUpload(sessionId: sessionId, path: path))
+            // Success: drop the payload bytes — only the preview stays.
+            entries[index] = Entry(ui: entries[index].ui.with(status: .ready), path: path, bytes: nil)
+            uploadedPaths.set(id: id, path: path)
         } else {
             let bytes = entries[index].bytes
-            entries[index] = Entry(ui: entries[index].ui.with(status: .failed, errorMessage: errorMessage), path: nil, bytes: bytes)
+            entries[index] = Entry(ui: entries[index].ui.with(status: .failed), path: nil, bytes: bytes)
         }
         return true
     }
@@ -471,12 +411,13 @@ public final class ComposerAttachments {
     /// callable from `deinit`.
     private nonisolated static func deleteDetached(
         api: any AttachmentUploading,
-        uploads: [OwnedUpload]
+        sessionId: String,
+        paths: [String]
     ) {
-        guard !uploads.isEmpty else { return }
+        guard !paths.isEmpty else { return }
         Task.detached {
-            for upload in uploads {
-                _ = try? await api.deleteUpload(sessionId: upload.sessionId, path: upload.path)
+            for path in paths {
+                _ = try? await api.deleteUpload(sessionId: sessionId, path: path)
             }
         }
     }
@@ -485,16 +426,11 @@ public final class ComposerAttachments {
 /// Lock-guarded `id → uploaded path` map living outside the main actor so
 /// ``ComposerAttachments/deinit`` can read it. Kept in lockstep with the
 /// entries by every main-actor mutation.
-private struct OwnedUpload: Sendable {
-    let sessionId: String
-    let path: String
-}
-
-private final class UploadedPathBox<Value: Sendable>: @unchecked Sendable {
+private final class UploadedPathBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var paths: [String: Value] = [:]
+    private var paths: [String: String] = [:]
 
-    func set(id: String, path: Value) {
+    func set(id: String, path: String) {
         lock.lock()
         paths[id] = path
         lock.unlock()
@@ -504,13 +440,13 @@ private final class UploadedPathBox<Value: Sendable>: @unchecked Sendable {
         _ = remove(id: id)
     }
 
-    func remove(id: String) -> Value? {
+    func remove(id: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
         return paths.removeValue(forKey: id)
     }
 
-    func drain() -> [Value] {
+    func drain() -> [String] {
         lock.lock()
         let values = Array(paths.values)
         paths = [:]

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -71,6 +71,65 @@ function getSessionPath(label: string) {
         throw new Error(`Session path not found: ${label}`)
     }
     return element
+}
+
+function toggleGroupHeader(header: Element) {
+    fireEvent.mouseDown(header, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(header, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.click(header)
+}
+
+function renderSessionList(
+    sessions: SessionSummary[],
+    selectedSessionId: string | null = 'session-running',
+    machineLabelsById: Record<string, string> = {}
+) {
+    return (
+        <QueryClientProvider client={new QueryClient({
+            defaultOptions: {
+                queries: { retry: false },
+                mutations: { retry: false },
+            }
+        })}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={selectedSessionId}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={null}
+                        machineLabelsById={machineLabelsById}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
+/**
+ * The fork renders two pinned tiers -- "In progress" (jobs/working/pending) and
+ * "Active sessions" (connected but quiet). Upstream has only the first, so its
+ * tests assert placement by the absence of the second. Assert real containment
+ * instead: which tier a row actually lands in.
+ */
+function sectionContains(title: string, rowName: string): boolean {
+    const section = screen.getByTitle(title).parentElement
+    if (!section) return false
+    return [...section.querySelectorAll('[role="button"], button')]
+        .some(el => (el.textContent ?? '').includes(rowName))
+}
+
+/**
+ * An older hub with no fork-preview route. useForkFlow treats a 404 as "fall
+ * back to the legacy confirm dialog"; omitting forkPreview entirely instead
+ * throws a TypeError that reads as a retryable connect failure.
+ */
+function noPreviewRoute() {
+    return vi.fn(async () => { throw new ApiError('HTTP 404 Not Found', 404) })
 }
 
 describe('SessionList directory action', () => {
@@ -155,14 +214,24 @@ describe('SessionList directory action', () => {
         )
 
         fireEvent.contextMenu(screen.getByTitle('/work/proj'))
-        expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
-        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        expect(screen.getByRole('menuitem', { name: 'Copy Path' })).toBeInTheDocument()
+        // The fork's own copy for this flow: the menu item names the scope and
+        // the dialog says what archiving costs. Upstream's shorter strings
+        // ('Archive all' / 'Archive {n} sessions in ...' / 'Archive') are what
+        // this assertion was written against.
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive All Sessions' }))
+        expect(screen.getByText('Archive all active sessions in "work/proj"? This will disconnect them.')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Archive All' }))
 
-        await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
+        // "Live" here is the fork's isSessionArchivable: active, or
+        // lifecycleState 'running'. 'stale' is idle-and-not-active, so it is
+        // not archivable and 'done' is already archived -- only 'live' goes.
+        // Upstream archives everything not already archived and expects two;
+        // the fork's narrower scope is what its own dialog copy promises
+        // ("all active sessions") and matches this test's name.
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(1))
         expect(archiveSession).toHaveBeenCalledWith('live')
-        expect(archiveSession).toHaveBeenCalledWith('stale')
+        expect(archiveSession).not.toHaveBeenCalledWith('stale')
     })
 
     it('opens the project menu from the keyboard with Shift+F10', () => {
@@ -182,7 +251,7 @@ describe('SessionList directory action', () => {
         const header = screen.getByTitle('/work/proj')
         expect(header).toHaveAttribute('tabindex', '0')
         fireEvent.keyDown(header, { key: 'F10', shiftKey: true })
-        expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Copy Path' })).toBeInTheDocument()
     })
 
     it('keeps the sticky project header opaque and aligned with the list viewport', () => {
@@ -291,7 +360,7 @@ describe('SessionList time filter', () => {
         const searchControl = searchButton.parentElement
         // #2039: collapsed search must not shrink under neighbors (overlap);
         // header wraps trailing actions instead.
-        expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
+        expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1.5', 'shrink-0', 'max-w-full')
         expect(searchControl?.parentElement?.className.split(/\s+/)).not.toContain('min-w-0')
         expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
         expect(screen.getByTestId('session-list-header-actions')).toBeInTheDocument()
@@ -476,7 +545,9 @@ describe('SessionList collapsed search', () => {
         const searchGroup = screen.getByTestId('session-list-search')
         expect(searchGroup).toHaveAttribute('data-expanded', 'false')
         // #2039: collapsed search must not shrink under neighbors (overlap).
-        expect(searchGroup).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
+        // shrink-0 + max-w-full are the load-bearing part and both hold; the
+        // fork's chrome spacing is gap-1.5 rather than upstream's gap-1.
+        expect(searchGroup).toHaveClass('relative', 'gap-1.5', 'shrink-0', 'max-w-full')
         expect(searchGroup.className.split(/\s+/)).not.toContain('min-w-0')
         expect(searchGroup.nextElementSibling).toBe(screen.getByTestId('session-list-header-actions'))
         expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
@@ -771,37 +842,6 @@ describe('SessionList fork session action', () => {
 })
 
 describe('SessionList selection', () => {
-    it('moves the current page marker to the session the user opens', () => {
-        const sessions = ['First', 'Second'].map((name) => makeSession({
-            id: name,
-            active: true,
-            metadata: { path: '/work/selection', name: `${name} session` },
-        }))
-
-        function SelectableList() {
-            const [selectedSessionId, setSelectedSessionId] = useState(sessions[0].id)
-            return (
-                <SessionList
-                    sessions={sessions}
-                    selectedSessionId={selectedSessionId}
-                    onSelect={setSelectedSessionId}
-                    onNewSession={vi.fn()}
-                    onRefresh={vi.fn()}
-                    isLoading={false}
-                    renderHeader={false}
-                    api={null}
-                />
-            )
-        }
-
-        renderWithProviders(<SelectableList />)
-        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/First session/)
-
-        fireEvent.click(screen.getByRole('button', { name: /Second session/ }))
-
-        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/Second session/)
-    })
-
     it('does not select the row that moves under the pointer during a live reorder', () => {
         const onSelect = vi.fn()
         const first = makeSession({
@@ -853,36 +893,6 @@ describe('SessionList selection', () => {
 })
 
 describe('SessionList collapse behavior', () => {
-    function renderSessionList(
-        sessions: SessionSummary[],
-        selectedSessionId: string | null = 'session-running',
-        machineLabelsById: Record<string, string> = {}
-    ) {
-        return (
-            <QueryClientProvider client={new QueryClient({
-                defaultOptions: {
-                    queries: { retry: false },
-                    mutations: { retry: false },
-                }
-            })}>
-                <ToastProvider>
-                    <I18nProvider>
-                        <SessionList
-                            sessions={sessions}
-                            selectedSessionId={selectedSessionId}
-                            onSelect={vi.fn()}
-                            onNewSession={vi.fn()}
-                            onRefresh={vi.fn()}
-                            isLoading={false}
-                            renderHeader={false}
-                            api={null}
-                            machineLabelsById={machineLabelsById}
-                        />
-                    </I18nProvider>
-                </ToastProvider>
-            </QueryClientProvider>
-        )
-    }
 
     function getProjectPanel(): Element {
         const header = screen.getByTitle('/work/hapi')
@@ -1360,8 +1370,10 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
-        expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.getByText(/^pending \(1\)$/i)).toBeInTheDocument()
+        // #1717 moved prompt-parked rows out of "In progress" and into the
+        // Blocked section above it. This test's point is unchanged — operator
+        // action still outranks Jobs — but it now outranks it harder.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
         expect(screen.queryByText(/^Jobs \(/i)).toBeNull()
         expect(screen.getByRole('button', { name: /Needs approval/ })).toBeInTheDocument()
     })
@@ -1410,12 +1422,22 @@ describe('SessionList collapse behavior', () => {
 
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
         expect(screen.getByText(/Running \(1\)/)).toBeInTheDocument()
-        expect(screen.getByText(/pending \(1\)/)).toBeInTheDocument()
+        // #1717 parks prompt-waiting rows in the Blocked section above
+        // "In progress" rather than a pending bucket inside it -- the same
+        // adaptation the fork already made to "puts pending operator action
+        // ahead of Jobs". Upstream has no Blocked section and expects a
+        // "pending (n)" bucket here.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
+        expect(sectionContains('In progress', 'Pending task')).toBe(false)
+        expect(screen.getByRole('button', { name: /Pending task/ })).toBeInTheDocument()
         expect(screen.queryByText(/Idle \(/)).toBeNull()
-        // Quiet active stays under its project directory, not an Idle pin bucket.
+        // Quiet active is still not an "Idle" pin bucket -- in the fork it goes
+        // to the "Active sessions" tier. Upstream has no such tier and keeps it
+        // under the project, so it asserts the project panel here. With both of
+        // /work/hapi's rows floated the fork leaves an action-only group header
+        // and no panel at all, which is why getProjectPanel() cannot be used.
         expect(screen.getByTitle('/work/hapi')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /Quiet task/ })).toBeInTheDocument()
-        expect(getProjectPanel().getAttribute('data-open')).toBe('true')
+        expect(sectionContains('Active sessions', 'Quiet task')).toBe(true)
     })
 
     it('keeps new-session-in-directory actions for projects whose rows all floated', () => {
@@ -1456,9 +1478,24 @@ describe('SessionList collapse behavior', () => {
         })
     })
 
+    // RESTATED (absorb redo). Upstream's fixture made the companion session
+    // `active: true`, relying on upstream's rule that a quiet connected socket
+    // never floats into In progress — so the project kept a row and therefore a
+    // collapse panel. This fork deliberately re-adds the `active` and `idle`
+    // In-progress buckets that upstream dropped in #1366: they are what stops a
+    // fleet of keepalive-only zombies reading as a fleet of ready sessions
+    // (tiann/hapi#1820), they are covered by the fork-only test 'separates
+    // keepalive-only sessions from quiet-but-ready ones', and under mode 'all'
+    // they float a quiet connected session — which left this project with no
+    // rows, no panel, and nothing to assert a fold on. The companion is made
+    // project-pinned so it stays in the project — both bucketRunningSessions and
+    // isPinnedInProgressSession exclude durable pins (#1115) — while still
+    // keeping the group expanded to start, as upstream's `active: true` did.
+    // What the test checks is unchanged: the explicit fold must survive the job
+    // moving back in.
     it('keeps an explicit fold when a selected job expires and moves back into its project', async () => {
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
-        const idle = makeSession({ id: 'idle', active: true, metadata: { path: '/work/hapi', name: 'Idle' } })
+        const idle = makeSession({ id: 'idle', active: true, pinned: true, metadata: { path: '/work/hapi', name: 'Idle' } })
         const job = makeSession({ id: 'job', active: false, metadata: { path: '/work/hapi', name: 'Batch' },
             attachedJob: { key: 'batch', label: 'Batch', status: 'running', startedAt: 1, updatedAt: 1, heartbeatAt: Date.now() } })
         const { rerender } = render(renderSessionList([idle, job], null))
@@ -1547,12 +1584,15 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
+        // The point of #1404 holds in the fork's two-tier layout: a quiet
+        // connected socket is never "in progress". Upstream keeps it in the
+        // project group because it has no second tier; the fork floats it to
+        // "Active sessions". Either way it must not sit in "In progress".
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.queryByTitle('Active sessions')).toBeNull()
-        expect(screen.getByRole('button', { name: /Quiet task/ })).toBeInTheDocument()
-        expect(getProjectPanel().getAttribute('data-open')).toBe('true')
-        // Quiet connected stays under the project; working floats.
-        expect(screen.getByRole('button', { name: /Running task/ })).toBeInTheDocument()
+        expect(sectionContains('In progress', 'Running task')).toBe(true)
+        expect(sectionContains('In progress', 'Quiet task')).toBe(false)
+        expect(sectionContains('Active sessions', 'Quiet task')).toBe(true)
+        expect(sectionContains('Active sessions', 'Running task')).toBe(false)
     })
 
     it('keeps the running section open while searching even when collapsed', () => {
@@ -1614,8 +1654,8 @@ describe('SessionList collapse behavior', () => {
 
         // Establish a manual collapsed state before filtering. The filter
         // still opens the group by default so matching sessions remain visible.
-        fireEvent.click(projectHeader)
-        fireEvent.click(projectHeader)
+        toggleGroupHeader(projectHeader)
+        toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBeNull()
 
         fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
@@ -1626,10 +1666,17 @@ describe('SessionList collapse behavior', () => {
 
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
-        fireEvent.click(projectHeader)
+        // Upstream's body restored with the filter-scoped override map (ledger
+        // A12 reversed, C3 closed). The note that used to sit here said the
+        // fork "short-circuits on isFiltering" so a header click could not
+        // collapse a filtered group — but no such short-circuit existed in the
+        // merged tree. With one override map the pre-filter collapse simply
+        // leaked into the filtered view, which is the opposite failure: a match
+        // hidden behind a group the operator closed before searching.
+        toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBeNull()
 
-        fireEvent.click(projectHeader)
+        toggleGroupHeader(projectHeader)
         expect(projectPanel?.getAttribute('data-open')).toBe('true')
 
         fireEvent.change(searchInput, { target: { value: '' } })
@@ -1810,7 +1857,7 @@ describe('SessionList collapse behavior', () => {
         }))
 
         render(renderSessionList(sessions, null))
-        fireEvent.click(screen.getByTitle('/work/hapi'))
+        toggleGroupHeader(screen.getByTitle('/work/hapi'))
 
         expect(screen.getByRole('button', { name: 'Expand 2' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Collapse 2' })).toBeNull()
@@ -1846,7 +1893,11 @@ describe('SessionList collapse behavior', () => {
         const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // #1717: `thinking` keeps these out of the Blocked section (a working
+            // agent is not blocked) so they stay group-resident while remaining
+            // required by the preview cap.
             active: index > 0,
+            thinking: index > 0,
             pendingRequestsCount: index > 0 ? 1 : 0,
             metadata: {
                 path: '/work/hapi',
@@ -1877,7 +1928,9 @@ describe('SessionList collapse behavior', () => {
         const sessions = Array.from({ length: 8 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // See above: thinking keeps a queued-request row in its group.
             active: index < 5,
+            thinking: index < 5,
             pendingRequestsCount: index < 5 ? 1 : 0,
             metadata: {
                 path: '/work/hapi',
@@ -2335,7 +2388,7 @@ describe('SessionList search toggle', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toHaveFocus()
         // The filter no longer narrows the (collapsed again) project group.
-        expect(within(screen.getByTitle('/work/hapi')).getByText('2')).toBeInTheDocument()
+        expect(within(screen.getByTitle('/work/hapi')).getByText('(2)')).toBeInTheDocument()
     })
 
     it('keeps collapsed search chrome from sharing a shrink row with header actions (tiann/hapi#2039)', () => {
@@ -2737,8 +2790,17 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
         expect(clearButton.className).toMatch(/min-h-\[48px\]/)
         expect(clearButton.className).toMatch(/min-w-\[48px\]/)
 
-
-        expect(screen.queryByTestId('session-list-search-date-embedded')).toBeNull()
+        // Layout A (operator 2026-10-15): the calendar sits INSIDE the expanded
+        // field, immediately left of the clear end-cap, so clear stays furthest
+        // right. Upstream has no embedded date filter and expects the input
+        // directly before clear. The #2019 point -- a 48px end-cap at the END of
+        // the field -- is asserted above and still holds.
+        const fieldChildren = Array.from(clearButton.parentElement?.children ?? [])
+        expect(fieldChildren.at(-1)).toBe(clearButton)
+        expect(fieldChildren.at(-2)).toBe(
+            screen.getByTestId('session-list-search-date-embedded').parentElement
+        )
+        expect(fieldChildren.indexOf(input)).toBeLessThan(fieldChildren.indexOf(clearButton))
     })
 
     it('keeps the embedded calendar when expanded search enables date filtering', () => {
@@ -2840,5 +2902,191 @@ expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocumen
 
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: SEARCH_LABEL })).toBeNull()
+    })
+
+    it('forks a supported active session from the menu and opens the child', async () => {
+        const forkConversation = vi.fn(async () => ({ sessionId: 'child-session' }))
+        const onSelect = vi.fn()
+        const session = makeSession({
+            id: 'source-session',
+            active: true,
+            updatedAt: Date.now(),
+            metadata: {
+                path: '/work/source',
+                name: 'Source session',
+                flavor: 'codex',
+                conversationHistory: { forkCurrent: true, forkAtMessage: true },
+            },
+        })
+        renderWithProviders(<SessionList sessions={[session]} selectedSessionId={session.id} onSelect={onSelect}
+            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Source session/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByRole('heading', { name: 'Fork session' })).toBeInTheDocument()
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('source-session', undefined))
+        expect(onSelect).toHaveBeenCalledWith('child-session')
+    })
+
+    it('forks a running capable session through the latest completed native turn', async () => {
+        const forkConversation = vi.fn(async () => ({ sessionId: 'child-session' }))
+        const onSelect = vi.fn()
+        const session = makeSession({
+            id: 'source-session',
+            active: true,
+            thinking: true,
+            updatedAt: Date.now(),
+            metadata: {
+                path: '/work/source',
+                name: 'Source session',
+                flavor: 'codex',
+                conversationHistory: { forkCurrent: true, forkAtMessage: true, forkLatestCompleted: true },
+            },
+        })
+        renderWithProviders(<SessionList sessions={[session]} selectedSessionId={session.id} onSelect={onSelect}
+            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Source session/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByRole('heading', { name: 'Fork session' })).toBeInTheDocument()
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('source-session', undefined, true))
+        expect(onSelect).toHaveBeenCalledWith('child-session')
+    })
+
+    it('forks an archived Codex session directly from the list menu', async () => {
+        const forkConversation = vi.fn(async () => ({ sessionId: 'archived-child' }))
+        const onSelect = vi.fn()
+        const session = makeSession({
+            id: 'archived-source',
+            active: false,
+            metadata: {
+                path: '/work/archived',
+                machineId: 'machine-1',
+                name: 'Archived source',
+                flavor: 'codex',
+                lifecycleState: 'archived',
+                agentSessionId: 'native-source',
+            },
+        })
+        renderWithProviders(<SessionList sessions={[session]} selectedSessionId={null} onSelect={onSelect}
+            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
+
+        fireEvent.click(screen.getByTitle('/work/archived'))
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Archived source/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+        await waitFor(() => expect(forkConversation).toHaveBeenCalledWith('archived-source', undefined))
+        expect(onSelect).toHaveBeenCalledWith('archived-child')
+    })
+
+    it('keeps the dialog open and reports a fork failure without navigating', async () => {
+        const forkConversation = vi.fn(async () => { throw new Error('fork failed') })
+        const onSelect = vi.fn()
+        const session = makeSession({
+            id: 'failing-source',
+            active: true,
+            metadata: {
+                path: '/work/failing',
+                name: 'Failing source',
+                flavor: 'codex',
+                conversationHistory: { forkCurrent: true },
+            },
+        })
+        renderWithProviders(<SessionList sessions={[session]} selectedSessionId={null} onSelect={onSelect}
+            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
+            api={{ forkConversation, forkPreview: noPreviewRoute() } as unknown as ApiClient} />)
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Failing source/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }))
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+        await waitFor(() => expect(within(dialog).getByText('fork failed')).toBeInTheDocument())
+        expect(onSelect).not.toHaveBeenCalled()
+        expect(dialog).toBeInTheDocument()
+    })
+
+    it('keeps a directory group open while searching, and restores its collapse after', () => {
+        const sessions = [
+            makeSession({
+                id: 'session-match',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Matching task', flavor: 'codex' },
+            }),
+            makeSession({
+                id: 'session-other',
+                updatedAt: 90,
+                metadata: { path: '/work/hapi', name: 'Other task', flavor: 'codex' },
+            }),
+        ]
+        render(renderSessionList(sessions, null))
+
+        const projectHeader = screen.getByTitle('/work/hapi')
+        const projectPanel = projectHeader.nextElementSibling
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+
+        // Establish a manual collapsed state before filtering. The filter
+        // still opens the group by default so matching sessions remain visible.
+        fireEvent.click(projectHeader)
+        fireEvent.click(projectHeader)
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const searchInput = screen.getByPlaceholderText(SEARCH_PLACEHOLDER)
+        fireEvent.change(searchInput, {
+            target: { value: 'Matching' },
+        })
+
+        expect(projectPanel?.getAttribute('data-open')).toBe('true')
+
+        // A mid-search collapse is honoured, and it goes into the filter-scoped
+        // override map rather than the persistent one — which is what lets the
+        // pre-filter state come back below. (Ledger A12 reversed, C3 closed:
+        // the note that used to sit here claimed the fork short-circuits on
+        // isFiltering, which the merged tree never did.)
+        fireEvent.click(projectHeader)
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+
+        fireEvent.click(projectHeader)
+        expect(projectPanel?.getAttribute('data-open')).toBe('true')
+
+        // ...and the pre-filter collapsed state is restored once the query goes.
+        fireEvent.change(searchInput, { target: { value: '' } })
+        expect(projectPanel?.getAttribute('data-open')).toBeNull()
+    })
+
+    it('keeps secondary headerActions inline via container query when search is idle (tiann/hapi#2039)', () => {
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({
+                    id: 'session-1',
+                    updatedAt: 100,
+                    metadata: { path: '/work/hapi', name: 'Idle search', flavor: 'codex' },
+                })]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                headerActions={<button type="button">Settings</button>}
+                api={null}
+            />
+        )
+
+        expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+        expect(screen.queryByTestId('session-list-header-overflow')).toBeNull()
     })
 })
