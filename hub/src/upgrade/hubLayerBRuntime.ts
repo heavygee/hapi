@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
     applyHubSelfUpgrade,
@@ -255,10 +255,43 @@ export function hubInstallTrailsStagedTip(): {
     return { trailing, tipKey, installBin, stagedBin }
 }
 
+/**
+ * Resolve HAPI_HOME + hapi.db for Layer B finalize (#361).
+ *
+ * Mirrors Configuration.create for ~ expansion, then absolutizes a relative
+ * DB_PATH against the running hub's cwd — the same base SQLite/fs use.
+ * Fleet-binary sets WorkingDirectory=@HAPI_HOME@; user-pet sets none, so
+ * anchoring on HAPI_HOME alone would snapshot the wrong file (or miss it).
+ * Privileged --db-path also requires an absolute CONF_HAPI_HOME/* path.
+ *
+ * @param cwd Injectable for tests; production defaults to process.cwd().
+ */
+export function resolveHubDataPaths(
+    env: NodeJS.ProcessEnv = process.env,
+    cwd: string = process.cwd(),
+): {
+    dataDir: string
+    dbPath: string
+} {
+    const home = env.HOME ?? homedir()
+    const dataDir = env.HAPI_HOME?.trim()
+        ? env.HAPI_HOME.replace(/^~/, home)
+        : join(home, '.hapi')
+    // Mirror Configuration.create: expand leading ~ on DB_PATH too.
+    let dbPath = env.DB_PATH?.trim()
+        ? env.DB_PATH.replace(/^~/, home)
+        : join(dataDir, 'hapi.db')
+    if (!isAbsolute(dbPath)) {
+        dbPath = resolve(cwd, dbPath)
+    }
+    return { dataDir, dbPath }
+}
+
 export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
     const scope = resolveLayerBSystemdScope()
     const systemctl = layerBSystemctlArgv(scope)
     const healthPort = resolveHubListenPortForHealth()
+    const { dataDir, dbPath } = resolveHubDataPaths()
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
         resolveStagedBin: () => resolveStagedTipBinary(),
@@ -278,6 +311,9 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
         runnerUnit: process.env.HAPI_LAYER_B_RUNNER_UNIT === 'none'
             ? null
             : (process.env.HAPI_LAYER_B_RUNNER_UNIT?.trim() || 'hapi-runner.service'),
+        // #361 — production apply always has a DB path; snapshot fail-closed protects it.
+        dbPath,
+        dataDir,
         fetchHealth,
         runCommand,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -340,6 +376,10 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         if (options.env.HAPI_HOME) {
             argv.push('--home', options.env.HAPI_HOME)
         }
+        // #361 — forward the live DB path; default {HAPI_HOME}/hapi.db is wrong when DB_PATH is set.
+        if (options.env.DB_PATH) {
+            argv.push('--db-path', options.env.DB_PATH)
+        }
         if (options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL) {
             argv.push('--webhook-url', options.env.HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL)
         }
@@ -390,6 +430,9 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
             : []),
         ...(options.env.HAPI_HOME
             ? [`--setenv=HAPI_HOME=${options.env.HAPI_HOME}`]
+            : []),
+        ...(options.env.DB_PATH
+            ? [`--setenv=DB_PATH=${options.env.DB_PATH}`]
             : []),
         options.hapiBin,
         'layer-b-finalize',
@@ -465,6 +508,7 @@ export async function armHubLayerBApply(): Promise<
 
     const scope = resolveLayerBSystemdScope()
     const userScope = scope === 'user'
+    const dataPaths = resolveHubDataPaths()
     const launched = await launchLayerBFinalizeOutsideCgroup({
         hapiBin: installBin,
         userScope,
@@ -479,6 +523,9 @@ export async function armHubLayerBApply(): Promise<
             // Forward resolved units so finalize/rollback hit the same services (#360).
             HAPI_LAYER_B_HUB_UNIT: deps.hubUnit,
             HAPI_LAYER_B_RUNNER_UNIT: deps.runnerUnit ?? 'none',
+            // #361 — finalize must snapshot/restore the same DB Configuration uses.
+            HAPI_HOME: deps.dataDir ?? dataPaths.dataDir,
+            DB_PATH: deps.dbPath ?? dataPaths.dbPath,
         },
     })
     if (!launched.ok) {

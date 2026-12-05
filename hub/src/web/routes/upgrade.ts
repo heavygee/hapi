@@ -44,7 +44,9 @@ import {
 } from '../../upgrade/fleetUpgradeSchedule'
 import {
     hubInstallTrailsStagedTip,
+    resolveHubDataPaths,
 } from '../../upgrade/hubLayerBRuntime'
+import { buildPreMigrateSnapshotView } from '../../upgrade/preMigrateDbSnapshot'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -279,11 +281,21 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
                     knobs,
                 })
             })
+        // #361 — operator-visible "is this box protected?" without SSH.
+        let dataDir: string | null = null
+        try {
+            dataDir = getConfiguration().dataDir
+        } catch {
+            dataDir = resolveHubDataPaths().dataDir
+        }
+        const preMigrateDbSnapshot = buildPreMigrateSnapshotView(dataDir, nowMs)
+
         return c.json({
             at: new Date(nowMs).toISOString(),
             deadlineDays: knobs.deadlineDays,
             hardCeilingDays: 14,
             upgradeDrain: drain,
+            preMigrateDbSnapshot,
             machines: rows,
         })
     })

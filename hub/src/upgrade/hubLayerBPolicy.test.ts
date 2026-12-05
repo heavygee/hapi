@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+    resolveHubDataPaths,
     resolveHubListenPortForHealth,
     resolveStagedTipBinary,
     hubInstallTrailsStagedTip,
@@ -52,6 +53,43 @@ describe('resolveHubListenPortForHealth', () => {
         } finally {
             rmSync(home, { recursive: true, force: true })
         }
+    })
+})
+
+describe('resolveHubDataPaths', () => {
+    it('expands leading ~ on HAPI_HOME and DB_PATH like Configuration.create', () => {
+        const home = '/home/fleet-user'
+        const paths = resolveHubDataPaths({
+            HOME: home,
+            HAPI_HOME: '~/.hapi-custom',
+            DB_PATH: '~/data/hapi.db',
+        })
+        expect(paths.dataDir).toBe(`${home}/.hapi-custom`)
+        expect(paths.dbPath).toBe(`${home}/data/hapi.db`)
+    })
+
+    it('defaults DB_PATH under dataDir when unset', () => {
+        const paths = resolveHubDataPaths({ HOME: '/home/x', HAPI_HOME: '/var/lib/hapi' })
+        expect(paths.dataDir).toBe('/var/lib/hapi')
+        expect(paths.dbPath).toBe('/var/lib/hapi/hapi.db')
+    })
+
+    it('absolutizes relative DB_PATH against hub cwd (not HAPI_HOME alone)', () => {
+        // Fleet-binary: WorkingDirectory=@HAPI_HOME@ → cwd === dataDir.
+        const fleet = resolveHubDataPaths({
+            HOME: '/home/x',
+            HAPI_HOME: '/var/lib/hapi',
+            DB_PATH: 'hapi.db',
+        }, '/var/lib/hapi')
+        expect(fleet.dbPath).toBe('/var/lib/hapi/hapi.db')
+        // user-pet: no WorkingDirectory — cwd may differ from HAPI_HOME.
+        const pet = resolveHubDataPaths({
+            HOME: '/home/pet',
+            HAPI_HOME: '/home/pet/.hapi',
+            DB_PATH: 'hapi.db',
+        }, '/home/pet')
+        expect(pet.dbPath).toBe('/home/pet/hapi.db')
+        expect(pet.dbPath).not.toBe('/home/pet/.hapi/hapi.db')
     })
 })
 
