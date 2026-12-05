@@ -292,6 +292,8 @@ rm -f "$SUDOERS_TMP"
 install -m 0755 -o root -g root \
     "$REPO_ROOT/scripts/tooling/hapi-layer-b-finalize-launch.sh" \
     /usr/local/sbin/hapi-layer-b-finalize-launch
+# Root-only rollback staging (same FS as /opt/hapi; NOT under service-writable dir).
+install -d -m 0700 -o root -g root /opt/.hapi-layer-b
 LAYER_B_SUDOERS_TMP="$(mktemp)"
 render_hapi_systemd_unit \
     "$REPO_ROOT/scripts/tooling/sudoers/hapi-layer-b.in" "$LAYER_B_SUDOERS_TMP" \

@@ -140,4 +140,31 @@ describe('hub-local Layer B host exclusion before scheduler', () => {
         expect(isFleetUpgradeDrainArmed()).toBe(false)
         expect(getFleetUpgradeCurrency(hub)).toBeNull()
     })
+
+    it('NEGATIVE: leaving auto clears hub-local pressure drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const hub = fleetUpgradeHubLocalMachineId()
+        armFleetUpgradeDrain('pressure', 1, hub)
+        expect(isFleetUpgradeDrainArmed()).toBe(true)
+
+        await setFleetUpgradePolicy('alert')
+        await tickHubLocalLayerBSchedule(2, { isWorking: true })
+
+        expect(isFleetUpgradeDrainArmed()).toBe(false)
+    })
+
+    it('NEGATIVE: channel-off clears hub-local pressure drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const hub = fleetUpgradeHubLocalMachineId()
+        armFleetUpgradeDrain('pressure', 1, hub)
+        const prev = process.env.HAPI_UPGRADE_CHANNEL
+        process.env.HAPI_UPGRADE_CHANNEL = 'off'
+        try {
+            await tickHubLocalLayerBSchedule(2, { isWorking: true })
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
+        } finally {
+            if (prev === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = prev
+        }
+    })
 })

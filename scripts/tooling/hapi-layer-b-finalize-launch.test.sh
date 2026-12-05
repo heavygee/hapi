@@ -40,6 +40,16 @@ check "rejects stage-dir with .." test "$rc" -eq 2
 out="$("$LAUNCHER" --home /tmp 2>&1)" && rc=0 || rc=$?
 check "rejects non-fleet --home" test "$rc" -eq 2
 
+# Dev/test fallback: missing /usr/local/sbin path must not die on readonly SELF
+out="$("$LAUNCHER" --hub-unit evil.service 2>&1)" && rc=0 || rc=$?
+check "missing SELF fallback reaches validation (not readonly abort)" test "$rc" -eq 2
+if grep -qi 'readonly variable' <<<"$out"; then
+    echo "not ok - missing SELF fallback not readonly error"
+    fail=1
+else
+    echo "ok - missing SELF fallback not readonly error"
+fi
+
 # Must not exec service-writable /opt/hapi/hapi as the systemd-run payload
 if grep -E 'ARGV\+=\("\$BIN"|ARGV\+=\("\$INSTALL_BIN"|/opt/hapi/hapi layer-b-finalize' "$LAUNCHER"; then
     echo "not ok - no systemd-run of /opt/hapi/hapi"
@@ -53,6 +63,72 @@ else
     echo "not ok - finalize re-execs SELF not fleet binary"
     fail=1
 fi
+
+# Rollback must not stage beside INSTALL_BIN (service-writable symlink plant)
+if grep -E 'INSTALL_BIN\}\.rollback|\$\{INSTALL_BIN\}\.rollback' "$LAUNCHER"; then
+    echo "not ok - rollback temp must not live beside INSTALL_BIN"
+    fail=1
+else
+    echo "ok - rollback temp not beside INSTALL_BIN"
+fi
+if grep -q '/.hapi-layer-b' "$LAUNCHER" && grep -q 'mv -fT' "$LAUNCHER"; then
+    echo "ok - rollback uses root-only /.hapi-layer-b + mv -fT"
+else
+    echo "not ok - rollback uses root-only /.hapi-layer-b + mv -fT"
+    fail=1
+fi
+
+# Functional: plant a symlink at the naive tmp path; root-owned dir restore must
+# not follow it. Simulate /opt/hapi layout under a temp prefix by extracting
+# restore helpers with a rewritten INSTALL_BIN.
+sim="$(mktemp -d)"
+mkdir -m 0755 -p "$sim/opt/hapi" "$sim/var/lib/hapi/.cache/hapi-install"
+mkdir -m 0700 -p "$sim/opt/.hapi-layer-b"
+# Pretend we are uid 0 for the ownership check by relaxing ensure via rewrite:
+# use a copy of the launcher functions with INSTALL_BIN pointed at the sim tree
+# and owner check patched to accept current uid.
+printf 'OLD\n' >"$sim/opt/hapi/hapi"
+printf 'PREV\n' >"$sim/var/lib/hapi/.cache/hapi-install/hapi.previous"
+# Symlink plant at the OLD vulnerable path — must remain untouched / unused
+victim="$sim/opt/hapi/hapi.rollback-plant"
+ln -s /etc/passwd "$victim"
+# Build a tiny driver that sources the restore path logic
+uid="$(id -u)"
+python3 - "$LAUNCHER" "$sim" "$uid" "$victim" <<'PY' >"$sim/restore-driver.sh"
+import sys
+src, sim, uid, victim = sys.argv[1:5]
+text = open(src).read()
+# Slice from rollback_tmp_dir through restore_previous
+start = text.index("rollback_tmp_dir()")
+end = text.index("do_finalize()")
+body = text[start:end]
+# Rewrite hardcoded install bin + ownership check for non-root test
+body = body.replace('dirname -- "$INSTALL_BIN"', f'dirname -- "{sim}/opt/hapi/hapi"')
+# First dirname of install_dir → opt_parent; force tree under sim
+body = body.replace(
+    'printf \'%s/.hapi-layer-b\' "$opt_parent"',
+    f'printf "%s" "{sim}/opt/.hapi-layer-b"',
+)
+body = body.replace('[[ "$owner" != 0 ]]', f'[[ "$owner" != {uid} ]]')
+body = body.replace('mv -fT -- "$tmp" "$INSTALL_BIN"', f'mv -fT -- "$tmp" "{sim}/opt/hapi/hapi"')
+print("#!/usr/bin/env bash")
+print("set -euo pipefail")
+print(f'PREVIOUS="{sim}/var/lib/hapi/.cache/hapi-install/hapi.previous"')
+print(f'INSTALL_BIN="{sim}/opt/hapi/hapi"')
+print(body)
+print("restore_previous")
+print(f'test "$(cat "{sim}/opt/hapi/hapi")" = PREV')
+print(f'test -L "{victim}"')  # plant untouched
+print(f'test "$(readlink "{victim}")" = /etc/passwd')
+PY
+chmod +x "$sim/restore-driver.sh"
+if bash "$sim/restore-driver.sh"; then
+    echo "ok - rollback ignores INSTALL_BIN.rollback symlink plant"
+else
+    echo "not ok - rollback ignores INSTALL_BIN.rollback symlink plant"
+    fail=1
+fi
+rm -rf "$sim"
 
 if [[ "$fail" -ne 0 ]]; then
     echo "FAILED"

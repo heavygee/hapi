@@ -27,7 +27,11 @@
 # Install: scripts/tooling/install-hapi-systemd-units.sh --profile fleet-binary
 set -euo pipefail
 
-readonly SELF=/usr/local/sbin/hapi-layer-b-finalize-launch
+# Assign before readonly — otherwise the ! -x fallback dies under set -e
+# (bash: "SELF: readonly variable") when the installed path is missing (dev/test).
+SELF=/usr/local/sbin/hapi-layer-b-finalize-launch
+[[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
+readonly SELF
 readonly INSTALL_BIN=/opt/hapi/hapi
 
 HUB_UNIT="hapi-hub.service"
@@ -188,15 +192,54 @@ supervisor_restart() {
     systemctl restart "${units[@]}"
 }
 
+# Root-only staging beside /opt/hapi (same FS as INSTALL_BIN). Must NOT live
+# under the service-writable install dir — hub can plant INSTALL_BIN.rollback-<pid>
+# as a symlink and trick a naive cp/mv into overwriting arbitrary root files (#360 P1).
+rollback_tmp_dir() {
+    local install_dir opt_parent
+    install_dir="$(dirname -- "$INSTALL_BIN")"
+    opt_parent="$(dirname -- "$install_dir")"
+    printf '%s/.hapi-layer-b' "$opt_parent"
+}
+
+ensure_rollback_tmp_dir() {
+    local dir="$1"
+    if [[ -L "$dir" ]]; then
+        echo "ERROR: rollback tmp dir is a symlink: $dir" >&2
+        return 1
+    fi
+    if [[ ! -d "$dir" ]]; then
+        mkdir -m 0700 -p -- "$dir" || return 1
+    fi
+    if [[ -L "$dir" ]]; then
+        echo "ERROR: rollback tmp dir became a symlink: $dir" >&2
+        return 1
+    fi
+    local owner mode
+    owner="$(stat -c '%u' -- "$dir")"
+    mode="$(stat -c '%a' -- "$dir")"
+    if [[ "$owner" != 0 ]] || [[ "$mode" != 700 ]]; then
+        echo "ERROR: $dir must be root-owned mode 0700 (got uid=$owner mode=$mode)" >&2
+        return 1
+    fi
+}
+
 restore_previous() {
     if [[ ! -f "$PREVIOUS" ]]; then
         echo "ERROR: previous binary missing at $PREVIOUS" >&2
         return 1
     fi
-    local tmp="${INSTALL_BIN}.rollback-$$"
+    local dir tmp
+    dir="$(rollback_tmp_dir)"
+    ensure_rollback_tmp_dir "$dir" || return 1
+    tmp="$(mktemp -p "$dir" hapi.rollback.XXXXXX)" || return 1
+    # shellcheck disable=SC2064
+    trap "rm -f -- '$tmp'" RETURN
     cp -f -- "$PREVIOUS" "$tmp"
-    chmod --reference="$PREVIOUS" "$tmp" 2>/dev/null || chmod 0755 "$tmp"
-    mv -f -- "$tmp" "$INSTALL_BIN"
+    chmod 0755 -- "$tmp"
+    # -T: replace INSTALL_BIN even if it is a symlink (do not follow into a dir)
+    mv -fT -- "$tmp" "$INSTALL_BIN"
+    trap - RETURN
 }
 
 do_finalize() {
@@ -247,10 +290,6 @@ if [[ "$FINALIZE" -eq 1 ]]; then
 fi
 
 # Entry: escape hub cgroup via systemd-run oneshot that re-execs THIS root-owned script.
-if [[ ! -x "$SELF" ]]; then
-    # Dev / test: allow running from repo path when SELF not installed yet.
-    SELF="$(readlink -f "$0")"
-fi
 UNIT="hapi-layer-b-finalize-$(date +%s)-${RANDOM}${RANDOM}"
 ARGV=(
     systemd-run

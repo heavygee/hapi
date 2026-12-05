@@ -545,13 +545,19 @@ export async function tickHubLocalLayerBSchedule(
     nowMs = Date.now(),
     options?: { isWorking?: boolean },
 ): Promise<void> {
+    const hubId = fleetUpgradeHubLocalMachineId()
     if (isUpgradeChannelOff()) {
+        // Same stuck-drain class as leaving auto — channel-off must not leave
+        // sendMessage refusing turns (#360 P1 / runner keepalive pattern).
+        clearFleetUpgradeDrain(hubId)
         return
     }
     if (getFleetUpgradePolicy() !== 'auto') {
+        // Leaving auto must release hub-local pressure drain; otherwise
+        // sendMessage stays refused after the operator disables auto upgrades.
+        clearFleetUpgradeDrain(hubId)
         return
     }
-    const hubId = fleetUpgradeHubLocalMachineId()
     if (isHubLocalLayerBExcluded()) {
         // Release any leftover hub-local drain / currency from a prior tip.
         clearFleetUpgradeDrain(hubId)
