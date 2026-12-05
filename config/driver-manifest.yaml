@@ -1733,8 +1733,16 @@ layers:
   # 9ab9063a7, so it supersedes rather than contradicts it.
   #
   #
-  # PARKED 2026-12-05 — OWNER FIX REQUIRED (/sessions/23bf4abc). Meta must NOT
-  # leave this parked to green rematerialize; unpark as soon as it typechecks.
+  # UNPARKED 2026-12-05 — fixed by its owner and verified here. Kept the park
+  # history below because it records a defect shape worth recognising again.
+  # Tip 18ef0343a promotes newestPosition* / contextNewest* onto the exported
+  # MessageWindowState and seeds EMPTY_STATE in useMessages.ts, so producer and
+  # consumer match. Verified independently rather than on the owner's word: a
+  # worktree at 18ef0343a with a frozen install passes ALL FIVE typechecks
+  # (cli/web/hub/relay/shared), exit 0.
+  #
+  # PARK HISTORY (2026-12-05, resolved): tip 9ab9063a7 did not typecheck ON ITS
+  # OWN:
   # The branch tip 9ab9063a7 ("fix(hub/web): #360 — seek forward cursor…",
   # committed 12:16Z) does not typecheck ON ITS OWN:
   #
@@ -1755,6 +1763,6 @@ layers:
   # SKIPPED on the previous remats, so the live tip never carried these five
   # commits. The scheduler content already in the tip stays. Unparking is a
   # one-line revert once the owner exports the fields (or retypes the test).
-  # - branch: driver/359-fleet-a65-scheduler
-  #   sentinel: evaluateFleetUpgradeSchedule
-  #   sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
+  - branch: driver/359-fleet-a65-scheduler
+    sentinel: evaluateFleetUpgradeSchedule
+    sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
