@@ -1779,3 +1779,28 @@ layers:
   - branch: driver/361-pre-migrate-db-snapshot
     sentinel: resolveUpgradeSnapshotDir
     sentinel_path: hub/src/upgrade/preMigrateDbSnapshot.ts
+
+  # fix/web-proxy-error-body-leak (tiann/hapi#2811). Found by
+  # /sessions/19356372-c0a6-4764-8120-384636e7fce8, verified and filed by
+  # /sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8, worktree
+  # /work/coding/hapi/worktrees/proxy-error-leak. Branch tracked, no tip SHA.
+  #
+  # Reproduced live on this estate: the runner version-skew banner rendered a
+  # complete Cloudflare 524 page -- `<!DOCTYPE html>`, `<script>` tag, Ray ID --
+  # as its one-line status string, because six sites in web/src/api/client.ts
+  # interpolate the raw response body into `Error.message`. Our own edge
+  # analytics showed 610x502 / 27x521 / 12x524 over two days, so this fires
+  # often enough to be worth carrying rather than waiting on upstream.
+  #
+  # Only HTML is replaced with a placeholder. #2422 documents Cloudflare
+  # substituting `text/plain` `error code: 502`, which is the only information
+  # the caller has -- blanking that would destroy the signal #2422 exists to
+  # recover -- so short non-JSON bodies survive and the rest are length-capped.
+  # The raw body stays on `ApiError.body` so `apiErrorMessage()` still recovers
+  # the hub's own message.
+  #
+  # Web-only layer: no hub/cli/shared change, so --build-web is sufficient and
+  # no DB migration is involved.
+  - branch: fix/web-proxy-error-body-leak
+    sentinel: sanitizeErrorBodyForMessage
+    sentinel_path: web/src/api/client.ts
