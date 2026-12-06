@@ -1780,10 +1780,28 @@ layers:
     sentinel: resolveUpgradeSnapshotDir
     sentinel_path: hub/src/upgrade/preMigrateDbSnapshot.ts
 
-  # fix/web-proxy-error-body-leak (tiann/hapi#2811). Found by
-  # /sessions/19356372-c0a6-4764-8120-384636e7fce8, verified and filed by
-  # /sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8, worktree
-  # /work/coding/hapi/worktrees/proxy-error-leak. Branch tracked, no tip SHA.
+  # 2026-12-06 tiann/hapi#2811 - proxy HTML error pages render verbatim in the UI.
+  # Thin tip on soup HEAD 7daf16e1f: driver/web-proxy-error-body-leak @ 5d4910c4f.
+  # Web-only -> remat --build-web (no hub/cli/shared, no schema bump).
+  # Tip-unique: sanitizeErrorBodyForMessage / web/src/api/client.ts
+  # Worktree: ~/coding/hapi/worktrees/proxy-error-leak-layer
+  # Upstream PR after operator dogfood on :3006
+  # (fix/web-proxy-error-body-leak @ fdcb06a55, cut from upstream/main 8f667a5b6).
+  #
+  # Found by /sessions/19356372-c0a6-4764-8120-384636e7fce8, verified and filed by
+  # /sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8.
+  #
+  # Re-thinned onto the soup tip after the first attempt pointed the layer at the
+  # upstream PR branch: measured against the soup tip that was 47 files (the
+  # unabsorbed sessionReceipts feature, not ours) and would have tripped
+  # HAPI_REMAT_LAYER_MAX_FILES=40 into a silent SKIP at rc=0, and dragged
+  # upstream's SCHEMA_VERSION 38 -> 39 migration in behind a three-file web fix.
+  # Caught by the tooling seat before any rebuild ran. Measure a layer against the
+  # base it composes on, never against upstream.
+  #
+  # Fork divergence worth knowing on absorb: the soup banner has TWO error sites on
+  # one `setActionError` (upgrade + restart); upstream has one `setRestartError`.
+  # The layer fixes both, the upstream PR fixes only the site that exists upstream.
   #
   # Reproduced live on this estate: the runner version-skew banner rendered a
   # complete Cloudflare 524 page -- `<!DOCTYPE html>`, `<script>` tag, Ray ID --
@@ -1799,8 +1817,6 @@ layers:
   # The raw body stays on `ApiError.body` so `apiErrorMessage()` still recovers
   # the hub's own message.
   #
-  # Web-only layer: no hub/cli/shared change, so --build-web is sufficient and
-  # no DB migration is involved.
-  - branch: fix/web-proxy-error-body-leak
+  - branch: driver/web-proxy-error-body-leak
     sentinel: sanitizeErrorBodyForMessage
     sentinel_path: web/src/api/client.ts
