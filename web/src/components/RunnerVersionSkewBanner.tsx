@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isMachineCapabilitySkewed, cliBinaryUpdatedOnDisk } from '@hapi/protocol/runnerCapabilities'
+import { apiErrorMessage } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useTranslation } from '@/lib/use-translation'
@@ -92,7 +93,7 @@ export function RunnerVersionSkewBanner({ inStatusStack = false }: { inStatusSta
         try {
             await api.restartMachineRunner(machine.id)
         } catch (error) {
-            setRestartError(error instanceof Error ? error.message : t('runner.skew.restartFailed'))
+            setRestartError(apiErrorMessage(error, t('runner.skew.restartFailed')))
         } finally {
             setRestartingId(null)
         }

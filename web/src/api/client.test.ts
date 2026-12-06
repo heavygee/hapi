@@ -40,6 +40,63 @@ describe('ApiClient error mapping', () => {
         expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback')
     })
 
+    // A reverse proxy in front of the hub can answer with its own error page
+    // instead of the hub's JSON envelope. That body must not reach Error.message.
+    const CLOUDFLARE_524 = [
+        '<!DOCTYPE html>',
+        '<html lang="en-US">',
+        '<head><title>example.dev | 524: A timeout occurred</title>',
+        '<script>window.__cf = 1;</script></head>',
+        `<body><h1>Error 524</h1><p>Ray ID: ${'a'.repeat(16)}</p></body>`,
+        '</html>'
+    ].join('\n')
+
+    const authFailure = async (body: string, headers?: Record<string, string>) => {
+        fetchMock.mockResolvedValueOnce(new Response(body, { status: 524, ...(headers ? { headers } : {}) }))
+        return await new ApiClient('').authenticate({ accessToken: 'fixture' }).then(
+            () => { throw new Error('expected rejection') },
+            (error: unknown) => error as ApiError
+        )
+    }
+
+    it('replaces a proxy HTML error page with a placeholder instead of interpolating it', async () => {
+        const error = await authFailure(CLOUDFLARE_524, { 'content-type': 'text/html; charset=UTF-8' })
+        expect(error.message).toContain('[non-JSON HTML error page,')
+        expect(error.message).not.toContain('<!DOCTYPE')
+        expect(error.message).not.toContain('<script')
+        expect(error.message).not.toContain('Ray ID')
+        // The raw body stays on ApiError.body so apiErrorMessage() can still parse it.
+        expect(error.body).toContain('<!DOCTYPE html>')
+    })
+
+    it('falls back to body sniffing when the proxy omits or mislabels Content-Type', async () => {
+        const error = await authFailure(CLOUDFLARE_524)
+        expect(error.message).toContain('[non-JSON HTML error page,')
+        expect(error.message).not.toContain('<!DOCTYPE')
+    })
+
+    // tiann/hapi#2422: Cloudflare substitutes `text/plain` `error code: 502` for
+    // the hub's JSON. It is the only information the caller has — keep it.
+    it('keeps a short non-JSON proxy body verbatim', async () => {
+        const error = await authFailure('error code: 502', { 'content-type': 'text/plain' })
+        expect(error.message).toContain('error code: 502')
+        expect(error.message).not.toContain('[non-JSON HTML error page')
+    })
+
+    it('caps an overlong non-HTML body rather than dropping it', async () => {
+        const error = await authFailure('x'.repeat(5000), { 'content-type': 'text/plain' })
+        expect(error.message).toContain('…')
+        expect(error.message.length).toBeLessThan(500)
+        expect(error.body).toHaveLength(5000)
+    })
+
+    it('still surfaces the hub error string for a JSON error body', async () => {
+        const body = '{"error":"Path is not a Git repository: /tmp/nope"}'
+        const error = await authFailure(body, { 'content-type': 'application/json' })
+        expect(error.message).toContain('Path is not a Git repository')
+        expect(apiErrorMessage(error, 'fallback')).toBe('Path is not a Git repository: /tmp/nope')
+    })
+
     it('passes an optional maxBytes bound to session file reads', async () => {
         fetchMock.mockResolvedValueOnce(
             new Response(JSON.stringify({ success: true, content: '' }), { status: 200 })

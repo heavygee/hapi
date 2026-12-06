@@ -236,6 +236,38 @@ function parseErrorDisplay(bodyText: string): string | undefined {
 }
 
 /**
+ * A reverse proxy in front of the hub (Cloudflare Tunnel is a documented
+ * deployment) can answer a failed request with its own branded HTML error page
+ * instead of the hub's JSON envelope — a 524 in particular yields a full
+ * `<!DOCTYPE html>` document. Interpolating that into an Error message is how a
+ * multi-KB page ends up rendered as a one-line status in the UI.
+ *
+ * Only HTML earns the placeholder. A short non-JSON body is kept: #2422
+ * documents the edge substituting `text/plain` `error code: 502`, which is the
+ * only information the caller has, so blanking it would destroy the signal that
+ * issue exists to recover. Everything else is length-capped.
+ *
+ * Callers must keep passing the *raw* body to `ApiError`'s `body` argument —
+ * `apiErrorMessage()` parses it to recover the hub's own message.
+ */
+function sanitizeErrorBodyForMessage(
+    bodyText: string,
+    contentType?: string | null,
+    maxLen = 300
+): string {
+    if (!bodyText) return ''
+    const trimmed = bodyText.trim()
+    const htmlByHeader = (contentType ?? '').toLowerCase().includes('text/html')
+    // Body prefix is the fallback signal: a sufficiently broken proxy can
+    // mislabel Content-Type, and some omit it entirely.
+    const htmlByBody = /^<!doctype html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)
+    if (htmlByHeader || htmlByBody) {
+        return `[non-JSON HTML error page, ${trimmed.length} chars]`
+    }
+    return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen)}…` : trimmed
+}
+
+/**
  * User-facing message for a failed API call: unwrap the hub's human error
  * string instead of leaking the raw `HTTP <status>: <body>` envelope.
  */
@@ -326,7 +358,7 @@ export class ApiClient {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
+                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -359,7 +391,7 @@ export class ApiClient {
                 throw error
             }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -376,7 +408,7 @@ export class ApiClient {
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
-            const detail = text ? `: ${text}` : ''
+            const detail = text ? `: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}` : ''
             throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
         }
         return await res.json() as T
@@ -411,7 +443,7 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -1042,8 +1074,11 @@ export class ApiClient {
 
         if (!res.ok) {
             const detail = body?.error ?? text
+            // Sanitize inline, NOT at the `detail` assignment: `detail` is also
+            // the `body` argument below, and `apiErrorMessage()` parses that to
+            // recover the hub's own message.
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${detail}`,
+                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(detail, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1125,7 +1160,9 @@ export class ApiClient {
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
             return parsed
         }
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${text}`)
+        // Plain `Error`, not `ApiError`: `apiErrorMessage()` falls back to
+        // `.message` for non-`ApiError`, so a call-site fix cannot reach this one.
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
