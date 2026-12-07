@@ -586,10 +586,9 @@ async function refillMissingSealBinaries(options: {
     tipDir: string
     skipPaths?: Set<string>
     downloadAndVerify?: (entry: SoupBinaryEntry) => Promise<string>
-}): Promise<{ attempted: number; filled: number }> {
+}): Promise<{ attempted: number; filled: number; manifestUpdated: boolean }> {
     const missing = listMissingSealBinaryEntries(options.tipDir, options.manifest)
         .filter((entry) => !(options.skipPaths?.has(entry.path)))
-    if (missing.length === 0) return { attempted: 0, filled: 0 }
 
     const downloadAndVerify = options.downloadAndVerify ?? (async (entry: SoupBinaryEntry) => {
         const destBinary = join(options.tipDir, entry.path)
@@ -623,7 +622,35 @@ async function refillMissingSealBinaries(options: {
             )
         }
     }
-    return { attempted: missing.length, filled }
+    // When disk matches the remote seal, tipDir/manifest.json must too —
+    // otherwise soupTipToUpgradeOffer keeps advertising stale secondary digests
+    // after a same-tag binary refill (#360 P2).
+    let manifestUpdated = false
+    const diskComplete = listMissingSealBinaryEntries(options.tipDir, options.manifest).length === 0
+    if (diskComplete && (filled > 0 || tipManifestOutOfDate(options.tipDir, options.manifest))) {
+        writeFileSync(
+            join(options.tipDir, 'manifest.json'),
+            `${JSON.stringify(options.manifest, null, 2)}\n`,
+        )
+        manifestUpdated = true
+    }
+    return { attempted: missing.length, filled, manifestUpdated }
+}
+
+/** True when tipDir/manifest.json is missing or its binary digests disagree with remote. */
+function tipManifestOutOfDate(tipDir: string, remote: SoupManifest): boolean {
+    const path = join(tipDir, 'manifest.json')
+    if (!existsSync(path)) return true
+    try {
+        const local = JSON.parse(readFileSync(path, 'utf8')) as SoupManifest
+        const digestKey = (m: SoupManifest) => (m.binaries ?? [])
+            .map((b) => `${b.path}:${b.sha256.toLowerCase()}`)
+            .sort()
+            .join('|')
+        return local.tag !== remote.tag || digestKey(local) !== digestKey(remote)
+    } catch {
+        return true
+    }
 }
 
 /**
@@ -675,6 +702,7 @@ export async function runUpstreamSealTick(options: {
         // refill NOTES / missing bytes under the same tip dir.
         let notesRefilled = false
         let secondariesFilled = 0
+        let manifestUpdated = false
         if (decision.action === 'current' && decision.tag && decision.binary && config.apply) {
             const promote = sealedTipNeedsTagPromote(config.artifactsRoot, manifest)
             if (promote.needed) {
@@ -711,12 +739,16 @@ export async function runUpstreamSealTick(options: {
                     tipDir,
                 })
                 secondariesFilled = refill.filled
+                manifestUpdated = refill.manifestUpdated
             }
         }
         const extras: string[] = []
         if (notesRefilled) extras.push('refilled NOTES.md from fleet channel')
         if (secondariesFilled > 0) {
             extras.push(`refilled ${secondariesFilled} missing secondary platform binary(ies)`)
+        }
+        if (manifestUpdated && secondariesFilled === 0) {
+            extras.push('synced tip manifest.json to remote seal')
         }
         return {
             action: decision.action,
@@ -725,7 +757,7 @@ export async function runUpstreamSealTick(options: {
                 : decision.reason,
             tag: decision.tag,
             remoteSha256: decision.remoteSha256,
-            materialized: notesRefilled || secondariesFilled > 0,
+            materialized: notesRefilled || secondariesFilled > 0 || manifestUpdated,
         }
     }
 

@@ -23,7 +23,7 @@ import {
     tipHasReleaseNotes,
     type UpstreamSealConfig,
 } from './upstreamSeal'
-import type { SoupManifest } from './soupArtifact'
+import { readSealedFleetSoupTip, soupTipToUpgradeOffer, type SoupManifest } from './soupArtifact'
 import { clearFleetUpgradeAlertNotifiersForTests } from './fleetUpgradeNotify'
 
 const tipSha = 'a'.repeat(64)
@@ -546,6 +546,109 @@ describe('runUpstreamSealTick', () => {
             expect(second.action).toBe('current')
             expect(second.materialized).toBe(false)
             expect(armFetches).toBe(1)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('updates tip manifest.json when a same-tag secondary digest changes (#360 P2)', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-secondary-digest-'))
+        const x64Bytes = Buffer.from('hub-platform-bytes')
+        const oldArm = Buffer.from('arm64-old-bytes')
+        const newArm = Buffer.from('arm64-new-bytes')
+        const x64Sha = createHash('sha256').update(x64Bytes).digest('hex')
+        const oldArmSha = createHash('sha256').update(oldArm).digest('hex')
+        const newArmSha = createHash('sha256').update(newArm).digest('hex')
+        const tag = 'hapi-soup-v2026.12.07-secondary-digest'
+        const staleManifest: SoupManifest = {
+            schema: 1,
+            tag,
+            composedTipSha: 'stale-arm',
+            binaries: [
+                {
+                    target: 'bun-linux-x64-baseline',
+                    platform: 'linux',
+                    arch: 'x64',
+                    variant: 'baseline',
+                    path: 'linux-x64-baseline/hapi',
+                    sha256: x64Sha,
+                    sizeBytes: x64Bytes.length,
+                },
+                {
+                    target: 'bun-linux-arm64',
+                    platform: 'linux',
+                    arch: 'arm64',
+                    variant: 'baseline',
+                    path: 'linux-arm64/hapi',
+                    sha256: oldArmSha,
+                    sizeBytes: oldArm.length,
+                },
+            ],
+        }
+        const remoteManifest: SoupManifest = {
+            ...staleManifest,
+            composedTipSha: 'new-arm',
+            binaries: [
+                staleManifest.binaries![0]!,
+                {
+                    ...staleManifest.binaries![1]!,
+                    sha256: newArmSha,
+                    sizeBytes: newArm.length,
+                },
+            ],
+        }
+
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        mkdirSync(join(tipDir, 'linux-arm64'), { recursive: true })
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), x64Bytes)
+        writeFileSync(join(tipDir, 'linux-arm64', 'hapi'), oldArm)
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(staleManifest))
+        writeFileSync(join(tipDir, 'NOTES.md'), '# already present\n')
+        symlinkSync(tag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tag}\n`)
+
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+            const url = String(input)
+            if (url.includes('linux-arm64')) {
+                return new Response(newArm, { status: 200 })
+            }
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const config: UpstreamSealConfig = {
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                pollIntervalMs: 60_000,
+                artifactsRoot: root,
+                platform: 'linux',
+                arch: 'x64',
+                publicUrl: null,
+                apply: true,
+                policy: 'auto',
+                applyReason: 'fleetUpgradePolicy=auto',
+            }
+
+            const tick = await runUpstreamSealTick({
+                config,
+                fetchManifest: async () => remoteManifest,
+                materialize: async () => {
+                    throw new Error('must not re-materialize whole tip')
+                },
+            })
+            expect(tick.action).toBe('current')
+            expect(tick.materialized).toBe(true)
+            expect(createHash('sha256').update(readFileSync(join(tipDir, 'linux-arm64', 'hapi'))).digest('hex'))
+                .toBe(newArmSha)
+
+            const tipManifest = JSON.parse(readFileSync(join(tipDir, 'manifest.json'), 'utf8')) as SoupManifest
+            expect(tipManifest.binaries?.find((b) => b.path === 'linux-arm64/hapi')?.sha256).toBe(newArmSha)
+
+            const tip = readSealedFleetSoupTip(root)
+            expect(tip).not.toBeNull()
+            const offer = soupTipToUpgradeOffer(tip!, 'linux', 'arm64')
+            expect(offer?.artifact?.sha256).toBe(newArmSha)
         } finally {
             globalThis.fetch = originalFetch
         }
