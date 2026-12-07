@@ -91,6 +91,9 @@ interface SessionDetailStore : SessionListStore {
     /** Live view of one cached detail; null until [loadSessionDetail] (or a full-session SSE payload). */
     fun sessionDetail(sessionId: String): Flow<Session?>
 
+    /** Snapshot of session ids currently present in the detail cache (used by Global SSE gap resync). */
+    fun cachedDetailIds(): List<String> = emptyList()
+
     /** Synchronous read of the cached detail (send/permission body building). */
     fun currentDetail(sessionId: String): Session?
 
@@ -220,9 +223,11 @@ class SessionStore(
         }
     }
 
+    override fun cachedDetailIds(): List<String> = _details.value.keys.toList()
+
     override suspend fun fullResync() {
         refresh()
-        for (sessionId in _details.value.keys.toList()) {
+        for (sessionId in cachedDetailIds()) {
             try {
                 loadSessionDetail(sessionId)
             } catch (cancellation: CancellationException) {

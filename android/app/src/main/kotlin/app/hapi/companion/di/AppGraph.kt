@@ -21,6 +21,10 @@ import app.hapi.companion.feature.settings.CodeWrapPrefs
 import app.hapi.companion.feature.settings.LanguagePrefs
 import app.hapi.companion.feature.sessions.SessionListOrderPrefs
 import app.hapi.companion.feature.settings.ThemePrefs
+import app.hapi.companion.feature.share.ContentResolverShareReader
+import app.hapi.companion.feature.share.ShareInbox
+import app.hapi.companion.feature.share.SharedInput
+import java.io.File
 import app.hapi.data.push.EncryptedPrefsPushIdentityStore
 import app.hapi.data.push.PushIdentityManager
 import app.hapi.data.push.PushMessageDecoder
@@ -91,6 +95,27 @@ class AppGraph(context: Context) {
 
     /** The protocol-configured Json (lenient, ignores unknown keys). */
     val json: Json = HapiJson
+
+    val shareIntakeFailed = MutableStateFlow(false)
+    val shareInbox = ShareInbox(File(appContext.noBackupFilesDir, "share-inbox"),
+        ContentResolverShareReader(appContext.contentResolver), scope,
+        onFailure = { shareIntakeFailed.value = true })
+
+    fun receiveShare(input: SharedInput) {
+        if (input.isEmpty) {
+            shareIntakeFailed.value = true
+            return
+        }
+        scope.launch {
+            try {
+                shareInbox.receive(input)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                shareIntakeFailed.value = true
+            }
+        }
+    }
 
     val hubRegistryStorage: HubRegistryStorage =
         DataStoreHubRegistryStorage(appContext.hapiDataStore)
@@ -222,6 +247,9 @@ class AppGraph(context: Context) {
      * credentials yet.
      */
     private val pairingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(app.hapi.data.net.Ipv4PreferredDns.INSTANCE)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -292,15 +320,27 @@ class AppGraph(context: Context) {
     /** Idempotent-enough for the single Application.onCreate call site. */
     fun start() {
         scope.launch {
+            try {
+                shareInbox.load()
+            } catch (_: Exception) {
+                shareIntakeFailed.value = true
+            }
             hubRegistry.load()
             mutableReady.value = true
             // Roster is loaded: the registrar's first emission re-registers
             // every persisted hub (cheap upsert), then fresh pairings as added.
             deviceRegistrar.start()
-            hubRegistry.state
-                .map { it.activeHubUrl }
-                .distinctUntilChanged()
-                .collect { activeHubUrl -> swapActiveHub(activeHubUrl) }
+            var currentActiveUrl: String? = null
+            hubRegistry.state.collect { registryState ->
+                val nextActiveUrl = registryState.activeHubUrl
+                val fallbacks = nextActiveUrl?.let { registryState.fallbackUrlsFor(it) }.orEmpty()
+                if (nextActiveUrl != currentActiveUrl || (nextActiveUrl != null && mutableActiveHubGraph.value == null)) {
+                    currentActiveUrl = nextActiveUrl
+                    swapActiveHub(nextActiveUrl, fallbacks)
+                } else {
+                    mutableActiveHubGraph.value?.endpointRouter?.updateFallbacks(fallbacks)
+                }
+            }
         }
     }
 
@@ -318,14 +358,18 @@ class AppGraph(context: Context) {
     }
 
     /** Sequential by construction: only the [start] collector calls this. */
-    private fun swapActiveHub(activeHubUrl: String?) {
-        mutableActiveHubGraph.value?.close()
+    private suspend fun swapActiveHub(activeHubUrl: String?, fallbackUrls: List<String> = emptyList()) {
+        val previous = mutableActiveHubGraph.value
+        previous?.lastSeenStore?.flushPersistence()
+        previous?.messageWindows?.flush()
+        previous?.close()
         mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
             HubGraph(
                 hubUrl = hubUrl,
                 credentialStore = credentialStore,
                 authEvents = authEvents,
                 context = appContext,
+                fallbackUrls = fallbackUrls,
             ).also { graph ->
                 // A hub activated while backgrounded must not burn retries.
                 if (!isForeground) graph.setLifecycleForeground(false)

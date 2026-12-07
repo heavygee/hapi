@@ -118,6 +118,24 @@ eq "2 threads action" "$(action_of "$r")" "resolve 2 open thread(s)"
 r="$(pec_decide_emoji 1 0 0 0 0 1 0 0 1 1 0 0)"
 eq "bot major → ⚠️" "$(emoji_of "$r")" "⚠️"
 
+# FALSE-MERGED guard (heavygee/hapi#362, 2026-12-07). GitHub reports a PR merged
+# when its head lands anywhere it can attribute — including driver/integration-wip,
+# which is how every soup layer is absorbed. The cleanup brief would then order the
+# peer to drop the soup layer, which for work not on its base is the ONLY carrier.
+# Three cases, because the tri-state is the whole point:
+#   "0" = caller CHECKED and the merge commit is not on the base -> refuse cleanup
+#   "1" = caller checked and it IS on the base                   -> normal brief
+#   ""  = caller did not check                                   -> unchanged
+r="$(pec_decide_emoji 1 1 0 1 0 1 0 1 0 0 0 0 0 0 0 0 '' 0 0)"
+eq "false-merged → ⚠️ not 🔧" "$(emoji_of "$r")" "⚠️"
+[[ "$(action_of "$r")" == *"FALSE-MERGED"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: false-merged action should say FALSE-MERGED (got: $(action_of "$r"))" >&2; FAIL=$((FAIL + 1)); }
+[[ "$(action_of "$r")" != *"exit reflection"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: false-merged must NOT advise cleanup/exit reflection" >&2; FAIL=$((FAIL + 1)); }
+
+r="$(pec_decide_emoji 1 1 0 1 0 1 0 1 0 0 0 0 0 0 0 0 '' 0 1)"
+eq "merged-on-base → 🔧" "$(emoji_of "$r")" "🔧"
+
 r="$(pec_decide_emoji 1 1 0 1 0 1 0 1 0 0 0 0)"
 eq "merged → 🔧 (ignores checks)" "$(emoji_of "$r")" "🔧"
 [[ "$(action_of "$r")" == *"exit reflection"* ]] && PASS=$((PASS + 1)) \

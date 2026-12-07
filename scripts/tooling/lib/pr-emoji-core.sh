@@ -410,7 +410,8 @@ pec_decide_emoji() {
         checks_seen="$6" threads_n="$7" bot_clean="$8" bot_major="$9" \
         bot_has_body="${10}" merge_bad="${11}" data_unavailable="${12}" \
         review_changes="${13:-0}" superseded_hint="${14:-0}" crc_attested="${15:-0}" \
-        bot_stale="${16:-0}" merge_state_raw="${17:-}" checks_inherited="${18:-0}"
+        bot_stale="${16:-0}" merge_state_raw="${17:-}" checks_inherited="${18:-0}" \
+        merged_on_base="${19:-}"
 
     if [[ "$data_unavailable" == "1" ]]; then
         printf '%s\t%s' "?" "GitHub data unavailable this run — retry sweep (title unchanged)"
@@ -421,6 +422,35 @@ pec_decide_emoji() {
         return
     fi
     if [[ "$merged" == "1" ]]; then
+        # FALSE-MERGED guard. GitHub will report a PR as merged when its HEAD
+        # branch is merged anywhere it can attribute — including into
+        # driver/integration-wip, which is routine practice for every soup layer
+        # in this fork. The cleanup brief below then orders the peer to drop the
+        # soup layer and remove the worktree, and for a layer whose work is NOT
+        # on its base that soup layer is the ONLY carrier. A remat resets the WIP
+        # branch, so the advice destroys the last copy.
+        #
+        # Observed 2026-12-07 on heavygee/hapi#362: GitHub state MERGED,
+        # mergeCommit f4f2f6bb9 = "Merge branch
+        # 'driver/361-pre-migrate-db-snapshot' into driver/integration-wip" —
+        # the remat seat's own absorb commit, dated 37 hours before `mergedAt`.
+        # Not an ancestor of fork main, not an ancestor of the PR's base, and
+        # hub/src/upgrade/preMigrateDbSnapshot.ts absent from both. Caught by the
+        # owning session, not by this pipeline.
+        #
+        # `merged_on_base` is tri-state on purpose: "0" means the caller CHECKED
+        # and the merge commit is not on the base; "" means it did not check, and
+        # we keep the historical behaviour rather than silently changing every
+        # caller. Prevalence measured before making it loud: of 40 merged fork
+        # PRs, ancestry-vs-own-base flags exactly ONE (#362) with zero false
+        # positives. The cheaper ancestry-vs-fork-main test flagged THREE, two
+        # of them legitimate (a stacked PR merged into its driver base, and a
+        # squash whose content reached main by another route) — so base, not
+        # main, is the discriminating comparison.
+        if [[ "$merged_on_base" == "0" ]]; then
+            printf '%s\t%s' "⚠️" "FALSE-MERGED — GitHub reports merged but the merge commit is NOT an ancestor of this PR's base; it was most likely absorbed into driver/integration-wip. Do NOT run wave cleanup: if the work is not on the base, the soup layer is the only carrier and a remat resets the WIP branch. Verify where the content actually lives (git cat-file -e <base>:<path>), then either retarget the chip to the real absorber or reopen. Report it — a PR GitHub thinks is merged but isn't is a defect, not a tidy-up."
+            return
+        fi
         # Owned-cleanup default. Consumers with driver-manifest context MUST run
         # mw_overlay_merged_watch_only (hapi-pr-emoji-batch + hapi-meta-daily) so
         # uncited third-party watches become 🧹 nothing-owed — otherwise batch
