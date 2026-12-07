@@ -25,15 +25,36 @@ describe('name_once agent title policy', () => {
         expect(next).toMatchObject({ name: 'First title', titleLocked: true })
     })
 
-    it('auto-locks create metadata that already has a spawn name', () => {
+    it('does not consume the agent naming shot on spawn --name create', () => {
         setNameOnceTitlePolicyEnabled(true)
         const next = preserveSessionTitle(null, {
             path: '/p', host: 'h', name: 'Peer #271: name once'
         })
-        expect(next).toMatchObject({
-            name: 'Peer #271: name once',
-            titleLocked: true
-        })
+        expect(next).toMatchObject({ name: 'Peer #271: name once' })
+        expect(next).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('does not re-lock an unlocked durable title on ordinary agent metadata updates', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const unlocked = {
+            path: '/p', host: 'h', name: 'Original', active: true
+        }
+        const heartbeat = preserveSessionTitle(
+            unlocked,
+            { path: '/p', host: 'h', name: 'Original', active: true, thinking: true }
+        )
+        expect(heartbeat).toMatchObject({ name: 'Original', thinking: true })
+        expect(heartbeat).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('does not treat summary.text alone as consuming the agent naming shot', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const withSummary = preserveSessionTitle(
+            { path: '/p', host: 'h' },
+            { path: '/p', host: 'h', summary: { text: 'Hub auto title' } }
+        )
+        expect(withSummary).toMatchObject({ summary: { text: 'Hub auto title' } })
+        expect(withSummary).not.toHaveProperty('titleLocked', true)
     })
 
     it('blocks further agent renames once locked, but unlock allows one more then re-locks', () => {

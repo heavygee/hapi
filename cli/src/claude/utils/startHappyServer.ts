@@ -41,6 +41,7 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
+import { isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy'
 import { applySessionVoiceMode } from '@/agent/sessionVoiceMode'
 import { ArchivePeerError, archivePeer } from '@/modules/archivePeer/archivePeer'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from '@/modules/pingPeer/pingPeer'
@@ -196,6 +197,29 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 /** `true`/`false` pin the tool; `'dynamic'` follows hub githubPrAwareness. */
 type LinkPrMode = boolean | 'dynamic'
 
+type TitleLockMeta = {
+    titleLocked?: boolean
+    titleLockSource?: string
+    name?: string
+} | null | undefined
+
+function describeTitleLockRefusal(meta: TitleLockMeta): string {
+    // Prefer an explicit stamp; fall back to the live hub policy for legacy rows
+    // that locked under name_once before titleLockSource existed (#372).
+    if (
+        meta?.titleLockSource === 'name_once'
+        || (meta?.titleLockSource !== 'user' && isNameOnceAgentTitlePolicy())
+    ) {
+        return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
+    }
+    return 'Session title is locked by the user. Only the user can unlock it.'
+}
+
+function sessionTitleMatches(meta: TitleLockMeta, normalizedTitle: string): boolean {
+    const name = typeof meta?.name === 'string' ? meta.name.trim() : ''
+    return name.length > 0 && name === normalizedTitle
+}
+
 function createHapiMcpServer(
     client: ApiSessionClient,
     emitTitleSummary: boolean,
@@ -222,14 +246,20 @@ function createHapiMcpServer(
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
-            if (!normalizeSessionDisplayTitle(title)) return { success: false, error: 'Title must not be empty' };
+            const normalized = normalizeSessionDisplayTitle(title);
+            if (!normalized) return { success: false, error: 'Title must not be empty' };
             if (typeof (client as unknown as { refreshMetadata?: () => Promise<boolean> }).refreshMetadata === 'function') {
                 if (!await (client as unknown as { refreshMetadata: () => Promise<boolean> }).refreshMetadata()) {
                     return { success: false, error: 'Could not read the current title lock from the Hub.' };
                 }
             }
-            if ((client.getMetadata?.() as { titleLocked?: boolean } | null | undefined)?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            const preMeta = client.getMetadata?.() as {
+                titleLocked?: boolean
+                titleLockSource?: string
+                name?: string
+            } | null | undefined;
+            if (preMeta?.titleLocked) {
+                return { success: false, error: describeTitleLockRefusal(preMeta) };
             }
             if (!emitTitleSummary) {
                 // Codex collab: acknowledge the tool call without writing.
@@ -244,18 +274,30 @@ function createHapiMcpServer(
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
             }
-            if ((client.getMetadata?.() as { titleLocked?: boolean } | null | undefined)?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            // name_once auto-locks after a successful rename — that is success, not a
+            // refusal. Only fail when the hub rejected the write (name did not stick).
+            const afterWrite = client.getMetadata?.() as {
+                titleLocked?: boolean
+                titleLockSource?: string
+                name?: string
+            } | null | undefined;
+            if (afterWrite?.titleLocked && !sessionTitleMatches(afterWrite, normalized)) {
+                return { success: false, error: describeTitleLockRefusal(afterWrite) };
             }
             if (onChangeTitle) {
-                onChangeTitle(normalizeSessionDisplayTitle(title)!);
+                onChangeTitle(normalized);
                 if (typeof client.flushMetadata === 'function') {
                     if (!await client.flushMetadata()) {
                         return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                     }
                 }
-                if ((client.getMetadata?.() as { titleLocked?: boolean } | null | undefined)?.titleLocked) {
-                    return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+                const afterPrecedence = client.getMetadata?.() as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                    name?: string
+                } | null | undefined;
+                if (afterPrecedence?.titleLocked && !sessionTitleMatches(afterPrecedence, normalized)) {
+                    return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
                 }
             }
             return { success: true };

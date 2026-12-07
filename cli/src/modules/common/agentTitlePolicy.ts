@@ -40,9 +40,9 @@ export function isNameOnceAgentTitlePolicy(
 export function buildAgentTitleSteer(toolName: string, env: NodeJS.ProcessEnv = process.env): string {
     if (isNameOnceAgentTitlePolicy(env)) {
         return [
-            `If the session already has a title, do not call "${toolName}".`,
-            `Only when the session is still untitled, call "${toolName}" once after the user's initial request is clear, and set a concise task title.`,
-            'Do not rename later for progress, substeps, wording polish, or objective drift — the hub locks the first title.'
+            `Call "${toolName}" once after the user's initial request is clear to set a concise task title from the session content.`,
+            'A spawn label or hub summary does not count as that naming shot — you still get one change_title.',
+            'After that first naming (or if the title is locked), do not call the tool again for progress, substeps, wording polish, or objective drift; the hub locks the first agent title. Unlock in the rename dialog restores another shot.'
         ].join(' ')
     }
     return [

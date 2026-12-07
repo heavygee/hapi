@@ -612,6 +612,8 @@ export const MetadataSchema = z.object({
     acpManualTitle: z.boolean().optional(),
     /** #2072: a user-set title the agent may not overwrite. */
     titleLocked: z.boolean().optional(),
+    /** #372: why the padlock is set — user toggle vs name_once policy auto-lock. */
+    titleLockSource: z.enum(['user', 'name_once']).optional(),
     summary: MetadataSummarySchema.optional(),
     // Hub-owned marker: the automatic first-turn title fallback has been
     // attempted for this session. It prevents silent retries after failures.
