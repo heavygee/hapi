@@ -83,8 +83,11 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         // Explicit unlock (titleLocked:false) leaves the padlock open until the next
         // intentional title write — not the next ordinary agent metadata heartbeat (#372).
         if (options?.allowTitleUpdate) {
-            if (options.titleLocked === undefined && metadataSessionName(result)) {
-                stampLock(result, 'name_once')
+            // Rename dialog always sends an explicit titleLocked boolean. Omitted
+            // titleLocked is the spawnPeer PATCH { name } path — provisional label,
+            // must not consume the agent's content-based naming shot (#372 live-verify).
+            if (options.titleLocked === true) {
+                stampLock(result, 'user')
             }
         } else if (previous) {
             const prevName = metadataSessionName(previous)
@@ -93,7 +96,8 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
                 stampLock(result, 'name_once')
             }
         }
-        // Create (previous == null), including spawn --name: do not consume the agent shot.
+        // Create (previous == null) and spawn-style rename (allowTitleUpdate +
+        // titleLocked omitted): do not consume the agent shot.
     }
     return result
 }
