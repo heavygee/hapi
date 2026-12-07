@@ -15,6 +15,7 @@ import {
     findSoupBinary,
     preferPublishedSoupTip,
     readPublishedSoupTip,
+    soupTipGeneration,
     soupTipToUpgradeOffer,
     isSoupTipOffer,
 } from './soupArtifact'
@@ -251,6 +252,12 @@ describe('ensureSoupCliArtifact', () => {
             })
             expect(again.path).toBe(meta.path)
             expect(again.sha256).toBe(meta.sha256)
+
+            // startHub prepareArtifactOffer must NOT ship meta.sourceFingerprint
+            // alone — same-tag seal refills need tag:sha256 (#360 P2 / AuPun).
+            const preparedGeneration = soupTipGeneration(tip.tag, meta.sha256)
+            expect(preparedGeneration).toBe(`${tag}:${meta.sha256.toLowerCase()}`)
+            expect(preparedGeneration).not.toBe(meta.sourceFingerprint)
         } finally {
             rmSync(root, { recursive: true, force: true })
             rmSync(dataDir, { recursive: true, force: true })

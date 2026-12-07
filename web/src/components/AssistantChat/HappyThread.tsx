@@ -979,6 +979,10 @@ export function HappyThread(props: {
     // after a historical search result has been applied. The lock is released
     // by an explicit jump to the latest messages or by a new session/target.
     const searchTargetHistoryLockRef = useRef(false)
+    // Session Log seekToMessage sets historySeekActive without the search
+    // lock — bottom-of-window must still forward-page instead of jumping to
+    // tail (#360 P2).
+    const historySeekActiveRef = useRef(props.historySeekActive === true)
     const hasMoreNewerRef = useRef(props.hasMoreNewerMessages === true)
     // A forward page can trim 200 rows off the old end of the window. Message
     // CSS disables browser scroll anchoring, so without restoring an anchor
@@ -1015,6 +1019,9 @@ export function HappyThread(props: {
     useEffect(() => {
         onViewModeChangeRef.current = props.onViewModeChange
     }, [props.onViewModeChange])
+    useEffect(() => {
+        historySeekActiveRef.current = props.historySeekActive === true
+    }, [props.historySeekActive])
     useEffect(() => () => {
         if (pendingRequestTargetCleanupTimerRef.current !== null) {
             window.clearTimeout(pendingRequestTargetCleanupTimerRef.current)
@@ -1303,10 +1310,11 @@ export function HappyThread(props: {
             if (atBottom === atBottomRef.current) {
                 return
             }
-            if (atBottom && searchTargetHistoryLockRef.current) {
+            if (atBottom && (searchTargetHistoryLockRef.current || historySeekActiveRef.current)) {
                 // A clamped/programmatic scroll can look like the bottom was
-                // reached while the historical search window is being mounted.
-                // Do not let that transient event re-enter tail mode.
+                // reached while the historical search / Session Log window is
+                // being mounted. Do not let that transient event re-enter tail
+                // mode (#360 P2 Session Log seek).
                 atBottomRef.current = false
                 // The window stops short of the head, so this bottom is the
                 // end of the loaded context rather than the end of the
@@ -2596,6 +2604,11 @@ export function HappyThread(props: {
         if (!target && props.onSeekToMessage) {
             const sought = await props.onSeekToMessage(hubMessageId)
             if (sought) {
+                // Match search-target forward-paging: without the lock, the
+                // historical window bottom flips viewMode to tail (#360 P2).
+                searchTargetHistoryLockRef.current = true
+                autoScrollEnabledRef.current = false
+                atBottomRef.current = false
                 for (let attempt = 0; attempt < 12 && !target; attempt += 1) {
                     await waitForPaint()
                     target = findTarget()
@@ -2605,8 +2618,14 @@ export function HappyThread(props: {
         if (target) {
             target.scrollIntoView({ block: 'start', behavior: 'smooth' })
             autoScrollEnabledRef.current = false
+            atBottomRef.current = false
+            // In-window Session Log picks still need forward protection when
+            // the seek store flag is already (or about to be) active.
+            if (historySeekActiveRef.current || props.historySeekActive === true) {
+                searchTargetHistoryLockRef.current = true
+            }
         }
-    }, [props.onSeekToMessage, props.onSessionLogOpenChange])
+    }, [props.historySeekActive, props.onSeekToMessage, props.onSessionLogOpenChange])
 
     useEffect(() => {
         if (searchTargetHistoryLockRef.current) {
@@ -3017,6 +3036,8 @@ export function HappyThread(props: {
                 <ReturnToLatestIndicator
                     visible={props.historySeekActive === true}
                     onClick={() => {
+                        searchTargetHistoryLockRef.current = false
+                        historySeekActiveRef.current = false
                         void props.onReturnToLatest?.().then(() => {
                             scrollToBottom()
                         })
