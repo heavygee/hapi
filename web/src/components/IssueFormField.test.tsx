@@ -87,6 +87,7 @@ describe('IssueFormFieldView', () => {
                 kind: 'checkboxes',
                 id: 'terms',
                 label: 'Code of Conduct',
+                required: false,
                 options: [{ label: 'I agree', required: true }, { label: 'Optional note', required: false }]
             },
             { kind: 'checkboxes', id: 'terms', checked: [] }
@@ -97,7 +98,7 @@ describe('IssueFormFieldView', () => {
 
     it('unchecks a previously-checked checkbox option', () => {
         const onChange = renderField(
-            { kind: 'checkboxes', id: 'terms', label: 'Terms', options: [{ label: 'Agree', required: true }] },
+            { kind: 'checkboxes', id: 'terms', label: 'Terms', required: false, options: [{ label: 'Agree', required: true }] },
             { kind: 'checkboxes', id: 'terms', checked: ['Agree'] }
         )
         fireEvent.click(screen.getByText('Agree'))
@@ -105,10 +106,10 @@ describe('IssueFormFieldView', () => {
     })
 
     // Review finding (hapi#2147): the label was a bare sibling of its
-    // control — no htmlFor/id or aria-labelledby — so a field without a
+    // control — no htmlFor/id or aria-labelledby — so a field with no
     // placeholder had no accessible name for screen readers, and clicking
-    // the label text didn't focus the control. getByLabelText only succeeds
-    // when that association is real.
+    // the label text didn't focus the control. getByLabelText only
+    // succeeds when that association is real.
     it('associates the label with its control for an input field', () => {
         renderField({ kind: 'input', id: 'contact', label: 'Contact', required: false }, undefined)
         expect(screen.getByLabelText('Contact')).toBe(screen.getByRole('textbox'))

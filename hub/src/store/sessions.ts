@@ -49,6 +49,19 @@ function runInTransaction<T>(db: Database, operation: () => T): T {
 //     write-once-keep semantics. Mirror of pickExistingSessionMetadata
 //     in cli/src/agent/sessionFactory.ts.
 //
+//   - CONTRIBUTION_FIELDS: structured session↔PR/issue links (externalRefs).
+//     Sparse resume/bootstrap writes must not wipe a prior primary PR
+//     association. tiann/hapi#1160 / PR #1161. A write reaching this generic
+//     merge path with its own nonempty externalRefs is virtually always a
+//     CLI metadata sync spreading a (possibly stale) local cache snapshot,
+//     not a deliberate "replace with exactly this" call — those go through
+//     the dedicated external-refs routes/sessionCache methods instead, which
+//     never reach this function. So a present-but-incomplete next array is
+//     reconciled (unioned by identity, freshest field-level state per
+//     identity) rather than treated as the new complete truth, matching the
+//     same reasoning `mergeSessionMetadataForSessionMerge` in
+//     hub/src/sync/sessionCache.ts applies (hapi#238).
+//
 //   - ALERT_STATE_FIELDS: durable operator-facing alert state that must
 //     survive sparse metadata writes (e.g. archive). Without this,
 //     lastModelError (banner / amber dot / ack) vanishes when a write
@@ -148,6 +161,87 @@ function carryForwardIfMissing(
     return result
 }
 
+// Named CONTRIBUTION_FIELDS (matching scripts/tooling/verify-
+// externalrefs-preserve.mjs's incident-driven check for this exact field +
+// name). Omitted-key sparse writes use carryForwardIfMissing; present-but-
+// incomplete arrays union via reconcileExternalRefs (Codex review, hapi#238).
+// Explicit `[]` clears win (do not resurrect prior refs); a nonempty-but-
+// fully-malformed write preserves prior instead of wiping it. The one
+// invariant a union must not violate: ExternalRefsSchema allows at most one
+// primary github_pr, so if combining would produce two, next's own primary
+// wins and prior's is dropped rather than left to fail downstream validation.
+function mergeContributionFields(
+    prior: Record<string, unknown>,
+    next: Record<string, unknown>,
+    merged: Record<string, unknown> | null,
+    options?: { replaceExternalRefs?: boolean }
+): Record<string, unknown> | null {
+    merged = carryForwardIfMissing(prior, next, merged, CONTRIBUTION_FIELDS)
+    // Omitted key — carryForwardIfMissing above already handled it.
+    if (next.externalRefs === undefined) {
+        return merged
+    }
+
+    // Dedicated mutation callers (mutateSessionExternalRefs: link_issue,
+    // link_pr, remove-primary, ...) already read the session's current refs
+    // fresh and apply a pure transform inside the metadata-version retry
+    // loop — the array they pass here IS the full intended result, not a
+    // possibly-sparse snapshot. Routing it through the union-with-prior
+    // logic below would silently resurrect whatever it just removed (review
+    // finding: removing a primary PR while an issue ref is also attached
+    // restored the PR, since the issue-only result looked exactly like a
+    // sparse/stale write missing the PR it didn't know about).
+    if (options?.replaceExternalRefs) {
+        merged = merged ?? { ...next }
+        merged.externalRefs = toValidExternalRefs(next.externalRefs)
+        return merged
+    }
+
+    const priorRefs = toValidExternalRefs(prior.externalRefs)
+    // An explicit, genuinely empty `next.externalRefs: []` is a deliberate
+    // unlink-to-empty, not a sparse/stale write merely missing some refs it
+    // didn't know about yet — checked against the raw input, before
+    // sanitization, so it can't be confused with the all-elements-rejected
+    // case below.
+    const isDeliberateClear = Array.isArray(next.externalRefs) && next.externalRefs.length === 0
+    const nextRefs = toValidExternalRefs(next.externalRefs)
+
+    merged = merged ?? { ...next }
+    if (isDeliberateClear) {
+        merged.externalRefs = []
+        return merged
+    }
+    if (nextRefs.length === 0) {
+        // Something nonempty was sent (or next.externalRefs wasn't even an
+        // array), but nothing in it survived validation. Treating this the
+        // same as a deliberate clear would unlink every valid ref over one
+        // malformed element or a wholly garbage payload. Preserve what's
+        // already persisted instead.
+        merged.externalRefs = priorRefs
+        return merged
+    }
+    let combined = reconcileExternalRefs(priorRefs, nextRefs)
+    const primaries = combined.filter(ref => ref.kind === 'github_pr' && ref.role === 'primary')
+    if (primaries.length > 1) {
+        const nextPrimary = nextRefs.find(ref => ref.kind === 'github_pr' && ref.role === 'primary')
+        combined = combined.filter(ref => !(ref.kind === 'github_pr' && ref.role === 'primary') || ref === nextPrimary)
+    }
+    // Two independently-valid writers can each sit near MAX_EXTERNAL_REFS;
+    // their union has no upper bound of its own and ExternalRefsSchema does
+    // (review finding). Persisting an over-limit array doesn't just reject
+    // the extra refs — it fails MetadataSchema validation on the *next*
+    // read, nulling out the whole metadata object (name, path, flavor,
+    // resume ids, every ref), not just externalRefs. Falling back to
+    // priorRefs — the same "can't trust this union" response the
+    // all-malformed branch above already uses — preserves everything
+    // already safely persisted.
+    if (combined.length > MAX_EXTERNAL_REFS) {
+        combined = priorRefs
+    }
+    merged.externalRefs = combined
+    return merged
+}
+
 function preserveCursorProtocolPair(
     prior: Record<string, unknown>,
     next: Record<string, unknown>,
@@ -168,72 +262,6 @@ function preserveCursorProtocolPair(
         return result
     }
     return merged
-}
-
-// Named CONTRIBUTION_FIELDS (matching scripts/tooling/verify-
-// externalrefs-preserve.mjs's incident-driven check for this exact field +
-// name). Omitted-key sparse writes use carryForwardIfMissing; present-but-
-// incomplete arrays use reconcileExternalRefs (Codex review, hapi#238).
-// Explicit `[]` clears win (do not resurrect prior refs). Soup then
-// preserves PR status cache on the reconciled set.
-//
-// priorRefs/nextRefs go through toValidExternalRefs rather than a bare
-// Array.isArray cast (Codex review, hapi#238): a cast confirms the value is
-// *an* array, never that its elements are valid refs, and reconcileExternalRefs
-// below calls `.repo.toLowerCase()` on every element — a single malformed one
-// (legacy row, out-of-band writer) threw from here. Validating first also
-// means an all-garbage non-empty array degrades to `[]`, which then correctly
-// falls through the length-based "nothing to reconcile" branch instead of
-// reaching reconcileExternalRefs with invalid elements.
-function mergeContributionFields(
-    prior: Record<string, unknown>,
-    next: Record<string, unknown>,
-    merged: Record<string, unknown> | null,
-    options?: { replaceExternalRefs?: boolean }
-): Record<string, unknown> | null {
-    merged = carryForwardIfMissing(prior, next, merged, CONTRIBUTION_FIELDS)
-    // Callers that already computed a full authoritative externalRefs array
-    // from a freshly-read current state (setSessionExternalRefs,
-    // mutateSessionExternalRefs's upsert/remove-primary) must bypass the
-    // sparse-write reconcile below entirely. reconcileExternalRefs only
-    // ever adds from next and, on an identity tie (same linkedAt AND
-    // statusCheckedAt — true for a hand-built role-only edit), keeps prior
-    // — so a role demotion or an explicit removal silently no-ops forever
-    // through the generic path (hapi#238, confirmed live: PUT never took
-    // effect, not even transiently, timestamps unchanged before/after).
-    if (options?.replaceExternalRefs) {
-        const result = merged ?? { ...next }
-        result.externalRefs = toValidExternalRefs(next.externalRefs)
-        return result
-    }
-    const priorRefs = toValidExternalRefs(prior.externalRefs)
-    const nextRefs = toValidExternalRefs(next.externalRefs)
-    // An explicit `next.externalRefs = []` is a deliberate unlink-to-empty,
-    // not a sparse/stale write merely missing some refs it didn't know
-    // about yet — those two look identical as "an empty-ish array" without
-    // this check, and reconciling prior back in here would silently
-    // resurrect an intentional clear (found during a soup absorb by Meta,
-    // confirmed by hand against this exact code, hapi#238). Only a
-    // *non-empty* next array is treated as "possibly partial/stale" and
-    // eligible for reconciliation.
-    if (priorRefs.length === 0 || nextRefs.length === 0) {
-        return merged
-    }
-    const result = merged ?? { ...next }
-    let combined = reconcileExternalRefs(priorRefs, nextRefs)
-    // Two independently-valid writers can each sit near MAX_EXTERNAL_REFS;
-    // their union has no upper bound of its own. Persisting an over-limit
-    // array risks failing MetadataSchema validation on the *next* read,
-    // which would null out the whole metadata object (name, path, flavor,
-    // resume ids, every ref), not just externalRefs. Falling back to
-    // priorRefs — the same "can't trust this union" response the
-    // empty-array branch above already uses — preserves everything already
-    // safely persisted.
-    if (combined.length > MAX_EXTERNAL_REFS) {
-        combined = priorRefs
-    }
-    result.externalRefs = combined
-    return result
 }
 
 function preserveExternalRefsStatusCache(
@@ -337,10 +365,8 @@ function preserveModelErrorHubFields(
     return result
 }
 
-
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
-
 
 export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { replaceExternalRefs?: boolean }): unknown {
     if (!isPlainObject(prior) || !isPlainObject(next)) {
@@ -350,6 +376,7 @@ export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { 
     merged = carryForwardIfMissing(prior, next, merged, PARSE_IDENTITY_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, ROUTING_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, SIMPLE_RESUME_TOKENS)
+    merged = mergeContributionFields(prior, next, merged, options)
     merged = carryForwardIfMissing(prior, next, merged, ALERT_STATE_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, HUB_OWNED_METADATA_FIELDS)
     merged = preserveForkSummary(prior, next, merged)
@@ -676,7 +703,16 @@ export function updateSessionMetadata(
     metadata: unknown,
     expectedVersion: number,
     namespace: string,
-    options?: { touchUpdatedAt?: boolean; allowUnarchive?: boolean; replaceExternalRefs?: boolean; allowTitleUpdate?: boolean; preservePreallocation?: boolean; titleLocked?: boolean; inheritTitleLockFrom?: string }
+    options?: {
+        touchUpdatedAt?: boolean
+        allowUnarchive?: boolean
+        replaceExternalRefs?: boolean
+        allowTitleUpdate?: boolean
+        /** Keep machine-spawn stub tag so adoptPreallocatedSession can still bind. */
+        preservePreallocation?: boolean
+        titleLocked?: boolean
+        inheritTitleLockFrom?: string
+    }
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
     const touchUpdatedAt = options?.touchUpdatedAt !== false

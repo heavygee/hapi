@@ -31,10 +31,15 @@ import { BoardItemDetail } from '@/components/BoardItemDetail'
 import { resolveBoardItemDirectory } from '@/lib/resolveBoardItemDirectory'
 import { buildBoardItemSpawnMessage } from '@/lib/boardItemSpawnMessage'
 import { clearBoardSpawnBriefing, peekBoardSpawnBriefing, stashBoardSpawnBriefing } from '@/lib/boardSpawnBriefing'
+import { deliverWithActivationRetry } from '@/lib/deliverWithActivationRetry'
 import { isBoardItemDetailNavigation, isHistoryPopNavigation, shouldExitBoardsModeForNavigation } from '@/lib/sessionsBoardsModeSync'
+import { consumeExplicitSessionNavigationIntent } from '@/lib/explicitSessionNavigationIntent'
 import { isAbandoningSpawnFlow } from '@/lib/spawnFlowAbandonment'
 import { parseIssueUrl } from '@hapi/protocol/schemas'
-import { findSessionLinkedToIssue } from '@/lib/externalRefs'
+import { findBoardItemForIssue, findSessionLinkedToIssue, getLinkedGithubIssue, type BoardItemMatch } from '@/lib/externalRefs'
+import { useLinkedIssueBoardItems } from '@/hooks/queries/useLinkedIssueBoardItems'
+import { IssueBoardLinkContext, useIssueBoardLink } from '@/lib/issueBoardLinkContext'
+import type { ExternalRef } from '@hapi/protocol/types'
 import type { BoardItem, CodexDuplicateSessionGroup, CodexLocalSessionSummary, ClaudeLocalSessionSummary, AgentImportFlavor, CursorImportableSessionSummary, CursorImportRowOutcome } from '@/types/api'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -56,7 +61,8 @@ import { useIssueTemplates } from '@/hooks/queries/useIssueTemplates'
 import { useBoardSelection } from '@/hooks/useBoardSelection'
 import { useBoardActions } from '@/hooks/mutations/useBoardActions'
 import { useBoardItemActions } from '@/hooks/mutations/useBoardItemActions'
-import { getApiErrorMessage } from '@/lib/apiErrorMessage'
+import { getApiErrorMessage, getApiErrorNativeStatusName } from '@/lib/apiErrorMessage'
+import { useMentionInactiveCollapsed } from '@/hooks/useMentionInactiveCollapsed'
 import { useSession } from '@/hooks/queries/useSession'
 import { useCursorChatStoreStatus } from '@/hooks/queries/useCursorChatStoreStatus'
 import { useSessions } from '@/hooks/queries/useSessions'
@@ -299,8 +305,8 @@ function SessionsPage() {
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId', fuzzy: true })
     const selectedSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
     const selectedSession = useMemo(
-        () => selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) ?? null : null,
-        [selectedSessionId, sessions]
+        () => selectedSessionId ? sessions.find(s => s.id === selectedSessionId) ?? null : null,
+        [sessions, selectedSessionId]
     )
     const readStateScope = api?.getReadStateScope()
     useEffect(() => {
@@ -370,7 +376,7 @@ function SessionsPage() {
         }
     }, [isOwner, sessionsMode])
     const {
-        boards: boards,
+        boards,
         isLoading: boardsLoading,
         isRefetching: boardsRefetching,
         error: boardsError,
@@ -396,11 +402,13 @@ function SessionsPage() {
         closeItem: closeBoardItem,
         reopenItem: reopenBoardItem,
         commentOnItem: commentOnBoardItem,
+        editItem: editBoardItem,
         setItemStatus: setBoardItemStatus,
         setItemAssignees: setBoardItemAssignees,
         closingUrls: closingBoardItemUrls,
         reopeningUrls: reopeningBoardItemUrls,
         commentingUrls: commentingOnBoardItemUrls,
+        editingUrls: editingBoardItemUrls,
         settingStatusUrls: settingBoardItemStatusUrls,
         settingAssigneesUrls: settingBoardItemAssigneesUrls,
     } = useBoardItemActions(api, effectiveBoardId)
@@ -430,8 +438,14 @@ function SessionsPage() {
     // subscriber below, so it can tell a genuine Back/Forward (replaying an
     // already-stamped index) from a fresh push (always a new, higher index)
     // — see isHistoryPopNavigation's doc comment for why that distinction
-    // matters here.
-    const maxHistoryIndexRef = useRef(0)
+    // matters here. Seeded from the router's *current* location at mount
+    // (Codex review, hapi#238), not a hardcoded 0: a page loaded or reloaded
+    // mid-session already has a real, possibly nonzero index, and a
+    // subsequent genuine Back landing below that index must still be
+    // recognized as a pop — a 0 baseline would misread any such Back as a
+    // fresh push (0 is never "<=" a nonzero destination index) and exit
+    // Boards mode instead of returning to the board list.
+    const maxHistoryIndexRef = useRef(router.state.location.state.__TSR_index)
     const setSelectedBoardItemId = useCallback((id: string | null) => {
         isOwnBoardItemNavigationRef.current = true
         navigate({
@@ -479,30 +493,50 @@ function SessionsPage() {
     // tracks itself (hapi#238).
     const [newCardDialogOpen, setNewCardDialogOpen] = useState(false)
     const [newCardRepo, setNewCardRepo] = useState<string | null>(null)
+    // Captured once when the dialog opens, not read live off `effectiveBoardId`
+    // for the rest of the dialog's lifetime (review finding, hapi#238):
+    // `effectiveBoardId` tracks cross-tab board-selection sync
+    // (useBoardSelection's storage listener), so without this capture,
+    // switching boards in another tab while this dialog is open silently
+    // retargets template lookup and, worse, submission — filing the card
+    // against whatever board happened to be selected by the time the user
+    // clicked Create, not the board the dialog was opened on.
+    const [newCardBoardId, setNewCardBoardId] = useState<string | null>(null)
+    const openNewCardDialog = useCallback(() => {
+        setNewCardBoardId(effectiveBoardId)
+        setNewCardDialogOpen(true)
+    }, [effectiveBoardId])
     useEffect(() => {
-        if (!newCardDialogOpen) setNewCardRepo(null)
+        if (!newCardDialogOpen) {
+            setNewCardRepo(null)
+            setNewCardBoardId(null)
+        }
     }, [newCardDialogOpen])
+    // True once the captured board disappears from the live list (removed,
+    // or — in the brief window before the first boards fetch resolves —
+    // simply not loaded yet) while the dialog is still open. Submission is
+    // refused rather than silently falling back to `effectiveBoardId`, which
+    // would resurrect exactly the misfile-to-the-wrong-board bug this
+    // capture exists to prevent.
+    const newCardBoardMissing = newCardDialogOpen && newCardBoardId !== null && !boards.some(b => b.id === newCardBoardId)
     const {
         templates: newCardTemplates,
         blankAllowed: newCardBlankAllowed,
         githubNewIssueUrl: newCardGithubNewIssueUrl,
         isLoading: newCardTemplatesLoading,
         error: newCardTemplatesError,
-    } = useIssueTemplates(api, effectiveBoardId, newCardRepo, newCardDialogOpen)
-    // Hidden behind the board list while in Boards mode with an item
-    // selected (mobile *and* desktop, since BoardItemDetail then occupies the
-    // right-pane slot) — marking it "seen" there would silently clear unread
-    // state for messages the user never actually looked at. But Boards mode
-    // with *no* item selected falls through to <Outlet/> in that same slot,
-    // which still renders the previously-routed session chat underneath — on
-    // the desktop split layout that pane stays visible regardless of mode
-    // (only the single-pane mobile layout actually hides it), so seen
-    // tracking must keep running there too, or messages visibly on screen
-    // stay marked unread until the operator switches back to Sessions mode
-    // (hapi#238 Codex review, two rounds: the first review caught over-eager
-    // seen-tracking while the chat was genuinely hidden behind Boards mode;
-    // this one caught the desktop-split case where it's hidden on mobile only).
-    const isBoardChatVisibleInSplitView = sessionsMode === 'boards' && selectedBoardItem === null && isSplitViewport
+        refetch: refetchNewCardTemplates,
+    } = useIssueTemplates(api, newCardBoardId, newCardRepo, newCardDialogOpen)
+    // Seen-tracking used to live here, gated on sessionsMode/selection
+    // (hapi#238 Codex review, two rounds) — upstream reworked
+    // useSelectedSessionSeen to be driven by the rendered transcript's own
+    // viewport/scroll visibility instead of selection state ("Called by the
+    // rendered transcript, never by list selection or SSE metadata"), and
+    // HappyThread calls it directly with real DOM refs. That supersedes the
+    // mode-based heuristic this used to need: HappyThread stays mounted
+    // underneath Boards mode exactly when this fork's old comment described
+    // (desktop split with no item selected), so its own visibility check
+    // already covers that case, correctly, without a router-level call.
     const linkedBoardSession = useMemo(
         () => findSessionLinkedToIssue(sessions, selectedBoardItem?.url ?? null),
         [sessions, selectedBoardItem]
@@ -524,6 +558,39 @@ function SessionsPage() {
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }, [navigate, setSessionsMode])
+    // Reverse of linkedBoardSession/handleOpenLinkedBoardSession above — a
+    // session's own linked-issue chip had no way to say "this issue is
+    // tracked on a board," let alone jump there (operator follow-up to
+    // hapi#238, via Fekko). Enabled only when at least one visible session
+    // actually has a linked issue to resolve — most installs never link an
+    // issue to a session at all, so this avoids fetching every configured
+    // board's items on every Sessions-mode page load for nothing.
+    const hasAnyLinkedIssueSession = useMemo(
+        () => sessions.some(session => getLinkedGithubIssue(session.metadata) !== null),
+        [sessions]
+    )
+    const linkedIssueBoardItems = useLinkedIssueBoardItems(api, hasAnyLinkedIssueSession)
+    const getBoardMatchForIssue = useCallback(
+        (ref: ExternalRef): BoardItemMatch | null => findBoardItemForIssue(linkedIssueBoardItems, ref.url),
+        [linkedIssueBoardItems]
+    )
+    const handleOpenIssueBoardItem = useCallback((match: BoardItemMatch) => {
+        // Explicit setSessionsMode + navigate, same reasoning as
+        // handleOpenLinkedBoardSession's own comment above — this must
+        // always surface Boards mode regardless of what the
+        // onBeforeNavigate subscriber would otherwise infer.
+        setSessionsMode('boards')
+        setSelectedBoardId(match.boardId)
+        isOwnBoardItemNavigationRef.current = true
+        navigate({ to: '/sessions', search: { boardItem: match.itemId } })
+    }, [navigate, setSessionsMode, setSelectedBoardId])
+    // Handed down via IssueBoardLinkContext to whatever `<Outlet/>` renders
+    // below (SessionPage -> SessionChat -> SessionHeader) — see that
+    // module's doc comment for why this is a Context and not props.
+    const issueBoardLinkContextValue = useMemo(
+        () => ({ getBoardMatchForIssue, onOpenBoardItem: handleOpenIssueBoardItem }),
+        [getBoardMatchForIssue, handleOpenIssueBoardItem]
+    )
     // Item detail reuses the session-detail right-pane slot, so it needs the
     // same mobile show/hide signal `isSessionsIndex` drives for sessions —
     // but it's local state, not a route, so it has to opt in explicitly here
@@ -577,7 +644,14 @@ function SessionsPage() {
             isOwnBoardItemNavigationRef.current = false
             if (isOwnBoardItemNavigation) return
 
-            if (isPop && isBoardItemDetailNavigation(event.pathChanged, event.fromLocation?.search ?? {}, event.toLocation.search)) {
+            // Explicit signal wins over the pop/boardItem-search heuristic —
+            // see explicitSessionNavigationIntent.ts's doc comment for why
+            // the heuristic alone is unsound here (TanStack Router reuses
+            // history indices after a Back + fresh push).
+            const hasExplicitSessionIntent = consumeExplicitSessionNavigationIntent()
+            if (!hasExplicitSessionIntent
+                && isPop
+                && isBoardItemDetailNavigation(event.pathChanged, event.fromLocation?.search ?? {}, event.toLocation.search)) {
                 return
             }
             if (shouldExitBoardsModeForNavigation(event.toLocation.pathname, sessionsMode)) {
@@ -599,7 +673,7 @@ function SessionsPage() {
             message: buildBoardItemSpawnMessage(item),
             linkIssueUrl,
             title: item.title
-        })
+        }, api?.getReadStateScope() ?? null)
         // `/sessions/new` is a sibling route under the same `/sessions`
         // parent, so SessionsPage never remounts — without switching back to
         // Sessions mode, `hasRightPaneContent` would keep gating on
@@ -619,7 +693,39 @@ function SessionsPage() {
             },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, sessions, onlineMachineIds, setSessionsMode])
+    }, [navigate, sessions, onlineMachineIds, setSessionsMode, api])
+    const handleSelectSession = useCallback((
+        sessionId: string,
+        targetMessageId?: string,
+        targetMessageQuery?: string,
+        pendingRequestId?: string
+    ) => {
+        if (pendingRequestId) {
+            navigate({
+                to: '/sessions/$sessionId',
+                params: { sessionId },
+                search: { pendingRequestId },
+                ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+            })
+            return
+        }
+
+        // A content-search hit carries the message it matched, so the session
+        // opens on that message rather than the tail.
+        if (targetMessageId) {
+            navigate({
+                to: '/sessions/$sessionId',
+                params: { sessionId },
+                search: {
+                    messageId: targetMessageId,
+                    ...(targetMessageQuery ? { messageQuery: targetMessageQuery } : {})
+                },
+                ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+            })
+            return
+        }
+        navigate(getSessionListSelectionNavigation(sessionId))
+    }, [navigate])
     const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
         navigate({
             to: '/sessions/new',
@@ -1052,7 +1158,7 @@ function SessionsPage() {
     ])
 
     return (
-        <>
+        <IssueBoardLinkContext.Provider value={issueBoardLinkContextValue}>
             <div className="flex h-full min-h-0">
             <div
                 // min-w-0: without it, shrink-0 toolbar icons inflate the flex
@@ -1108,35 +1214,42 @@ function SessionsPage() {
                             sessions={sessions}
                             onOpenSession={handleOpenLinkedBoardSession}
                             newCardDialogOpen={newCardDialogOpen}
-                            onOpenNewCard={() => setNewCardDialogOpen(true)}
+                            onOpenNewCard={openNewCardDialog}
                             onCloseNewCard={() => setNewCardDialogOpen(false)}
                             issueTemplates={newCardTemplates}
                             issueTemplatesBlankAllowed={newCardBlankAllowed}
                             issueTemplatesGithubNewIssueUrl={newCardGithubNewIssueUrl}
                             isLoadingIssueTemplates={newCardTemplatesLoading}
                             issueTemplatesError={newCardTemplatesError}
+                            onIssueTemplatesRefetch={refetchNewCardTemplates}
                             onNewCardRepoChange={setNewCardRepo}
-                            onCreateCard={(payload) => createBoardItem(effectiveBoardId ?? '', payload)}
+                            onCreateCard={async (payload) => {
+                                if (newCardBoardMissing || !newCardBoardId) {
+                                    return Promise.reject(new Error(t('boards.newCard.boardRemoved')))
+                                }
+                                const result = await createBoardItem(newCardBoardId, payload)
+                                // Non-fatal: the issue is already on the board by
+                                // the time this fires (review finding,
+                                // tiann/hapi#2147, follow-up) — a toast, not an
+                                // error state, since NewCardDialog has already
+                                // closed on this same success.
+                                if (result.warning) {
+                                    addToast({
+                                        title: t('boards.newCard.assigneesWarningTitle'),
+                                        body: t('boards.newCard.assigneesWarningBody', { message: result.warning }),
+                                        sessionId: '',
+                                        url: result.url
+                                    })
+                                }
+                                return result.url
+                            }}
                         />
                     ) : (
                     <SessionList
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
-                        onSelect={(sessionId, targetMessageId, targetMessageQuery) => {
-                            if (targetMessageId) {
-                                return navigate({
-                                    to: '/sessions/$sessionId',
-                                    params: { sessionId },
-                                    search: {
-                                        messageId: targetMessageId,
-                                        ...(targetMessageQuery ? { messageQuery: targetMessageQuery } : {})
-                                    },
-                                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                                })
-                            }
-                            return navigate(getSessionListSelectionNavigation(sessionId))
-                        }}
+                        onSelect={handleSelectSession}
                         onNewSession={() => navigate({
                             to: '/sessions/new',
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
@@ -1255,6 +1368,8 @@ function SessionsPage() {
                         api={api}
                         machineLabelsById={machineLabelsById}
                         machinesById={machinesById}
+                        getBoardMatchForIssue={getBoardMatchForIssue}
+                        onOpenBoardItem={handleOpenIssueBoardItem}
                     />
                     )}
                     {visibleTourStep && sessionsMode === 'sessions' ? (
@@ -1286,12 +1401,18 @@ function SessionsPage() {
                     </div>
                 ) : null}
                 {/* Upstream's collapsible-sidebar show button is deliberately NOT
-                    wired here. Its state machine (isSidebarVisible, sidebarHidden,
-                    the `sidebar=hidden` search param, isSessionSidebarHidden and the
-                    showSidebar callback) is absent from this tree — only this block
-                    arrived with the tip-forward. Porting a URL-driven sidebar state
-                    machine into this fork-diverged layout is a feature-sized change,
-                    not a merge resolution; SidebarToggle.tsx is present and ready.
+                    wired here. isSessionSidebarHidden itself is NOT absent from
+                    this tree — it's exported from lib/sessionNavigation.ts with
+                    its own unit tests and used internally by
+                    getSessionListSelectionNavigation. What's actually absent is
+                    this file's own half of the state machine: no local
+                    `sidebarSearch`, no call site wiring isSidebarVisible,
+                    sidebarHidden, the `sidebar=hidden` search param, or the
+                    showSidebar callback into THIS component — only this block
+                    arrived with the tip-forward. Porting a URL-driven sidebar
+                    state machine into this fork-diverged layout is a
+                    feature-sized change, not a merge resolution;
+                    SidebarToggle.tsx is present and ready.
                     See docs/operator/absorb-decision-ledger.md. */}
                 <div className="flex-1 min-h-0">
                     {selectedBoardItem ? (
@@ -1331,20 +1452,43 @@ function SessionsPage() {
                                     throw err
                                 })
                             }}
-                            onSetStatus={(status) => {
-                                setBoardItemStatus(selectedBoardItem, status).catch((err) => addToast({
-                                    title: t('boards.detail.statusChangeFailed'),
-                                    body: getApiErrorMessage(err, t('dialog.error.default')),
-                                    sessionId: '',
-                                    url: ''
-                                }))
+                            onEditItem={(fields) => {
+                                return editBoardItem(selectedBoardItem, fields).catch((err) => {
+                                    addToast({
+                                        title: t('boards.detail.editFailed'),
+                                        body: getApiErrorMessage(err, t('dialog.error.default')),
+                                        sessionId: '',
+                                        url: ''
+                                    })
+                                    throw err
+                                })
+                            }}
+                            comments={boardItemComments}
+                            isLoadingComments={boardItemCommentsLoading}
+                            commentsError={boardItemCommentsError}
+                            onSetStatus={async (status, confirmCloses) => {
+                                try {
+                                    await setBoardItemStatus(selectedBoardItem, status, confirmCloses)
+                                } catch (err) {
+                                    // A 409 naming a native status the write would
+                                    // also close isn't a failure to report — it's
+                                    // BoardItemDetail's own cue to show a
+                                    // confirmation and retry with confirmCloses:
+                                    // true, so it's rethrown rather than toasted.
+                                    if (getApiErrorNativeStatusName(err)) {
+                                        throw err
+                                    }
+                                    addToast({
+                                        title: t('boards.detail.statusChangeFailed'),
+                                        body: getApiErrorMessage(err, t('dialog.error.default')),
+                                        sessionId: '',
+                                        url: ''
+                                    })
+                                }
                             }}
                             assignableUsers={boardItemAssignableUsers}
                             isLoadingAssignableUsers={boardItemAssignableUsersLoading}
                             assignableUsersError={boardItemAssignableUsersError}
-                            comments={boardItemComments}
-                            isLoadingComments={boardItemCommentsLoading}
-                            commentsError={boardItemCommentsError}
                             onAssigneePickerOpenChange={setAssigneePickerOpen}
                             onAssignableUsersSearchChange={setAssignableUsersSearch}
                             onSetAssignees={(addLogins, removeLogins) => {
@@ -1358,6 +1502,7 @@ function SessionsPage() {
                             isClosing={selectedBoardItem.url !== null && closingBoardItemUrls.has(selectedBoardItem.url)}
                             isReopening={selectedBoardItem.url !== null && reopeningBoardItemUrls.has(selectedBoardItem.url)}
                             isCommenting={selectedBoardItem.url !== null && commentingOnBoardItemUrls.has(selectedBoardItem.url)}
+                            isEditingItem={selectedBoardItem.url !== null && editingBoardItemUrls.has(selectedBoardItem.url)}
                             isSettingStatus={selectedBoardItem.url !== null && settingBoardItemStatusUrls.has(selectedBoardItem.url)}
                             isSettingAssignees={selectedBoardItem.url !== null && settingBoardItemAssigneesUrls.has(selectedBoardItem.url)}
                         />
@@ -1413,7 +1558,7 @@ function SessionsPage() {
                 onConfirm={handleMergeDuplicateSessions}
                 isPending={isMergingDuplicateSessions}
             />
-        </>
+        </IssueBoardLinkContext.Provider>
     )
 }
 
@@ -1448,6 +1593,7 @@ function classifySendError(
 function SessionPage() {
     const { api } = useAppContext()
     const { t } = useTranslation()
+    const issueBoardLink = useIssueBoardLink()
     const goBack = useAppGoBack()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
@@ -1986,6 +2132,12 @@ function SessionPage() {
         )
     }
 
+    const linkedIssueBoardMatch = (() => {
+        if (!issueBoardLink) return null
+        const linkedIssue = getLinkedGithubIssue(session.metadata)
+        return linkedIssue ? issueBoardLink.getBoardMatchForIssue(linkedIssue) : null
+    })()
+
     return (
         <SessionChat
             checkingSession={checkingSession}
@@ -2016,6 +2168,8 @@ function SessionPage() {
             onLoadNewer={handleLoadNewerMessages}
             onCancelLoadMore={cancelLoadMoreMessages}
             onSend={sendMessage}
+            linkedIssueBoardMatch={linkedIssueBoardMatch}
+            onOpenBoardItem={issueBoardLink?.onOpenBoardItem}
             resolveSessionIdForUpload={async (id) => (await resolveSessionId(id)).sessionId}
             onUploadSessionResolved={handleSessionResolved}
             onViewModeChange={setViewMode}
@@ -2146,7 +2300,13 @@ function NewSessionPage() {
     const addToast = useAddToast()
     const { directory: initialDirectory, machineId: initialMachineId, shareTransferId, briefingId } = newSessionRoute.useSearch()
 
-    const briefing = useMemo(() => briefingId ? peekBoardSpawnBriefing(briefingId) : null, [briefingId])
+    // Peek, not take — `handleChooseFolder` can round-trip through /browse
+    // and back to this same route with the same briefingId before the
+    // session is created, remounting this component each time.
+    const briefing = useMemo(
+        () => briefingId ? peekBoardSpawnBriefing(briefingId, api?.getReadStateScope() ?? null) : null,
+        [briefingId, api]
+    )
 
     // Set synchronously (before the success navigate) so the generic
     // abandonment cleanup below skips the success path — `handleSuccess`
@@ -2180,15 +2340,11 @@ function NewSessionPage() {
     }, [router, shareTransferId, briefingId])
 
     const handleCancel = useCallback(() => {
-        if (shareTransferId) {
-            void deleteShareTransfer(shareTransferId)
-        }
-        if (briefingId) clearBoardSpawnBriefing(briefingId)
         navigate({
             to: '/sessions',
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, shareTransferId, briefingId])
+    }, [navigate])
 
     // The header Back button calls the generic goBack (browser-history-aware,
     // not a hardcoded /sessions navigate) rather than handleCancel.
@@ -2229,7 +2385,12 @@ function NewSessionPage() {
             // Fire-and-forget: a failed delivery shouldn't block the spawn
             // flow the operator is already mid-navigation through — the
             // session still exists and is usable, just without its briefing.
-            api.sendMessage(sessionId, briefing.message).catch(() => {
+            // Retries through a brief session_inactive window (review
+            // finding): the spawned CLI's socket can connect and send
+            // session-alive slightly after the hub acks the spawn webhook,
+            // so an immediate send can 409 even though the session is about
+            // to be active within a second or two.
+            deliverWithActivationRetry(() => api.sendMessage(sessionId, briefing.message)).catch(() => {
                 addToast({
                     title: t('boards.detail.spawnMessageFailed'),
                     body: t('boards.detail.spawnMessageFailedBody'),
@@ -2277,14 +2438,15 @@ function NewSessionPage() {
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,
             })
         })
-    }, [navigate, queryClient, shareTransferId, briefingId])
+    }, [navigate, queryClient, shareTransferId, briefing, briefingId, api, addToast, t])
 
     const handleChooseFolder = useCallback((args: { machineId: string | null; directory: string }) => {
         // Forward the currently-selected machine so /browse opens scoped to
         // it rather than falling back to `hapi:lastMachineId`, which can
         // disagree if the user changed machines without yet creating a
         // session. Preserve shareTransferId/briefingId so a share-target or
-        // to-do spawn that detours through /browse still seeds after success.
+        // to-do spawn that detours through /browse still seeds the composer
+        // (and auto-links its issue) after success.
         const search: { machineId?: string; shareTransferId?: string; briefingId?: string } = {}
         if (args.machineId) search.machineId = args.machineId
         if (shareTransferId) search.shareTransferId = shareTransferId
@@ -2298,7 +2460,7 @@ function NewSessionPage() {
                 {!isTelegramApp() && (
                     <button
                         type="button"
-                        onClick={goBack}
+                        onClick={handleHeaderBack}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                     >
                         <BackIcon />
@@ -2547,8 +2709,10 @@ type NewSessionSearch = {
     directory?: string
     machineId?: string
     shareTransferId?: string
-    initialMessage?: string
-    linkIssueUrl?: string
+    // Opaque id into sessionStorage (see lib/boardSpawnBriefing.ts) — the
+    // actual briefing text/issue URL never goes in the URL itself (hapi#238
+    // Codex review: that leaked private board content into browser history
+    // and access logs).
     briefingId?: string
 }
 
@@ -2565,12 +2729,6 @@ const newSessionRoute = createRoute({
         }
         if (typeof search.shareTransferId === 'string' && search.shareTransferId) {
             result.shareTransferId = search.shareTransferId
-        }
-        if (typeof search.initialMessage === 'string' && search.initialMessage) {
-            result.initialMessage = search.initialMessage
-        }
-        if (typeof search.linkIssueUrl === 'string' && search.linkIssueUrl) {
-            result.linkIssueUrl = search.linkIssueUrl
         }
         if (typeof search.briefingId === 'string' && search.briefingId) {
             result.briefingId = search.briefingId

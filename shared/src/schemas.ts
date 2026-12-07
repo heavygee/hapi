@@ -3,7 +3,7 @@ import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
-import { githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
+import { getGitHubIssueUrlForRepo, githubIssueIdentityKey, githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
 export const CodexCollaborationModeSchema = z.enum(CODEX_COLLABORATION_MODES)
@@ -234,39 +234,77 @@ export const GithubPrExternalRefSchema = z.object({
 
 export type GithubPrExternalRef = z.infer<typeof GithubPrExternalRefSchema>
 
-/** Issue chip for `link_issue` / `hapi link-issue` (fork + soup). */
+/**
+ * A plain GitHub issue link (hapi#235/#238) — a session attached to an issue
+ * it's working, not a pull request. Distinct kind (not a looser github_pr)
+ * so chip rendering and identity never confuse the two even when they share
+ * owner/repo#N against the same host.
+ */
 export const GithubIssueExternalRefSchema = z.object({
     kind: z.literal('github_issue'),
-    url: z.string(),
-    repo: z.string(),
-    number: z.number(),
-    linkedAt: z.number()
+    repo: GithubRepoSlugSchema,
+    number: z.number().int().positive(),
+    url: z.string().url(),
+    // Required (unlike github_pr's optional linkedAt): every live writer
+    // (sessionCache.linkIssue, applyLinkIssue) always sets it, and
+    // getLinkedGithubIssue (web/src/lib/externalRefs.ts) relies on it being
+    // present to pick the most-recently-linked issue after a merge appends
+    // refs out of link order.
+    linkedAt: z.number().int().positive()
+}).superRefine((ref, ctx) => {
+    let parsed: URL
+    try {
+        parsed = new URL(ref.url)
+    } catch {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'expected GitHub issue URL matching repo and number'
+        })
+        return
+    }
+    const pathOk = parsed.pathname === `/${ref.repo}/issues/${ref.number}`
+        || parsed.pathname === `/${ref.repo}/issues/${ref.number}/`
+    // Userinfo (`https://github.com@evil.example/...`) parses fine via `new
+    // URL()` — `evil.example` is the real host, `github.com` is just a
+    // discarded username component — but renders in IssueRefChip as a
+    // trustworthy-looking link to a host it doesn't actually point at. No
+    // host allowlist backstops this for issues (see below), so check this
+    // explicitly rather than relying on an allowlist rejecting the real host.
+    if (parsed.username || parsed.password) {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'expected GitHub issue URL matching repo and number'
+        })
+        return
+    }
+    // No isValidGitHubHost allowlist check here, unlike GithubPrExternalRefSchema
+    // (operator decision, hapi#238): a GHE board's host is already validated by
+    // the board-add host allowlist (getAllowedBoardHosts) before any item from
+    // it reaches this path, and the result is only ever stored as display data,
+    // never used to shell out `gh` against the host — no SSRF-class exposure to
+    // gate here the way the PR link-by-URL flow needs to.
+    if (parsed.protocol !== 'https:' || !pathOk) {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'expected GitHub issue URL matching repo and number'
+        })
+    }
 })
+
+export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
 
 export const ExternalRefSchema = z.discriminatedUnion('kind', [
     GithubIssueExternalRefSchema,
     GithubPrExternalRefSchema
 ])
-
 export type ExternalRef = z.infer<typeof ExternalRefSchema>
-export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
 
 export const MAX_EXTERNAL_REFS = 32
 
-/**
- * Array boundary: at most one github_pr with role primary; bounded count; no
- * two refs sharing an identity.
- *
- * The identity key is prefixed with `ref.kind` rather than being
- * `githubPrIdentityKey` alone. Upstream's version calls that helper directly on
- * every element, which was right when `github_pr` was the only kind — the
- * helper hardcodes a `github_pr:` prefix. The fork's union also carries
- * `github_issue` with the same repo/number/url shape, so the unprefixed key
- * makes issue #5 and PR #5 in one repo collide and rejects a legitimate pair as
- * a duplicate.
- * Array boundary: at most one github_pr with role primary; bounded count.
- * Identity key is kind-prefixed so issue #N and PR #N in the same repo can coexist.
- */
+/** Array boundary: at most one github_pr with role primary; bounded count; no duplicate identity (PR or issue). */
 export const ExternalRefsSchema = z.array(ExternalRefSchema)
     .max(MAX_EXTERNAL_REFS, `at most ${MAX_EXTERNAL_REFS} external refs are allowed`)
     .superRefine((refs, ctx) => {
@@ -278,7 +316,9 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
     }
     const identities = new Set<string>()
     refs.forEach((ref, index) => {
-        const key = `${ref.kind}|${githubPrIdentityKey(ref.repo, ref.number, ref.url)}`
+        const key = ref.kind === 'github_pr'
+            ? githubPrIdentityKey(ref.repo, ref.number, ref.url)
+            : githubIssueIdentityKey(ref.repo, ref.number, ref.url)
         if (identities.has(key)) {
             ctx.addIssue({
                 code: 'custom',
@@ -297,14 +337,16 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
  * that doesn't parse — never throwing, never returning a malformed element
  * (Codex review, hapi#238). Every call site that reads `metadata.externalRefs`
  * off a stored or incoming session row before passing it to identity-
- * comparing helpers like `mergeExternalRefs`/`upsertExternalRef`/
- * `reconcileExternalRefs` (which call `.repo.toLowerCase()` etc. and throw on
- * a malformed element) must go through this rather than an unchecked
+ * comparing helpers (which assume every element is a valid, kind-tagged ref)
+ * must go through this rather than an unchecked
  * `Array.isArray(...) ? (value as ExternalRef[]) : []` cast — a cast confirms
  * the value is *an* array, never that its elements are valid refs, and a
  * single malformed one (legacy row, out-of-band writer, generic
- * `update-metadata` socket path with `z.unknown()` metadata) can reach that
- * throw from more than one place in the hub.
+ * `update-metadata` socket path with `z.unknown()` metadata) can crash a
+ * caller that assumes `.kind`/`.repo`/`.number` are present. This only
+ * enforces per-element shape — the array-level constraints above (max count,
+ * one primary PR, no duplicate identity) still apply to the cleaned result
+ * via `ExternalRefsSchema` at the normal parse call sites.
  */
 export function toValidExternalRefs(value: unknown): ExternalRef[] {
     if (!Array.isArray(value)) return []
@@ -345,7 +387,7 @@ export function toValidExternalRefs(value: unknown): ExternalRef[] {
 function finishIssueMatch(host: string, repo: string, numberRaw: string): { url: string; repo: string; number: number } | null {
     const number = Number(numberRaw)
     if (!Number.isFinite(number) || number <= 0) return null
-    return { url: `https://${host}/${repo}/issues/${number}`, repo, number }
+    return { url: getGitHubIssueUrlForRepo(repo, number, host), repo, number }
 }
 
 // GitHub owner/org and repo names are only ever letters, digits, hyphens,
@@ -385,7 +427,6 @@ const ISSUE_URL_RE = new RegExp(`^(?:https?:\\/\\/)?(${URL_HOST_SEGMENT})\\/(${G
 // end up with a confidently-wrong link.
 const ISSUE_SHORTHAND_RE = new RegExp(`^(?:(${URL_HOST_SEGMENT}):)?(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})#(\\d+)$`)
 
-
 /** Parse a GitHub/GHE issue URL or `[host:]owner/repo#N` shorthand. */
 export function parseIssueUrl(input: string): { url: string; repo: string; number: number } | null {
     const trimmed = input.trim()
@@ -405,36 +446,28 @@ export function parseIssueUrl(input: string): { url: string; repo: string; numbe
     return null
 }
 
-function externalRefHost(url: string): string {
-    try {
-        return new URL(url).host.toLowerCase()
-    } catch {
-        return ''
-    }
+/**
+ * Generic kind-aware identity/merge helpers for mixed issue+PR ref arrays —
+ * distinct from GithubPrExternalRefSchema-only identity (githubPrIdentityKey)
+ * since a session can carry both an issue and a PR ref, and a per-field
+ * reconcile (reconcileExternalRefs below) needs to compare arbitrary
+ * ExternalRef elements regardless of kind.
+ */
+function externalRefIdentityKey(ref: ExternalRef): string {
+    return ref.kind === 'github_pr'
+        ? githubPrIdentityKey(ref.repo, ref.number, ref.url)
+        : githubIssueIdentityKey(ref.repo, ref.number, ref.url)
 }
 
-// Identity is host+kind+repo+number, not just kind+repo+number (Codex
-// review): now that parseIssueUrl accepts any host, the same repo path and
-// issue number can legitimately exist on github.com and a GHE host as two
-// different issues — ignoring the host would make linking the second one
-// silently discard the first (same reasoning externalRefs.ts's
-// findSessionLinkedToIssue already documents for its own host-aware match).
 function sameExternalRefIdentity(a: ExternalRef, b: ExternalRef): boolean {
-    return a.kind === b.kind
-        && a.repo.toLowerCase() === b.repo.toLowerCase()
-        && a.number === b.number
-        && externalRefHost(a.url) === externalRefHost(b.url)
+    return externalRefIdentityKey(a) === externalRefIdentityKey(b)
 }
 
 /**
- * Upserts by host+kind+repo+number, case-insensitively on `repo` (GitHub repo
- * names aren't case-sensitive — `Owner/Repo#5` and `owner/repo#5` are the same
- * issue). Keeps the first-seen casing rather than normalizing it, since the
- * stored `repo` is shown to the operator verbatim. Shared by the hub's direct
- * write path (`sessionCache.linkIssue`) and the CLI/MCP socket write path
- * (`applyLinkIssue`) so both agree on what counts as a duplicate.
+ * Upserts by kind+host+case-insensitive-repo+number. Shared by the hub's
+ * direct write path (`sessionCache.linkIssue`) and the CLI/MCP socket write
+ * path (`applyLinkIssue`) so both agree on what counts as a duplicate.
  */
-/** Upsert by host+kind+repo+number (shared by MCP socket path and hub REST). */
 export function upsertExternalRef(existing: ExternalRef[], ref: ExternalRef): ExternalRef[] {
     const withoutMatch = existing.filter(candidate => !sameExternalRefIdentity(candidate, ref))
     return [...withoutMatch, ref]
@@ -476,13 +509,13 @@ export function mergeExternalRefs(base: ExternalRef[], incoming: ExternalRef[]):
 // it's a status-only refresh, got discarded too (Codex review, hapi#238,
 // third finding on this path).
 function refFreshnessKey(ref: ExternalRef): readonly [number, number] {
-    const record = ref as Record<string, unknown>
+    const record = ref as unknown as Record<string, unknown>
     const linkedAt = typeof record.linkedAt === 'number' ? record.linkedAt : -Infinity
     const statusCheckedAt = typeof record.statusCheckedAt === 'number' ? record.statusCheckedAt : -Infinity
     return [linkedAt, statusCheckedAt]
 }
 
-function isFresher(candidate: readonly [number, number], current: readonly [number, number]): boolean {
+function isFresherRef(candidate: readonly [number, number], current: readonly [number, number]): boolean {
     if (candidate[0] !== current[0]) return candidate[0] > current[0]
     return candidate[1] > current[1]
 }
@@ -514,11 +547,56 @@ export function reconcileExternalRefs(prior: ExternalRef[], next: ExternalRef[])
             result.push(nextRef)
             continue
         }
-        if (isFresher(refFreshnessKey(nextRef), refFreshnessKey(result[idx]!))) {
+        if (isFresherRef(refFreshnessKey(nextRef), refFreshnessKey(result[idx]!))) {
             result[idx] = nextRef
         }
     }
     return result
+}
+
+/**
+ * Keeps only the `cap` freshest entries (same linkedAt/statusCheckedAt key
+ * `reconcileExternalRefs` uses for per-identity ties) — for a caller that
+ * has already committed to completing a write when a union exceeds the cap
+ * (hub/src/sync/sessionCache.ts: a deleting session merge whose other side
+ * effects already moved, so rejecting the write outright is no longer safe
+ * — review finding, tiann/hapi#2147, follow-up). Rejecting the whole union
+ * at that point would silently lose whichever entry just landed, almost
+ * always the freshest one in the set; trimming the stalest entries instead
+ * keeps exactly the one most recently acknowledged.
+ */
+export function trimExternalRefsToCap(refs: ExternalRef[], cap: number): ExternalRef[] {
+    if (refs.length <= cap) return refs
+    return [...refs]
+        .sort((a, b) => {
+            const aKey = refFreshnessKey(a)
+            const bKey = refFreshnessKey(b)
+            if (aKey[0] !== bKey[0]) return bKey[0] - aKey[0]
+            return bKey[1] - aKey[1]
+        })
+        .slice(0, cap)
+}
+
+/**
+ * Field-level merge for a generic metadata write (`hub/src/store/sessions.ts`'s
+ * mergeContributionFields) — distinct from `reconcileExternalRefs`' union,
+ * where prior-only identities survive. Here `next` is the base: an explicit
+ * write that legitimately replaces its own ref set must win outright for any
+ * identity it omits (same "explicit keys always win" invariant every other
+ * carry-forward tier in that file honors), not have an unrelated prior ref
+ * silently resurrected alongside it. Only for an identity `next` actually
+ * mentions does `prior`'s freshness get a say — guarding against a stale
+ * write (built from a cache snapshot that predates an out-of-band Meta
+ * status-script update) rolling back that fresher field-level change.
+ */
+export function mergeContributionRefs(prior: ExternalRef[], next: ExternalRef[]): ExternalRef[] {
+    return next.map(nextRef => {
+        const priorMatch = prior.find(existing => sameExternalRefIdentity(existing, nextRef))
+        if (priorMatch && isFresherRef(refFreshnessKey(priorMatch), refFreshnessKey(nextRef))) {
+            return priorMatch
+        }
+        return nextRef
+    })
 }
 
 export const MetadataSchema = z.object({
@@ -777,12 +855,14 @@ export const MetadataSchema = z.object({
     // the provider so web can resolve the exact model when two providers
     // share a modelId.
     piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
+    // Structured session↔contribution links (e.g. GitHub PRs/issues). tiann/hapi#1160.
+    //
     // Preprocessed through toValidExternalRefs rather than validated as a
-    // plain z.array(ExternalRefSchema) (Codex review, hapi#238): a bare
-    // z.array fails the entire MetadataSchema.safeParse over a single
-    // malformed element, which then nulls out `session.metadata` wholesale
-    // at every parse call site — silently wiping title/flavor/path/host for
-    // a session whose only problem is one bad externalRef.
+    // plain ExternalRefsSchema.optional() (Codex review, hapi#238): a bare
+    // array schema fails the entire MetadataSchema.safeParse over a single
+    // malformed element, nulling out `session.metadata` wholesale (title,
+    // flavor, path, host, resume tokens) at every downstream parse call
+    // site — not just dropping the one bad ref.
     externalRefs: z.preprocess(
         value => (value === undefined ? undefined : toValidExternalRefs(value)),
         ExternalRefsSchema.optional()
@@ -795,9 +875,6 @@ export const MetadataSchema = z.object({
     }).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
-    // Structured session↔contribution links (e.g. GitHub PRs). tiann/hapi#1160.
-    // Bound to a voice relay — agent-facing instructions switch to short replies.
-    // Not inherited by spawned/pinged peers.
     lastModelError: z.object({
         /** Stable identity for this error event (not wall-clock order). */
         eventId: z.string().min(1),

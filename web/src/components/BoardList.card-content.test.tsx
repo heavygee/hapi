@@ -21,10 +21,10 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         backgroundTaskCount: 0,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
-        model: null,
-        effort: null,
         attachedJob: null,
         attachedJobUpdatedAt: 0,
+        model: null,
+        effort: null,
         ...overrides
     }
 }
@@ -81,6 +81,7 @@ function renderList(items: BoardItem[], overrides: { onRefresh?: () => void; isR
                 issueTemplatesGithubNewIssueUrl={null}
                 isLoadingIssueTemplates={false}
                 issueTemplatesError={null}
+                onIssueTemplatesRefetch={vi.fn()}
                 onNewCardRepoChange={vi.fn()}
                 onCreateCard={vi.fn()}
             />

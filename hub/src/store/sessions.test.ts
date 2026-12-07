@@ -708,35 +708,42 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         store.close()
     })
 
-    it('appends a new externalRef identity and clears only via explicit []', () => {
-        // Boards tip reconcileExternalRefs keeps prior identities on a
-        // non-empty write (sparse/stale-safe); unlink is explicit [].
+    it('unions a sparse write\'s own distinct ref with prior refs, but still clears with explicit []', () => {
+        // A write reaching this generic merge path with its own nonempty
+        // externalRefs is virtually always a CLI metadata sync spreading a
+        // local cache snapshot (title/model/resume changes etc.), not a
+        // deliberate "replace my externalRefs with exactly X" call — those
+        // go through the dedicated external-refs routes/sessionCache methods
+        // instead, which never reach this function. Treating an unrelated
+        // distinct ref in that snapshot as "the new complete truth" would
+        // silently drop a PR/issue link the snapshot simply predates
+        // (hapi-meta-daily.sh / out-of-band hapi link-issue incident class,
+        // hapi#238) — union by identity instead.
         const store = makeStore()
-        const prior = {
-            kind: 'github_pr' as const,
-            repo: 'tiann/hapi',
-            number: 1160,
-            url: 'https://github.com/tiann/hapi/pull/1160',
-            role: 'primary' as const
-        }
         const session = store.sessions.getOrCreateSession(
             'external-refs-explicit',
             {
                 path: '/tmp/project',
                 host: 'example',
                 flavor: 'cursor',
-                externalRefs: [prior]
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 1160,
+                    url: 'https://github.com/tiann/hapi/pull/1160',
+                    role: 'primary'
+                }]
             },
             null,
             'default'
         )
 
-        const added = [{
-            kind: 'github_pr' as const,
+        const replacement = [{
+            kind: 'github_pr',
             repo: 'owner/other',
             number: 42,
             url: 'https://github.com/owner/other/pull/42',
-            role: 'secondary' as const
+            role: 'secondary'
         }]
         let version = session.metadataVersion
         let result = store.sessions.updateSessionMetadata(
@@ -745,14 +752,15 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
                 path: '/tmp/project',
                 host: 'example',
                 flavor: 'cursor',
-                externalRefs: added
+                externalRefs: replacement
             },
             version,
             'default'
         )
         expect(result.result).toBe('success')
         if (result.result === 'success') version = result.version
-        expect(getMetadata(store, session.id)?.externalRefs).toEqual([prior, ...added])
+        const unioned = getMetadata(store, session.id)?.externalRefs as Array<{ number: number }> | undefined
+        expect(unioned?.map(ref => ref.number).sort((a, b) => a - b)).toEqual([42, 1160])
 
         result = store.sessions.updateSessionMetadata(
             session.id,
@@ -1807,6 +1815,62 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(metadata?.externalRefs).toEqual([refOne, refTwo])
     })
 
+    // Review finding: a dedicated mutation (mutateSessionExternalRefs, behind
+    // link_issue/link_pr/remove-primary) computes the full intended result
+    // from a freshly-read current state — it is never a sparse snapshot like
+    // the CLI write above, so unioning it with prior is exactly wrong: an
+    // issue-only array (after removing a primary PR) looks identical to a
+    // stale write that merely doesn't know about the PR yet, and the union
+    // silently resurrected it. `replaceExternalRefs: true` opts out of that
+    // union for this one call.
+    it('replaceExternalRefs: true replaces outright instead of unioning with prior — does not resurrect a removed ref', () => {
+        const store = makeStore()
+        const prRef = { kind: 'github_pr', url: 'https://github.com/tiann/hapi/pull/1163', repo: 'tiann/hapi', number: 1163, role: 'primary', source: 'user', linkedAt: 1 }
+        const issueRef = { kind: 'github_issue', url: 'https://github.com/tiann/hapi/issues/238', repo: 'tiann/hapi', number: 238, linkedAt: 2 }
+        const session = store.sessions.getOrCreateSession(
+            'replace-no-resurrect',
+            { path: '/tmp/project', host: 'example', externalRefs: [prRef, issueRef] },
+            null,
+            'default'
+        )
+
+        // Mirrors remove-primary's own transform: drop the PR, keep the rest.
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [issueRef] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([issueRef])
+    })
+
+    it('replaceExternalRefs: true still honors an explicit empty-array clear', () => {
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'replace-clear',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
     // Found by Meta during a soup absorb and independently confirmed by hand
     // against this exact code (not just the test): an explicit
     // `externalRefs: []` is a deliberate unlink-to-empty, not a sparse/stale
@@ -1835,31 +1899,123 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(metadata?.externalRefs).toEqual([])
     })
 
-    // priorRefs/nextRefs used to be a bare Array.isArray cast — a non-empty
-    // array of malformed elements (legacy row, out-of-band writer) passed
-    // the cast and reached reconcileExternalRefs, which throws on
-    // `.repo.toLowerCase()` for an element missing `repo` (Codex review,
-    // hapi#238). toValidExternalRefs drops the malformed element instead of
-    // crashing, degrading this to the same no-reconciliation path as an
-    // empty array.
-    it('does not crash when a stored ref array contains a malformed element', () => {
+    // Codex review (hapi#238): updateMetadataSchema accepts metadata as
+    // z.unknown(), so a malformed externalRefs element from an authenticated
+    // CLI used to reach reconcileExternalRefs' identity comparison and throw
+    // (e.g. calling .toLowerCase() on a ref missing `repo`) — caught by
+    // updateSessionMetadata's own try/catch, but that collapsed the ENTIRE
+    // write into a generic error instead of just dropping the one bad ref.
+    it('drops a malformed externalRefs element instead of throwing and failing the whole write, preserving the prior ref', () => {
+        // Codex review (hapi#238, fresh finding after this exact fix landed):
+        // a nonempty-but-wholly-invalid array must NOT be treated the same
+        // as an explicit `externalRefs: []` clear — that would silently
+        // unlink every valid ref over one malformed element. Updated from
+        // this test's own earlier expectation (which asserted the
+        // then-current, since-corrected "clears to []" behavior).
         const store = makeStore()
         const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
         const session = store.sessions.getOrCreateSession(
-            'malformed-ref-in-array',
+            'malformed-ref-element',
             { path: '/tmp/project', host: 'example', externalRefs: [ref] },
             null,
             'default'
         )
 
-        const malformed = { kind: 'github_pr', repo: 'acme/repo', number: 2 }
+        const malformed = { kind: 'github_issue' } // missing url/repo/number/linkedAt entirely
         const result = store.sessions.updateSessionMetadata(
             session.id,
-            { path: '/tmp/project', host: 'example', externalRefs: [malformed] },
+            { path: '/tmp/project', host: 'example', name: 'renamed', externalRefs: [malformed] },
             session.metadataVersion,
             'default'
         )
         expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.name).toBe('renamed')
+        expect(metadata?.externalRefs).toEqual([ref])
+    })
+
+    it('still honors an explicit externalRefs: [] clear, distinct from an all-rejected nonempty array', () => {
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'explicit-clear-vs-all-rejected',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
+    it('keeps the valid refs and drops only the malformed one when a write mixes both', () => {
+        const store = makeStore()
+        const validRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'mixed-valid-and-malformed-refs',
+            { path: '/tmp/project', host: 'example', externalRefs: [validRef] },
+            null,
+            'default'
+        )
+
+        const newValidRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/2', repo: 'acme/repo', number: 2, linkedAt: 2 }
+        const malformed = { kind: 'github_issue', url: 'not even a url', repo: 'acme/repo', number: 2, linkedAt: 2 }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [newValidRef, malformed] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([validRef, newValidRef])
+    })
+
+    // Codex review (hapi#238): toValidExternalRefs used to filter the raw
+    // array by `.safeParse(item).success` but return the original `item`,
+    // discarding ExternalRefSchema's own canonical-URL transform — the
+    // schema hardening a round earlier was a no-op from this function's own
+    // callers' point of view, since the non-canonical raw url still ended up
+    // persisted.
+    it('drops a non-canonical (non-https) url instead of persisting it raw', () => {
+        // Reconciled with the upstream-shaped schema (tiann/hapi#1160-#1163):
+        // GithubIssueExternalRefSchema rejects a non-https url outright rather
+        // than rewriting it to canonical form — every real write path
+        // (parseIssueUrl) already produces a canonical https url, so a
+        // non-https one here is dropped by toValidExternalRefs like any
+        // other malformed element.
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'persists-canonical-url',
+            { path: '/tmp/project', host: 'example' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'example',
+                externalRefs: [{ kind: 'github_issue', url: 'http://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }]
+            },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
     })
 
     // Codex review (hapi#238, second finding on this path): identity-only

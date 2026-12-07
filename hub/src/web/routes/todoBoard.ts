@@ -6,6 +6,7 @@ import {
     BoardItemAssigneesRequestSchema,
     BoardItemCloseRequestSchema,
     BoardItemCommentRequestSchema,
+    BoardItemEditRequestSchema,
     BoardItemReopenRequestSchema,
     BoardItemStatusRequestSchema,
     CreateBoardItemRequestSchema,
@@ -17,13 +18,17 @@ import {
     type BoardItemsResponse,
     type BoardsResponse,
     type CreateBoardItemResponse,
+    formatIssueBody,
     type GetIssueTemplatesResponse,
-    type IssueTemplate
+    isUsableIssueTemplate,
+    type IssueTemplate,
+    validateIssueFormAnswers
 } from '@hapi/protocol'
 import { GithubRepoSlugSchema } from '@hapi/protocol/schemas'
 import type { WebAppEnv } from '../middleware/auth'
 import { getSettingsFile, readSettingsOrThrow, updateSettings, type StoredTodoBoard } from '../../config/settings'
-import { parseIssueFormYaml, parseIssueTemplateConfig, parseLegacyIssueTemplate } from './issueTemplateParser'
+import { hasRequiredLegacyTemplateFrontmatter, parseIssueFormYaml, parseIssueTemplateConfig, parseLegacyIssueTemplate } from './issueTemplateParser'
+import { signBoardItemRecoveryToken, verifyBoardItemRecoveryToken } from '../authTokens'
 
 /**
  * First shippable slice of the board view (hapi#235): GitHub Projects
@@ -199,12 +204,17 @@ const GH_TIMEOUT_MS = 15_000
 // custom fields (handled generically via fieldValues below). DraftIssue has
 // none of these — it's a title-only card with no linked Issue/PR, so it also
 // has no author/assignees/labels/milestone/close-reopen-comment support.
+//
+// labels is first: 100, not 20 (Codex review, hapi#238): same class of bug
+// as fieldValues below — an issue/PR with more than 20 labels silently
+// truncated the list with no indication anything was missing, and mapItems
+// presents whatever comes back as the complete array.
 const ISSUE_OR_PR_FIELDS = `
   title number url state updatedAt createdAt closedAt body
   repository { nameWithOwner }
   author { login avatarUrl }
   assignees(first: 10) { nodes { login avatarUrl } }
-  labels(first: 20) { nodes { name color } }
+  labels(first: 100) { nodes { name color } }
   milestone { title dueOn }`
 
 // fieldValues is first: 100, not 20 (Codex review, hapi#238): every built-in
@@ -526,26 +536,106 @@ function toAssignableUsers(response: GhAssignableUsersResponse): BoardAssignable
         .map(node => ({ login: node.login, avatarUrl: node.avatarUrl, name: node.name ?? null }))
 }
 
-// Branches on `isPullRequest` rather than querying both `issue(number:)` and
-// `pullRequest(number:)` in one request — unlike a project item's `content`
-// inline fragment (which resolves to null for the wrong type), asking GitHub
-// for `pullRequest(number:)` on an issue number comes back as a top-level
-// GraphQL error ("Could not resolve to a PullRequest..."), and `gh api
-// graphql` treats any top-level error as a hard CLI failure, discarding the
-// other field's valid data along with it. `isPullRequest` is derived fresh
-// from the item's URL on every request (parseValidatedItemUrl), never cached,
-// so there's no stale-flag risk the dual-query would have guarded against.
-const COMMENT_FIELDS = 'comments(first: 100, after: $after) { nodes { id author { login avatarUrl } authorAssociation body createdAt url isMinimized minimizedReason } pageInfo { hasNextPage endCursor } }'
-const ISSUE_COMMENTS_QUERY = `
-query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+// GitHub's 2026-11-23 native issue-statuses public preview: "if a GitHub
+// Project has a status value that matches an issue status, changing either
+// status updates the other." `category.state` (OPEN/CLOSED) is read
+// directly rather than hardcoding which category names are terminal — a
+// repo can rename "Done" to anything it likes, but GitHub still reports the
+// resulting category's own open/closed state, so matching on `state` stays
+// correct across renames without a name allowlist to maintain.
+const PLANNING_STATUSES_QUERY = `
+query($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
-    issue(number: $number) { ${COMMENT_FIELDS} }
+    planningStatuses(first: 20) {
+      nodes { name category { state } }
+    }
   }
 }`
-const PR_COMMENTS_QUERY = `
-query($owner: String!, $repo: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) { ${COMMENT_FIELDS} }
+
+type GhPlanningStatusesResponse = {
+    data?: {
+        repository?: {
+            planningStatuses?: {
+                nodes?: Array<{ name: string; category: { state: 'OPEN' | 'CLOSED' } } | null> | null
+            } | null
+        } | null
+    }
+    errors?: Array<{ message: string }>
+}
+
+type PlanningStatusesTarget = { host: string; owner: string; repo: string }
+
+async function runGhGraphqlPlanningStatuses(target: PlanningStatusesTarget): Promise<GhPlanningStatusesResponse> {
+    const stdout = await execGhGraphql(target.host, PLANNING_STATUSES_QUERY, { owner: target.owner, repo: target.repo })
+    try {
+        return JSON.parse(stdout) as GhPlanningStatusesResponse
+    } catch {
+        throw new Error('gh api graphql returned non-JSON output')
+    }
+}
+
+// Confirmed live against heavygee/hapi-demo-board (2026-11-26): running the
+// exact `gh project item-edit --field Status --value Done` setStatus already
+// emits, against a project using GitHub's own default column names, closed
+// the real OPEN issue immediately as a GitHub-side effect — no further HAPI
+// action. The match is case-insensitive (confirmed live too: "In Progress"
+// synced to native "In progress"), so this checks the same way rather than
+// requiring exact-string agreement, which would miss the common case.
+//
+// Fails open on any lookup trouble (network, non-JSON, GraphQL error, a host
+// too old to have this field) — same philosophy as
+// checkGhVersionForStatusEdit above: an inability to check must not newly
+// block a status write a working setup could already perform. The hazard
+// this guards is new *information*, not a new permission model.
+async function findClosingNativeStatusMatch(
+    runGraphqlPlanningStatuses: (target: PlanningStatusesTarget) => GhPlanningStatusesResponse | Promise<GhPlanningStatusesResponse>,
+    target: PlanningStatusesTarget,
+    statusValue: string
+): Promise<string | null> {
+    let response: GhPlanningStatusesResponse
+    try {
+        response = await runGraphqlPlanningStatuses(target)
+    } catch {
+        return null
+    }
+    if (response.errors?.length) {
+        return null
+    }
+    const nodes = response.data?.repository?.planningStatuses?.nodes
+    if (!nodes) {
+        return null
+    }
+    const match = nodes.find(node => node !== null && node.name.toLowerCase() === statusValue.toLowerCase())
+    if (match && match.category.state === 'CLOSED') {
+        return match.name
+    }
+    return null
+}
+
+// Same `resource(url:)` + Issue/PullRequest inline-fragment shape as
+// RESOURCE_PROJECT_MEMBERSHIP_QUERY above, not a number-keyed
+// `repository.issue(number:)`/`pullRequest(number:)` pair — verified by hand
+// that the latter actually 502s here: asking GitHub for `pullRequest(number:)`
+// on an issue number comes back as a top-level GraphQL error (not a null
+// field), and `gh api graphql` treats any such error as a hard CLI failure,
+// discarding the other field's valid data along with it. The polymorphic
+// `resource(url:)` fragment doesn't have that problem — the fragment that
+// doesn't match the node's actual type just resolves to nothing.
+const ITEM_COMMENTS_QUERY = `
+query($url: URI!, $after: String) {
+  resource(url: $url) {
+    ... on Issue {
+      comments(first: 100, after: $after) {
+        nodes { id author { login avatarUrl } authorAssociation body createdAt url isMinimized minimizedReason }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+    ... on PullRequest {
+      comments(first: 100, after: $after) {
+        nodes { id author { login avatarUrl } authorAssociation body createdAt url isMinimized minimizedReason }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
   }
 }`
 
@@ -567,24 +657,24 @@ type GhCommentsConnection = {
 
 type GhItemCommentsResponse = {
     data?: {
-        repository?: {
-            issue?: { comments?: GhCommentsConnection | null } | null
-            pullRequest?: { comments?: GhCommentsConnection | null } | null
+        resource?: {
+            comments?: GhCommentsConnection | null
         } | null
     }
     errors?: Array<{ message: string }>
 }
 
-type ItemCommentsTarget = { host: string; owner: string; repo: string; number: number; isPullRequest: boolean }
+type ItemCommentsTarget = { host: string; url: string }
 
 // `comments(last: 100)` silently dropped every comment before the newest
 // 100 on any issue/PR with a longer thread, with no truncation indicator
 // anywhere in the response — an operator following a long-running thread
 // could lose the earliest (often most load-bearing) context with no sign
-// anything was missing (Codex review, hapi#238). Pages forward from the
-// oldest comment instead, same `first`/`after`/pageInfo shape as
-// fetchAllProjectItems above, so nothing is silently dropped short of the
-// same kind of pathological-size safety cap that function already has.
+// anything was missing (Codex review, hapi#238, ported from the fork).
+// Pages forward from the oldest comment instead, same
+// `first`/`after`/pageInfo shape as fetchAllProjectItems above, so nothing
+// is silently dropped short of the same kind of pathological-size safety
+// cap that function already has.
 const MAX_COMMENT_PAGES = 10
 
 export async function fetchAllItemComments(execPage: (after: string | undefined) => Promise<string>): Promise<GhItemCommentsResponse> {
@@ -596,8 +686,7 @@ export async function fetchAllItemComments(execPage: (after: string | undefined)
         throw new Error('gh api graphql returned non-JSON output')
     }
 
-    const connection: GhCommentsConnection | null | undefined =
-        response.data?.repository?.issue?.comments ?? response.data?.repository?.pullRequest?.comments
+    const connection = response.data?.resource?.comments
     if (response.errors?.length || !connection) {
         return response
     }
@@ -616,8 +705,7 @@ export async function fetchAllItemComments(execPage: (after: string | undefined)
         if (pageResponse.errors?.length) {
             return pageResponse
         }
-        const pageConnection = pageResponse.data?.repository?.issue?.comments
-            ?? pageResponse.data?.repository?.pullRequest?.comments
+        const pageConnection = pageResponse.data?.resource?.comments
         allNodes.push(...(pageConnection?.nodes ?? []))
         pageInfo = pageConnection?.pageInfo
         pageCount += 1
@@ -628,18 +716,11 @@ export async function fetchAllItemComments(execPage: (after: string | undefined)
 }
 
 async function runGhGraphqlItemComments(target: ItemCommentsTarget): Promise<GhItemCommentsResponse> {
-    return fetchAllItemComments(after => execGhGraphql(target.host, target.isPullRequest ? PR_COMMENTS_QUERY : ISSUE_COMMENTS_QUERY, {
-        owner: target.owner,
-        repo: target.repo,
-        number: target.number,
-        after
-    }))
+    return fetchAllItemComments(after => execGhGraphql(target.host, ITEM_COMMENTS_QUERY, { url: target.url, after }))
 }
 
 function toBoardItemComments(response: GhItemCommentsResponse): BoardItemComment[] {
-    const nodes = response.data?.repository?.issue?.comments?.nodes
-        ?? response.data?.repository?.pullRequest?.comments?.nodes
-        ?? []
+    const nodes = response.data?.resource?.comments?.nodes ?? []
     return nodes
         .filter((node): node is GhCommentNode => node !== null)
         .map(node => ({
@@ -654,16 +735,24 @@ function toBoardItemComments(response: GhItemCommentsResponse): BoardItemComment
         }))
 }
 
-// GitHub resolves `object(expression: "HEAD:<path>")` to `null` (no error)
-// when the path doesn't exist at all — a repo with zero issue templates
-// reads identically to "directory not found," which is exactly the signal
-// the "blank is the only option" case needs (hapi#238 "create a card"
-// slice). A single GraphQL call fetches the directory listing *and* every
-// file's content in one round trip (`... on Blob { text }`), rather than one
-// `gh api repos/.../contents/<file>` REST call per template file.
+// `object(expression: "HEAD:<path>")` resolves to null (no error) when the
+// path doesn't exist at all — a repo with zero issue templates reads
+// identically to "directory not found," which is exactly the signal the
+// "blank is the only option" case needs (hapi#238 "create a card" slice). A
+// single GraphQL call fetches the directory listing *and* every file's
+// content in one round trip (`... on Blob { text }`), rather than one `gh
+// api repos/.../contents/<file>` REST call per template file — this repo has
+// no existing "fetch arbitrary repo content" helper, so this is the first
+// one, and it reuses execGhGraphql/GH_HOST the same way every other board
+// query already does instead of introducing a second gh invocation style.
 const ISSUE_TEMPLATE_DIR_QUERY = `
 query($owner: String!, $repo: String!) {
+  repositoryOwner(login: $owner) {
+    __typename
+  }
   repository(owner: $owner, name: $repo) {
+    visibility
+    isBlankIssuesEnabled
     issueTemplateDir: object(expression: "HEAD:.github/ISSUE_TEMPLATE") {
       ... on Tree {
         entries {
@@ -675,9 +764,19 @@ query($owner: String!, $repo: String!) {
   }
 }`
 
+type GhRepositoryVisibility = 'PUBLIC' | 'PRIVATE' | 'INTERNAL'
+
 type GhIssueTemplateDirResponse = {
     data?: {
+        // Whether the OWNER (not the repo) is a personal account or an
+        // organization — see resolveIssueTemplatesForRepo's use of this
+        // to interpret a NOT_FOUND on the `.github` fetch.
+        repositoryOwner?: { __typename?: string | null } | null
         repository?: {
+            visibility?: GhRepositoryVisibility | null
+            // GitHub's own, already-inheritance-resolved answer to "can the
+            // viewer create a blank issue here" — see resolveIssueTemplatesForRepo.
+            isBlankIssuesEnabled?: boolean | null
             issueTemplateDir?: {
                 entries?: Array<{ name: string; object?: { text?: string | null } | null } | null>
             } | null
@@ -697,7 +796,7 @@ async function runGhGraphqlIssueTemplateDir(target: IssueTemplateDirTarget): Pro
     }
 }
 
-// `config.yml`/`config.yaml` is settings, not a template — excluded from the
+// `config.yml` is settings, not a template — excluded from the
 // returned list rather than attempted as a form (it has no `body`, so
 // parseIssueFormYaml would correctly mark it unsupported anyway, but
 // filtering it out here keeps a stray "unsupported" entry from ever
@@ -710,22 +809,127 @@ function repoHasNoIssueTemplateDir(response: GhIssueTemplateDirResponse): boolea
     return response.data?.repository?.issueTemplateDir == null
 }
 
-function parseIssueTemplateDirResponse(response: GhIssueTemplateDirResponse): { templates: IssueTemplate[]; blankIssuesEnabled: boolean } {
+// repoHasNoIssueTemplateDir alone only proves the *directory* exists, not
+// that it defines anything GitHub's own chooser would recognize (review
+// finding, tiann/hapi#2147): a directory containing only a README.md (a
+// widespread convention for documenting the templates in this directory)
+// still passes that check, which used to skip the owner's `.github`
+// inheritance fallback entirely — exactly backwards, since GitHub itself
+// would still inherit for a repo whose local directory has no valid
+// template or config.yml. Counts every entry parseIssueTemplateDirResponse
+// would accept as a template candidate, including one HAPI's own picker
+// can't render for a feature GitHub itself still recognizes
+// (`kind: 'unsupported', githubValid: true`) — GitHub's chooser still
+// offers that one, so it's still a local override as far as inheritance
+// eligibility goes. A genuinely malformed file (`githubValid: false` —
+// bad YAML, missing body/label/options, an unrecognized field type) does
+// NOT count: GitHub's own chooser would never have offered it either,
+// so a repo whose only local file is one of these must still inherit the
+// owner's policy (review finding, tiann/hapi#2147, follow-up).
+function repoHasLocalIssueTemplateCoverage(response: GhIssueTemplateDirResponse): boolean {
+    if (repoHasNoIssueTemplateDir(response)) return false
+    const { templates, hasConfig } = parseIssueTemplateDirResponse(response)
+    const hasGithubValidTemplate = templates.some(t => t.kind !== 'unsupported' || t.githubValid)
+    return hasGithubValidTemplate || hasConfig
+}
+
+// Governs both the template LIST shown in the picker and whether the
+// `.github` repo's own config.yml is an APPLICABLE source for blank-issue
+// policy (see resolveIssueTemplatesForRepo — round 11 found isBlankIssuesEnabled
+// alone isn't sufficient, since it's viewer-scoped; the config this
+// function gates is still the other half of the answer).
+//
+// GitHub only inherits default community files (issue templates,
+// config.yml) from an owner's `.github` repo when that repo is eligible:
+// PUBLIC always is; PRIVATE never is, even for repos the same owner
+// controls (review finding: the hub's gh account can often read an org's
+// private `.github` repo, which must not leak its templates/policy into a
+// board whose own repo has none). Fail closed: if visibility can't be
+// determined, treat it as ineligible rather than risk inheriting a
+// template list or policy from a repo GitHub itself wouldn't use as a
+// fallback.
+//
+// INTERNAL is eligible only when the operator opts in (HAPI_BOARD_ALLOW_
+// INTERNAL_GITHUB_FALLBACK=1/true/yes). GitHub's docs require inheriting
+// from an internal `.github` repo specifically for GitHub Enterprise
+// Managed User (EMU) organizations — but no API field distinguishes an
+// EMU org from an ordinary Enterprise-Cloud one that merely happens to
+// have an internal `.github` repo (checked GraphQL Organization/Enterprise
+// types and REST /orgs/{org}; that distinction sits behind enterprise-
+// admin scopes a repo token won't have — the one observable signal, an
+// underscore suffix on EMU user logins, is a *user* property that would
+// require enumerating org members to use, well beyond what this check
+// should be doing). Defaulting INTERNAL to ineligible avoids that cosmetic
+// risk (an ordinary Enterprise org's internal repo being used as a
+// template/policy source GitHub's own UI might not honor) for the common
+// case; an operator who knows their own org is EMU can opt in explicitly.
+function isEligibleIssueTemplateFallback(response: GhIssueTemplateDirResponse): boolean {
+    const visibility = response.data?.repository?.visibility
+    if (visibility === 'PUBLIC') return true
+    if (visibility === 'INTERNAL') return isInternalGithubFallbackAllowed()
+    return false
+}
+
+function isInternalGithubFallbackAllowed(): boolean {
+    const raw = process.env.HAPI_BOARD_ALLOW_INTERNAL_GITHUB_FALLBACK?.trim().toLowerCase()
+    return raw === '1' || raw === 'true' || raw === 'yes'
+}
+
+function parseIssueTemplateDirResponse(response: GhIssueTemplateDirResponse): { templates: IssueTemplate[]; blankIssuesEnabled: boolean; hasConfig: boolean } {
     const entries = response.data?.repository?.issueTemplateDir?.entries ?? []
     const templates: IssueTemplate[] = []
     let blankIssuesEnabled = true
+    let hasConfig = false
     for (const entry of entries) {
         if (!entry || typeof entry.object?.text !== 'string') continue
         const lowerName = entry.name.toLowerCase()
-        if (lowerName === 'config.yml' || lowerName === 'config.yaml') {
-            blankIssuesEnabled = parseIssueTemplateConfig(entry.object.text).blankIssuesEnabled
-        } else if (lowerName.endsWith('.yml') || lowerName.endsWith('.yaml')) {
+        // GitHub's own chooser only ever reads `.yml` for both config and
+        // form templates — never `.yaml` (review finding, tiann/hapi#2147,
+        // follow-up). GitHub's docs instruct creating a form at
+        // `.github/ISSUE_TEMPLATE/FORM-NAME.yml` and refer to the config
+        // file only as `config.yml`, never documenting `.yaml` as an
+        // accepted alternative for either. Confirmed live too, for the
+        // config half specifically: bmad-code-org/BMAD-METHOD's real
+        // `config.yaml` declares `contact_links`/`blank_issues_enabled`,
+        // but GitHub's `Repository.contactLinks`/`isBlankIssuesEnabled`
+        // fields return GitHub's own defaults (`[]`/`true`) as if the file
+        // didn't exist (`Repository.issueTemplates` can't make the same
+        // live comparison for the forms half — it only ever surfaces
+        // legacy `.md` templates, empty for `.yml` forms too). Treating
+        // `.yaml` as equivalent to `.yml` let a repo whose only local file
+        // used that extension read as having a confirmed override,
+        // skipping the owner's `.github` inheritance for a file GitHub
+        // itself never looks at — exactly the bypass the whole-directory
+        // inheritance rule above is supposed to prevent.
+        if (lowerName === 'config.yml') {
+            const parsedConfig = parseIssueTemplateConfig(entry.object.text)
+            blankIssuesEnabled = parsedConfig.blankIssuesEnabled
+            // Only a config.yml that actually parsed counts as a local
+            // override for inheritance-eligibility purposes (review
+            // finding, tiann/hapi#2147, follow-up) — the fail-open default
+            // above is the right call for "don't block blank issues over a
+            // broken file," but an unparseable file provides no real
+            // configuration to override the owner's .github policy with.
+            hasConfig = parsedConfig.valid
+        } else if (lowerName.endsWith('.yml')) {
             templates.push(parseIssueFormYaml(entry.name, entry.object.text))
-        } else if (lowerName.endsWith('.md')) {
+        } else if (
+            lowerName.endsWith('.md')
+            && lowerName !== 'readme.md'
+            && hasRequiredLegacyTemplateFrontmatter(entry.object.text)
+        ) {
+            // README.md (a widespread convention for documenting the
+            // templates in this directory) and any other .md lacking a
+            // `name` in its frontmatter aren't templates GitHub's own
+            // chooser would offer either — parseLegacyIssueTemplate stays
+            // deliberately lenient about frontmatter quality for callers
+            // that accept a file as a template candidate by other means, but
+            // this discovery loop decides candidacy itself, so the stricter,
+            // GitHub-matching check belongs here (review finding, tiann/hapi#2147).
             templates.push(parseLegacyIssueTemplate(entry.name, entry.object.text))
         }
     }
-    return { templates, blankIssuesEnabled }
+    return { templates, blankIssuesEnabled, hasConfig }
 }
 
 const execFileAsync = promisify(execFile)
@@ -764,13 +968,20 @@ function normalizeGhError(error: unknown, prefix?: string): Error {
     return new Error(prefix ? `${prefix}: ${message}` : message)
 }
 
-// `gh api graphql` prints the full GraphQL response — including the
-// structured `errors[].type` — to its own stdout even while exiting nonzero
-// (confirmed by hand: against a repo that truly doesn't exist, `gh` exits 1,
-// but execFile's rejected error still carries that JSON on `.stdout`), so
-// this reads the type directly rather than pattern-matching gh's
-// human-readable stderr text, which could change format or differ between
-// github.com and a GHE host.
+// Distinguishes "this repository genuinely does not exist" from any other
+// `gh api graphql` failure (auth expired, rate-limited, network drop,
+// malformed query) — review finding: a blanket catch-and-ignore around the
+// optional owner-`.github` fallback would also hide a real failure on that
+// specific call as if it just meant "no inherited templates," which could
+// silently point an operator at the wrong (empty) issue-template policy for
+// a repo whose `.github` fallback actually DOES have templates but errored
+// for an unrelated reason. `gh api graphql` prints the full GraphQL response
+// — including the structured `errors[].type` — to its own stdout even while
+// exiting nonzero (confirmed by hand: `gh api graphql` against a repo that
+// truly doesn't exist exits 1, but execFile's rejected error still carries
+// that JSON on `.stdout`), so this reads the type directly rather than
+// pattern-matching gh's human-readable stderr text, which could change
+// format or differ between github.com and a GHE host.
 function isGhGraphqlNotFoundError(error: unknown): boolean {
     if (!error || typeof error !== 'object' || !('stdout' in error)) {
         return false
@@ -787,6 +998,23 @@ export class GhGraphqlNotFoundError extends Error {
     constructor(message: string) {
         super(message)
         this.name = 'GhGraphqlNotFoundError'
+    }
+}
+
+// The issue itself exists on GitHub by the time this can throw — see
+// createIssue's own comment for why assignees are applied as a second,
+// separate call rather than a `gh issue create --assignee` flag — so the
+// caller must not treat this the same as "nothing was created." Mirrors
+// the existing createIssue-succeeds-then-addItemToProject-fails pattern:
+// carry the URL forward so the route can report a partial failure instead
+// of inviting a retry that creates a second, duplicate issue.
+export class CreateIssueAssigneesFailedError extends Error {
+    url: string
+
+    constructor(url: string, message: string) {
+        super(message)
+        this.name = 'CreateIssueAssigneesFailedError'
+        this.url = url
     }
 }
 
@@ -838,6 +1066,46 @@ async function execGh(args: string[], host: string): Promise<string> {
     }
 }
 
+// `gh project item-edit`'s name-based flags (`--owner`/`--url`/`--field`/
+// `--value`) were only added in cli/cli#13807, first released in gh 2.97.0 —
+// every earlier version rejects them as unrecognized flags, so every status
+// change on an older `gh` fails outright with a confusing CLI error (review
+// finding, tiann/hapi#2147). Probed fresh per call rather than cached: status
+// changes aren't a hot path, and a cache would need its own invalidation path
+// for an operator upgrading `gh` mid-session.
+const MIN_GH_VERSION_FOR_STATUS_EDIT = [2, 97, 0] as const
+
+export function parseGhVersion(stdout: string): [number, number, number] | null {
+    const match = stdout.match(/gh version (\d+)\.(\d+)\.(\d+)/)
+    if (!match) return null
+    return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+export function isGhVersionBelow(version: readonly number[], minimum: readonly number[]): boolean {
+    for (let i = 0; i < minimum.length; i += 1) {
+        const diff = (version[i] ?? 0) - (minimum[i] ?? 0)
+        if (diff !== 0) return diff < 0
+    }
+    return false
+}
+
+// Fails open on any probe trouble (missing binary, unexpected output, timeout)
+// rather than blocking status changes a working `gh` could actually perform —
+// this is a clearer error for the common old-CLI case, not a hard gate.
+async function checkGhVersionForStatusEdit(host: string): Promise<string | null> {
+    let stdout: string
+    try {
+        stdout = await execGh(['--version'], host)
+    } catch {
+        return null
+    }
+    const version = parseGhVersion(stdout)
+    if (!version || !isGhVersionBelow(version, MIN_GH_VERSION_FOR_STATUS_EDIT)) {
+        return null
+    }
+    return `Changing status requires gh CLI ${MIN_GH_VERSION_FOR_STATUS_EDIT.join('.')} or newer (detected ${version.join('.')}) — upgrade gh on the hub machine and try again.`
+}
+
 export type BoardItemActionTarget = { host: string; url: string; isPullRequest: boolean }
 export type BoardItemStatusTarget = { host: string; ownerLogin: string; projectNumber: number; url: string; fieldName: string; status: string | null }
 export type CreateIssueTarget = { host: string; repo: string; title: string; body: string; labels: string[]; assignees: string[] }
@@ -847,6 +1115,7 @@ export type BoardItemActions = {
     close: (target: BoardItemActionTarget, comment?: string) => Promise<void>
     reopen: (target: BoardItemActionTarget, comment?: string) => Promise<void>
     comment: (target: BoardItemActionTarget, body: string) => Promise<void>
+    edit: (target: BoardItemActionTarget, fields: { title?: string; body?: string }) => Promise<void>
     setStatus: (target: BoardItemStatusTarget) => Promise<void>
     setAssignees: (target: BoardItemActionTarget, addLogins: string[], removeLogins: string[]) => Promise<void>
     /** Returns the created issue's canonical URL, parsed from `gh issue create`'s own stdout. */
@@ -869,6 +1138,12 @@ export const defaultBoardItemActions: BoardItemActions = {
         const args = [target.isPullRequest ? 'pr' : 'issue', 'comment', target.url, '--body', body]
         await execGh(args, target.host)
     },
+    edit: async (target, fields) => {
+        const args = [target.isPullRequest ? 'pr' : 'issue', 'edit', target.url]
+        if (fields.title !== undefined) args.push('--title', fields.title)
+        if (fields.body !== undefined) args.push('--body', fields.body)
+        await execGh(args, target.host)
+    },
     // Name-based (project number + owner + item URL + field name + option
     // name), not the ID-based `--id/--field-id/--project-id` form: `gh
     // project item-edit` resolves all of those from names on its own
@@ -880,6 +1155,10 @@ export const defaultBoardItemActions: BoardItemActions = {
     // could never be moved back to the unassigned/no-status bucket from
     // HAPI before this).
     setStatus: async (target) => {
+        const versionError = await checkGhVersionForStatusEdit(target.host)
+        if (versionError) {
+            throw new Error(versionError)
+        }
         const args = [
             'project', 'item-edit', String(target.projectNumber),
             '--owner', target.ownerLogin,
@@ -914,14 +1193,34 @@ export const defaultBoardItemActions: BoardItemActions = {
     // any doubt. `gh issue create` prints the created issue's URL as its
     // last stdout line on success; nothing else in its non-interactive
     // output does.
+    //
+    // Assignees are applied as a SEPARATE `gh issue edit --add-assignee`
+    // call, never a `--assignee` flag on the create itself (review finding,
+    // tiann/hapi#2147, follow-up) — confirmed against GitHub CLI's own
+    // source (api.IssueCreate, v2.97.0): assignee application on
+    // github.com runs as its own GraphQL mutation *after* the issue
+    // already exists, and the `issue create` command does a bare early
+    // return without ever printing the URL if that second mutation fails.
+    // A single combined call would leave the hub with no URL at all for
+    // an issue that genuinely exists — an unrecoverable orphan a retry can
+    // only make worse (a second, duplicate issue, with the first still
+    // never surfaced anywhere).
     createIssue: async (target) => {
         const args = ['issue', 'create', '--repo', `${target.host}/${target.repo}`, '--title', target.title, '--body', target.body]
         for (const label of target.labels) args.push('--label', label)
-        for (const assignee of target.assignees) args.push('--assignee', assignee)
         const stdout = await execGh(args, target.host)
         const url = stdout.trim().split('\n').pop()?.trim()
         if (!url) {
             throw new Error('gh issue create did not return a URL')
+        }
+        if (target.assignees.length > 0) {
+            try {
+                await execGh(['issue', 'edit', url, '--add-assignee', target.assignees.join(',')], target.host)
+            } catch (error) {
+                throw new CreateIssueAssigneesFailedError(
+                    url, error instanceof Error ? error.message : 'Failed to apply assignees'
+                )
+            }
         }
         return url
     },
@@ -937,7 +1236,7 @@ export const defaultBoardItemActions: BoardItemActions = {
 // pass an arbitrary URL and have the hub shell out `gh issue close
 // <attacker-controlled-url>` against it, the same SSRF-class exposure the
 // board-add host allowlist closed for reads (hapi#238).
-export type ValidatedItemUrl = { url: string; isPullRequest: boolean; owner: string; repo: string; number: number }
+export type ValidatedItemUrl = { url: string; isPullRequest: boolean; owner: string; repo: string }
 
 // Confirmed by hand: `gh issue/pr close|reopen|comment <url>` dials the URL's
 // own embedded host for the network request regardless of GH_HOST or any
@@ -969,7 +1268,19 @@ export function parseValidatedItemUrl(url: string, board: Pick<StoredTodoBoard, 
     // review); rebuilding the canonical URL from `.hostname` had the same
     // bug the other direction — it would have handed `gh` a URL pointed at
     // the default port instead of the board's actual one.
-    if (parsed.host.toLowerCase() !== board.host.toLowerCase()) {
+    //
+    // Normalized before comparing (Codex review, hapi#238, second finding on
+    // this path): `board.host` is captured verbatim by parseProjectUrl's
+    // regex, so a board added from a URL that explicitly includes the HTTPS
+    // default port (`ghe.example:443`) stores it that way — but WHATWG
+    // `URL.host` always strips an explicit default port, so `parsed.host`
+    // for the exact same host never carries `:443`. Comparing the two
+    // unnormalized rejected every item on that board. Stripping a trailing
+    // `:443` from both sides before comparing (this feature is HTTPS-only —
+    // `parsed.protocol !== 'https:'` already returned above) makes the
+    // comparison agree regardless of which form either side happens to use.
+    const normalizeHttpsAuthority = (host: string) => host.replace(/:443$/, '')
+    if (normalizeHttpsAuthority(parsed.host.toLowerCase()) !== normalizeHttpsAuthority(board.host.toLowerCase())) {
         return null
     }
     const match = /^\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)\/?$/.exec(parsed.pathname)
@@ -981,8 +1292,7 @@ export function parseValidatedItemUrl(url: string, board: Pick<StoredTodoBoard, 
         url: `https://${parsed.host}/${owner}/${repo}/${kind}/${number}`,
         isPullRequest: kind === 'pull',
         owner: owner!,
-        repo: repo!,
-        number: Number(number)
+        repo: repo!
     }
 }
 
@@ -1259,16 +1569,113 @@ const OWNER_ONLY_ERROR = 'To-do boards are only available to the hub owner'
 
 export function createBoardRoutes(
     dataDir: string,
+    jwtSecret: Uint8Array,
     runGraphql: (target: ProjectQueryTarget) => GhProjectV2Response | Promise<GhProjectV2Response> = runGhGraphql,
     runGraphqlTitle: (target: ProjectLookupTarget) => GhProjectTitleResponse | Promise<GhProjectTitleResponse> = runGhGraphqlTitle,
     runGraphqlView: (target: ProjectViewLookupTarget) => GhProjectViewResponse | Promise<GhProjectViewResponse> = runGhGraphqlView,
     actions: BoardItemActions = defaultBoardItemActions,
     runGraphqlMembership: (target: ProjectMembershipTarget) => GhResourceProjectMembershipResponse | Promise<GhResourceProjectMembershipResponse> = runGhGraphqlProjectMembership,
     runGraphqlAssignableUsers: (target: AssignableUsersTarget) => GhAssignableUsersResponse | Promise<GhAssignableUsersResponse> = runGhGraphqlAssignableUsers,
+    runGraphqlIssueTemplateDir: (target: IssueTemplateDirTarget) => GhIssueTemplateDirResponse | Promise<GhIssueTemplateDirResponse> = runGhGraphqlIssueTemplateDir,
     runGraphqlComments: (target: ItemCommentsTarget) => GhItemCommentsResponse | Promise<GhItemCommentsResponse> = runGhGraphqlItemComments,
-    runGraphqlIssueTemplateDir: (target: IssueTemplateDirTarget) => GhIssueTemplateDirResponse | Promise<GhIssueTemplateDirResponse> = runGhGraphqlIssueTemplateDir
+    runGraphqlPlanningStatuses: (target: PlanningStatusesTarget) => GhPlanningStatusesResponse | Promise<GhPlanningStatusesResponse> = runGhGraphqlPlanningStatuses
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+
+    // Shared by the GET picker route and the POST creation route's
+    // re-verification (review finding, hapi#238) — both need the exact same
+    // "current policy for this repo" answer, including the `.github`
+    // inheritance fallback, so there is only one place that can disagree
+    // with itself about what's allowed.
+    async function resolveIssueTemplatesForRepo(
+        host: string, owner: string, repo: string
+    ): Promise<{ templates: IssueTemplate[]; blankIssuesEnabled: boolean }> {
+        let response = await runGraphqlIssueTemplateDir({ host, owner, repo })
+        if (response.errors?.length) {
+            throw new Error(response.errors.map(e => e.message).join('; '))
+        }
+        // NECESSARY but not SUFFICIENT (review finding, tiann/hapi#2147,
+        // round 11): GitHub's own answer to "may THIS VIEWER create a
+        // blank issue here" is viewer-scoped, not the repo's policy —
+        // confirmed against tiann/hapi itself: its own config.yml sets
+        // blank_issues_enabled: false, yet isBlankIssuesEnabled reads true
+        // for a WRITE-access viewer (GitHub's Maintainers-and-above
+        // exception). The hub's own write credential will read true here
+        // for most destinations regardless of the repo's actual policy,
+        // so this can gate but can never be the sole authority — it still
+        // catches "this viewer specifically may not file blank issues"
+        // even when the policy below would otherwise allow it.
+        const viewerEligible = response.data?.repository?.isBlankIssuesEnabled ?? false
+        // A personal (User) account's eligible defaults can only ever come
+        // from a PUBLIC `.github` repo (isEligibleIssueTemplateFallback —
+        // INTERNAL isn't even a visibility a personal account's repo can
+        // have, and PRIVATE is never eligible for anyone). A public repo
+        // is visible to any authenticated credential, so this hub's own
+        // authenticated NOT_FOUND on `.github` already proves no public
+        // one exists FOR A USER OWNER specifically — determinate absence,
+        // not an unresolved one (review finding, tiann/hapi#2147, round
+        // 13, confirmed against tiann/eadb: isBlankIssuesEnabled: true at
+        // viewerPermission: READ — no elevated access, so that true is
+        // genuinely policy-derived, not the round-11 maintainer exception).
+        // An Organization owner can still have eligible INTERNAL defaults
+        // this credential's NOT_FOUND can't rule out (round 10's EMU
+        // reasoning) — NOT_FOUND stays indeterminate there.
+        const ownerIsPersonalUser = response.data?.repositoryOwner?.__typename === 'User'
+        // The other half: the repo's actual policy, read from whichever
+        // config.yml is APPLICABLE — the target's own if it has one, else
+        // the owner's `.github` repo's, but only when `.github` is
+        // eligible to be inherited from at all (see
+        // isEligibleIssueTemplateFallback). `policyAllowsBlank` starts
+        // true (GitHub's own default when no config exists anywhere).
+        //
+        // Ineligible isn't the same as unknown (review finding, round 10,
+        // restored under the conjunction in round 12): determinate-absent
+        // permits, indeterminate denies. A PRIVATE `.github` repo's policy
+        // is never read by GitHub for ANY repo it owns — GitHub's own
+        // docs require the `.github` repo itself to be public — so that's
+        // a determinate "doesn't apply," not an unresolved one; ignore it
+        // and keep the true default, same as "no .github repo at all."
+        // INTERNAL without the operator's opt-in, and NOT_FOUND on
+        // `.github` (this hub can't tell "the repo doesn't exist" from
+        // "this credential can't read it"), are indeterminate — there may
+        // be a policy we simply cannot see — so those fail closed, same
+        // treatment "nothing usable and blank disabled" already gets.
+        // `response` is left as the target's own in both fail-closed
+        // cases, which is why the final read below doesn't get to supply
+        // a true default once this flag is false.
+        let policyAllowsBlank = true
+        if (!repoHasLocalIssueTemplateCoverage(response) && repo.toLowerCase() !== '.github') {
+            try {
+                const inherited = await runGraphqlIssueTemplateDir({ host, owner, repo: '.github' })
+                if (!inherited.errors?.length && repoHasLocalIssueTemplateCoverage(inherited)) {
+                    if (isEligibleIssueTemplateFallback(inherited)) {
+                        response = inherited
+                    } else if (inherited.data?.repository?.visibility === 'INTERNAL') {
+                        policyAllowsBlank = false
+                    }
+                    // else: PRIVATE — determinately inapplicable, not
+                    // unresolved. Ignore it and keep the true default.
+                }
+                // else: .github has nothing usable either — no override
+                // anywhere, policyAllowsBlank keeps its true default.
+            } catch (error) {
+                if (!(error instanceof GhGraphqlNotFoundError)) {
+                    throw error
+                }
+                if (!ownerIsPersonalUser) {
+                    policyAllowsBlank = false
+                }
+                // else: a User owner's only possible eligible source is a
+                // public .github repo, and this NOT_FOUND already proves
+                // none exists — keep the true default.
+            }
+        }
+        const { templates, blankIssuesEnabled: applicablePolicy } = parseIssueTemplateDirResponse(response)
+        if (policyAllowsBlank) {
+            policyAllowsBlank = applicablePolicy
+        }
+        return { templates, blankIssuesEnabled: viewerEligible && policyAllowsBlank }
+    }
 
     app.get('/todo-boards', async (c) => {
         if (c.get('namespace') !== 'default') {
@@ -1437,7 +1844,7 @@ export function createBoardRoutes(
         boardId: string,
         url: string
     ): Promise<
-        | { ok: true; board: StoredTodoBoard; url: string; isPullRequest: boolean; owner: string; repo: string; number: number }
+        | { ok: true; board: StoredTodoBoard; url: string; isPullRequest: boolean; owner: string; repo: string }
         | { ok: false; error: string; status: 400 | 404 | 502 }
     > {
         const boards = await loadBoards(dataDir)
@@ -1505,7 +1912,7 @@ export function createBoardRoutes(
                 return { ok: false, error: 'Item is not visible in this board\'s view', status: 400 }
             }
         }
-        return { ok: true, board, url: validated.url, isPullRequest: validated.isPullRequest, owner: validated.owner, repo: validated.repo, number: validated.number }
+        return { ok: true, board, url: validated.url, isPullRequest: validated.isPullRequest, owner: validated.owner, repo: validated.repo }
     }
 
     app.post('/todo-boards/:id/items/close', async (c) => {
@@ -1571,37 +1978,6 @@ export function createBoardRoutes(
         }
     })
 
-    app.get('/todo-boards/:id/items/comments', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: OWNER_ONLY_ERROR }, 403)
-        }
-        const url = c.req.query('url')
-        if (!url) {
-            return c.json({ error: 'Missing url query parameter' }, 400)
-        }
-        const resolved = await requireBoardAndValidUrl(c.req.param('id'), url)
-        if (!resolved.ok) {
-            return c.json({ error: resolved.error }, resolved.status)
-        }
-        try {
-            const response = await runGraphqlComments({
-                host: resolved.board.host,
-                owner: resolved.owner,
-                repo: resolved.repo,
-                number: resolved.number,
-                isPullRequest: resolved.isPullRequest
-            })
-            if (response.errors?.length) {
-                return c.json({ error: response.errors.map(e => e.message).join('; ') }, 502)
-            }
-            const comments: BoardItemComment[] = toBoardItemComments(response)
-            const body: BoardItemCommentsResponse = { comments }
-            return c.json(body)
-        } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : 'Failed to fetch comments' }, 502)
-        }
-    })
-
     app.post('/todo-boards/:id/items/status', async (c) => {
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
@@ -1614,6 +1990,27 @@ export function createBoardRoutes(
         const resolved = await requireBoardAndValidUrl(c.req.param('id'), parsed.data.url)
         if (!resolved.ok) {
             return c.json({ error: resolved.error }, resolved.status)
+        }
+        // GitHub's native issue-statuses coupling (see
+        // findClosingNativeStatusMatch) means this write can silently close
+        // the real issue — 409 once for confirmation rather than writing
+        // blind. `status: null` clears the field and can't resolve to any
+        // native status, so it's exempt; an already-confirmed retry
+        // (`confirmCloses: true`) skips the lookup and writes straight
+        // through.
+        if (parsed.data.status !== null && !parsed.data.confirmCloses) {
+            const nativeStatusName = await findClosingNativeStatusMatch(
+                runGraphqlPlanningStatuses,
+                { host: resolved.board.host, owner: resolved.owner, repo: resolved.repo },
+                parsed.data.status
+            )
+            if (nativeStatusName) {
+                return c.json({
+                    error: `Setting status to "${parsed.data.status}" will also close this issue on GitHub (native status "${nativeStatusName}")`,
+                    requiresConfirmation: true,
+                    nativeStatusName
+                }, 409)
+            }
         }
         try {
             await actions.setStatus({
@@ -1665,6 +2062,62 @@ export function createBoardRoutes(
         }
     })
 
+    // Title/body edit (operator feedback: board item detail had no way to
+    // edit the issue/PR itself — comment-only). Routed through the same
+    // requireBoardAndValidUrl gate as every other write action; draft items
+    // (no url) never reach a client that could call this at all, same as
+    // close/reopen/comment.
+    app.post('/todo-boards/:id/items/edit', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: OWNER_ONLY_ERROR }, 403)
+        }
+        const json = await c.req.json().catch(() => null)
+        const parsed = BoardItemEditRequestSchema.safeParse(json)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body — expected { url: string, title?: string, body?: string }' }, 400)
+        }
+        if (parsed.data.title === undefined && parsed.data.body === undefined) {
+            return c.json({ error: 'Must specify at least one of title or body' }, 400)
+        }
+        const resolved = await requireBoardAndValidUrl(c.req.param('id'), parsed.data.url)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+        try {
+            await actions.edit(
+                { host: resolved.board.host, url: resolved.url, isPullRequest: resolved.isPullRequest },
+                { title: parsed.data.title, body: parsed.data.body }
+            )
+            return c.json({ ok: true })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Failed to edit item' }, 502)
+        }
+    })
+
+    app.get('/todo-boards/:id/items/comments', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: OWNER_ONLY_ERROR }, 403)
+        }
+        const url = c.req.query('url')
+        if (!url) {
+            return c.json({ error: 'Missing url query parameter' }, 400)
+        }
+        const resolved = await requireBoardAndValidUrl(c.req.param('id'), url)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+        try {
+            const response = await runGraphqlComments({ host: resolved.board.host, url: resolved.url })
+            if (response.errors?.length) {
+                return c.json({ error: response.errors.map(e => e.message).join('; ') }, 502)
+            }
+            const body: BoardItemCommentsResponse = { comments: toBoardItemComments(response) }
+            return c.json(body)
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Failed to fetch comments' }, 502)
+        }
+    })
+
     app.post('/todo-boards/:id/items/assignees', async (c) => {
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
@@ -1695,6 +2148,13 @@ export function createBoardRoutes(
         }
     })
 
+    // A board has no single "the repo" — a Projects-v2 project can span
+    // arbitrary repos on its host — so creation needs an explicit repo,
+    // validated only against `board.host` (same trust boundary every other
+    // write action in this file already uses), not narrowed to
+    // `board.ownerLogin`. Always fetched live, never cached beyond this one
+    // response (operator decision, hapi#238): a stale form is worse than one
+    // extra `gh api graphql` round trip per "New card" open.
     app.get('/todo-boards/:id/issue-templates', async (c) => {
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
@@ -1712,57 +2172,7 @@ export function createBoardRoutes(
         const [owner, repo] = repoResult.data.split('/') as [string, string]
 
         try {
-            let response = await runGraphqlIssueTemplateDir({ host: board.host, owner, repo })
-            if (response.errors?.length) {
-                return c.json({ error: response.errors.map(e => e.message).join('; ') }, 502)
-            }
-            // GitHub inherits issue templates — and config.yml's
-            // blank_issues_enabled — from the owner's special `.github`
-            // repo's own ISSUE_TEMPLATE directory when the target repo has
-            // none of its own at all (a directory-level fallback, not a
-            // per-file merge: a repo with its own directory, even an empty
-            // one, never inherits). Without resolving this, Boards' picker
-            // could offer a blank issue a repo's real, inherited policy
-            // disables, or show no templates for a repo that actually has
-            // them via its organization's `.github` repo.
-            // Best-effort for a genuinely absent `.github` repo only — falls
-            // through to the target repo's own (empty) result, not a hard
-            // error. Most owners have no `.github` repo at all — `gh api
-            // graphql` treats GitHub's resulting NOT_FOUND as a command
-            // failure and rejects rather than resolving with an `errors`
-            // array in the response body.
-            //
-            // Narrowed to specifically NOT_FOUND: a blanket catch-all here
-            // would also hide an actual auth/rate-limit/transport failure on
-            // *this* call as if it just meant "no inherited templates" —
-            // silently serving the wrong (empty) policy for a repo whose
-            // `.github` fallback might really have templates. Any other
-            // failure still propagates to the outer 502.
-            if (repoHasNoIssueTemplateDir(response) && repo.toLowerCase() !== '.github') {
-                try {
-                    const inherited = await runGraphqlIssueTemplateDir({ host: board.host, owner, repo: '.github' })
-                    if (!inherited.errors?.length && !repoHasNoIssueTemplateDir(inherited)) {
-                        response = inherited
-                    }
-                } catch (error) {
-                    if (!(error instanceof GhGraphqlNotFoundError)) {
-                        throw error
-                    }
-                    // No .github repo — fall through with the target repo's
-                    // own (empty) result.
-                }
-            }
-            const { templates, blankIssuesEnabled } = parseIssueTemplateDirResponse(response)
-            // `blank_issues_enabled: false` is honored as-is, even when zero
-            // templates parsed as usable: that flag is the maintainer's
-            // explicit statement that unstructured issues are unwelcome in
-            // their tracker, and "we found no usable template" is often our
-            // parser's limitation, not evidence the repo lacks structure —
-            // falling back to blank would convert our gap into a policy
-            // violation filed under the user's name, silently, in someone
-            // else's repository. `githubNewIssueUrl` gives the web client an
-            // escape hatch to route the user to GitHub's own chooser instead
-            // of a dead end when this makes every option unavailable.
+            const { templates, blankIssuesEnabled } = await resolveIssueTemplatesForRepo(board.host, owner, repo)
             const body: GetIssueTemplatesResponse = {
                 templates,
                 blankAllowed: blankIssuesEnabled,
@@ -1786,21 +2196,181 @@ export function createBoardRoutes(
         const json = await c.req.json().catch(() => null)
         const parsed = CreateBoardItemRequestSchema.safeParse(json)
         if (!parsed.success) {
-            return c.json({ error: 'Invalid body — expected { repo: string, title: string, body: string, labels?: string[], assignees?: string[] }' }, 400)
+            return c.json({ error: 'Invalid body — expected { repo: string, title: string, body: string, templateId: string | null, labels?: string[], assignees?: string[] }' }, 400)
+        }
+
+        // Re-verify the repo's CURRENT template policy right before writing
+        // (review finding, hapi#238) — the client's choice can be stale: a
+        // maintainer may have disabled blank issues, or removed/changed a
+        // template, in the window between the picker fetching templates and
+        // this submit. A 409 here preserves the client's draft (it never
+        // clears on a failed submit) rather than filing something the repo's
+        // current policy no longer allows. Skipped on a retry-attach
+        // (recoveryToken set): that issue was already created under the
+        // policy that applied at the time, and this request creates nothing
+        // new — only (re)attaching it to the project.
+        //
+        // `code: 'template_conflict'` on all three (review finding,
+        // tiann/hapi#2147, follow-up): without a machine-readable signal
+        // distinct from every other 409/error message, the dialog had no
+        // reliable way to tell "stale template, refetch and let the user
+        // pick again" apart from any other failure, so it kept resubmitting
+        // the same stale revision until the user manually backed all the
+        // way out and reopened.
+        // Overwritten below once a current template resolves — labels and
+        // assignees come from that template, not the client, for the same
+        // reason the body does for a structured form: a template's stated
+        // labels/assignees are part of its policy, and trusting whatever
+        // the client sent would let a submission carry labels or assignees
+        // the template itself never declared (review finding,
+        // tiann/hapi#2147, round 10). Blank issues have no template, so
+        // the client's (always-empty, per the dialog) values stand as-is.
+        let issueBody = parsed.data.body
+        let issueLabels = parsed.data.labels
+        let issueAssignees = parsed.data.assignees
+        if (!parsed.data.recoveryToken) {
+            const [repoOwner, repoName] = parsed.data.repo.split('/') as [string, string]
+            try {
+                const { templates, blankIssuesEnabled } = await resolveIssueTemplatesForRepo(board.host, repoOwner, repoName)
+                if (parsed.data.templateId === null) {
+                    if (!blankIssuesEnabled) {
+                        return c.json({ error: 'This repository no longer allows blank issues — pick a template and try again', code: 'template_conflict' }, 409)
+                    }
+                } else {
+                    const current = templates.find(t => t.id === parsed.data.templateId)
+                    if (!current || !isUsableIssueTemplate(current)) {
+                        return c.json({ error: 'This template is no longer available — pick another and try again', code: 'template_conflict' }, 409)
+                    }
+                    // templateId existing isn't enough — a maintainer can
+                    // edit a template's fields/labels in place, same id,
+                    // different content (review finding, hapi#238, follow-up).
+                    if (current.revision !== parsed.data.templateRevision) {
+                        return c.json({ error: 'This template has changed since you opened it — review it again and try again', code: 'template_conflict' }, 409)
+                    }
+                    issueLabels = current.labels
+                    issueAssignees = current.assignees
+                    if (current.kind === 'form') {
+                        const answers = parsed.data.answers ?? []
+                        const validation = validateIssueFormAnswers(current.fields, answers)
+                        if (!validation.valid) {
+                            // Not `template_conflict`: the template itself is
+                            // current, only the submitted answers fail its
+                            // own requirements — the dialog's own submit
+                            // button already blocks this in normal use, so
+                            // reaching here means a client bypassed it. A
+                            // refetch-and-reset (what template_conflict
+                            // triggers) would be the wrong recovery for an
+                            // unchanged template.
+                            return c.json({ error: `"${validation.fieldLabel}" doesn't meet this template's requirements` }, 400)
+                        }
+                        issueBody = formatIssueBody(current.fields, answers)
+                    }
+                }
+            } catch (error) {
+                return c.json({ error: error instanceof Error ? error.message : 'Failed to verify the current issue template policy' }, 502)
+            }
         }
 
         let issueUrl: string
-        try {
-            issueUrl = await actions.createIssue({
-                host: board.host,
-                repo: parsed.data.repo,
-                title: parsed.data.title,
-                body: parsed.data.body,
-                labels: parsed.data.labels,
-                assignees: parsed.data.assignees
-            })
-        } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : 'Failed to create issue' }, 502)
+        // Set only by the retry-attach branch's swallowed assignee failure
+        // below — carried into the final success response so a retry-only
+        // flow that never saw the first attempt's explicit 502 still has
+        // some record that the assignees are outstanding (review finding,
+        // tiann/hapi#2147, follow-up).
+        let assigneesWarning: string | undefined
+        if (parsed.data.recoveryToken) {
+            // Retry-attach: the issue already exists from a prior submission
+            // whose assignee-application and/or project-attach step failed —
+            // do not call createIssue again, or this exact retry would be
+            // the duplicate it exists to prevent (review finding, hapi#238).
+            //
+            // Trusts only what's embedded in a token this hub itself signed,
+            // never a client-submitted URL/assignees pair (bot review,
+            // tiann/hapi#2147, follow-up): an owner-namespace request could
+            // otherwise point a retry at an arbitrary issue in the right
+            // repo and have the hub edit its assignees or attach it to the
+            // board, despite Boards never having created it — the regular
+            // assignee-edit route verifies project membership first, and
+            // this retry path had nothing equivalent, since the issue isn't
+            // on the project yet by definition. The `repo` check below is a
+            // belt-and-suspenders sanity check, not the actual trust
+            // boundary; the signature itself is.
+            const verification = await verifyBoardItemRecoveryToken(jwtSecret, parsed.data.recoveryToken)
+            if (!verification.ok) {
+                // `code: 'recovery_expired'` only for a genuinely-expired
+                // token (bot review, tiann/hapi#2147, follow-up) — not for
+                // forged/malformed/wrong-board ones, which have no
+                // legitimate prior state the dialog could offer a
+                // different recovery path for anyway.
+                return c.json({
+                    error: 'This retry has expired or no longer matches — start the submission over',
+                    ...(verification.expired ? { code: 'recovery_expired' } : {})
+                }, 400)
+            }
+            if (verification.claims.boardId !== board.id || verification.claims.repo.toLowerCase() !== parsed.data.repo.toLowerCase()) {
+                return c.json({ error: 'This retry has expired or no longer matches — start the submission over' }, 400)
+            }
+            issueUrl = verification.claims.url
+            // From the token, not parsed.data.assignees — the hub's own
+            // original resolution, never whatever the client supplies.
+            issueAssignees = verification.claims.assignees
+            // Re-apply assignees too, not just the project attach (review
+            // finding, tiann/hapi#2147, follow-up): the prior failure that
+            // produced this retry may have been the assignee application
+            // itself — it reports the same { error, url } shape as an
+            // addItemToProject failure below — and this branch used to
+            // assume the only thing left to do on retry was attach to the
+            // project, silently and permanently dropping the assignees.
+            // `gh issue edit --add-assignee` is additive (re-adding an
+            // already-applied login is a no-op), so retrying unconditionally
+            // here is safe even when the original failure was actually in
+            // addItemToProject.
+            //
+            // A failure here is deliberately swallowed, not returned (cold
+            // review follow-up, tiann/hapi#2147): a *persistently*
+            // unassignable login — a deleted/renamed account, one without
+            // repo access — would otherwise fail this exact call on every
+            // single retry, permanently blocking addItemToProject below
+            // and leaving the user with no way to ever get the issue onto
+            // the board. The first attempt already reported the assignee
+            // failure explicitly (the createIssue catch below) — a
+            // retry's job is to make forward progress despite it, not keep
+            // re-surfacing the same permanent error forever. Still
+            // attempted every retry rather than given up on after one try,
+            // in case whatever caused it resolves itself in the meantime.
+            if (issueAssignees.length > 0) {
+                try {
+                    await actions.setAssignees({ host: board.host, url: issueUrl, isPullRequest: false }, issueAssignees, [])
+                } catch (error) {
+                    // Not returned — see comment above — but recorded for
+                    // the success response below.
+                    assigneesWarning = `Assignees could not be applied: ${error instanceof Error ? error.message : 'unknown error'}`
+                }
+            }
+        } else {
+            try {
+                issueUrl = await actions.createIssue({
+                    host: board.host,
+                    repo: parsed.data.repo,
+                    title: parsed.data.title,
+                    body: issueBody,
+                    labels: issueLabels,
+                    assignees: issueAssignees
+                })
+            } catch (error) {
+                // The issue itself exists even though this call failed —
+                // same treatment as the addItemToProject failure below:
+                // report the URL explicitly rather than inviting a retry
+                // that creates a second, duplicate issue. The recovery
+                // token binds this exact url+assignees to this board+repo
+                // so the client's eventual retry can be trusted without
+                // re-submitting either as free-form fields.
+                if (error instanceof CreateIssueAssigneesFailedError) {
+                    const recoveryToken = await signBoardItemRecoveryToken(jwtSecret, { boardId: board.id, repo: parsed.data.repo, url: error.url, assignees: issueAssignees })
+                    return c.json({ error: `Issue created at ${error.url} but assignees could not be applied: ${error.message}`, url: error.url, recoveryToken }, 502)
+                }
+                return c.json({ error: error instanceof Error ? error.message : 'Failed to create issue' }, 502)
+            }
         }
 
         try {
@@ -1810,10 +2380,11 @@ export function createBoardRoutes(
             // bare 502 that reads as "nothing happened," which would invite
             // a retry that creates a second, duplicate issue.
             const message = error instanceof Error ? error.message : 'unknown error'
-            return c.json({ error: `Issue created at ${issueUrl} but could not be added to the board: ${message}`, url: issueUrl }, 502)
+            const recoveryToken = await signBoardItemRecoveryToken(jwtSecret, { boardId: board.id, repo: parsed.data.repo, url: issueUrl, assignees: issueAssignees })
+            return c.json({ error: `Issue created at ${issueUrl} but could not be added to the board: ${message}`, url: issueUrl, recoveryToken }, 502)
         }
 
-        const body: CreateBoardItemResponse = { ok: true, url: issueUrl }
+        const body: CreateBoardItemResponse = { ok: true, url: issueUrl, ...(assigneesWarning ? { warning: assigneesWarning } : {}) }
         return c.json(body)
     })
 

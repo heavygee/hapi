@@ -730,7 +730,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
 
         const ref = parsed.data.ref
         if (ref.kind !== 'github_pr') {
-            return c.json({ error: 'Only github_pr refs can be upserted via this route' }, 400)
+            return c.json({ error: 'Invalid body: ref must be a github_pr reference' }, 400)
         }
         try {
             const externalRefs = await engine.mutateSessionExternalRefs(resolved.sessionId, (current) =>

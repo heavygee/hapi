@@ -1,11 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
+import { SignJWT } from 'jose'
 import type { BoardItemsResponse, BoardsResponse } from '@hapi/protocol'
 import type { WebAppEnv } from '../middleware/auth'
-import { createBoardRoutes, fetchAllItemComments, fetchAllProjectItems, GhGraphqlNotFoundError, makeBoardId, parseProjectUrl, parseValidatedItemUrl, PROJECT_QUERY, PROJECT_QUERY_FILTERED, resolveProjectView } from './todoBoard'
+import { createBoardRoutes, CreateIssueAssigneesFailedError, fetchAllItemComments, fetchAllProjectItems, GhGraphqlNotFoundError, isGhVersionBelow, makeBoardId, parseGhVersion, parseProjectUrl, parseValidatedItemUrl, PROJECT_QUERY, PROJECT_QUERY_FILTERED, resolveProjectView } from './todoBoard'
+import { signBoardItemRecoveryToken, verifyBoardItemRecoveryToken } from '../authTokens'
 
 const ENV_KEYS = [
     'HAPI_BOARD_HOST',
@@ -14,7 +17,8 @@ const ENV_KEYS = [
     'HAPI_BOARD_STATUS_FIELD',
     'HAPI_BOARD_DONE_VALUES',
     'HAPI_BOARD_LABEL',
-    'HAPI_BOARD_ALLOWED_HOSTS'
+    'HAPI_BOARD_ALLOWED_HOSTS',
+    'HAPI_BOARD_ALLOW_INTERNAL_GITHUB_FALLBACK'
 ] as const
 
 // A dev machine actually configured to use this feature plausibly has one or
@@ -51,10 +55,13 @@ afterEach(async () => {
     await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-const UNUSED_ACTIONS: Parameters<typeof createBoardRoutes>[4] = {
+const TEST_JWT_SECRET = new TextEncoder().encode('todo-board-test-secret')
+
+const UNUSED_ACTIONS: Parameters<typeof createBoardRoutes>[5] = {
     close: async () => { throw new Error('close action not mocked for this test') },
     reopen: async () => { throw new Error('reopen action not mocked for this test') },
     comment: async () => { throw new Error('comment action not mocked for this test') },
+    edit: async () => { throw new Error('edit action not mocked for this test') },
     setStatus: async () => { throw new Error('setStatus action not mocked for this test') },
     setAssignees: async () => { throw new Error('setAssignees action not mocked for this test') },
     createIssue: async () => { throw new Error('createIssue action not mocked for this test') },
@@ -67,20 +74,21 @@ const UNUSED_ACTIONS: Parameters<typeof createBoardRoutes>[4] = {
 // describe block). Echoes the target's own owner/number back so it always
 // satisfies isMemberOfProject's comparison, regardless of which board/env
 // config a given test uses.
-const ALWAYS_MEMBER: Parameters<typeof createBoardRoutes>[5] = (target) => ({
+const ALWAYS_MEMBER: Parameters<typeof createBoardRoutes>[6] = (target) => ({
     data: { resource: { projectItems: { nodes: [{ project: { number: target.projectNumber, owner: { login: target.ownerLogin } } }] } } }
 })
 
 async function createApp(
-    runGraphql: Parameters<typeof createBoardRoutes>[1],
-    runGraphqlTitle?: Parameters<typeof createBoardRoutes>[2],
+    runGraphql: Parameters<typeof createBoardRoutes>[2],
+    runGraphqlTitle?: Parameters<typeof createBoardRoutes>[3],
     namespace = 'default',
-    runGraphqlView?: Parameters<typeof createBoardRoutes>[3],
-    actions?: Parameters<typeof createBoardRoutes>[4],
-    runGraphqlMembership?: Parameters<typeof createBoardRoutes>[5],
-    runGraphqlAssignableUsers?: Parameters<typeof createBoardRoutes>[6],
-    runGraphqlComments?: Parameters<typeof createBoardRoutes>[7],
-    runGraphqlIssueTemplateDir?: Parameters<typeof createBoardRoutes>[8]
+    runGraphqlView?: Parameters<typeof createBoardRoutes>[4],
+    actions?: Parameters<typeof createBoardRoutes>[5],
+    runGraphqlMembership?: Parameters<typeof createBoardRoutes>[6],
+    runGraphqlAssignableUsers?: Parameters<typeof createBoardRoutes>[7],
+    runGraphqlIssueTemplateDir?: Parameters<typeof createBoardRoutes>[8],
+    runGraphqlComments?: Parameters<typeof createBoardRoutes>[9],
+    runGraphqlPlanningStatuses?: Parameters<typeof createBoardRoutes>[10]
 ) {
     const dataDir = await mkdtemp(join(tmpdir(), 'hapi-todo-board-'))
     directories.push(dataDir)
@@ -94,14 +102,16 @@ async function createApp(
     // accidentally make a network call just because they didn't pass a mock.
     app.route('/api', createBoardRoutes(
         dataDir,
+        TEST_JWT_SECRET,
         runGraphql,
         runGraphqlTitle ?? (() => ({ data: { repositoryOwner: {} } })),
         runGraphqlView ?? (() => ({ data: { repositoryOwner: {} } })),
         actions ?? UNUSED_ACTIONS,
         runGraphqlMembership ?? ALWAYS_MEMBER,
         runGraphqlAssignableUsers ?? (() => ({ data: { repository: { assignableUsers: { nodes: [] } } } })),
-        runGraphqlComments ?? (() => ({ data: { repository: { issue: { comments: { nodes: [] } } } } })),
-        runGraphqlIssueTemplateDir ?? (() => ({ data: { repository: { issueTemplateDir: null } } }))
+        runGraphqlIssueTemplateDir ?? (() => ({ data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } })),
+        runGraphqlComments ?? (() => ({ data: { resource: { comments: { nodes: [] } } } })),
+        runGraphqlPlanningStatuses ?? (() => ({ data: { repository: { planningStatuses: { nodes: [] } } } }))
     ))
     return app
 }
@@ -498,8 +508,7 @@ describe('parseValidatedItemUrl', () => {
             url: 'https://github.com/acme/widgets/issues/12',
             isPullRequest: false,
             owner: 'acme',
-            repo: 'widgets',
-            number: 12
+            repo: 'widgets'
         })
     })
 
@@ -508,8 +517,7 @@ describe('parseValidatedItemUrl', () => {
             url: 'https://github.com/acme/widgets/pull/9',
             isPullRequest: true,
             owner: 'acme',
-            repo: 'widgets',
-            number: 9
+            repo: 'widgets'
         })
     })
 
@@ -532,8 +540,7 @@ describe('parseValidatedItemUrl', () => {
             url: 'https://github.com/acme/widgets/issues/12',
             isPullRequest: false,
             owner: 'acme',
-            repo: 'widgets',
-            number: 12
+            repo: 'widgets'
         })
     })
 
@@ -544,8 +551,7 @@ describe('parseValidatedItemUrl', () => {
             url: 'https://github.com/acme/widgets/issues/12',
             isPullRequest: false,
             owner: 'acme',
-            repo: 'widgets',
-            number: 12
+            repo: 'widgets'
         })
     })
 
@@ -564,12 +570,34 @@ describe('parseValidatedItemUrl', () => {
             url: 'https://ghe.example:8443/acme/widgets/issues/12',
             isPullRequest: false,
             owner: 'acme',
-            repo: 'widgets',
-            number: 12
+            repo: 'widgets'
         })
         // Same hostname, different (or default/missing) port must still be rejected.
         expect(parseValidatedItemUrl('https://ghe.example/acme/widgets/issues/12', portedBoard)).toBeNull()
         expect(parseValidatedItemUrl('https://ghe.example:9999/acme/widgets/issues/12', portedBoard)).toBeNull()
+    })
+
+    it('normalizes an explicit default HTTPS port before comparing hosts (Codex review)', () => {
+        // A board added from a URL that explicitly includes :443 stores
+        // board.host verbatim as "ghe.example:443" (parseProjectUrl's regex
+        // doesn't normalize), but WHATWG URL.host always strips an explicit
+        // default port — so an item URL on that same host never carries
+        // :443 once parsed, and the two sides never matched without this fix.
+        const explicitDefaultPortBoard = { host: 'ghe.example:443' }
+        expect(parseValidatedItemUrl('https://ghe.example/acme/widgets/issues/12', explicitDefaultPortBoard)).toEqual({
+            url: 'https://ghe.example/acme/widgets/issues/12',
+            isPullRequest: false,
+            owner: 'acme',
+            repo: 'widgets'
+        })
+        expect(parseValidatedItemUrl('https://ghe.example:443/acme/widgets/issues/12', explicitDefaultPortBoard)).toEqual({
+            url: 'https://ghe.example/acme/widgets/issues/12',
+            isPullRequest: false,
+            owner: 'acme',
+            repo: 'widgets'
+        })
+        // A genuinely different host must still be rejected.
+        expect(parseValidatedItemUrl('https://attacker.example/acme/widgets/issues/12', explicitDefaultPortBoard)).toBeNull()
     })
 })
 
@@ -696,19 +724,15 @@ describe('PROJECT_QUERY (unfiltered board path sends no item/status predicate)',
 })
 
 describe('fetchAllItemComments (Codex review, hapi#238: comments(last: 100) silently dropped older comments)', () => {
-    function page(ids: string[], hasNextPage: boolean, endCursor: string | null = null, onPullRequest = false) {
+    function page(ids: string[], hasNextPage: boolean, endCursor: string | null = null): string {
         const comments = { nodes: ids.map(id => ({ id })), pageInfo: { hasNextPage, endCursor } }
-        return JSON.stringify({
-            data: {
-                repository: onPullRequest ? { pullRequest: { comments } } : { issue: { comments } }
-            }
-        })
+        return JSON.stringify({ data: { resource: { comments } } })
     }
 
     it('returns a single page unchanged when there is nothing more to fetch', async () => {
         const execPage = async () => page(['a', 'b'], false)
         const result = await fetchAllItemComments(execPage)
-        expect(result.data?.repository?.issue?.comments?.nodes?.map(n => n?.id)).toEqual(['a', 'b'])
+        expect(result.data?.resource?.comments?.nodes?.map(n => n?.id)).toEqual(['a', 'b'])
     })
 
     it('follows pageInfo.endCursor across pages and merges every comment into one list, oldest first', async () => {
@@ -720,17 +744,8 @@ describe('fetchAllItemComments (Codex review, hapi#238: comments(last: 100) sile
             return page(['d'], false)
         }
         const result = await fetchAllItemComments(execPage)
-        expect(result.data?.repository?.issue?.comments?.nodes?.map(n => n?.id)).toEqual(['a', 'b', 'c', 'd'])
+        expect(result.data?.resource?.comments?.nodes?.map(n => n?.id)).toEqual(['a', 'b', 'c', 'd'])
         expect(calls).toEqual([undefined, 'cursor-1', 'cursor-2'])
-    })
-
-    it('paginates the pullRequest branch the same way as the issue branch', async () => {
-        const execPage = async (after: string | undefined) => {
-            if (after === undefined) return page(['a'], true, 'cursor-1', true)
-            return page(['b'], false, null, true)
-        }
-        const result = await fetchAllItemComments(execPage)
-        expect(result.data?.repository?.pullRequest?.comments?.nodes?.map(n => n?.id)).toEqual(['a', 'b'])
     })
 
     it('stops at the page cap instead of looping forever on a pathological thread', async () => {
@@ -741,17 +756,17 @@ describe('fetchAllItemComments (Codex review, hapi#238: comments(last: 100) sile
         }
         const result = await fetchAllItemComments(execPage)
         expect(calls).toBe(10)
-        expect(result.data?.repository?.issue?.comments?.nodes?.length).toBe(10)
+        expect(result.data?.resource?.comments?.nodes?.length).toBe(10)
     })
 
     it('returns top-level errors from the first page immediately, without paginating further', async () => {
         let calls = 0
         const execPage = async () => {
             calls += 1
-            return JSON.stringify({ errors: [{ message: 'Could not resolve to an Issue' }] })
+            return JSON.stringify({ errors: [{ message: 'Could not resolve to a ProjectItem' }] })
         }
         const result = await fetchAllItemComments(execPage)
-        expect(result.errors).toEqual([{ message: 'Could not resolve to an Issue' }])
+        expect(result.errors).toEqual([{ message: 'Could not resolve to a ProjectItem' }])
         expect(calls).toBe(1)
     })
 
@@ -1225,6 +1240,123 @@ describe('POST /api/todo-boards/:id/items/comment', () => {
     })
 })
 
+describe('POST /api/todo-boards/:id/items/edit', () => {
+    beforeEach(() => {
+        process.env.HAPI_BOARD_OWNER = 'heavygee'
+        process.env.HAPI_BOARD_NUMBER = '6'
+    })
+
+    it('edits the title via the edit action', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            edit: async (target, fields) => { calls.push([target, fields]) }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([[
+            { host: 'github.com', url: VALID_ITEM_URL, isPullRequest: false },
+            { title: 'New title', body: undefined }
+        ]])
+    })
+
+    it('edits the body via the edit action, including clearing it to an empty string', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            edit: async (target, fields) => { calls.push([target, fields]) }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, body: '' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([[
+            { host: 'github.com', url: VALID_ITEM_URL, isPullRequest: false },
+            { title: undefined, body: '' }
+        ]])
+    })
+
+    it('edits both title and body in one call', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            edit: async (target, fields) => { calls.push([target, fields]) }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title', body: 'New body' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([[
+            { host: 'github.com', url: VALID_ITEM_URL, isPullRequest: false },
+            { title: 'New title', body: 'New body' }
+        ]])
+    })
+
+    it('rejects a request with neither title nor body', async () => {
+        const app = await createApp(() => ({ data: {} }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects an empty title (title is a label, not clearable)', async () => {
+        const app = await createApp(() => ({ data: {} }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: '' })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('404s for an unknown board', async () => {
+        const app = await createApp(() => ({ data: {} }))
+        const response = await app.request('/api/todo-boards/unknown/items/edit', {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title' })
+        })
+        expect(response.status).toBe(404)
+    })
+
+    it('403s for a non-default namespace', async () => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'some-other-namespace')
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title' })
+        })
+        expect(response.status).toBe(403)
+    })
+
+    it('rejects an item URL that is not a member of this board\'s project — same gate as every write action', async () => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, () => ({
+            data: { resource: { projectItems: { nodes: [] } } }
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title' })
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('surfaces a failed gh invocation as a 502, not a silently-swallowed success', async () => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            edit: async () => { throw new Error('gh issue edit failed') }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, title: 'New title' })
+        })
+        expect(response.status).toBe(502)
+    })
+})
+
 describe('POST /api/todo-boards/:id/items/status', () => {
     beforeEach(() => {
         process.env.HAPI_BOARD_OWNER = 'heavygee'
@@ -1280,6 +1412,146 @@ describe('POST /api/todo-boards/:id/items/status', () => {
             fieldName: 'Status',
             status: null
         }])
+    })
+
+    // GitHub's 2026-11-23 native issue-statuses preview: a Project status
+    // write whose value name matches a CLOSED-category native status closes
+    // the real issue as a GitHub-side effect — confirmed live against
+    // heavygee/hapi-demo-board (assessment session, 2026-11-26). These guard
+    // the 409-before-write behavior that stops that from happening silently.
+    it('409s instead of calling setStatus when the target status resolves to a CLOSED native status', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => ({
+            data: { repository: { planningStatuses: { nodes: [
+                { name: 'Todo', category: { state: 'OPEN' } },
+                { name: 'Done', category: { state: 'CLOSED' } }
+            ] } } }
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'Done' })
+        })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'Setting status to "Done" will also close this issue on GitHub (native status "Done")',
+            requiresConfirmation: true,
+            nativeStatusName: 'Done'
+        })
+        expect(calls).toEqual([])
+    })
+
+    it('matches a closing native status case-insensitively (confirmed live: "In Progress" synced to native "In progress")', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => ({
+            data: { repository: { planningStatuses: { nodes: [
+                { name: 'Not planned', category: { state: 'CLOSED' } }
+            ] } } }
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'NOT PLANNED' })
+        })
+        expect(response.status).toBe(409)
+        expect(calls).toEqual([])
+    })
+
+    it('proceeds with setStatus once the caller resubmits with confirmCloses: true', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => ({
+            data: { repository: { planningStatuses: { nodes: [
+                { name: 'Done', category: { state: 'CLOSED' } }
+            ] } } }
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'Done', confirmCloses: true })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([{
+            host: 'github.com',
+            ownerLogin: 'heavygee',
+            projectNumber: 6,
+            url: VALID_ITEM_URL,
+            fieldName: 'Status',
+            status: 'Done'
+        }])
+    })
+
+    it('proceeds with setStatus when the target status does not match any CLOSED native status', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => ({
+            data: { repository: { planningStatuses: { nodes: [
+                { name: 'Todo', category: { state: 'OPEN' } },
+                { name: 'Done', category: { state: 'CLOSED' } }
+            ] } } }
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'Todo' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls.length).toBe(1)
+    })
+
+    it('fails open (proceeds with setStatus) when the native-status lookup errors, same as the gh-version probe above', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => {
+            throw new Error('network blip')
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'Done' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls.length).toBe(1)
+    })
+
+    it('fails open when the lookup returns a GraphQL-level error', async () => {
+        const calls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async (target) => { calls.push(target) }
+        }, undefined, undefined, undefined, undefined, () => ({
+            errors: [{ message: 'Field \'planningStatuses\' doesn\'t exist on type \'Repository\'' }]
+        }))
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: 'Done' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls.length).toBe(1)
+    })
+
+    it('never checks native status at all when clearing (status: null) — nothing to match against', async () => {
+        const planningStatusCalls: unknown[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            setStatus: async () => {}
+        }, undefined, undefined, undefined, undefined, (target) => {
+            planningStatusCalls.push(target)
+            return { data: { repository: { planningStatuses: { nodes: [] } } } }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url: VALID_ITEM_URL, status: null })
+        })
+        expect(response.status).toBe(200)
+        expect(planningStatusCalls).toEqual([])
     })
 })
 
@@ -1405,11 +1677,11 @@ describe('GET /api/todo-boards/:id/items/comments', () => {
         ...overrides
     })
 
-    it('fetches comments for an issue, scoped to its own repo via owner/repo/number', async () => {
+    it('fetches comments for the item via a single resource(url:) query, scoped by host + url only', async () => {
         const calls: unknown[] = []
-        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, (target) => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, undefined, (target) => {
             calls.push(target)
-            return { data: { repository: { issue: { comments: { nodes: [makeCommentNode()] } } } } }
+            return { data: { resource: { comments: { nodes: [makeCommentNode()] } } } }
         })
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/comments?url=${encodeURIComponent(VALID_ITEM_URL)}`)
         expect(response.status).toBe(200)
@@ -1425,31 +1697,26 @@ describe('GET /api/todo-boards/:id/items/comments', () => {
                 minimizedReason: null
             }]
         })
-        expect(calls).toEqual([{ host: 'github.com', owner: 'heavygee', repo: 'hapi-demo-board', number: 1, isPullRequest: false }])
+        expect(calls).toEqual([{ host: 'github.com', url: VALID_ITEM_URL }])
     })
 
-    // Asking GitHub for `pullRequest(number:)` on an issue number (or vice
-    // versa) comes back as a top-level GraphQL error, not a null field, and
-    // `gh api graphql` treats that as a hard failure — so the query must
-    // branch on isPullRequest rather than asking for both in one request
-    // (see the comment above ISSUE_COMMENTS_QUERY/PR_COMMENTS_QUERY).
-    it('reads comments from the pullRequest branch when the item is a PR', async () => {
-        const calls: unknown[] = []
-        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, (target) => {
-            calls.push(target)
-            return { data: { repository: { pullRequest: { comments: { nodes: [makeCommentNode({ id: 'IC_pr' })] } } } } }
-        })
+    // Same resource(url:) + inline-fragment shape works unchanged for a PR —
+    // no isPullRequest branching needed, unlike a number-keyed
+    // issue(number:)/pullRequest(number:) pair would require.
+    it('reads comments for a PR item the same way, via the PullRequest fragment', async () => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, undefined, () => ({
+            data: { resource: { comments: { nodes: [makeCommentNode({ id: 'IC_pr' })] } } }
+        }))
         const pullUrl = 'https://github.com/heavygee/hapi-demo-board/pull/9'
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/comments?url=${encodeURIComponent(pullUrl)}`)
         expect(response.status).toBe(200)
         const body = await response.json() as { comments: Array<{ id: string }> }
         expect(body.comments.map(c => c.id)).toEqual(['IC_pr'])
-        expect(calls).toEqual([{ host: 'github.com', owner: 'heavygee', repo: 'hapi-demo-board', number: 9, isPullRequest: true }])
     })
 
     it('drops a malformed (null) comment node instead of throwing', async () => {
-        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, () => ({
-            data: { repository: { issue: { comments: { nodes: [makeCommentNode(), null] } } } }
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, undefined, () => ({
+            data: { resource: { comments: { nodes: [makeCommentNode(), null] } } }
         }))
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/comments?url=${encodeURIComponent(VALID_ITEM_URL)}`)
         expect(response.status).toBe(200)
@@ -1458,8 +1725,8 @@ describe('GET /api/todo-boards/:id/items/comments', () => {
     })
 
     it('maps a null comment author to null instead of crashing (deleted account)', async () => {
-        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, () => ({
-            data: { repository: { issue: { comments: { nodes: [makeCommentNode({ author: null })] } } } }
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, undefined, () => ({
+            data: { resource: { comments: { nodes: [makeCommentNode({ author: null })] } } }
         }))
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/comments?url=${encodeURIComponent(VALID_ITEM_URL)}`)
         expect(response.status).toBe(200)
@@ -1494,7 +1761,7 @@ describe('GET /api/todo-boards/:id/items/comments', () => {
     })
 
     it('surfaces a GraphQL-level error as a 502', async () => {
-        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, () => ({
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, undefined, undefined, undefined, undefined, () => ({
             errors: [{ message: 'boom' }]
         }))
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items/comments?url=${encodeURIComponent(VALID_ITEM_URL)}`)
@@ -1594,6 +1861,7 @@ describe('GET /api/todo-boards/:id/issue-templates', () => {
 
     const BUG_REPORT_YAML = `
 name: Bug report
+description: File a bug report
 body:
   - type: input
     id: contact
@@ -1625,8 +1893,8 @@ body:
 
     it('returns blankAllowed: true with an empty template list when the repo has no .github/ISSUE_TEMPLATE directory at all', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
-            () => ({ data: { repository: { issueTemplateDir: null } } })
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            () => ({ data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } })
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/hapi`)
         expect(response.status).toBe(200)
@@ -1636,16 +1904,27 @@ body:
         expect(body.githubNewIssueUrl).toBe('https://github.com/heavygee/hapi/issues/new/choose')
     })
 
-    it('inherits templates and blank_issues_enabled from the owner\'s .github repo when the target has no directory of its own', async () => {
+    // Templates AND policy both inherit from .github here (review finding,
+    // tiann/hapi#2147, round 9→11): blankAllowed is the conjunction of the
+    // target's own isBlankIssuesEnabled (viewer-eligible: true) and the
+    // APPLICABLE config's blank_issues_enabled (inherited from .github's
+    // PUBLIC, eligible config.yml: false) — the viewer check alone isn't
+    // sufficient (it's eligible-to-this-viewer, not the repo's actual
+    // policy; round 11 found isBlankIssuesEnabled reads true for a
+    // WRITE-access viewer even on a repo whose own config disables blank
+    // issues), so the real policy still has to come from the applicable
+    // config.yml.
+    it('inherits both templates and blank-issue policy from the owner\'s .github repo when the target has no directory of its own', async () => {
         const calls: string[] = []
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             (target: { repo: string }) => {
                 calls.push(target.repo)
                 if (target.repo === '.github') {
                     return {
                         data: {
                             repository: {
+                                visibility: 'PUBLIC',
                                 issueTemplateDir: {
                                     entries: [
                                         { name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } },
@@ -1656,7 +1935,7 @@ body:
                         }
                     }
                 }
-                return { data: { repository: { issueTemplateDir: null } } }
+                return { data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } }
             }
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
@@ -1667,13 +1946,137 @@ body:
         expect(calls).toEqual(['no-local-templates', '.github'])
     })
 
-    it('does not fall back to .github when the target repo has its own directory, even an empty one', async () => {
+    // Review finding: GitHub only inherits default community files from a
+    // PUBLIC .github repo — a private one (readable here only because the
+    // hub's gh account happens to have access) must not leak its templates
+    // into a board for a repo GitHub itself would never apply them to.
+    // blankAllowed stays true too: PRIVATE is determinately inapplicable
+    // (not unresolved), so its config.yml is ignored and the true default
+    // stands — same policy outcome as "no .github repo at all."
+    it('does not inherit templates from a private .github repo', async () => {
         const calls: string[] = []
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             (target: { repo: string }) => {
                 calls.push(target.repo)
-                return { data: { repository: { issueTemplateDir: { entries: [] } } } }
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PRIVATE',
+                                issueTemplateDir: {
+                                    entries: [
+                                        { name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } },
+                                        { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+                return { data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(true)
+        expect(calls).toEqual(['no-local-templates', '.github'])
+    })
+
+    // Review finding (second pass): isPrivate is true for BOTH private and
+    // internal repos, so the first fix also wrongly rejected a managed-user
+    // organization's internal .github repo — GitHub's own default-community-
+    // files docs require inheriting from it for those orgs. visibility is
+    // the field that actually distinguishes PRIVATE from INTERNAL.
+    //
+    // Review finding (third pass): internal-repo inheritance is an EMU-org
+    // policy, not a general Enterprise-Cloud one, and nothing distinguishes
+    // the two via API — so this defaults to ineligible and requires an
+    // explicit operator opt-in for the EMU case (see the sibling test
+    // below for that case). Unlike the private-repo test above, INTERNAL
+    // without opt-in is genuinely unresolved (not determinately
+    // inapplicable) — so blankAllowed still fails closed here, even
+    // though the target's own isBlankIssuesEnabled is true.
+    it('does not inherit templates from an internal .github repo by default, and fails closed on blank issues', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'INTERNAL',
+                                issueTemplateDir: {
+                                    entries: [
+                                        { name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } },
+                                        { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+                return { data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['no-local-templates', '.github'])
+    })
+
+    it('inherits from an internal .github repo when the operator opts in (GitHub Enterprise Managed User org)', async () => {
+        process.env.HAPI_BOARD_ALLOW_INTERNAL_GITHUB_FALLBACK = '1'
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'INTERNAL',
+                                issueTemplateDir: {
+                                    entries: [
+                                        { name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } },
+                                        { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+                return { data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: Array<{ id: string }>; blankAllowed: boolean }
+        expect(body.templates.map(t => t.id)).toEqual(['bug_report.yml'])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['no-local-templates', '.github'])
+    })
+
+    it('does not fall back to .github when the target repo already has a usable template of its own', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                return {
+                    data: {
+                        repository: {
+                            issueTemplateDir: { entries: [{ name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } }] }
+                        }
+                    }
+                }
             }
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/hapi`)
@@ -1681,10 +2084,286 @@ body:
         expect(calls).toEqual(['hapi'])
     })
 
+    // Review finding (tiann/hapi#2147): a directory that *exists* but defines
+    // nothing GitHub's own chooser would recognize — a README.md documenting
+    // the templates, or genuinely no entries at all — must still trigger the
+    // owner's `.github` inheritance fallback for the template LIST. The old
+    // check only asked whether the directory was present, not whether it
+    // had a template or config.yml.
+    it('falls back to .github when the target directory exists but only has a README', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'README.md', object: { text: 'See the templates above.' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/readme-only`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        // The applicable policy inherits from .github's config.yml (false)
+        // even though the target's own isBlankIssuesEnabled is true — the
+        // conjunction needs both to say yes.
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['readme-only', '.github'])
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up on the README-only fix
+    // above): a directory entry that *is* a .yml file still gets pushed
+    // into the picker's template list as a `kind: 'unsupported'` entry
+    // even when it's genuinely malformed (not just a feature HAPI doesn't
+    // render) — unlike README.md, nothing filters it out of the discovery
+    // loop. Treating its mere presence as "local coverage" blocked the
+    // owner's inheritance fallback for a repo whose only local file
+    // GitHub's own chooser would never have offered either.
+    it('falls back to .github when the target directory exists but only has a malformed YAML file', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'broken.yml', object: { text: 'name: Broken\nbody: []' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/malformed-only`)
+        expect(response.status).toBe(200)
+        // Inheritance replaces the whole TEMPLATE LIST with .github's own
+        // content (just its config.yml here, no templates of its own) —
+        // the malformed local file isn't merged in alongside it. The
+        // applicable policy also inherits from that same config.yml.
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['malformed-only', '.github'])
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up): a config.yml that
+    // exists but doesn't parse used to count as hasConfig: true, wrongly
+    // blocking inheritance of the owner's TEMPLATE LIST even though the
+    // local file provides no real configuration to override it with.
+    it('falls back to .github when the target directory exists but only has an unparseable config.yml', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'config.yml', object: { text: ': : not yaml {{{' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/bad-config`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['bad-config', '.github'])
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up): a config.yml containing
+    // a bare YAML scalar parses without throwing — asRecord silently
+    // coerces it to {}, which the prior fix's try/catch-only check read as
+    // a valid local override even though there's no real configuration in it.
+    it('falls back to .github when the target directory exists but only has a config.yml that parses to a scalar', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'config.yml', object: { text: 'true' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/scalar-config`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['scalar-config', '.github'])
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up), confirmed live via GraphQL
+    // against two real public repos before fixing anything: GitHub's own
+    // chooser does not recognize a `.yaml` extension at all — only `.yml`
+    // (and `.md` for legacy templates). `bmad-code-org/BMAD-METHOD`'s
+    // `config.yaml` declares two `contact_links` and `blank_issues_enabled`,
+    // but GitHub's `Repository.contactLinks`/`isBlankIssuesEnabled` fields
+    // return `[]`/`true` (GitHub's own defaults, i.e. the file is invisible
+    // to GitHub) — while `kubevela/kubevela`'s `config.yml` correctly
+    // surfaces its declared links and `false`. The previous fix (fallback
+    // scoped to GitHub-valid local coverage) still missed this because it
+    // trusted the parser's OWN filename match (`config.yml` OR `config.yaml`)
+    // as proof GitHub would read the file, rather than checking whether
+    // GitHub's real chooser recognizes that filename at all. A repo whose
+    // only local file is `config.yaml` must still inherit the owner's
+    // `.github` policy, exactly as if that file didn't exist.
+    it('falls back to .github when the target directory exists but only has a config.yaml (GitHub does not recognize that extension)', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'config.yaml', object: { text: 'blank_issues_enabled: true' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/yaml-config`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['yaml-config', '.github'])
+    })
+
+    // Same mechanism, one level up: a `.yaml`-extension FORM template
+    // (not just config) is equally invisible to GitHub's real chooser.
+    // GitHub's own docs instruct creating a form at the exact path
+    // `.github/ISSUE_TEMPLATE/FORM-NAME.yml` and never document `.yaml` as
+    // an accepted alternative (the GraphQL `Repository.issueTemplates`
+    // field can't independently confirm this specific case — it only ever
+    // surfaces legacy `.md` templates, empty for real `.yml` forms too, as
+    // verified against `bmad-code-org/BMAD-METHOD`'s own `.md` templates
+    // being the only ones listed). A repo whose only local candidate is a
+    // `.yaml` form template must be treated the same as having no local
+    // templates at all.
+    it('falls back to .github when the target directory exists but only has a .yaml-extension form template (GitHub does not recognize that extension)', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: {
+                                entries: [{
+                                    name: 'bug-report.yaml',
+                                    object: { text: 'name: Bug Report\ndescription: File a bug\nbody:\n  - type: textarea\n    id: repro\n    attributes:\n      label: Repro steps' }
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/yaml-template`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['yaml-template', '.github'])
+    })
+
     it('does not recurse when the target repo being queried is already .github', async () => {
         const calls: string[] = []
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             (target: { repo: string }) => {
                 calls.push(target.repo)
                 return { data: { repository: { issueTemplateDir: null } } }
@@ -1697,8 +2376,8 @@ body:
 
     it('falls back to the empty result when the owner has no .github repo either', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
-            () => ({ data: { repository: { issueTemplateDir: null } } })
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            () => ({ data: { repository: { isBlankIssuesEnabled: true, issueTemplateDir: null } } })
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
         expect(response.status).toBe(200)
@@ -1715,16 +2394,68 @@ body:
     // all. Without a dedicated try/catch around the optional fallback, this
     // rejection reached the route's outer catch and 502'd "New card" for
     // the ordinary case of a valid repo with no templates of its own.
-    it('still returns the empty result, not a 502, when the .github lookup rejects with NOT_FOUND (gh exits nonzero)', async () => {
+    //
+    // Still returns 200 with an empty template list — that part of the
+    // outcome doesn't change. blankAllowed fails closed here even though
+    // the target's own isBlankIssuesEnabled is true (review finding,
+    // tiann/hapi#2147, round 11, narrowed to Organization owners in round
+    // 13 — see the User-owner sibling below for the opposite outcome):
+    // NOT_FOUND on `.github` means "can't read it," not "it doesn't
+    // exist," for an ORGANIZATION owner specifically, because an eligible
+    // internal `.github` repo could be hidden from this credential (round
+    // 10's EMU reasoning) — this hub can't rule that out, so applicability
+    // stays unresolved and the policy half of the answer fails closed
+    // regardless of what the viewer-eligibility half says.
+    it('fails closed on blankAllowed even though the target\'s own isBlankIssuesEnabled is true, when the .github lookup rejects with NOT_FOUND for an Organization owner', async () => {
         const calls: string[] = []
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             (target: { repo: string }) => {
                 calls.push(target.repo)
                 if (target.repo === '.github') {
                     throw new GhGraphqlNotFoundError("gh api graphql failed: GraphQL: Could not resolve to a Repository with the name '.github'. (repository)")
                 }
-                return { data: { repository: { issueTemplateDir: null } } }
+                return {
+                    data: {
+                        repositoryOwner: { __typename: 'Organization' },
+                        repository: { isBlankIssuesEnabled: true, issueTemplateDir: null }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['no-local-templates', '.github'])
+    })
+
+    // The User-owner opposite of the test above (review finding,
+    // tiann/hapi#2147, round 13, confirmed against tiann/eadb:
+    // isBlankIssuesEnabled: true at viewerPermission: READ — no elevated
+    // access, so that true is genuinely policy-derived). A personal
+    // account's eligible defaults can only ever come from a PUBLIC
+    // `.github` repo — never PRIVATE, and INTERNAL isn't even a
+    // visibility a personal account's repo can have — and a public repo
+    // is visible to any authenticated credential, so this hub's own
+    // authenticated NOT_FOUND already proves none exists. That's a
+    // determinate absence, not an unresolved one: blankAllowed survives.
+    it('does not fail closed on blankAllowed when the .github lookup rejects with NOT_FOUND for a personal (User) owner', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    throw new GhGraphqlNotFoundError("gh api graphql failed: GraphQL: Could not resolve to a Repository with the name '.github'. (repository)")
+                }
+                return {
+                    data: {
+                        repositoryOwner: { __typename: 'User' },
+                        repository: { isBlankIssuesEnabled: true, issueTemplateDir: null }
+                    }
+                }
             }
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
@@ -1733,6 +2464,26 @@ body:
         expect(body.templates).toEqual([])
         expect(body.blankAllowed).toBe(true)
         expect(calls).toEqual(['no-local-templates', '.github'])
+    })
+
+    // Sibling of the test above with the viewer-eligibility half ALSO
+    // false, just to pin that either half failing is enough on its own —
+    // the conjunction doesn't require both reasons to agree.
+    it('also fails closed when the target\'s own isBlankIssuesEnabled is false and .github is unreadable', async () => {
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                if (target.repo === '.github') {
+                    throw new GhGraphqlNotFoundError("gh api graphql failed: GraphQL: Could not resolve to a Repository with the name '.github'. (repository)")
+                }
+                return { data: { repository: { isBlankIssuesEnabled: false, issueTemplateDir: null } } }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/no-local-templates`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
     })
 
     // Review finding, second pass: the first fix swallowed *every* error from
@@ -1744,7 +2495,7 @@ body:
     // swallowed; anything else must still 502.
     it('still 502s when the .github lookup fails for a reason other than NOT_FOUND', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             (target: { repo: string }) => {
                 if (target.repo === '.github') {
                     throw new Error('gh api graphql failed: HTTP 401: Bad credentials')
@@ -1756,12 +2507,13 @@ body:
         expect(response.status).toBe(502)
     })
 
-    it('parses .yml forms and .md legacy templates, skips config.yml as a template entry, and reads blank_issues_enabled from it', async () => {
+    it('parses .yml forms and .md legacy templates, skips config.yml as a template entry', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             () => ({
                 data: {
                     repository: {
+                        isBlankIssuesEnabled: false,
                         issueTemplateDir: {
                             entries: [
                                 { name: 'bug_report.yml', object: { text: BUG_REPORT_YAML } },
@@ -1783,15 +2535,60 @@ body:
         expect(body.githubNewIssueUrl).toBe('https://github.com/heavygee/hapi/issues/new/choose')
     })
 
-    it('honors blank_issues_enabled: false even when every template is unsupported (operator ruling, hapi#238: do not fall back to blank)', async () => {
+    it('excludes README.md from the template list — a widespread convention for documenting the directory, not a template GitHub itself would offer', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             () => ({
                 data: {
                     repository: {
                         issueTemplateDir: {
                             entries: [
-                                { name: 'weird.yml', object: { text: 'body:\n  - type: some-future-type\n    id: x\n    attributes:\n      label: X' } },
+                                { name: 'README.md', object: { text: 'These templates follow our usual format.' } },
+                                { name: 'feature_request.md', object: { text: '---\nname: Feature\n---\nBody text' } }
+                            ]
+                        }
+                    }
+                }
+            })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/hapi`)
+        const body = await response.json() as { templates: Array<{ id: string }> }
+        expect(body.templates.map(t => t.id)).toEqual(['feature_request.md'])
+    })
+
+    it('excludes a non-README .md with no valid name/about frontmatter from the template list', async () => {
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        isBlankIssuesEnabled: false,
+                        issueTemplateDir: {
+                            entries: [
+                                { name: 'notes.md', object: { text: 'Just some ordinary notes, no frontmatter at all.' } },
+                                { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
+                            ]
+                        }
+                    }
+                }
+            })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/hapi`)
+        const body = await response.json() as { templates: Array<{ id: string }>; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+    })
+
+    it('honors isBlankIssuesEnabled: false even when every template is unsupported (operator ruling, hapi#238: do not fall back to blank)', async () => {
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        isBlankIssuesEnabled: false,
+                        issueTemplateDir: {
+                            entries: [
+                                { name: 'weird.yml', object: { text: 'name: Weird\nbody:\n  - type: some-future-type\n    id: x\n    attributes:\n      label: X' } },
                                 { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
                             ]
                         }
@@ -1808,7 +2605,7 @@ body:
 
     it('surfaces a GraphQL-level error as a 502', async () => {
         const app = await createApp(
-            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined, undefined,
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
             () => ({ errors: [{ message: 'rate limited' }] })
         )
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/hapi`)
@@ -1836,12 +2633,251 @@ describe('POST /api/todo-boards/:id/items (create a card)', () => {
         })
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
             method: 'POST',
-            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'New bug', body: '### What\n\nBroke.', labels: ['bug'], assignees: [] })
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'New bug', body: '### What\n\nBroke.', templateId: null, templateRevision: null, labels: ['bug'], assignees: [] })
         })
         expect(response.status).toBe(200)
         const body = await response.json() as { ok: true; url: string }
         expect(body.url).toBe('https://github.com/heavygee/hapi/issues/42')
         expect(calls).toEqual(['createIssue:heavygee/hapi', 'addItemToProject:https://github.com/heavygee/hapi/issues/42'])
+    })
+
+    // Regression (bot review, hapi#238): the route used to trust whatever
+    // the client sent with no re-check against the repo's CURRENT policy —
+    // a maintainer disabling blank issues between picker-open and submit
+    // left a window where this route filed one anyway.
+    it('rejects a blank-issue submission when the repo currently disables blank issues', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/42' }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({ data: { repository: { isBlankIssuesEnabled: false, issueTemplateDir: null } } })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null })
+        })
+        expect(response.status).toBe(409)
+        expect(calls).toEqual([])
+    })
+
+    // Review finding (tiann/hapi#2147, round 11): blankIssuesEnabled is read
+    // directly from the target's own isBlankIssuesEnabled (GitHub's own,
+    // already inheritance-resolved field) — the write route must respect
+    // it the same way the picker does, independent of whether `.github`
+    // itself is public, private, readable, or exists at all. The prior
+    // version of this coverage asserted outcomes reconstructed from
+    // `.github`'s own visibility/config.yml (PRIVATE vs INTERNAL), which
+    // no longer has anything to do with authorization on either route.
+    it('rejects a blank-issue submission when the target\'s own isBlankIssuesEnabled is false', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/42' }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({ data: { repository: { isBlankIssuesEnabled: false, issueTemplateDir: null } } })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null })
+        })
+        expect(response.status).toBe(409)
+        expect(calls).toEqual([])
+    })
+
+    // Review finding (round 10): a current, revision-matching template was
+    // enough to pass the old checks even if the submitted answers didn't
+    // satisfy the template's own required/min_length rules — the request
+    // schema carried no answers at all, so there was nothing to validate.
+    // The hub must now derive the body itself from CURRENT fields + the
+    // submitted answers (same formatIssueBody the picker's preview uses),
+    // not trust whatever markdown the client rendered.
+    const FORM_WITH_REQUIRED_FIELD_YAML = `
+name: Bug report
+description: File a bug report
+labels: [bug, needs-triage]
+assignees: [octocat]
+body:
+  - type: input
+    id: contact
+    attributes:
+      label: Contact
+    validations:
+      required: true
+      min_length: 3
+`
+    const formTemplateRevision = createHash('sha256').update(FORM_WITH_REQUIRED_FIELD_YAML).digest('hex')
+
+    // Review finding (round 10, bot re-raise): the body derivation above
+    // closed one half of the client-trust gap, but labels/assignees were
+    // still whatever the client sent — a submission with a current,
+    // revision-matching template could still carry labels or assignees
+    // the template itself never declared. These are template policy the
+    // same way blank_issues_enabled is, so they must come from the CURRENT
+    // template too, not the client's draft of it.
+    it('derives the issue body, labels, and assignees from the current template, not the client-supplied values', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async (target) => {
+                    calls.push(`createIssue:${target.repo}:${target.body}:${target.labels.join(',')}:${target.assignees.join(',')}`)
+                    return 'https://github.com/heavygee/hapi/issues/42'
+                },
+                addItemToProject: async (target) => {
+                    calls.push(`addItemToProject:${target.issueUrl}`)
+                }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        issueTemplateDir: {
+                            entries: [{ name: 'bug_report.yml', object: { text: FORM_WITH_REQUIRED_FIELD_YAML } }]
+                        }
+                    }
+                }
+            })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi',
+                title: 'T',
+                // The client's own rendered body AND labels/assignees are
+                // deliberately wrong here — proves the hub re-derives all
+                // three from the current template rather than trusting them.
+                body: 'this should never reach GitHub',
+                labels: ['spoofed-label'],
+                assignees: ['spoofed-assignee'],
+                answers: [{ kind: 'input', id: 'contact', value: 'me@example.com' }],
+                templateId: 'bug_report.yml',
+                templateRevision: formTemplateRevision
+            })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([
+            'createIssue:heavygee/hapi:### Contact\n\nme@example.com:bug,needs-triage:octocat',
+            'addItemToProject:https://github.com/heavygee/hapi/issues/42'
+        ])
+    })
+
+    it('rejects a submission whose answers do not satisfy the current template\'s required fields', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/42' }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        issueTemplateDir: {
+                            entries: [{ name: 'bug_report.yml', object: { text: FORM_WITH_REQUIRED_FIELD_YAML } }]
+                        }
+                    }
+                }
+            })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi',
+                title: 'T',
+                body: 'B',
+                // No answers at all — a client that skips its own
+                // validation (bug, or a non-browser caller) must not be
+                // able to file past the hub's own gate.
+                answers: [],
+                templateId: 'bug_report.yml',
+                templateRevision: formTemplateRevision
+            })
+        })
+        expect(response.status).toBe(400)
+        expect(calls).toEqual([])
+    })
+
+    it('rejects a submission against a template that no longer exists', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/42' }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({ data: { repository: { issueTemplateDir: { entries: [] } } } })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: 'bug_report.yml', templateRevision: 'any' })
+        })
+        expect(response.status).toBe(409)
+        expect(calls).toEqual([])
+    })
+
+    // Regression (bot review, hapi#238, follow-up): templateId existing
+    // isn't enough — a maintainer can edit a template's fields/labels in
+    // place between picker-open and submit, same id, different content.
+    //
+    // The fixture must be a genuinely USABLE template (bot review,
+    // tiann/hapi#2147, follow-up) — an earlier version of this test used a
+    // form with no `description` and a markdown-only body, which
+    // `parseIssueFormYaml` now rejects as `unsupported` on its own merits
+    // (two independent, unrelated fixes landed earlier this same PR). That
+    // made the request 409 via the EARLIER "this template is no longer
+    // available" branch (current template unresolvable) rather than the
+    // revision-mismatch branch this test claims to exercise — both return
+    // the same `code: 'template_conflict'`, so the assertion passed for
+    // the wrong reason without ever reaching `current.revision !==
+    // templateRevision` at all. Asserting the exact message (not just the
+    // shared code) keeps that distinction honest going forward.
+    it('rejects a submission against a template whose content changed since the picker fetched it', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/42' }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        issueTemplateDir: {
+                            entries: [
+                                { name: 'bug_report.yml', object: { text: 'name: Bug report\ndescription: File a bug report\nbody:\n  - type: input\n    id: contact\n    attributes:\n      label: Contact\n' } }
+                            ]
+                        }
+                    }
+                }
+            })
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B',
+                templateId: 'bug_report.yml', templateRevision: 'stale-revision-from-before-the-edit'
+            })
+        })
+        expect(response.status).toBe(409)
+        // code (review finding, hapi#2147, follow-up): the dialog's own
+        // template_conflict handling needs a machine-readable signal, not
+        // just this message's wording, to know it's safe to refetch and
+        // send the user back to pick again rather than retry as-is.
+        const body = await response.json() as { code: string, error: string }
+        expect(body.code).toBe('template_conflict')
+        expect(body.error).toBe('This template has changed since you opened it — review it again and try again')
+        expect(calls).toEqual([])
     })
 
     it('404s for an unknown board', async () => {
@@ -1866,14 +2902,45 @@ describe('POST /api/todo-boards/:id/items (create a card)', () => {
         const app = await createApp(() => ({ data: {} }))
         const badRepo = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
             method: 'POST',
-            body: JSON.stringify({ repo: 'not-a-slug', title: 'T', body: 'B' })
+            body: JSON.stringify({ repo: 'not-a-slug', title: 'T', body: 'B', templateId: null, templateRevision: null })
         })
         expect(badRepo.status).toBe(400)
         const missingTitle = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
             method: 'POST',
-            body: JSON.stringify({ repo: 'heavygee/hapi', body: 'B' })
+            body: JSON.stringify({ repo: 'heavygee/hapi', body: 'B', templateId: null, templateRevision: null })
         })
         expect(missingTitle.status).toBe(400)
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up): GitHub CLI applies
+    // assignees as a mutation separate from issue creation, and prints no
+    // URL at all if that second mutation fails — confirmed against gh
+    // CLI's own source (api.IssueCreate, v2.97.0). The issue is real and
+    // already exists; the route must report its URL the same way it
+    // already does for a failed addItemToProject, not a bare 502 that
+    // reads as "nothing happened" and invites a duplicate-creating retry.
+    it('surfaces a created-issue-but-assignees-failed error distinctly, including the created url', async () => {
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => {
+                throw new CreateIssueAssigneesFailedError('https://github.com/heavygee/hapi/issues/42', 'could not find user "ghost"')
+            },
+            addItemToProject: async () => { throw new Error('should-not-be-called') }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null })
+        })
+        expect(response.status).toBe(502)
+        const body = await response.json() as { error: string; url: string; recoveryToken: string }
+        expect(body.error).toContain('https://github.com/heavygee/hapi/issues/42')
+        expect(body.error).toContain('could not find user "ghost"')
+        expect(body.url).toBe('https://github.com/heavygee/hapi/issues/42')
+        // The token must bind the exact board/repo/url/assignees this
+        // submission resolved — not just be present (bot review,
+        // tiann/hapi#2147, follow-up).
+        const verification = await verifyBoardItemRecoveryToken(TEST_JWT_SECRET, body.recoveryToken)
+        expect(verification).toEqual({ ok: true, claims: { boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: [] } })
     })
 
     it('surfaces a failed createIssue as a 502 without attempting to add anything to the project', async () => {
@@ -1885,7 +2952,7 @@ describe('POST /api/todo-boards/:id/items (create a card)', () => {
         })
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
             method: 'POST',
-            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B' })
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null })
         })
         expect(response.status).toBe(502)
         expect(calls).toEqual([])
@@ -1899,11 +2966,294 @@ describe('POST /api/todo-boards/:id/items (create a card)', () => {
         })
         const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
             method: 'POST',
-            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B' })
+            body: JSON.stringify({ repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null })
         })
         expect(response.status).toBe(502)
-        const body = await response.json() as { error: string; url: string }
+        const body = await response.json() as { error: string; url: string; recoveryToken: string }
         expect(body.error).toContain('https://github.com/heavygee/hapi/issues/42')
         expect(body.url).toBe('https://github.com/heavygee/hapi/issues/42')
+        const verification = await verifyBoardItemRecoveryToken(TEST_JWT_SECRET, body.recoveryToken)
+        expect(verification).toEqual({ ok: true, claims: { boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: [] } })
+    })
+
+    // Regression (bot review, hapi#238): a retry after "created but not
+    // added to board" used to re-run createIssue too, filing a second,
+    // duplicate issue. A recovery token makes the retry attach-only.
+    it('retries only the project-attach step for a recoveryToken, without creating a second issue', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('createIssue'); return 'https://github.com/heavygee/hapi/issues/99' },
+            addItemToProject: async (target) => { calls.push(`addItemToProject:${target.issueUrl}`) }
+        })
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: []
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { ok: true; url: string }
+        expect(body.url).toBe('https://github.com/heavygee/hapi/issues/42')
+        expect(calls).toEqual(['addItemToProject:https://github.com/heavygee/hapi/issues/42'])
+    })
+
+    // Bot review, tiann/hapi#2147, follow-up: an owner-namespace request
+    // could otherwise point a retry at an arbitrary issue in the right repo
+    // and have the hub edit its assignees or attach it to the board, despite
+    // Boards never having created it — a raw existingIssueUrl field is no
+    // longer accepted at all; the token is the only trust boundary. Also
+    // covers the original repo-mismatch case: a token signed for one repo
+    // must not validate against a submission that changed repos.
+    it('rejects a retry-attach whose recovery token was signed for a different repo', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            addItemToProject: async (target) => { calls.push(`should-not-be-called:${target.issueUrl}`) }
+        })
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: []
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/a-different-repo', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(400)
+        expect(calls).toEqual([])
+    })
+
+    // Bot review, tiann/hapi#2147, follow-up: a raw URL is no longer a valid
+    // way to request a retry at all — it must be a token this hub itself
+    // signed. A bare existingIssueUrl-shaped body (the pre-fix request
+    // shape) must not be mistaken for a fresh creation either, since the
+    // schema no longer has that field; it's simply ignored and this
+    // proceeds as a normal creation attempt.
+    it('rejects an attempt to retry with a garbage/forged recoveryToken', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            addItemToProject: async (target) => { calls.push(`should-not-be-called:${target.issueUrl}`) }
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken: 'not-a-real-token'
+            })
+        })
+        expect(response.status).toBe(400)
+        expect(calls).toEqual([])
+    })
+
+    // Bot review, tiann/hapi#2147, follow-up: a genuinely expired token
+    // (not forged, not mismatched — just aged past its TTL) gets a
+    // distinct machine-readable code so the dialog can offer a different
+    // recovery path than "start over," which would create a duplicate
+    // issue (the whole reason the token exists in the first place).
+    it('surfaces a distinct recovery_expired code for a token that has genuinely expired', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            addItemToProject: async (target) => { calls.push(`should-not-be-called:${target.issueUrl}`) }
+        })
+        const expiredToken = await new SignJWT({
+            typ: 'board_item_recovery', boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi',
+            url: 'https://github.com/heavygee/hapi/issues/42', assignees: []
+        })
+            .setProtectedHeader({ alg: 'HS256' })
+            .setIssuedAt(Math.floor(Date.now() / 1000) - 3600)
+            .setExpirationTime(Math.floor(Date.now() / 1000) - 10)
+            .sign(TEST_JWT_SECRET)
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken: expiredToken
+            })
+        })
+        expect(response.status).toBe(400)
+        const body = await response.json() as { error: string; code?: string }
+        expect(body.code).toBe('recovery_expired')
+        expect(calls).toEqual([])
+    })
+
+    // Bot review, tiann/hapi#2147, follow-up: a token signed for a
+    // different board must not validate just because the repo happens to
+    // match — the board is part of the trust boundary too (a board swap in
+    // the same tab, or a token replayed against a different board on the
+    // same repo).
+    it('rejects a retry-attach whose recovery token was signed for a different board', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            addItemToProject: async (target) => { calls.push(`should-not-be-called:${target.issueUrl}`) }
+        })
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: 'github.com::heavygee::999', repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: []
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(400)
+        // Not `recovery_expired` — this token is perfectly valid and
+        // unexpired, it just doesn't match this board (bot review,
+        // tiann/hapi#2147, follow-up: the two must not be conflated).
+        const body = await response.json() as { error: string; code?: string }
+        expect(body.code).toBeUndefined()
+        expect(calls).toEqual([])
+    })
+
+    // A retry-attach creates nothing, so there is nothing for a changed
+    // template policy to invalidate — the policy re-check must not 409 it.
+    it('skips the template-policy re-check for a retry-attach', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined,
+            {
+                ...UNUSED_ACTIONS,
+                createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+                addItemToProject: async (target) => { calls.push(`addItemToProject:${target.issueUrl}`) }
+            },
+            ALWAYS_MEMBER, undefined,
+            () => ({
+                data: {
+                    repository: {
+                        issueTemplateDir: {
+                            entries: [
+                                { name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }
+                            ]
+                        }
+                    }
+                }
+            })
+        )
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: []
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual(['addItemToProject:https://github.com/heavygee/hapi/issues/42'])
+    })
+
+    // Regression (cold review, tiann/hapi#2147, follow-up): a retry-attach
+    // used to only ever re-run addItemToProject, so an assignee-application
+    // failure (same { error, url } shape) silently and permanently dropped
+    // the assignees once the client retried — this proves the retry path
+    // re-applies them too, before attaching to the project. Also proves the
+    // hub uses the token's OWN assignees, not whatever the request body
+    // separately claims (bot review, tiann/hapi#2147, follow-up): the body
+    // here deliberately sends a different, bogus login the token never
+    // mentions, and it must never reach setAssignees.
+    it('re-applies the token\'s own assignees on a retry-attach, ignoring any assignees in the request body', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            setAssignees: async (target, addLogins, removeLogins) => { calls.push(`setAssignees:${target.url}:${addLogins.join(',')}:${removeLogins.join(',')}`) },
+            addItemToProject: async (target) => { calls.push(`addItemToProject:${target.issueUrl}`) }
+        })
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: ['ghost']
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                assignees: ['someone-else-entirely'],
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([
+            'setAssignees:https://github.com/heavygee/hapi/issues/42:ghost:',
+            'addItemToProject:https://github.com/heavygee/hapi/issues/42'
+        ])
+    })
+
+    // Regression (bot review, tiann/hapi#2147, follow-up): a *persistently*
+    // unassignable login (a deleted/renamed account, one without repo
+    // access) must not block the user from ever attaching the issue to the
+    // board — the retry-attach assignee call is best-effort, swallowed on
+    // failure, not fatal, so addItemToProject still runs and the user
+    // reaches a real success instead of retrying into the same 502 forever.
+    it('still attaches to the project on a retry-attach whose assignee re-application keeps failing', async () => {
+        const calls: string[] = []
+        const app = await createApp(() => ({ data: {} }), undefined, 'default', undefined, {
+            ...UNUSED_ACTIONS,
+            createIssue: async () => { calls.push('should-not-be-called'); return 'https://github.com/heavygee/hapi/issues/99' },
+            setAssignees: async () => { throw new Error('could not find user "ghost"') },
+            addItemToProject: async (target) => { calls.push(`addItemToProject:${target.issueUrl}`) }
+        })
+        const recoveryToken = await signBoardItemRecoveryToken(TEST_JWT_SECRET, {
+            boardId: DEFAULT_BOARD_ID, repo: 'heavygee/hapi', url: 'https://github.com/heavygee/hapi/issues/42', assignees: ['ghost']
+        })
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/items`, {
+            method: 'POST',
+            body: JSON.stringify({
+                repo: 'heavygee/hapi', title: 'T', body: 'B', templateId: null, templateRevision: null,
+                recoveryToken
+            })
+        })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { ok: true; url: string; warning?: string }
+        expect(body.url).toBe('https://github.com/heavygee/hapi/issues/42')
+        // Meta review follow-up: the swallowed failure must still be
+        // recorded on the success response — otherwise a retry-only flow
+        // that never saw the first attempt's explicit 502 has no way to
+        // learn the assignees are still outstanding.
+        expect(body.warning).toContain('could not find user "ghost"')
+        expect(calls).toEqual(['addItemToProject:https://github.com/heavygee/hapi/issues/42'])
+    })
+})
+
+// Review finding (tiann/hapi#2147): `gh project item-edit`'s name-based
+// flags (--owner/--url/--field/--value) were only added in cli/cli#13807,
+// first released in gh 2.97.0 (confirmed against the actual gh CLI source:
+// v2.95.0's item-edit only has --id/--field-id/--project-id/--text/--number/
+// --date/--single-select-option-id/--iteration-id/--clear). An older gh
+// rejects those flags outright, so every status change failed with a
+// confusing CLI error rather than an actionable one.
+describe('gh version gate for project item-edit name-based flags', () => {
+    it('parses a standard gh --version line', () => {
+        expect(parseGhVersion('gh version 2.97.0 (2026-08-01)\nhttps://github.com/cli/cli/releases/tag/v2.97.0'))
+            .toEqual([2, 97, 0])
+    })
+
+    it('returns null for output that does not look like gh --version', () => {
+        expect(parseGhVersion('command not found: gh')).toBeNull()
+    })
+
+    it('treats a version below the minimum as below', () => {
+        expect(isGhVersionBelow([2, 95, 0], [2, 97, 0])).toBe(true)
+        expect(isGhVersionBelow([2, 96, 9], [2, 97, 0])).toBe(true)
+        expect(isGhVersionBelow([1, 99, 0], [2, 97, 0])).toBe(true)
+    })
+
+    it('treats the minimum version itself, and anything newer, as not below', () => {
+        expect(isGhVersionBelow([2, 97, 0], [2, 97, 0])).toBe(false)
+        expect(isGhVersionBelow([2, 97, 1], [2, 97, 0])).toBe(false)
+        expect(isGhVersionBelow([2, 98, 0], [2, 97, 0])).toBe(false)
+        expect(isGhVersionBelow([3, 0, 0], [2, 97, 0])).toBe(false)
     })
 })

@@ -118,7 +118,7 @@ export function NewSession(props: {
     onChooseFolder?: (args: { machineId: string | null; directory: string }) => void
     initialDirectory?: string
     initialMachineId?: string
-    /** Seeds the new session's composer draft (editable, not sent automatically) once creation succeeds — e.g. a to-do item's title/URL/body (hapi#235/#238). */
+    /** Seeds the new session's composer draft (editable, not sent automatically) once creation succeeds — e.g. a board item's title/URL/body (hapi#235/#238). */
     initialMessage?: string
 }) {
     const { haptic } = usePlatform()
@@ -1561,7 +1561,10 @@ export function NewSession(props: {
             )
             closeDuplicateMergeDialog()
             await refetchSessions()
-            if (redirectSessionId) props.onSuccess(redirectSessionId)
+            if (redirectSessionId) {
+                seedInitialMessageDraft(redirectSessionId)
+                props.onSuccess(redirectSessionId)
+            }
         } catch (mergeError) {
             addToast({
                 title: t('codexSync.duplicates.merge.failed.title'),
@@ -1586,6 +1589,7 @@ export function NewSession(props: {
         props.api,
         props.onSuccess,
         refetchSessions,
+        seedInitialMessageDraft,
         t
     ])
 
@@ -2153,6 +2157,7 @@ export function NewSession(props: {
                     clearNewSessionFormDraft()
                     setLastUsedMachineId(machineId)
                     addRecentPath(machineId, trimmedDirectory)
+                    seedInitialMessageDraft(resumedSessionId)
                     props.onSuccess(resumedSessionId)
                     return
                 }
@@ -2183,6 +2188,7 @@ export function NewSession(props: {
                 clearNewSessionFormDraft()
                 setLastUsedMachineId(machineId)
                 addRecentPath(machineId, trimmedDirectory)
+                seedInitialMessageDraft(reopened.sessionId)
                 props.onSuccess(reopened.sessionId)
                 return
             }
@@ -2297,7 +2303,6 @@ export function NewSession(props: {
                 clearNewSessionFormDraft()
                 setLastUsedMachineId(machineId)
                 addRecentPath(machineId, trimmedDirectory)
-    
                 seedInitialMessageDraft(result.sessionId)
                 props.onSessionCreated?.(result.sessionId)
                 props.onSuccess(result.sessionId)

@@ -1319,10 +1319,17 @@ export class ApiClient {
         })
     }
 
-    async setBoardItemStatus(boardId: string, url: string, status: string | null): Promise<void> {
+    async setBoardItemStatus(boardId: string, url: string, status: string | null, confirmCloses?: boolean): Promise<void> {
         await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/status`, {
             method: 'POST',
-            body: JSON.stringify({ url, status })
+            body: JSON.stringify({ url, status, confirmCloses })
+        })
+    }
+
+    async editBoardItem(boardId: string, url: string, fields: { title?: string; body?: string }): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url, ...fields })
         })
     }
 

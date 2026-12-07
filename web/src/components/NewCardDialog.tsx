@@ -9,12 +9,13 @@ import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
 import { Spinner } from '@/components/Spinner'
 import { IssueFormFieldView } from '@/components/IssueFormField'
-import { getApiErrorMessage, getApiErrorUrl } from '@/lib/apiErrorMessage'
+import { getApiErrorCode, getApiErrorMessage, getApiErrorRecoveryToken, getApiErrorUrl } from '@/lib/apiErrorMessage'
 import { useTranslation } from '@/lib/use-translation'
 import {
     formatIssueBody,
     initialAnswersForFields,
     isUsableIssueTemplate,
+    validateIssueFormAnswers,
     type IssueFormAnswer,
     type IssueTemplate,
     type LegacyIssueTemplate,
@@ -45,8 +46,15 @@ export type NewCardDialogProps = {
     githubNewIssueUrl: string | null
     isLoadingTemplates: boolean
     templatesError: string | null
+    /**
+     * Called when the create-card submit fails with the hub's
+     * `template_conflict` 409 (review finding, tiann/hapi#2147,
+     * follow-up) — the caller owns the templates query, so refetching it
+     * lives there; this dialog only knows to ask for it.
+     */
+    onTemplateConflict: () => void
     onRepoChange: (repo: string | null) => void
-    onSubmit: (payload: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => Promise<string>
+    onSubmit: (payload: { repo: string; title: string; body: string; answers?: IssueFormAnswer[]; templateId: string | null; templateRevision: string | null; recoveryToken?: string; labels: string[]; assignees: string[] }) => Promise<string>
 }
 
 /**
@@ -60,7 +68,7 @@ export type NewCardDialogProps = {
  */
 export function NewCardDialog(props: NewCardDialogProps) {
     const { t } = useTranslation()
-    const { isOpen, onClose, knownRepos, templates, blankAllowed, githubNewIssueUrl, isLoadingTemplates, templatesError, onRepoChange, onSubmit } = props
+    const { isOpen, onClose, knownRepos, templates, blankAllowed, githubNewIssueUrl, isLoadingTemplates, templatesError, onTemplateConflict, onRepoChange, onSubmit } = props
 
     const [step, setStep] = useState<Step>('repo')
     const [repoInput, setRepoInput] = useState('')
@@ -77,6 +85,43 @@ export function NewCardDialog(props: NewCardDialogProps) {
     // (operator ruling, hapi#238): the user has an orphaned issue to go
     // handle by hand, and a bare "closed dialog" would hide that entirely.
     const [orphanedIssueUrl, setOrphanedIssueUrl] = useState<string | null>(null)
+    // The actual retry-authorization input (review finding, tiann/hapi#2147,
+    // follow-up) — orphanedIssueUrl above is display-only now; the hub
+    // trusts only this hub-signed token, never a URL the client echoes
+    // back, so an owner-namespace request can't point a retry at an
+    // arbitrary issue in the repo and have the hub edit its assignees or
+    // attach it to the board. Always set together with orphanedIssueUrl.
+    const [orphanedRecoveryToken, setOrphanedRecoveryToken] = useState<string | null>(null)
+    // Set when the hub reports `code: 'recovery_expired'` (review finding,
+    // tiann/hapi#2147, follow-up) — the recovery token aged past its TTL
+    // (30 minutes), not forged or mismatched. Resubmitting would either
+    // 400 forever (the token's still attached) or, if the error's own
+    // "start the submission over" wording were followed literally, file a
+    // genuine duplicate of the issue already sitting at orphanedIssueUrl.
+    // Hides the submit button entirely instead — orphanedIssueUrl stays
+    // visible so the user can still finish attaching it by hand on GitHub.
+    const [recoveryExpired, setRecoveryExpired] = useState(false)
+    // Snapshot of exactly what was submitted when orphanedIssueUrl was set
+    // (review finding, hapi#238, follow-up): the retry-attach path only
+    // ever attaches that already-created issue, ignoring title/body, so an
+    // edit made after this point can never reach it — but merely clicking
+    // Back and Next again without changing anything isn't an edit. Clearing
+    // orphanedIssueUrl on Back unconditionally (the original fix) orphaned
+    // the first issue and created a duplicate for that unchanged-answers
+    // case too. The abandonment decision now happens where it can actually
+    // be verified — the form→review transition — by comparing the current
+    // submission against this snapshot, not by assuming any Back means an edit.
+    // `repo` included (review finding, tiann/hapi#2147, follow-up on this
+    // same fix): the user can go all the way back to the repo picker,
+    // switch repos, and re-enter the exact same title/body there — without
+    // comparing repo too, that reads as "unchanged" and retries the
+    // original repo's issue against whatever repo is now selected.
+    const [orphanedSubmissionSnapshot, setOrphanedSubmissionSnapshot] = useState<{
+        repo: string
+        title: string
+        body: string
+        templateId: string | null
+    } | null>(null)
 
     useEffect(() => {
         if (!isOpen) return
@@ -89,6 +134,9 @@ export function NewCardDialog(props: NewCardDialogProps) {
         setAnswers({})
         setError(null)
         setOrphanedIssueUrl(null)
+        setOrphanedRecoveryToken(null)
+        setRecoveryExpired(false)
+        setOrphanedSubmissionSnapshot(null)
         setIsSubmitting(false)
     }, [isOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -115,27 +163,11 @@ export function NewCardDialog(props: NewCardDialogProps) {
     // (review finding). Seeded into `title` itself in handleTemplatePick, so
     // this just trims whatever's actually in the input.
     const finalTitle = title.trim()
+    // Shared with the hub's own pre-write check (review finding,
+    // tiann/hapi#2147, round 10) — one validator, so this button's
+    // disabled state and the hub's hard gate can never disagree.
     const canSubmitForm = selectedTemplate?.kind !== 'form'
-        || selectedTemplate.fields.every(field => {
-            if (field.kind === 'markdown') return true
-            const answer = answers[field.id]
-            if (field.kind === 'checkboxes') {
-                const checked = answer && answer.kind === 'checkboxes' ? answer.checked : []
-                return field.options.every(option => !option.required || checked.includes(option.label))
-            }
-            if (field.kind === 'input' || field.kind === 'textarea') {
-                const raw = answer && answer.kind === field.kind ? answer.value.trim() : ''
-                // GitHub enforces min_length as an HTML `minlength` attribute —
-                // it still applies to a non-empty answer on an optional field,
-                // just not to one left blank (review finding: a required
-                // field's min_length was being silently ignored, only
-                // non-emptiness was checked).
-                if (!field.required && raw.length === 0) return true
-                return raw.length >= (field.minLength ?? (field.required ? 1 : 0))
-            }
-            if (!field.required) return true
-            return answer && answer.kind === 'dropdown' && answer.selected.length > 0
-        })
+        || validateIssueFormAnswers(selectedTemplate.fields, Object.values(answers)).valid
 
     const handleRepoNext = () => {
         const repo = repoInput.trim()
@@ -145,6 +177,7 @@ export function NewCardDialog(props: NewCardDialogProps) {
     }
 
     const handleTemplatePick = (template: TemplateSelection) => {
+        setError(null)
         setSelectedTemplate(template)
         // Seed answers from the template's own defaults (an input/textarea's
         // `value:`, a single-select dropdown's `defaultIndex:`) so accepting
@@ -165,22 +198,111 @@ export function NewCardDialog(props: NewCardDialogProps) {
         setStep('form')
     }
 
+    const handleFormNext = () => {
+        // Abandon the pending retry-attach/recovery-expired association
+        // only once the current submission actually diverges from what
+        // was submitted when it was set (review finding, hapi#238,
+        // follow-up; extended to the expired case, bot review,
+        // tiann/hapi#2147, follow-up) — not on every form→review
+        // transition regardless of whether anything changed. An
+        // unchanged Back-then-Next must not silently discard either the
+        // live-token or the expired-but-still-orphaned state: if it did,
+        // a plain "look at this again" lands the user back on an ordinary
+        // "Create issue" button with no new warning, and clicking it
+        // files a genuine duplicate while the first issue stays off the
+        // board. Only an actual edit (a real divergence, checked below)
+        // counts as the explicit "create a different issue" choice.
+        if (orphanedIssueUrl && orphanedSubmissionSnapshot) {
+            const unchanged = orphanedSubmissionSnapshot.repo === repoInput.trim()
+                && orphanedSubmissionSnapshot.title === finalTitle
+                && orphanedSubmissionSnapshot.body === formattedBody
+                && orphanedSubmissionSnapshot.templateId === (selectedTemplate?.id ?? null)
+            if (!unchanged) {
+                setOrphanedIssueUrl(null)
+                setOrphanedRecoveryToken(null)
+                setRecoveryExpired(false)
+                setOrphanedSubmissionSnapshot(null)
+            }
+        }
+        setStep('review')
+    }
+
     const handleSubmit = async () => {
         setError(null)
-        setOrphanedIssueUrl(null)
         setIsSubmitting(true)
         try {
             await onSubmit({
                 repo: repoInput.trim(),
                 title: finalTitle,
                 body: formattedBody,
+                // Lets the hub validate against the CURRENT template and
+                // derive the body itself via the same formatIssueBody this
+                // dialog's own preview uses, instead of trusting this
+                // client's rendered `body` (review finding, tiann/hapi#2147,
+                // round 10). Only meaningful for a structured form — a
+                // blank issue or legacy template has no fields to answer.
+                answers: selectedTemplate?.kind === 'form' ? Object.values(answers) : undefined,
+                templateId: selectedTemplate?.id ?? null,
+                templateRevision: selectedTemplate?.revision ?? null,
+                // Retrying after a partial failure attaches the issue that
+                // already exists rather than creating a second one (review
+                // finding, hapi#238) — only present once a prior attempt's
+                // create succeeded but its project-attach and/or
+                // assignee-application step didn't. A hub-signed token, not
+                // the url itself (review finding, tiann/hapi#2147,
+                // follow-up) — see orphanedRecoveryToken's own comment.
+                recoveryToken: orphanedRecoveryToken ?? undefined,
                 labels: selectedTemplate?.labels ?? [],
                 assignees: selectedTemplate?.assignees ?? []
             })
+            setOrphanedIssueUrl(null)
+            setOrphanedRecoveryToken(null)
+            setRecoveryExpired(false)
+            setOrphanedSubmissionSnapshot(null)
             onClose()
         } catch (err) {
             setError(getApiErrorMessage(err, t('boards.newCard.error')))
-            setOrphanedIssueUrl(getApiErrorUrl(err))
+            // The hub's template_conflict 409 means the selection this
+            // dialog is holding is already known-stale — no retry of the
+            // same submission can ever succeed (review finding,
+            // tiann/hapi#2147, follow-up). Ask the caller to refetch (it
+            // owns the templates query) and send the user back to pick
+            // again from the fresh list, instead of leaving them stuck
+            // resubmitting the same stale revision from the review step.
+            if (getApiErrorCode(err) === 'template_conflict') {
+                onTemplateConflict()
+                setSelectedTemplate(undefined)
+                setStep('template')
+                return
+            }
+            // The token aged past its TTL, not forged or mismatched (bot
+            // review, tiann/hapi#2147, follow-up) — see recoveryExpired's
+            // own comment for why this hides the submit button entirely
+            // rather than leaving "Retry" offered (which would just 400
+            // forever) or reverting to a plain "Create issue" (which, if
+            // the user follows the error's own "start over" wording, would
+            // file a genuine duplicate of the issue at orphanedIssueUrl,
+            // still shown below).
+            if (getApiErrorCode(err) === 'recovery_expired') {
+                setRecoveryExpired(true)
+                setOrphanedRecoveryToken(null)
+                return
+            }
+            // Keep showing the previously-known orphaned issue (if any) when
+            // this retry's own failure carries no URL of its own — a
+            // transient network error on the attach retry must not make the
+            // already-created issue's link disappear from view. Same for
+            // the recovery token (review finding, tiann/hapi#2147,
+            // follow-up): a transient failure here (e.g. this exact request
+            // never reached the hub) carries neither, and the previous
+            // token is still the only valid one to retry with.
+            const url = getApiErrorUrl(err)
+            const recoveryToken = getApiErrorRecoveryToken(err)
+            if (url && recoveryToken) {
+                setOrphanedIssueUrl(url)
+                setOrphanedRecoveryToken(recoveryToken)
+                setOrphanedSubmissionSnapshot({ repo: repoInput.trim(), title: finalTitle, body: formattedBody, templateId: selectedTemplate?.id ?? null })
+            }
         } finally {
             setIsSubmitting(false)
         }
@@ -244,6 +366,11 @@ export function NewCardDialog(props: NewCardDialogProps) {
                     {step === 'template' ? (
                         <div className="flex flex-col gap-3">
                             <div className="text-xs text-[var(--app-hint)]">{t('boards.newCard.repoLabel')}: {repoInput}</div>
+                            {error ? (
+                                <div className="rounded-md bg-red-50 p-3 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                                    {error}
+                                </div>
+                            ) : null}
                             {isLoadingTemplates ? (
                                 <div className="flex justify-center p-4"><Spinner size="sm" /></div>
                             ) : templatesError ? (
@@ -370,7 +497,7 @@ export function NewCardDialog(props: NewCardDialogProps) {
                                 <Button type="button" variant="secondary" onClick={() => setStep('template')}>
                                     {t('button.back')}
                                 </Button>
-                                <Button type="button" onClick={() => setStep('review')} disabled={!title.trim() || !canSubmitForm}>
+                                <Button type="button" onClick={handleFormNext} disabled={!title.trim() || !canSubmitForm}>
                                     {t('button.next')}
                                 </Button>
                             </div>
@@ -396,14 +523,15 @@ export function NewCardDialog(props: NewCardDialogProps) {
                                 </div>
                             </div>
 
-                            {error ? (
+                            {error || orphanedIssueUrl ? (
                                 <div className="flex flex-col gap-2 rounded-md bg-red-50 p-3 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                                    <span>{error}</span>
+                                    {error ? <span>{error}</span> : null}
                                     {orphanedIssueUrl ? (
                                         <a href={orphanedIssueUrl} target="_blank" rel="noreferrer" className="font-medium underline">
                                             {orphanedIssueUrl}
                                         </a>
                                     ) : null}
+                                    {recoveryExpired ? <span>{t('boards.newCard.recoveryExpiredHint')}</span> : null}
                                 </div>
                             ) : null}
 
@@ -412,13 +540,12 @@ export function NewCardDialog(props: NewCardDialogProps) {
                                     type="button"
                                     variant="secondary"
                                     onClick={() => {
-                                        // A partial failure already created the issue above (its
-                                        // link is still shown) — going Back is the user's one
-                                        // deliberate "I want to try again" action, so this is the
-                                        // only place that clears it and re-arms Create. Leaving it
-                                        // set made the gate below permanent: a disabled button has
-                                        // no other way to run the code that unsets it.
-                                        setOrphanedIssueUrl(null)
+                                        // The retry-attach association is no longer abandoned
+                                        // here unconditionally — handleFormNext decides that by
+                                        // actually comparing the submission when the user heads
+                                        // back to review (review finding, hapi#238, follow-up):
+                                        // plain Back-then-Next with no edits must keep retrying
+                                        // the same already-created issue, not duplicate it.
                                         setError(null)
                                         setStep('form')
                                     }}
@@ -426,26 +553,16 @@ export function NewCardDialog(props: NewCardDialogProps) {
                                 >
                                     {t('button.back')}
                                 </Button>
-                                <Button
-                                    type="button"
-                                    className="gap-2"
-                                    aria-busy={isSubmitting}
-                                    onClick={handleSubmit}
-                                    // Review finding (hapi#238): once a partial failure has
-                                    // already created the issue (orphanedIssueUrl set), the
-                                    // button re-enabling as soon as isSubmitting clears let a
-                                    // repeat click resubmit the exact same payload and file a
-                                    // second, duplicate issue. Blocked until the user goes Back
-                                    // (a deliberate new attempt) rather than an accidental retry.
-                                    disabled={isSubmitting || orphanedIssueUrl !== null}
-                                >
-                                    {isSubmitting ? (
-                                        <>
-                                            <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
-                                            {t('boards.newCard.creating')}
-                                        </>
-                                    ) : t('boards.newCard.create')}
-                                </Button>
+                                {recoveryExpired ? null : (
+                                    <Button type="button" className="gap-2" aria-busy={isSubmitting} onClick={handleSubmit} disabled={isSubmitting}>
+                                        {isSubmitting ? (
+                                            <>
+                                                <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
+                                                {t('boards.newCard.creating')}
+                                            </>
+                                        ) : orphanedRecoveryToken ? t('boards.newCard.retryAttach') : t('boards.newCard.create')}
+                                    </Button>
+                                )}
                             </div>
                         </div>
                     ) : null}

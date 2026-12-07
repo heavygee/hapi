@@ -281,6 +281,21 @@ describe('parseGithubPrInput', () => {
             url: 'https://lhs.ghe.com/lockhouse/lockhouse/pull/42'
         })
     })
+
+    // Review finding (hapi#2147, follow-up on the port-stripping identity
+    // bug): the URL was rebuilt from `url.hostname`, discarding a
+    // non-default port before the identity helpers ever saw it — every
+    // entry point that reaches this parser (LinkPrDialog, `hapi link-pr`,
+    // MCP `link_pr`) stored the port-stripped URL regardless of the
+    // identity fix.
+    it('preserves a non-default port when parsing a GHES PR URL', () => {
+        expect(parseGithubPrInput('https://tenant.ghe.com:8443/acme/repo/pull/7')).toEqual({
+            ok: true,
+            repo: 'acme/repo',
+            number: 7,
+            url: 'https://tenant.ghe.com:8443/acme/repo/pull/7'
+        })
+    })
 })
 
 describe('buildGithubPrExternalRef', () => {
@@ -446,6 +461,36 @@ describe('upsertGithubPrIntoExternalRefs', () => {
             expect(ghesStored.checks).toBe('fail')
             expect(ghesStored.statusCheckedAt).toBe(200)
         }
+    })
+
+    // Review finding (hapi#2147): host identity was derived via `.hostname`,
+    // which strips the port — two distinct GHE instances on the same
+    // hostname but different ports collapsed onto one identity, so linking
+    // the second silently replaced the first instead of coexisting like the
+    // different-hosts case above.
+    it('treats same repo#N on different ports of the same host as distinct identities', () => {
+        const port8443 = buildGithubPrExternalRef({
+            repo: 'acme/repo',
+            number: 7,
+            host: 'ghe.example:8443',
+            role: 'secondary',
+            checks: 'pass',
+            statusCheckedAt: 100
+        })
+        const port9443 = buildGithubPrExternalRef({
+            repo: 'acme/repo',
+            number: 7,
+            host: 'ghe.example:9443',
+            role: 'secondary',
+            checks: 'fail',
+            statusCheckedAt: 200
+        })
+        const next = upsertGithubPrIntoExternalRefs([port8443], port9443)
+        expect(next).toHaveLength(2)
+        expect(next).toEqual(expect.arrayContaining([port8443, port9443]))
+        const port9443Stored = next.find((ref) => ref.url.includes(':9443'))
+        expect(port9443Stored && 'checks' in port9443Stored ? port9443Stored.checks : undefined).toBe('fail')
+        expect(port9443Stored && 'statusCheckedAt' in port9443Stored ? port9443Stored.statusCheckedAt : undefined).toBe(200)
     })
 })
 
