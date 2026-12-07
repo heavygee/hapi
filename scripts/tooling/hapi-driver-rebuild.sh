@@ -816,6 +816,41 @@ if [[ "${PROMOTED:-0}" -eq 1 ]] &&
     echo "" >&2
 fi
 
+# Record WHAT WAS VERIFIED into the artifact, so a consumer can tell a fully-gated
+# build from one whose dogfood gates were skipped. The deferred web swap skips
+# web/dist verify and both session smokes rather than deferring them, and it fires
+# on any remat touching hub/cli/shared — so "skipped" is the COMMON case, not an
+# edge. Naming it in the manifest is the difference between a build that is
+# unverified and a build that is unverified AND silent about it.
+#
+# Only states this script can actually attest to are emitted. The suites, typecheck
+# and structural gates all precede this line and abort on failure, so reaching here
+# with VERIFY=1 means they passed.
+if [[ "$WEB_SWAP_DEFERRED" -eq 1 ]]; then
+    _web_gate_state='"skipped-deferred-swap"'
+    _web_gate_note='"web/dist swap deferred until post-restart; run hapi-verify-web-dist, hapi-session-open-smoke and hapi-session-send-smoke by hand against the live hub"'
+else
+    _web_gate_state='"pass"'
+    _web_gate_note='null'
+fi
+export HAPI_SOUP_VERIFICATION_JSON
+HAPI_SOUP_VERIFICATION_JSON="$(jq -nc \
+    --argjson verify "$VERIFY" \
+    --argjson webGate "$_web_gate_state" \
+    --argjson webNote "$_web_gate_note" \
+    --arg mode "${REMAT_MODE:-unknown}" \
+    '{
+        recorded: true,
+        remat_mode: $mode,
+        suites: (if $verify == 1 then "pass" else "not-run" end),
+        typecheck: (if $verify == 1 then "pass" else "not-run" end),
+        structural_gates: (if $verify == 1 then "pass" else "not-run" end),
+        web_dist_verify: $webGate,
+        session_open_smoke: $webGate,
+        session_send_smoke: $webGate,
+        note: $webNote
+    }' 2>/dev/null || echo '')"
+
 # Stage 0 golden artifact: self-contained single-exe per platform (oos foundry only).
 if [[ "$VERIFY" -eq 1 && "$BUILD_WEB" -eq 1 && "${PROMOTED:-0}" -eq 1 && "${HAPI_SKIP_SOUP_SINGLE_EXE:-}" != "1" ]]; then
     # shellcheck source=lib/driver-soup-single-exe-publish.sh
