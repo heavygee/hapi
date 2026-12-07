@@ -161,6 +161,33 @@ describe('systemEvents routes', () => {
         expect(store.events.count()).toBe(1)
     })
 
+    it('refuses cross-namespace idempotent replay of an existing event (#360 P1)', async () => {
+        const store = new Store(':memory:')
+        const ownerSession = store.sessions.getOrCreateSession(
+            'owner-chan',
+            { flavor: 'codex', path: '/tmp' },
+            null,
+            'default'
+        )
+        const ownerApp = createApp(createEngine(store), 'default')
+        const key = 'contrib:tiann/hapi#999:fp-cross-ns'
+        const created = await postEvent(ownerApp, validChannelBody({
+            relatedSessionId: ownerSession.id,
+            idempotencyKey: key,
+            summary: 'owner-only payload'
+        }))
+        expect(created.status).toBe(201)
+
+        const tenantApp = createApp(createEngine(store), 'tenant-a')
+        const replay = await postEvent(tenantApp, validChannelBody({
+            idempotencyKey: key,
+            summary: 'should not see owner payload'
+        }))
+        expect(replay.status).toBe(403)
+        const body = await replay.json() as { event?: { summary?: string } }
+        expect(body.event).toBeUndefined()
+    })
+
     it('returns 404 for unknown relatedSessionId and 201 when omitted', async () => {
         const store = new Store(':memory:')
         const app = createApp(createEngine(store))

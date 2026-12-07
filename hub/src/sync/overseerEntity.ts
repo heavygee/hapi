@@ -23,6 +23,8 @@ import {
     mapEventTypeToWorkerState,
     openLoopBucket,
     OVERSEER_DISPOSITION_ACTIONS,
+    DISPOSITION_PREDICATE_COLUMNS,
+    type DispositionPredicateColumn,
     type OverseerActiveWorker,
     type OverseerConvoTurnInput,
     type OverseerExplainPriority,
@@ -52,6 +54,7 @@ import { extractAssistantPlainText, unwrapRoleWrappedRecordEnvelope } from '@hap
 import type { Session } from '@hapi/protocol/types'
 import type { EventStore, StoredSystemEvent } from '../store'
 import type { InboxStore, StoredInboxItem } from '../store/inboxStore'
+import type { StoredInboxOperatorAction } from '../store/inboxItems'
 import type { MessageStore } from '../store/messageStore'
 
 export type OverseerEntityDeps = {
@@ -512,16 +515,23 @@ export class OverseerEntity {
         }
 
         if (args.groupBy && args.groupBy.length > 0) {
-            const clusters = this.inbox
-                .clusterDispositions(args.groupBy, args.minCount ?? 1, filter)
-                .map(
-                    (c): OverseerDispositionCluster => ({
-                        keys: c.keys,
-                        count: c.count,
-                        actions: c.actions,
-                        lastCreatedAt: c.lastCreatedAt
-                    })
-                )
+            // Scope before aggregate — SQL clusterDispositions scans the shared
+            // table with no namespace predicate (#360 P1).
+            const cols = args.groupBy.filter((c): c is DispositionPredicateColumn =>
+                (DISPOSITION_PREDICATE_COLUMNS as readonly string[]).includes(c)
+            )
+            const scopedRows = this.inbox
+                .listDispositions({ ...filter, limit: 200 })
+                .filter((row) => {
+                    const item = this.inbox.getById(row.inboxItemId)
+                    return item != null && this.itemInCallerScope(item)
+                })
+            const clusters = this.clusterScopedDispositions(
+                scopedRows,
+                cols,
+                args.minCount ?? 1,
+                filter.limit ?? 50
+            )
             return { mode: 'cluster', clusters, total: clusters.length }
         }
 
@@ -866,6 +876,50 @@ export class OverseerEntity {
         const related = event.relatedSessionId?.trim()
         if (!related) return this.namespace === 'default'
         return this.matchSessions(related).length === 1
+    }
+
+    /**
+     * In-memory stand-in for inbox.clusterDispositions after caller-scope
+     * filtering — keeps keys/counts namespace-local (#360 P1).
+     */
+    private clusterScopedDispositions(
+        rows: StoredInboxOperatorAction[],
+        groupBy: DispositionPredicateColumn[],
+        minCount: number,
+        limit: number
+    ): OverseerDispositionCluster[] {
+        if (groupBy.length === 0) return []
+        const valueFor = (row: StoredInboxOperatorAction, col: DispositionPredicateColumn): string | null => {
+            switch (col) {
+                case 'action': return row.action
+                case 'source_kind': return row.sourceKind
+                case 'source_ref': return row.sourceRef
+                case 'event_type': return row.eventType
+                case 'category': return row.category
+                case 'project': return row.project
+                case 'artifact_kind': return row.artifactKind
+                case 'repo': return row.repo
+                default: return null
+            }
+        }
+        const byKey = new Map<string, OverseerDispositionCluster>()
+        for (const row of rows) {
+            const keys: Partial<Record<DispositionPredicateColumn, string | null>> = {}
+            for (const col of groupBy) keys[col] = valueFor(row, col)
+            const keyId = groupBy.map((col) => `${col}=${keys[col] ?? '∅'}`).join('|')
+            let cluster = byKey.get(keyId)
+            if (!cluster) {
+                cluster = { keys, count: 0, actions: {}, lastCreatedAt: 0 }
+                byKey.set(keyId, cluster)
+            }
+            cluster.actions[row.action] = (cluster.actions[row.action] ?? 0) + 1
+            cluster.count += 1
+            cluster.lastCreatedAt = Math.max(cluster.lastCreatedAt, row.createdAt)
+        }
+        return Array.from(byKey.values())
+            .filter((c) => c.count >= Math.max(1, minCount))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, Math.max(1, Math.min(limit, 200)))
     }
 
     /**

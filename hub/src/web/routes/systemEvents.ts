@@ -136,8 +136,11 @@ export function createSystemEventsRoutes(getSyncEngine: () => SyncEngine | null)
             provenance: data.provenance,
             severity: data.severity ?? null,
             expiresAt: data.expiresAt ?? null
-        })
+        }, c.get('namespace'))
 
+        if (result === 'forbidden') {
+            return c.json({ error: 'Forbidden for this namespace' }, 403)
+        }
         if (!result) {
             return c.json({ error: 'Failed to insert system event' }, 500)
         }

@@ -1281,15 +1281,40 @@ export class SyncEngine {
      * the operator inbox. Deduped replays return the prior row without
      * re-promoting or mutating inbox.
      */
-    insertChannelSystemEvent(input: InsertSystemEventInput): { event: StoredSystemEvent; deduped: boolean } | null {
+    /**
+     * System events are keyed by a global idempotency string. Session-linked
+     * rows must resolve in the caller's namespace; session-less rows stay
+     * owner-only (`default`) until events carry a namespace column (#360 P1).
+     */
+    systemEventInNamespace(event: StoredSystemEvent, namespace = 'default'): boolean {
+        const ns = namespace.trim() || 'default'
+        const related = event.relatedSessionId?.trim()
+        if (!related) return ns === 'default'
+        return this.resolveSessionAccess(related, ns).ok
+    }
+
+    insertChannelSystemEvent(
+        input: InsertSystemEventInput,
+        namespace = 'default'
+    ): { event: StoredSystemEvent; deduped: boolean } | 'forbidden' | null {
         if (input.sourceKind !== 'channel') {
             throw new Error('insertChannelSystemEvent requires sourceKind channel')
         }
         if (input.idempotencyKey) {
             const existing = this.store.events.getByIdempotencyKey(input.idempotencyKey)
             if (existing) {
+                // Deduped replay must not leak another namespace's payload (#360 P1).
+                if (!this.systemEventInNamespace(existing, namespace)) {
+                    return 'forbidden'
+                }
                 return { event: existing, deduped: true }
             }
+        }
+        // New session-less channel rows are owner-only until events grow a
+        // namespace column — same gate as convo_turn writes (#360 P1).
+        const related = input.relatedSessionId?.trim()
+        if (!related && (namespace.trim() || 'default') !== 'default') {
+            return 'forbidden'
         }
         const event = this.store.events.insert(input)
         if (!event) {
