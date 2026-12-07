@@ -635,6 +635,47 @@ describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
         })?.id).toBe(ownerDangling!.id)
     })
 
+    it('query_dispositions cluster mode aggregates past the 200-row page (#360 P2)', () => {
+        const store = new Store(':memory:')
+        const engine = buildEngine(store)
+        const o = engine.getOverseer('default')
+        const total = 201
+        for (let i = 0; i < total; i++) {
+            const session = store.sessions.getOrCreateSession(
+                `bulk-disp-${i}`,
+                { flavor: 'codex', path: `/tmp/bulk-${i}` },
+                null,
+                'default'
+            )
+            const event = store.events.insert({
+                ts: Date.now() - i,
+                sourceKind: 'worker',
+                sourceRef: `bulk-${i}`,
+                eventType: 'needs_decision',
+                attentionCandidate: 1,
+                severity: 4,
+                summary: `bulk ${i}`,
+                relatedSessionId: session.id,
+                artifactRefs: JSON.stringify([{
+                    kind: 'github_pr',
+                    url: 'https://github.com/tiann/hapi/pull/1'
+                }]),
+                payloadJson: JSON.stringify({ session: { project: 'hapi', name: `bulk-${i}` } })
+            })
+            const item = store.inbox.promoteAttentionEvent(event!)
+            o.recordDisposition({ itemId: item!.id, action: 'done' })
+        }
+
+        const clusters = o.queryDispositions({
+            groupBy: ['repo'],
+            minCount: total
+        })
+        expect(clusters.mode).toBe('cluster')
+        expect(clusters.clusters).toHaveLength(1)
+        expect(clusters.clusters?.[0]?.count).toBe(total)
+        expect(clusters.clusters?.[0]?.keys.repo).toBe('tiann/hapi')
+    })
+
     it('query_dispositions cluster mode hides other namespaces (#360 P1)', () => {
         const store = new Store(':memory:')
         const owner = store.sessions.getOrCreateSession(

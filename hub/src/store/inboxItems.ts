@@ -534,6 +534,12 @@ export type QueryDispositionsFilter = {
     repo?: string | null
     sinceTs?: number | null
     limit?: number
+    /**
+     * Keyset cursor for newest-first paging (`created_at DESC, id DESC`).
+     * When both are set, return rows strictly older than this pair.
+     */
+    beforeCreatedAt?: number | null
+    beforeId?: number | null
 }
 
 /** One cluster from the discovery/GROUP BY mode (R3): the shared row shape + `GROUP BY` + `HAVING count>=N`. */
@@ -618,6 +624,10 @@ function buildDispositionWhere(filter: QueryDispositionsFilter): {
         clauses.push('created_at >= ?')
         params.push(filter.sinceTs)
     }
+    if (filter.beforeCreatedAt != null && filter.beforeId != null) {
+        clauses.push('(created_at < ? OR (created_at = ? AND id < ?))')
+        params.push(filter.beforeCreatedAt, filter.beforeCreatedAt, filter.beforeId)
+    }
     return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params }
 }
 
@@ -630,7 +640,7 @@ export function listDispositions(
     const limit = Math.max(1, Math.min(filter.limit ?? 50, 200))
     const rows = db
         .prepare(
-            `SELECT * FROM inbox_operator_actions ${sql} ORDER BY created_at DESC LIMIT ?`
+            `SELECT * FROM inbox_operator_actions ${sql} ORDER BY created_at DESC, id DESC LIMIT ?`
         )
         .all(...params, limit) as OperatorActionRow[]
     return rows.map(mapOperatorActionRow)
