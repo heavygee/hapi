@@ -134,6 +134,29 @@ describe('name_once agent title policy', () => {
         })
     })
 
+    it('preserves the current lock when titleLocked is omitted on allowTitleUpdate', () => {
+        // Omit = preserve (not lock). Covers spawnPeer, board briefing rename
+        // (web/src/router.tsx), and any future client that PATCHes {name} alone.
+        setNameOnceTitlePolicyEnabled(true)
+        const stayUnlocked = preserveSessionTitle(
+            { path: '/p', host: 'h', name: 'spawn' },
+            { path: '/p', host: 'h', name: 'Briefing title' },
+            { allowTitleUpdate: true }
+        )
+        expect(stayUnlocked).not.toHaveProperty('titleLocked', true)
+
+        const stayLocked = preserveSessionTitle(
+            { path: '/p', host: 'h', name: 'Pinned', titleLocked: true, titleLockSource: 'user' },
+            { path: '/p', host: 'h', name: 'Still pinned' },
+            { allowTitleUpdate: true }
+        )
+        expect(stayLocked).toMatchObject({
+            name: 'Still pinned',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
+    })
+
     it('does not auto-lock when policy is allow_rename', () => {
         setNameOnceTitlePolicyEnabled(false)
         const next = preserveSessionTitle(
