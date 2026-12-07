@@ -22,7 +22,24 @@ describe('name_once agent title policy', () => {
             { path: '/p', host: 'h' },
             { path: '/p', host: 'h', name: 'First title' }
         )
-        expect(next).toMatchObject({ name: 'First title', titleLocked: true })
+        expect(next).toMatchObject({
+            name: 'First title',
+            titleLocked: true,
+            titleLockSource: 'name_once'
+        })
+    })
+
+    it('keeps legacy padlocks stamped as user when name_once turns on', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const next = preserveSessionTitle(
+            { path: '/p', host: 'h', name: 'Pinned', titleLocked: true },
+            { path: '/p', host: 'h', name: 'Pinned', thinking: true }
+        )
+        expect(next).toMatchObject({
+            name: 'Pinned',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
     })
 
     it('does not consume the agent naming shot on spawn --name create', () => {

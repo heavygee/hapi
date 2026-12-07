@@ -68,15 +68,16 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         }
     }
     if (locked) {
+        // Preserve an existing stamp. Legacy rows without titleLockSource are
+        // upstream #2072 user padlocks — do not rewrite them to name_once just
+        // because the live policy flipped on (#372 cold review).
         const priorSource = previous?.titleLockSource
         const source: 'user' | 'name_once' =
             options?.allowTitleUpdate && options?.titleLocked === true
                 ? 'user'
-                : priorSource === 'user' || priorSource === 'name_once'
-                    ? priorSource
-                    : nameOnce
-                        ? 'name_once'
-                        : 'user'
+                : priorSource === 'name_once'
+                    ? 'name_once'
+                    : 'user'
         stampLock(result, source)
     } else if (nameOnce) {
         // Explicit unlock (titleLocked:false) leaves the padlock open until the next

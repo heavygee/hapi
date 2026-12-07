@@ -41,7 +41,6 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
-import { isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy'
 import { applySessionVoiceMode } from '@/agent/sessionVoiceMode'
 import { ArchivePeerError, archivePeer } from '@/modules/archivePeer/archivePeer'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from '@/modules/pingPeer/pingPeer'
@@ -204,12 +203,10 @@ type TitleLockMeta = {
 } | null | undefined
 
 function describeTitleLockRefusal(meta: TitleLockMeta): string {
-    // Prefer an explicit stamp; fall back to the live hub policy for legacy rows
-    // that locked under name_once before titleLockSource existed (#372).
-    if (
-        meta?.titleLockSource === 'name_once'
-        || (meta?.titleLockSource !== 'user' && isNameOnceAgentTitlePolicy())
-    ) {
+    // Only an explicit name_once stamp uses the policy copy. Missing source on
+    // a locked row is a legacy #2072 user padlock — do not rebrand it just
+    // because name_once is the live default (#372 cold review).
+    if (meta?.titleLockSource === 'name_once') {
         return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
     }
     return 'Session title is locked by the user. Only the user can unlock it.'
