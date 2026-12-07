@@ -9,11 +9,17 @@ const classifyMock = mock(async () => ({
     statusDetail: 'ready',
 }))
 
+// bun mock.module is process-global — replace one export, keep the real surface
+// so sibling hub suites still import createConfiguration / resolvePrEmojiBatchBin.
+const actualBatch = await import('@hapi/protocol/runPrEmojiBatch')
 mock.module('@hapi/protocol/runPrEmojiBatch', () => ({
+    ...actualBatch,
     classifyGithubPrChipStatus: classifyMock,
 }))
 
+const actualConfig = await import('@/configuration')
 mock.module('@/configuration', () => ({
+    ...actualConfig,
     getConfiguration: () => ({ githubPrAwareness: true }),
 }))
 
