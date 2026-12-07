@@ -32,14 +32,17 @@ export function createInboxItemsRoutes(getSyncEngine: () => SyncEngine | null): 
         }
 
         const activeOnly = parsed.data.activeOnly === '1'
+        // JWT namespace — never list/count other tenants' inbox rows (#360 P1).
+        const namespace = c.get('namespace')
         const items = engine.getInboxItems({
             limit: parsed.data.limit ?? 50,
             activeOnly,
-            sessionId: parsed.data.sessionId ?? null
+            sessionId: parsed.data.sessionId ?? null,
+            namespace,
         })
 
         return c.json({
-            total: engine.getInboxItemCount(),
+            total: engine.getInboxItemCount({ namespace }),
             items
         })
     })

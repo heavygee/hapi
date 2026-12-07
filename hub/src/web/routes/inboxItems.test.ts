@@ -129,4 +129,46 @@ describe('inboxItems routes', () => {
         expect(res.status).toBe(404)
         expect(store.inbox.getById(item!.id)?.status).toBe('new')
     })
+
+    it('scopes inbox listings and totals to the authenticated namespace (#360 P1)', async () => {
+        const store = new Store(':memory:')
+        const owner = store.sessions.getOrCreateSession('list-owner', { name: 'owner' }, null, 'default')
+        const tenant = store.sessions.getOrCreateSession('list-tenant', { name: 'tenant' }, null, 'tenant-a')
+        for (const session of [owner, tenant]) {
+            const payloadJson = mergeEventPayloadWithSession({}, buildOverseerSessionIdentity({
+                id: session.id,
+                flavor: 'codex',
+                tag: session.tag,
+                metadata: session.metadata as { name?: string } | null
+            }))
+            const event = store.events.insert({
+                ts: Date.now(),
+                sourceKind: 'worker',
+                eventType: 'blocked',
+                attentionCandidate: 1,
+                summary: `${session.namespace} only`,
+                relatedSessionId: session.id,
+                payloadJson,
+                provenance: 'test'
+            })
+            store.inbox.promoteAttentionEvent(event!)
+        }
+
+        const io = { of: () => ({ to: () => ({ emit: () => {}, timeout: () => ({ emit: () => {} }) }) }) } as never
+        const engine = new SyncEngine(store, io, new RpcRegistry(), { broadcast: () => {} } as never)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'tenant-a')
+            await next()
+        })
+        app.route('/api', createInboxItemsRoutes(() => engine))
+
+        const listRes = await app.request('/api/inbox-items?activeOnly=1')
+        expect(listRes.status).toBe(200)
+        const body = await listRes.json() as { total: number; items: Array<{ summary: string }> }
+        expect(body.total).toBe(1)
+        expect(body.items).toHaveLength(1)
+        expect(body.items[0]?.summary).toBe('tenant-a only')
+    })
 })

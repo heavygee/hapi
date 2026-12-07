@@ -101,6 +101,12 @@ export type ListInboxItemsOptions = {
      * even if `snoozed` appears in a default status list.
      */
     includeSleepingSnoozed?: boolean
+    /**
+     * Authenticated hub namespace. When set, list/count match
+     * SyncEngine.inboxItemInNamespace: session-linked rows must resolve in this
+     * namespace; session-less rows are owner-only (`default`) (#360 P1).
+     */
+    namespace?: string | null
 }
 
 type InboxItemRow = {
@@ -225,8 +231,35 @@ export function getInboxItemById(db: Database, id: number): StoredInboxItem | nu
     return row ? mapRow(row) : null
 }
 
-export function countInboxItems(db: Database): number {
-    const row = db.prepare('SELECT COUNT(*) AS count FROM inbox_items').get() as { count: number }
+/** Namespace ownership predicate shared by list + count (#360 P1). */
+function appendInboxNamespaceClause(
+    clauses: string[],
+    params: Array<string | number>,
+    namespace: string | null | undefined,
+): void {
+    if (namespace == null) return
+    const ns = namespace.trim() || 'default'
+    // Session-less rows stay owner-only; session-linked rows must join the
+    // caller's namespace. Apply before LIMIT so totals and pages stay honest.
+    clauses.push(`(
+        (related_session_id IS NULL AND ? = 'default')
+        OR EXISTS (
+            SELECT 1 FROM sessions s
+            WHERE s.id = inbox_items.related_session_id
+              AND s.namespace = ?
+        )
+    )`)
+    params.push(ns, ns)
+}
+
+export function countInboxItems(db: Database, options: Pick<ListInboxItemsOptions, 'namespace'> = {}): number {
+    const clauses: string[] = []
+    const params: Array<string | number> = []
+    appendInboxNamespaceClause(clauses, params, options.namespace)
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const row = db.prepare(
+        `SELECT COUNT(*) AS count FROM inbox_items ${where}`
+    ).get(...params) as { count: number }
     return row.count
 }
 
@@ -261,6 +294,7 @@ export function listInboxItems(db: Database, options: ListInboxItemsOptions = {}
         clauses.push('category = ?')
         params.push(options.category)
     }
+    appendInboxNamespaceClause(clauses, params, options.namespace)
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
     const rows = db.prepare(

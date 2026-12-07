@@ -1330,8 +1330,8 @@ export class SyncEngine {
         return this.store.inbox.list(options)
     }
 
-    getInboxItemCount(): number {
-        return this.store.inbox.count()
+    getInboxItemCount(options: Pick<ListInboxItemsOptions, 'namespace'> = {}): number {
+        return this.store.inbox.count(options)
     }
 
     getInboxItem(inboxItemId: number): StoredInboxItem | null {

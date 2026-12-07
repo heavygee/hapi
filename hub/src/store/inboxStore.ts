@@ -32,8 +32,8 @@ export class InboxStore {
         return listInboxItems(this.db, options)
     }
 
-    count(): number {
-        return countInboxItems(this.db)
+    count(options: Pick<ListInboxItemsOptions, 'namespace'> = {}): number {
+        return countInboxItems(this.db, options)
     }
 
     getById(id: number): StoredInboxItem | null {
