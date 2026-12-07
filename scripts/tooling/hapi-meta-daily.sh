@@ -1322,11 +1322,25 @@ main() {
         case "$combined" in
             🛑) Q_HOLD+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')") ;;
             ⚠️) Q_WARN+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')") ;;
+            # The rmtree brief is the most destructive advice this script emits, so
+            # it now leads with an enumeration step rather than assuming "merged"
+            # means "nothing left here". TWO near-misses on 2026-12-07, both caught
+            # by the owning session rather than by any tooling:
+            #   - a cherry-pick had silently deleted a live soup definition in a
+            #     NON-conflicted region (hapi#302 toolbar + both its tests), so the
+            #     loss took its own detector with it;
+            #   - three real un-landed #238-era fixes sat on a worktree that looked
+            #     like superseded residue — `.trim()` on a multi-line textarea
+            #     stripping indentation from the FIRST LINE ONLY, corrupting code
+            #     samples actually submitted to GitHub. Located by merge-base
+            #     against feat/boards AND driver/boards; carried nowhere else.
+            # A tip-empty-vs-main check says nothing about commits that diverged
+            # earlier, and "superseded"/"closed" do not imply "disposable".
             🔧)
                 if printf '%s' "$acts" | grep -q 'Gate A clean'; then
                     Q_MERGED+=("#$(echo "$prs" | tr ' ' ',') [$sid8] MERGED - Gate A clean; exit reflection then ack + idle; archive pending")
                 else
-                    Q_MERGED+=("#$(echo "$prs" | tr ' ' ',') [$sid8] MERGED - peer: drop soup → exit reflection → rmtree(+husk) → archive")
+                    Q_MERGED+=("#$(echo "$prs" | tr ' ' ',') [$sid8] MERGED - peer: FIRST enumerate unlanded work (git log --full-history --no-merges <merge-base>..HEAD, and merge-base --is-ancestor against EVERY branch that might carry it) → drop soup → exit reflection → rmtree(+husk) → archive")
                 fi
                 ;;
             🧹) Q_COMPLETE+=("#$(echo "$prs" | tr ' ' ',') [$sid8] COMPLETE - babysit ended (no ping)") ;;
