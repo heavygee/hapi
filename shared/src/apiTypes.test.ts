@@ -160,6 +160,8 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         sessionSummaryContract: true,
         sessionSummaryInChat: true,
         autoBridgeTransientModelErrors: true,
+        translateInputByDefault: true,
+        followUpDefault: 'queue',
         agentTitlePolicy: 'name_once',
         peerSpawnDefaults: { agent: 'claude' },
         sessionStartTimeoutMs: 60_000
