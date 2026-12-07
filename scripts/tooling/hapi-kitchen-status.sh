@@ -122,12 +122,40 @@ if [[ "${HAPI_KITCHEN_WORKING:-0}" == "1" ]]; then
     fi
 fi
 
+# The lease lives in remat-owner.lease (HAPI_REMAT_LEASE_FILE in
+# lib/driver-remat-hold.sh). This read used to hardcode a second path,
+# ~/.hapi/remat-lease.json, which has never existed — so `jq .session` always
+# came back empty and this field reported "unheld" unconditionally, including
+# while THIS script's own caller held the lease mid-rebuild. Measured
+# 2026-12-07: `hapi-remat-hold status` said HELD by cbd1073e with a fresh
+# heartbeat while the kitchen one-liner said "lease unheld".
+#
+# That is the dangerous direction. Agents are told to run hapi-kitchen-status
+# first every turn and trust it, so a false "unheld" invites a second concurrent
+# remat onto the stack — the exact collision the lease exists to prevent. Honour
+# the env override so a test fixture can point both readers at one file.
+lease_file="${HAPI_REMAT_LEASE_FILE:-$HOME/.hapi/remat-owner.lease}"
 lease_holder=""
-if [[ -f "$HOME/.hapi/remat-lease.json" ]]; then
-    lease_holder="$(jq -r '.session // empty' "$HOME/.hapi/remat-lease.json" 2>/dev/null | cut -c1-8)"
+lease_hb=""
+if [[ -f "$lease_file" ]]; then
+    lease_holder="$(jq -r '.session // empty' "$lease_file" 2>/dev/null | cut -c1-8)"
+    lease_hb="$(jq -r '.heartbeat_at // empty' "$lease_file" 2>/dev/null)"
 fi
 lease_note="unheld"
-[[ -n "$lease_holder" ]] && lease_note="held ${lease_holder}"
+if [[ -n "$lease_holder" ]]; then
+    # A holder that stopped heartbeating is stale-stealable, not a live owner;
+    # saying plain "held" for an abandoned lease blocks the next agent for
+    # nothing. Same threshold as the lib's stale-steal rule.
+    lease_stale_sec="${HAPI_REMAT_LEASE_STALE_SEC:-1800}"
+    lease_note="held ${lease_holder}"
+    if [[ -n "$lease_hb" ]]; then
+        hb_epoch="$(date -d "$lease_hb" +%s 2>/dev/null || echo 0)"
+        now_epoch="$(date +%s)"
+        if [[ "$hb_epoch" -gt 0 ]] && (( now_epoch - hb_epoch > lease_stale_sec )); then
+            lease_note="held ${lease_holder} (STALE $(( (now_epoch - hb_epoch) / 60 ))m — stealable)"
+        fi
+    fi
+fi
 
 rule_chopped=0
 rule_path="$PRIMARY/.cursor/rules/hapi-session.mdc"
