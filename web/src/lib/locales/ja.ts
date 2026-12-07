@@ -1104,7 +1104,7 @@ export default {
   'settings.general.sessionSummaryInChat.desc': 'チャットでの表示とコピーされる内容にのみ影響します。サマリーの生成、通知、バックグラウンド作業の記録には影響しません。オンにするとステータス行が表示され、オフにすると非表示になります。保存済みのメッセージは変更されません。',
   'settings.general.agentTitlePolicy.title': 'エージェントのセッションタイトル',
   'settings.general.agentTitlePolicy.description': '初回命名のあとエージェントが再リネームできるかを選びます。',
-  'settings.general.agentTitlePolicy.desc': '「命名とリネームを許可」は従来どおりの控えめな change_title とセッション単位の南京錠です。「一度だけ命名」は未タイトル時のみ設定でき、その後はエージェントのリネームをロックします（南京錠を外すともう一度許可）。spawn 名と手動リネームは既に命名済みとみなします。',
+  'settings.general.agentTitlePolicy.desc': '「命名とリネームを許可」は従来どおりの控えめな change_title とセッション単位の南京錠です。「一度だけ命名」は change_title による内容ベースの命名を一度だけ許し、その後はエージェントのリネームをロックします（南京錠を外すともう一度許可）。spawn ラベル・ボード要約・手動リネームはそのショットを消費しません。',
   'settings.general.agentTitlePolicy.allow_rename': '命名とリネームを許可',
   'settings.general.agentTitlePolicy.name_once': '一度だけ命名（以降エージェントはリネーム不可）',
   'settings.language.title': '言語',

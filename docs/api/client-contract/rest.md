@@ -419,10 +419,11 @@ remain allowed. Unlocking preserves the current title until a future update.
 
 Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`)
 controls naming vs renaming. Under `name_once`, the Hub auto-sets `titleLocked`
-after the first durable title (`name` / `summary.text`; not provisional
-`promptTitle`), including spawn names and user renames that omit an explicit
-unlock. Agents cannot clear the lock; unlocking still allows one more agent
-title write, which then re-locks.
+after the first durable **agent** title write (`change_title` / agent metadata
+`name`; not provisional `promptTitle`). Spawn labels, user renames, and
+`summary.text` that omit `titleLocked` do **not** consume the agent naming shot
+(omit preserves the existing lock). Agents cannot clear the lock; unlocking
+still allows one more agent title write, which then re-locks.
 
 `metadata.promptTitle` is an optional, Hub-owned provisional title: the first
 non-command user prompt, with whitespace collapsed and capped at 80 characters.
