@@ -119,7 +119,26 @@ async function main() {
         })
         await page.reload({ waitUntil: 'networkidle', timeout: 90_000 })
         await page.locator('input[type="password"]').fill(token)
-        await page.locator('button:has-text("Sign In")').click()
+        // Exact accessible name, not `button:has-text("Sign In")`. Playwright's
+        // :has-text() is a case-INSENSITIVE SUBSTRING match, so it also matched
+        // the passkey button ("Sign in with a passkey") and died on a strict-mode
+        // violation. That button is gated on isPasskeySupported() —
+        // isSecureContext && browserSupportsWebAuthn() — so whether this gate
+        // passed depended on the Playwright browser's WebAuthn support, not on
+        // anything in the soup. Measured 2026-12-07: identical failure against
+        // the live already-promoted tip, with LoginPrompt.tsx byte-identical to
+        // the last tip that passed. It blocked every promote once it flipped.
+        // Assert a unique match so a future ambiguity fails loudly here rather
+        // than clicking whichever control happens to be first.
+        const signIn = page.getByRole('button', { name: 'Sign In', exact: true })
+        const signInMatches = await signIn.count()
+        if (signInMatches !== 1) {
+            throw new Error(
+                `login: expected exactly 1 "Sign In" button, found ${signInMatches} — ` +
+                    'the login form changed; fix this locator rather than loosening it',
+            )
+        }
+        await signIn.click()
         await page.waitForTimeout(2000)
 
         let fail = 0
