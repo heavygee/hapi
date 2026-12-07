@@ -55,7 +55,27 @@ run_vitest_capped() {
     (cd "$REPO_ROOT/$pkg" && "$BUN" run test -- --maxWorkers="$workers")
 }
 
-WEB_MAX_WORKERS="${HAPI_WEB_TEST_MAX_WORKERS:-50%}"
+# 50% was not enough. Lowered to 25% after a third rollback, this one with TWO
+# failures in one run (shiki-loader again + ToolGroupCard), i.e. worse rather than
+# better — so the first cap was real but undersized. Confirmed applied, not
+# ignored: the log shows `Running web tests (--maxWorkers=50%)` and
+# `$ vitest run "--maxWorkers=50%"`.
+#
+# The measurement that explains it: at the moment of that run the box showed
+# loadavg 5.72 / 10.00 / 9.20 on 8 cores, and the top CPU consumers were FOUR
+# concurrent `claude` agent sessions plus their bun children — not vitest. So the
+# dominant contention is the rest of the fleet working on the same host, which no
+# worker cap can fix; the cap only stops the remat from adding 8 more workers to an
+# already-saturated box.
+#
+# This is therefore a mitigation, not a cure. The structural fix is to run the
+# suite phase when the host is quiet — the patient-drain WORKING signal in
+# hapi-restart-hub already knows how to wait for other agents to go idle, and the
+# remat's test phase could use the same signal instead of competing. That is a
+# design change with its own semantics (a remat that waits on peers can stall
+# indefinitely), so it wants deciding rather than patching. See
+# docs/tooling/driver-soup.md § deferred web swap for the related gate gap.
+WEB_MAX_WORKERS="${HAPI_WEB_TEST_MAX_WORKERS:-25%}"
 
 run_plain hub
 run_vitest_capped web "$WEB_MAX_WORKERS"
