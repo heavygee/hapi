@@ -1088,6 +1088,23 @@ driver_soup_single_exe_publish() {
         notes_for_disk+=$'\n\n'"Download per-platform binaries as \`hapi-<platform-dir>\` (see \`manifest.json\` for sha256)."
     fi
 
+    # WHAT WAS VERIFIED, not just what was built. Until 2026-12-07 the manifest
+    # recorded composedTipSha / composedTreeOid / layerCount / webDistIndexSha256
+    # and said NOTHING about which gates ran — so a build whose dogfood gates were
+    # skipped was indistinguishable from one where they passed. That is not
+    # hypothetical: a deferred web swap SKIPS web/dist verify and both session
+    # smokes (docs/tooling/driver-soup.md § deferred web swap), which fires on any
+    # remat touching hub/cli/shared — most of them. On 2026-12-07 roughly half the
+    # day's publishes were in that state and the fact lived only in chat messages.
+    #
+    # The default is deliberately NOT "pass". A publisher that supplies nothing
+    # records recorded:false, because silence must never read as verified. Callers
+    # pass the real record via HAPI_SOUP_VERIFICATION_JSON.
+    local verification_json="${HAPI_SOUP_VERIFICATION_JSON:-}"
+    if [[ -z "$verification_json" ]] || ! jq -e . >/dev/null 2>&1 <<<"$verification_json"; then
+        verification_json='{"recorded":false,"reason":"publisher supplied no gate results — treat this build as UNVERIFIED"}'
+    fi
+
     jq -n \
         --arg schema "1" \
         --arg tag "$tag" \
@@ -1101,6 +1118,7 @@ driver_soup_single_exe_publish() {
         --arg publisherHost "$(hostname -s 2>/dev/null || hostname)" \
         --arg driverPath "$(readlink -f "$driver" 2>/dev/null || echo "$driver")" \
         --argjson binaries "$binaries_json" \
+        --argjson verification "$verification_json" \
         '{
             schema: ($schema|tonumber),
             tag: $tag,
@@ -1113,7 +1131,8 @@ driver_soup_single_exe_publish() {
             publishedAt: $publishedAt,
             publisherHost: $publisherHost,
             driverPath: $driverPath,
-            binaries: $binaries
+            binaries: $binaries,
+            verification: $verification
         }' >"$dest/manifest.json"
 
     # Same text as manifest.releaseNotes above and as the GitHub release body.
