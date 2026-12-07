@@ -163,4 +163,22 @@ describe('SessionCache turn recording', () => {
             store.close()
         }
     })
+
+    it('preserves activeTurnStartedAt across refreshSession (#360 P2)', () => {
+        const { store, cache, session } = setup()
+        try {
+            const startedAt = Date.now() - 5_000
+            cache.handleSessionAlive({ sid: session.id, time: startedAt, thinking: false })
+            cache.markMessageQueued(session.id, startedAt + 10, startedAt)
+            expect(cache.getSession(session.id)?.thinking).toBe(true)
+            expect(cache.getSession(session.id)?.activeTurnStartedAt).toBe(startedAt)
+
+            const refreshed = cache.refreshSession(session.id)
+            expect(refreshed?.thinking).toBe(true)
+            expect(refreshed?.activeTurnStartedAt).toBe(startedAt)
+            expect(cache.getSession(session.id)?.activeTurnStartedAt).toBe(startedAt)
+        } finally {
+            store.close()
+        }
+    })
 })

@@ -2068,6 +2068,54 @@ describe('seekToMessage', () => {
         expect(api.getMessages).toHaveBeenCalledTimes(1)
     })
 
+    it('protects a sought history window from SSE gap recovery (#360 P2)', async () => {
+        const id = sessionId('seek-gap-protect')
+        const aroundMessages = [
+            makeAgentMessage({ id: 'old-1', seq: 10, at: 1_700_000_010_000 }),
+            makeAgentMessage({ id: 'pin-target', seq: 11, at: 1_700_000_011_000 }),
+            makeAgentMessage({ id: 'old-2', seq: 12, at: 1_700_000_012_000 }),
+        ]
+        const api = {
+            getMessages: vi.fn(async (_sessionId: string, options: { aroundId?: string } = {}) => {
+                if (options.aroundId) {
+                    return {
+                        messages: aroundMessages,
+                        page: {
+                            direction: 'before',
+                            limit: 50,
+                            epoch: 1,
+                            reset: true,
+                            nextBeforeSeq: 10,
+                            nextBeforeAt: 1_700_000_010_000,
+                            nextAfterAt: null,
+                            nextAfterSeq: null,
+                            snapshotHeadAt: 1_700_000_100_000,
+                            snapshotHeadSeq: 100,
+                            hasMore: true,
+                            hasMoreNewer: true,
+                        },
+                    }
+                }
+                return latestResponse([
+                    makeAgentMessage({ id: 'tip-latest', seq: 200, at: 1_700_000_200_000 }),
+                ])
+            }),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        expect(await seekToMessage(api as unknown as ApiClient, id, 'pin-target')).toBe(true)
+        expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual([
+            'old-1', 'pin-target', 'old-2',
+        ])
+
+        await recoverWindowAfterGapResume(api as unknown as ApiClient, id)
+
+        const state = getMessageWindowState(id)
+        expect(state.historySeekActive).toBe(true)
+        expect(state.messages.map((m) => m.id)).toEqual(['old-1', 'pin-target', 'old-2'])
+        // Around fetch only — gap recovery must not pull the tip page.
+        expect(api.getMessages).toHaveBeenCalledTimes(1)
+    })
+
     it('seekToMessage honors page.hasMoreNewer when the around window is below the tip', async () => {
         const id = sessionId('seek-has-more-newer')
         const aroundMessages = [

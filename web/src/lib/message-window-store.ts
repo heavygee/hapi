@@ -1504,6 +1504,12 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
         return Promise.resolve()
     }
     const previous = states.get(sessionId)
+    // Session Log seek sets historySeekActive + requiresLatestReset without
+    // always holding a search-target lock; do not let SSE gap recovery yank
+    // the reader back to the tip (#360 P2).
+    if (previous?.historySeekActive) {
+        return Promise.resolve()
+    }
     if (
         !previous
         || previous.requiresLatestReset
@@ -2052,6 +2058,11 @@ export async function seekToMessage(
                 warning: null
             })
         }, true)
+        if (keptCount > 0) {
+            // Same protection as search-target windows: gap recovery / SSE
+            // reconnect must not syncTail over a sought history slice (#360 P2).
+            messageWindowTargetLocks.add(sessionId)
+        }
         return keptCount > 0
     } catch (error) {
         if (!isCurrentTailSync(sessionId, generation)) {

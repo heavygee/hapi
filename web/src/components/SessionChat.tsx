@@ -1965,7 +1965,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [setCopilotAgentMode, props.onRefresh, haptic])
 
     // Model mode change handler
-    const handleModelChange = useCallback(async (model: SessionModelSelection) => {
+    const handleModelChange = useCallback(async (model: SessionModelSelection): Promise<boolean> => {
         const previousModelReasoningEffort = props.session.modelReasoningEffort
         const shouldClearReasoningEffort = shouldClearReasoningEffortForModelChange({
             agentFlavor,
@@ -1984,9 +1984,11 @@ function SessionChatInner(props: SessionChatProps) {
             })
             haptic.notification('success')
             props.onRefresh()
+            return true
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set model:', e)
+            return false
         }
     }, [
         agentFlavor,
@@ -2000,7 +2002,9 @@ function SessionChatInner(props: SessionChatProps) {
 
     const handleCursorBaseModelChange = useCallback(async (baseKey: string | null) => {
         if (!cursorPicker) {
-            await enqueueCursorModelApply(() => handleModelChange(baseKey))
+            await enqueueCursorModelApply(async () => {
+                await handleModelChange(baseKey)
+            })
             return
         }
         const plan = resolveSessionCursorModelChange({
@@ -2013,15 +2017,26 @@ function SessionChatInner(props: SessionChatProps) {
         if (!plan.ok) {
             return
         }
+        // Optimistic dual-picker UI; restore authoritative base if RPC fails (#360 P2).
+        const authoritativeBase = props.session.model
+            ? resolveCursorBaseFromWire(props.session.model, cursorPicker.catalog)
+            : cursorSelectedBase
         setCursorSelectedBase(plan.nextSelectedBase)
         if (plan.shouldApply) {
-            await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
+            await enqueueCursorModelApply(async () => {
+                const ok = await handleModelChange(plan.wireId)
+                if (!ok) {
+                    setCursorSelectedBase(authoritativeBase)
+                }
+            })
         }
     }, [cursorPicker, cursorSelectedBase, enqueueCursorModelApply, handleModelChange, props.session.model])
 
     const handleCursorEffortChange = useCallback(async (wireId: string | null) => {
         if (!cursorPicker) {
-            await enqueueCursorModelApply(() => handleModelChange(wireId))
+            await enqueueCursorModelApply(async () => {
+                await handleModelChange(wireId)
+            })
             return
         }
         const plan = resolveSessionCursorModelChange({
@@ -2035,8 +2050,16 @@ function SessionChatInner(props: SessionChatProps) {
             console.error(plan.reason)
             return
         }
+        const authoritativeBase = props.session.model
+            ? resolveCursorBaseFromWire(props.session.model, cursorPicker.catalog)
+            : cursorSelectedBase
         setCursorSelectedBase(plan.nextSelectedBase)
-        await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
+        await enqueueCursorModelApply(async () => {
+            const ok = await handleModelChange(plan.wireId)
+            if (!ok) {
+                setCursorSelectedBase(authoritativeBase)
+            }
+        })
     }, [cursorPicker, cursorSelectedBase, enqueueCursorModelApply, handleModelChange, props.session.model])
 
     const handleModelReasoningEffortChange = useCallback(async (modelReasoningEffort: string | null) => {

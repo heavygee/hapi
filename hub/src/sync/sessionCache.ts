@@ -610,6 +610,10 @@ export class SessionCache {
             agentStateVersion: stored.agentStateVersion,
             thinking: existing?.thinking ?? false,
             thinkingAt: existing?.thinkingAt ?? 0,
+            // Turn boundary is in-memory only — dropping it on metadata refresh
+            // makes findLatestCompletedBoundaryId treat mid-turn output as
+            // completed (Fork chrome) after updateAutomaticTitleTurn (#360 P2).
+            activeTurnStartedAt: existing?.activeTurnStartedAt ?? null,
             backgroundTaskCount: existing?.backgroundTaskCount ?? 0,
             backgroundTasks: existing?.backgroundTasks ?? [],
             // Transient derived flag: survive a cache refresh, never persist.
