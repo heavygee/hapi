@@ -78,8 +78,18 @@ export type HubSelfApplyResult =
     | { status: 'rolled-back'; reason: string; previousPath: string; dbSnapshotPath?: string }
     | { status: 'failed'; reason: string }
 
-export function defaultHubSelfApplyStageDir(home = process.env.HOME ?? '/tmp'): string {
-    return join(home, '.cache', 'hapi-install')
+/**
+ * Layer B staging root. Must stay under the installed HAPI data dir so
+ * `hapi-layer-b-finalize-launch.sh` accepts `--stage-dir` (it rejects paths
+ * outside CONF_HAPI_HOME). Prefer HAPI_HOME over $HOME — fleet binaries often
+ * run with HOME=/home/hapi while data lives under /var/lib/hapi (#360 P2).
+ */
+export function defaultHubSelfApplyStageDir(
+    dataDir = process.env.HAPI_HOME?.trim() || process.env.HOME || '/tmp',
+): string {
+    const home = process.env.HOME ?? '/tmp'
+    const expanded = dataDir.replace(/^~/, home)
+    return join(expanded, '.cache', 'hapi-install')
 }
 
 export function parseExecStartBin(execStartValue: string): string | null {

@@ -14,7 +14,9 @@ import {
     armHubLayerBApply,
     isHubLocalLayerBExcluded,
     tickHubLocalLayerBSchedule,
+    buildLiveHubSelfApplyDeps,
 } from './hubLayerBRuntime'
+import { defaultHubSelfApplyStageDir } from './hubSelfApply'
 import {
     armFleetUpgradeDrain,
     isFleetUpgradeDrainArmed,
@@ -52,6 +54,29 @@ describe('resolveHubListenPortForHealth', () => {
             })).toBe(4123)
         } finally {
             rmSync(home, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('defaultHubSelfApplyStageDir', () => {
+    it('prefers HAPI data dir over $HOME so finalize allowlist accepts it (#360 P2)', () => {
+        expect(defaultHubSelfApplyStageDir('/var/lib/hapi')).toBe('/var/lib/hapi/.cache/hapi-install')
+        const prevHome = process.env.HOME
+        const prevHapiHome = process.env.HAPI_HOME
+        const prevStage = process.env.HAPI_LAYER_B_STAGE_DIR
+        try {
+            process.env.HOME = '/home/hapi'
+            process.env.HAPI_HOME = '/var/lib/hapi'
+            delete process.env.HAPI_LAYER_B_STAGE_DIR
+            expect(defaultHubSelfApplyStageDir()).toBe('/var/lib/hapi/.cache/hapi-install')
+            expect(buildLiveHubSelfApplyDeps().stageDir).toBe('/var/lib/hapi/.cache/hapi-install')
+        } finally {
+            if (prevHome === undefined) delete process.env.HOME
+            else process.env.HOME = prevHome
+            if (prevHapiHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHapiHome
+            if (prevStage === undefined) delete process.env.HAPI_LAYER_B_STAGE_DIR
+            else process.env.HAPI_LAYER_B_STAGE_DIR = prevStage
         }
     })
 })

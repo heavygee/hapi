@@ -301,7 +301,9 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
             return isSoupPrimaryExecPath(bin)
                 || (process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')
         },
-        stageDir: process.env.HAPI_LAYER_B_STAGE_DIR?.trim() || defaultHubSelfApplyStageDir(),
+        // Stage under resolved HAPI data dir (not $HOME) so the privileged
+        // finalize launcher allowlist accepts it (#360 P2).
+        stageDir: process.env.HAPI_LAYER_B_STAGE_DIR?.trim() || defaultHubSelfApplyStageDir(dataDir),
         healthUrl: process.env.HAPI_LAYER_B_HEALTH_URL?.trim()
             || `http://127.0.0.1:${healthPort}/health`,
         healthWaitMs: Number(process.env.HAPI_LAYER_B_HEALTH_WAIT_MS) || 90_000,

@@ -92,6 +92,66 @@ describe('SyncEngine A6.5 schedule wiring', () => {
         }
     })
 
+    it('rechecks WORKING after prepareArtifactOffer before the install RPC (#360 P2)', async () => {
+        await setFleetUpgradePolicy('alert')
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const artifactOffer: HubUpgradeOffer = {
+            channel: 'hub-artifact',
+            targetVersion: '0.24.0',
+            targetCapabilities: ['runner-self-upgrade'],
+            targetGeneration: 'gen-a',
+        }
+        let thinkingSessionId: string | null = null
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            {
+                getUpgradeOffer: () => artifactOffer,
+                prepareArtifactOffer: async (base) => {
+                    if (thinkingSessionId) {
+                        ;(engine as any).sessionCache.getSession(thinkingSessionId).thinking = true
+                    }
+                    return {
+                        ...base,
+                        artifact: {
+                            url: '/cli/upgrade/cli-artifact?sha256=abc',
+                            sha256: 'a'.repeat(64),
+                            platform: 'linux',
+                            arch: 'x64',
+                            sizeBytes: 1,
+                        },
+                    }
+                },
+            },
+        )
+        try {
+            const runnerSelfUpgrade = mock(async () => ({
+                status: 'started', message: 'ok', channel: 'hub-artifact',
+            }))
+            ;(engine as any).rpcGateway.runnerSelfUpgrade = runnerSelfUpgrade
+            engine.getOrCreateMachine('prep-busy', {
+                host: 'box', platform: 'linux', arch: 'x64', happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'prep-busy')
+            engine.handleMachineAlive({ machineId: 'prep-busy', time: Date.now() })
+            const session = engine.getOrCreateSession('prep-s1', {
+                path: '/tmp', host: 'box', flavor: 'cursor', machineId: 'prep-busy',
+            }, null, 'default')
+            thinkingSessionId = session.id
+
+            const deferred = await engine.upgradeMachineRunner('prep-busy', 'default')
+            expect(deferred.type).toBe('error')
+            if (deferred.type === 'error') expect(deferred.code).toBe('upgrade_deferred')
+            expect(runnerSelfUpgrade).not.toHaveBeenCalled()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('sendMessage refuses new turns while upgrade-drain armed (thin #84)', async () => {
         const store = new Store(':memory:')
         const registry = new RpcRegistry()

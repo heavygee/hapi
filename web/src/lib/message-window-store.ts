@@ -2001,7 +2001,6 @@ export async function seekToMessage(
         }
 
         const retained = response.messages.filter(shouldRetainWindowMessage)
-        const { kept } = trimPreservingQueued(retained, VISIBLE_WINDOW_SIZE, 'append')
         const oldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
         // Same split as loadMessageContext: snapshot head stays the tail sync
         // cursor; the sought window's own newest row drives forward paging.
@@ -2019,10 +2018,19 @@ export async function seekToMessage(
                 && snapshotHead !== null
                 && comparePosition(contextNewest, snapshotHead) < 0
 
+        let keptCount = 0
         updateState(sessionId, (previous) => {
             if (previous.syncGeneration !== generation) {
                 return previous
             }
+            // Around-pages omit pending prompts; keep queued/optimistic locals
+            // visible in QueuedMessagesBar the way loadMessageContext does (#360 P2).
+            const preservedLocalMessages = previous.messages.filter((message) => (
+                optimisticMessage(message) || isQueuedForInvocation(message)
+            ))
+            const merged = mergeMessages(preservedLocalMessages, retained)
+            const { kept } = trimPreservingQueued(merged, VISIBLE_WINDOW_SIZE, 'append')
+            keptCount = kept.length
             return buildState(previous, {
                 messages: kept,
                 hasMore: response.page.hasMore,
@@ -2042,7 +2050,7 @@ export async function seekToMessage(
                 warning: null
             })
         }, true)
-        return kept.length > 0
+        return keptCount > 0
     } catch (error) {
         if (!isCurrentTailSync(sessionId, generation)) {
             return false

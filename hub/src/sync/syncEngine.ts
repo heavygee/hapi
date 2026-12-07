@@ -2873,6 +2873,20 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             if (!offer.artifact?.sha256) {
                 return { type: 'error', message: 'Artifact missing sha256', code: 'upgrade_unavailable' }
             }
+            // Artifact prep can take long enough for a new turn to start.
+            // Recheck WORKING before the install RPC (#360 P2).
+            const workingAfterPrep = this.listWorkingSessionIdsOnMachine(machineId, namespace)
+            if (workingAfterPrep.length > 0 && !options?.bypassIdleGate) {
+                const sample = workingAfterPrep.slice(0, 3).join(', ')
+                const more = workingAfterPrep.length > 3 ? ` (+${workingAfterPrep.length - 3} more)` : ''
+                return {
+                    type: 'error',
+                    message:
+                        `Upgrade deferred: ${workingAfterPrep.length} WORKING session(s) on this machine `
+                        + `(thinking=true; e.g. ${sample}${more}). Same idle-gate as soup patient drain.`,
+                    code: 'upgrade_deferred',
+                }
+            }
         }
 
         try {

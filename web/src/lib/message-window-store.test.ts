@@ -2102,6 +2102,49 @@ describe('seekToMessage', () => {
         expect(state.newestPositionAt).toBe(100_000)
     })
 
+    it('preserves queued prompts when seeking replaces the window (#360 P2)', async () => {
+        const id = sessionId('seek-keeps-queued')
+        ingestIncomingMessages(id, [
+            makeAgentMessage({ id: 'tip-a', seq: 100, at: 100_000 }),
+        ])
+        appendOptimisticMessage(id, makeUserMessage({
+            id: 'queued-local',
+            localId: 'queued-local',
+            createdAt: 200_000,
+            invokedAt: null,
+            status: 'queued',
+        }))
+
+        const aroundMessages = [
+            makeAgentMessage({ id: 'old-1', seq: 10, at: 10_000 }),
+            makeAgentMessage({ id: 'pin-target', seq: 11, at: 11_000 }),
+        ]
+        const api = {
+            getMessages: vi.fn(async () => ({
+                messages: aroundMessages,
+                page: {
+                    direction: 'before',
+                    limit: 50,
+                    epoch: 1,
+                    reset: true,
+                    nextBeforeSeq: 10,
+                    nextBeforeAt: 10_000,
+                    nextAfterAt: null,
+                    nextAfterSeq: null,
+                    snapshotHeadAt: 100_000,
+                    snapshotHeadSeq: 100,
+                    hasMore: true,
+                    hasMoreNewer: true,
+                },
+            })),
+        } as Pick<ApiClient, 'getMessages'> & { getMessages: ReturnType<typeof vi.fn> }
+
+        await expect(seekToMessage(api as unknown as ApiClient, id, 'pin-target')).resolves.toBe(true)
+        const ids = getMessageWindowState(id).messages.map((message) => message.id)
+        expect(ids).toContain('queued-local')
+        expect(ids).toContain('pin-target')
+    })
+
     it('returnToLatestMessages clears seek and reloads the tip', async () => {
         const id = sessionId('seek-return')
         const api = {
