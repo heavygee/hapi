@@ -9,7 +9,9 @@
 # Only `cli` is quarantine-aware today — that is where the two seed entries
 # (heavygee/hapi#273's iOS siblings are a separate `ios:` id space checked by
 # ios/scripts/test-transcript.sh; #274 is the cli-side entry here) live.
-# hub/web/shared/relay run exactly as before, unchanged, fully blocking.
+# hub/web/shared/relay are NOT quarantine-aware — all four stay fully blocking.
+# web additionally gets a vitest --maxWorkers cap (see run_vitest_capped below);
+# that is contention control, not quarantine, and excuses no failing test.
 # Extending quarantine awareness to another package is the same
 # vitest-json-reporter + adapter + check sequence repeated for that package.
 set -euo pipefail
@@ -28,8 +30,35 @@ run_plain() {
     (cd "$REPO_ROOT/$1" && "$BUN" run test)
 }
 
+# web is vitest, like cli, so it inherited the same one-worker-per-CPU default —
+# 8 on the remat box, competing with the hub and runner its own tests talk to. It
+# was the only vitest package WITHOUT the cap cli has carried since 2026-12-05,
+# and with 509 files it is the biggest worker pool in the repo.
+#
+# Measured 2026-12-07 while absorbing a 130-file layer: two consecutive remats
+# rolled back a GOOD tip on ONE failing test each, a DIFFERENT one each time and
+# both timing-sensitive — the exact signature documented for cli below.
+#   run 1: web  src/lib/shiki-loader.test.ts                     (1 of 5807)
+#   run 2: cli  cursorMcpOverlay.test.ts
+#               "serializes concurrent exclude lease update"      (1 of 7010)
+# Both passed on a re-run of the identical tip with no code change, and
+# shiki-loader also passed in isolation. Quarantining either would be
+# whack-a-mole: the next roll lands on a third test, and an entry would excuse a
+# test that is not actually broken.
+#
+# Same percentage form and same default as cli so this travels across core
+# counts. Passed via `bun run test --` rather than `bun x vitest` so the
+# package's own test script remains the single definition of how web is tested.
+run_vitest_capped() {
+    local pkg="$1" workers="$2"
+    echo "Running $pkg tests (--maxWorkers=$workers)..."
+    (cd "$REPO_ROOT/$pkg" && "$BUN" run test -- --maxWorkers="$workers")
+}
+
+WEB_MAX_WORKERS="${HAPI_WEB_TEST_MAX_WORKERS:-50%}"
+
 run_plain hub
-run_plain web
+run_vitest_capped web "$WEB_MAX_WORKERS"
 run_plain shared
 run_plain relay
 
