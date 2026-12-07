@@ -20,16 +20,34 @@ export function isNameOnceTitlePolicyEnabled(): boolean {
     return nameOnceEnabled
 }
 
-/** Durable titles exclude provisional promptTitle (does not block naming). */
+/** Trimmed metadata.name, or empty when absent. */
+export function metadataSessionName(meta: Record<string, unknown> | null | undefined): string {
+    if (!meta) return ''
+    return typeof meta.name === 'string' ? meta.name.trim() : ''
+}
+
+/**
+ * Durable titles exclude provisional promptTitle (does not block naming).
+ * Kept for callers/tests; name_once auto-lock uses {@link metadataSessionName} only so
+ * hub-generated summary.text cannot consume the agent's single naming shot (#372).
+ */
 export function metadataHasDurableTitle(meta: Record<string, unknown> | null | undefined): boolean {
+    if (metadataSessionName(meta)) return true
     if (!meta) return false
-    if (typeof meta.name === 'string' && meta.name.trim().length > 0) return true
     const summary = meta.summary
     if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
         const text = (summary as { text?: unknown }).text
         if (typeof text === 'string' && text.trim().length > 0) return true
     }
     return false
+}
+
+function stampLock(
+    result: Record<string, unknown>,
+    source: 'user' | 'name_once'
+): void {
+    result.titleLocked = true
+    result.titleLockSource = source
 }
 
 /** Only a user title save may change the lock; enforce against the raw persisted row. */
@@ -42,6 +60,7 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
     if (!next && !locked && !protectTitle && !nameOnce) return incoming
     const result = { ...(next ?? previous ?? {}) }
     delete result.titleLocked
+    delete result.titleLockSource
     if (protectTitle) {
         for (const key of ['name', 'summary'] as const) {
             if (Object.prototype.hasOwnProperty.call(previous, key)) result[key] = previous![key]
@@ -49,15 +68,32 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         }
     }
     if (locked) {
-        result.titleLocked = true
-    } else if (nameOnce && metadataHasDurableTitle(result)) {
-        // name_once: first durable title sticks. Explicit unlock (titleLocked:false)
-        // leaves the padlock open until the next agent/user title write.
-        if (!options?.allowTitleUpdate) {
-            result.titleLocked = true
-        } else if (options?.titleLocked === undefined) {
-            result.titleLocked = true
+        // Preserve an existing stamp. Legacy rows without titleLockSource are
+        // upstream #2072 user padlocks — do not rewrite them to name_once just
+        // because the live policy flipped on (#372 cold review).
+        const priorSource = previous?.titleLockSource
+        const source: 'user' | 'name_once' =
+            options?.allowTitleUpdate && options?.titleLocked === true
+                ? 'user'
+                : priorSource === 'name_once'
+                    ? 'name_once'
+                    : 'user'
+        stampLock(result, source)
+    } else if (nameOnce) {
+        // Explicit unlock (titleLocked:false) leaves the padlock open until the next
+        // intentional title write — not the next ordinary agent metadata heartbeat (#372).
+        if (options?.allowTitleUpdate) {
+            if (options.titleLocked === undefined && metadataSessionName(result)) {
+                stampLock(result, 'name_once')
+            }
+        } else if (previous) {
+            const prevName = metadataSessionName(previous)
+            const nextName = metadataSessionName(result)
+            if (nextName && nextName !== prevName) {
+                stampLock(result, 'name_once')
+            }
         }
+        // Create (previous == null), including spawn --name: do not consume the agent shot.
     }
     return result
 }

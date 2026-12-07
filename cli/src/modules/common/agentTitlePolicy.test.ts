@@ -21,7 +21,8 @@ describe('agentTitlePolicy', () => {
     it('applies hub bootstrap preference', () => {
         applyHubAgentTitlePolicy('name_once')
         expect(getAgentTitlePolicy({})).toBe('name_once')
-        expect(buildAgentTitleSteer('change_title', {})).toContain('already has a title')
+        expect(buildAgentTitleSteer('change_title', {})).toContain('spawn label')
+        expect(buildAgentTitleSteer('change_title', {})).toContain('one change_title')
     })
 
     it('lets env override hub', () => {
