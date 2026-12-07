@@ -5,11 +5,6 @@ import { queryKeys } from '@/lib/query-keys'
 
 const EMPTY_COMMENTS: BoardItemComment[] = []
 
-// Fetched eagerly whenever a write-capable item (one with a real GitHub
-// url) is open in the detail pane, not gated behind a separate "show
-// comments" click — unlike the assignable-users picker, which is secondary
-// chrome nobody may ever open, comments are core content of the item itself
-// (operator feedback, 2026-10-27: "comments are displayed on tickets").
 export function useBoardItemComments(
     api: ApiClient | null,
     boardId: string | null,

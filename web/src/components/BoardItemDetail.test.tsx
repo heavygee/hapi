@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import type { BoardItem } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { BoardItemDetail } from './BoardItemDetail'
@@ -42,19 +43,21 @@ function renderDetail(overrides: Partial<Parameters<typeof BoardItemDetail>[0]> 
         onClose: vi.fn().mockResolvedValue(undefined),
         onReopen: vi.fn(),
         onComment: vi.fn(),
-        onSetStatus: vi.fn(),
-        assignableUsers: [],
-        isLoadingAssignableUsers: false,
-        assignableUsersError: null,
+        onEditItem: vi.fn().mockResolvedValue(undefined),
         comments: [],
         isLoadingComments: false,
         commentsError: null,
+        onSetStatus: vi.fn().mockResolvedValue(undefined),
+        assignableUsers: [],
+        isLoadingAssignableUsers: false,
+        assignableUsersError: null,
         onAssigneePickerOpenChange: vi.fn(),
         onAssignableUsersSearchChange: vi.fn(),
         onSetAssignees: vi.fn(),
         isClosing: false,
         isReopening: false,
         isCommenting: false,
+        isEditingItem: false,
         isSettingStatus: false,
         isSettingAssignees: false,
         ...overrides
@@ -127,6 +130,45 @@ describe('BoardItemDetail', () => {
         const confirmButton = within(dialog).getAllByRole('button', { name: 'Close' })[0]!
         fireEvent.click(confirmButton)
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    // GitHub's 2026-11-23 native issue-statuses preview: the hub 409s a
+    // status write that would also close the real issue, naming the native
+    // status — this is the UI side of that guard (hub tests cover the 409
+    // itself). Confirming must resubmit with confirmCloses: true, not just
+    // retry the same request, or it would 409 forever.
+    it('shows a confirmation naming the native status when the write would also close the issue, then resubmits with confirmCloses: true', async () => {
+        const onSetStatus = vi.fn()
+            .mockRejectedValueOnce(new ApiError('HTTP 409', 409, undefined, JSON.stringify({
+                error: 'Setting status to "Done" will also close this issue on GitHub (native status "Done")',
+                requiresConfirmation: true,
+                nativeStatusName: 'Done'
+            })))
+            .mockResolvedValueOnce(undefined)
+        renderDetail({ onSetStatus })
+
+        const select = screen.getByLabelText(/Status/) as HTMLSelectElement
+        fireEvent.change(select, { target: { value: 'Done' } })
+
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByText(/also close the issue/i)).toBeInTheDocument()
+        expect(within(dialog).getByText(/"Done"/)).toBeInTheDocument()
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Set status and close' }))
+
+        await waitFor(() => expect(onSetStatus).toHaveBeenCalledWith('Done', true))
+        expect(onSetStatus).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not show a confirmation for a plain status-write failure unrelated to the native-status coupling', async () => {
+        const onSetStatus = vi.fn().mockRejectedValueOnce(new Error('network blip'))
+        renderDetail({ onSetStatus })
+
+        const select = screen.getByLabelText(/Status/) as HTMLSelectElement
+        fireEvent.change(select, { target: { value: 'Done' } })
+
+        await waitFor(() => expect(onSetStatus).toHaveBeenCalledWith('Done'))
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
     it('shows Reopen (no confirm) instead of Close when the item is already closed', () => {
@@ -383,35 +425,32 @@ describe('BoardItemDetail affordance treatment', () => {
         expect(screen.queryByRole('status', { name: 'Changing status…' })).not.toBeInTheDocument()
     })
 
-    it('renders each comment with its author, relative time (absolute on hover), and rendered markdown body', () => {
+    it('renders a comment with author, role badge, and markdown body, linked back to GitHub', () => {
         renderDetail({
             comments: [{
                 id: 'IC_1',
                 author: { login: 'octocat', avatarUrl: 'https://example.com/octocat.png' },
                 authorAssociation: 'MEMBER',
-                body: '**Looks good** to me',
+                body: '**bold** body',
                 createdAt: '2026-10-01T09:00:00Z',
-                url: 'https://github.com/acme/widgets/issues/12#issuecomment-1',
+                url: 'https://github.com/acme/widgets/issues/1#issuecomment-1',
                 isMinimized: false,
                 minimizedReason: null
             }]
         })
         expect(screen.getByText('octocat')).toBeInTheDocument()
         expect(screen.getByText('Member')).toBeInTheDocument()
-        expect(screen.getByText('Looks good')).toBeInTheDocument()
-        const link = screen.getAllByRole('link').find(
-            a => a.getAttribute('href') === 'https://github.com/acme/widgets/issues/12#issuecomment-1'
-        )
+        expect(screen.getByText('bold')).toBeInTheDocument()
+        const link = screen.getAllByRole('link').find(a => a.getAttribute('href') === 'https://github.com/acme/widgets/issues/1#issuecomment-1')
         expect(link).toBeDefined()
-        expect(link).toHaveAttribute('target', '_blank')
     })
 
-    // Review finding (hapi#238): a GitHub absolute-path link in a comment or
-    // issue body (`[related issue](/acme/widgets/issues/9)`) has no scheme,
-    // so the chat-oriented anchor classifier (no `chat` context here) treats
-    // it as an inert/workspace-file candidate instead of an external link —
-    // resolving it against the comment's/item's own host before rendering
-    // sidesteps that classifier entirely.
+    // Review finding (hapi#238, ported from the fork): a GitHub absolute-path
+    // link in a comment or issue body (`[related issue](/acme/widgets/issues/9)`)
+    // has no scheme, so the chat-oriented anchor classifier (no `chat`
+    // context here) treats it as an inert/workspace-file candidate instead of
+    // an external link — resolving it against the comment's/item's own host
+    // before rendering sidesteps that classifier entirely.
     it('resolves a GitHub-relative link in a comment body against the comment\'s own host', () => {
         renderDetail({
             comments: [{
@@ -513,7 +552,7 @@ describe('BoardItemDetail affordance treatment', () => {
         expect(screen.queryByRole('img')).not.toBeInTheDocument()
     })
 
-    it('does not show an association badge for a NONE association (matching GitHub\'s own chrome)', () => {
+    it('does not show a role badge for NONE association', () => {
         renderDetail({
             comments: [{
                 id: 'IC_1',
@@ -521,7 +560,7 @@ describe('BoardItemDetail affordance treatment', () => {
                 authorAssociation: 'NONE',
                 body: 'hi',
                 createdAt: '2026-10-01T09:00:00Z',
-                url: 'https://github.com/acme/widgets/issues/12#issuecomment-1',
+                url: 'https://github.com/acme/widgets/issues/1#issuecomment-1',
                 isMinimized: false,
                 minimizedReason: null
             }]
@@ -529,15 +568,15 @@ describe('BoardItemDetail affordance treatment', () => {
         expect(screen.queryByText('None')).not.toBeInTheDocument()
     })
 
-    it('shows a placeholder for a comment whose author account was deleted', () => {
+    it('shows a placeholder for a deleted comment author', () => {
         renderDetail({
             comments: [{
                 id: 'IC_1',
                 author: null,
                 authorAssociation: 'NONE',
-                body: 'orphaned comment',
+                body: 'hi',
                 createdAt: '2026-10-01T09:00:00Z',
-                url: 'https://github.com/acme/widgets/issues/12#issuecomment-1',
+                url: 'https://github.com/acme/widgets/issues/1#issuecomment-1',
                 isMinimized: false,
                 minimizedReason: null
             }]
@@ -545,12 +584,12 @@ describe('BoardItemDetail affordance treatment', () => {
         expect(screen.getByText('Deleted user')).toBeInTheDocument()
     })
 
-    it('shows an empty state when the item has no comments', () => {
+    it('shows an empty state when there are no comments', () => {
         renderDetail({ comments: [] })
         expect(screen.getByText('No comments yet.')).toBeInTheDocument()
     })
 
-    it('shows a loading state while comments are being fetched', () => {
+    it('shows a loading spinner while comments are loading', () => {
         renderDetail({ isLoadingComments: true, comments: [] })
         expect(screen.getByRole('status', { name: 'Loading comments…' })).toBeInTheDocument()
     })
@@ -561,20 +600,122 @@ describe('BoardItemDetail affordance treatment', () => {
         expect(screen.queryByText('No comments yet.')).not.toBeInTheDocument()
     })
 
-    it('does not render the comments section at all for a draft item with no url', () => {
-        renderDetail({
-            item: makeItem({ url: null }),
-            comments: [{
-                id: 'IC_1',
-                author: { login: 'octocat', avatarUrl: 'https://example.com/octocat.png' },
-                authorAssociation: 'NONE',
-                body: 'should not render',
-                createdAt: '2026-10-01T09:00:00Z',
-                url: 'https://github.com/acme/widgets/issues/12#issuecomment-1',
-                isMinimized: false,
-                minimizedReason: null
-            }]
-        })
-        expect(screen.queryByText('should not render')).not.toBeInTheDocument()
+    it('does not render the comments section at all when the item has no linked issue/PR (draft, no write actions)', () => {
+        renderDetail({ item: makeItem({ url: null }), comments: [] })
+        expect(screen.queryByText('Comments')).not.toBeInTheDocument()
+    })
+
+    // Operator feedback: the detail pane had a comment box but no way to
+    // edit the issue/PR's own title or description (hapi#238/#257). The
+    // edit-trigger button and the editable input/textarea intentionally
+    // share the same accessible name ("Edit title"/"Edit description") —
+    // only one of the two is ever mounted at a time, so assertions below
+    // disambiguate via role (button vs textbox) rather than label text.
+    it('offers no edit affordance for a draft item with no url', () => {
+        renderDetail({ item: makeItem({ url: null }) })
+        expect(screen.queryByRole('button', { name: 'Edit title' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Edit description' })).not.toBeInTheDocument()
+    })
+
+    it('edits the title, trimming whitespace, and exits edit mode on success', async () => {
+        const onEditItem = vi.fn().mockResolvedValue(undefined)
+        renderDetail({ item: makeItem({ title: 'Old title' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+        const input = screen.getByRole('textbox', { name: 'Edit title' }) as HTMLInputElement
+        expect(input.value).toBe('Old title')
+        fireEvent.change(input, { target: { value: '  New title  ' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+        await waitFor(() => expect(onEditItem).toHaveBeenCalledWith({ title: 'New title' }))
+        await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit title' })).not.toBeInTheDocument())
+        expect(screen.getByText('Old title')).toBeInTheDocument()
+    })
+
+    it('does not save an unchanged or blank title', async () => {
+        const onEditItem = vi.fn().mockResolvedValue(undefined)
+        renderDetail({ item: makeItem({ title: 'Same title' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+        expect(onEditItem).not.toHaveBeenCalled()
+
+        // The no-op Save above already exited edit mode (unchanged title) —
+        // re-enter it to check the blank-title case separately.
+        fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+        const input = screen.getByRole('textbox', { name: 'Edit title' }) as HTMLInputElement
+        fireEvent.change(input, { target: { value: '   ' } })
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    })
+
+    it('cancels a title edit without saving, restoring the original title', () => {
+        renderDetail({ item: makeItem({ title: 'Original' }) })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit title' }), { target: { value: 'Changed' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+        expect(screen.queryByRole('textbox', { name: 'Edit title' })).not.toBeInTheDocument()
+        expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+
+    it('stays in edit mode with the attempted title intact when the save fails', async () => {
+        const onEditItem = vi.fn().mockRejectedValue(new Error('boom'))
+        renderDetail({ item: makeItem({ title: 'Old title' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit title' }), { target: { value: 'New title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+        await waitFor(() => expect(onEditItem).toHaveBeenCalled())
+        const input = screen.getByRole('textbox', { name: 'Edit title' }) as HTMLInputElement
+        expect(input.value).toBe('New title')
+    })
+
+    it('edits the description, replacing the rendered markdown with a textarea', async () => {
+        const onEditItem = vi.fn().mockResolvedValue(undefined)
+        renderDetail({ item: makeItem({ body: 'Old body' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
+        const textarea = screen.getByRole('textbox', { name: 'Edit description' }) as HTMLTextAreaElement
+        expect(textarea.value).toBe('Old body')
+        fireEvent.change(textarea, { target: { value: 'New body' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+        await waitFor(() => expect(onEditItem).toHaveBeenCalledWith({ body: 'New body' }))
+        await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit description' })).not.toBeInTheDocument())
+    })
+
+    it('allows clearing the description to an empty string', async () => {
+        const onEditItem = vi.fn().mockResolvedValue(undefined)
+        renderDetail({ item: makeItem({ body: 'Old body' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit description' }), { target: { value: '' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+        await waitFor(() => expect(onEditItem).toHaveBeenCalledWith({ body: '' }))
+    })
+
+    it('cancels a description edit without saving, restoring the rendered markdown', () => {
+        renderDetail({ item: makeItem({ body: 'Original body' }) })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit description' }), { target: { value: 'Changed body' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+        expect(screen.queryByRole('textbox', { name: 'Edit description' })).not.toBeInTheDocument()
+        expect(screen.getByText('Original body')).toBeInTheDocument()
+    })
+
+    it('saves a whitespace-only description edit, preserving leading indentation verbatim', async () => {
+        const onEditItem = vi.fn().mockResolvedValue(undefined)
+        renderDetail({ item: makeItem({ body: 'example' }), onEditItem })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit description' }), { target: { value: '    example' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+        await waitFor(() => expect(onEditItem).toHaveBeenCalledWith({ body: '    example' }))
     })
 })

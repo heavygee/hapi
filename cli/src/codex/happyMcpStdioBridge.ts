@@ -43,6 +43,11 @@ import {
   SESSION_JOB_TOOL_NAME,
   sessionJobInputSchema,
 } from '@/modules/sessionJob/sessionJobMcp';
+import {
+  SESSION_WAITING_TOOL_DESCRIPTION,
+  SESSION_WAITING_TOOL_NAME,
+  sessionWaitingInputSchema,
+} from '@/modules/sessionWaiting/sessionWaitingMcp';
 import { SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode'
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
@@ -66,6 +71,7 @@ const DEFAULT_TOOL_NAMES = [
   'inspect_peer',
   'spawn_peer',
   SESSION_JOB_TOOL_NAME,
+  SESSION_WAITING_TOOL_NAME,
   'archive_peer',
 ];
 
@@ -369,6 +375,34 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 {
                   type: 'text' as const,
                   text: `Failed to run session_job: ${error instanceof Error ? error.message : String(error)}`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    if (toolNames.has(SESSION_WAITING_TOOL_NAME)) {
+      server.registerTool<any, any>(
+        SESSION_WAITING_TOOL_NAME,
+        {
+          description: SESSION_WAITING_TOOL_DESCRIPTION,
+          title: 'Session Waiting (External Block)',
+          inputSchema: sessionWaitingInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            const response = await client.callTool({ name: SESSION_WAITING_TOOL_NAME, arguments: args });
+            return response as any;
+          } catch (error) {
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `Failed to run session_waiting: ${error instanceof Error ? error.message : String(error)}`,
                 },
               ],
               isError: true,

@@ -15,6 +15,7 @@ function renderDialog(overrides: Partial<NewCardDialogProps> = {}) {
         githubNewIssueUrl: null,
         isLoadingTemplates: false,
         templatesError: null,
+        onTemplateConflict: vi.fn(),
         onRepoChange: vi.fn(),
         onSubmit: vi.fn().mockResolvedValue('https://github.com/heavygee/hapi/issues/42'),
         ...overrides
@@ -35,7 +36,8 @@ const FORM_TEMPLATE: IssueTemplate = {
     fields: [
         { kind: 'markdown', value: 'Thanks for filing!' },
         { kind: 'input', id: 'contact', label: 'Contact', required: false }
-    ]
+    ],
+    revision: 'rev-bug-report-1'
 }
 
 const TEMPLATE_WITH_DEFAULTS: IssueTemplate = {
@@ -47,14 +49,16 @@ const TEMPLATE_WITH_DEFAULTS: IssueTemplate = {
     fields: [
         { kind: 'input', id: 'env', label: 'Environment', value: 'production', required: true },
         { kind: 'dropdown', id: 'severity', label: 'Severity', options: ['Low', 'High'], multiple: false, defaultIndex: 1, required: true }
-    ]
+    ],
+    revision: 'rev-defaults-1'
 }
 
 const UNSUPPORTED_TEMPLATE: IssueTemplate = {
     id: 'weird.yml',
     name: 'Weird form',
     kind: 'unsupported',
-    reason: 'Uses a form feature not supported yet'
+    reason: 'Uses a form feature not supported yet',
+    githubValid: true
 }
 
 describe('NewCardDialog', () => {
@@ -92,6 +96,9 @@ describe('NewCardDialog', () => {
                 repo: 'heavygee/hapi',
                 title: '[Bug]: Everything is broken',
                 body: '### Contact\n\nme@example.com',
+                answers: [{ kind: 'input', id: 'contact', value: 'me@example.com' }],
+                templateId: 'bug_report.yml',
+                templateRevision: 'rev-bug-report-1',
                 labels: ['bug'],
                 assignees: ['octocat']
             })
@@ -166,7 +173,8 @@ describe('NewCardDialog', () => {
             kind: 'form',
             fields: [
                 { kind: 'textarea', id: 'repro', label: 'Reproduction steps', required: true, minLength: 10 }
-            ]
+            ],
+            revision: 'rev-repro-1'
         }
         renderDialog({ templates: [template] })
 
@@ -205,6 +213,223 @@ describe('NewCardDialog', () => {
                 repo: 'heavygee/hapi',
                 title: 'A plain title',
                 body: 'Plain body text',
+                templateId: null,
+                templateRevision: null,
+                labels: [],
+                assignees: []
+            })
+        })
+    })
+
+    // Regression (bot review, hapi#238): a retry after "issue created, but
+    // not added to the board" used to resubmit the exact same payload,
+    // filing a second, duplicate issue instead of retrying only the attach.
+    it('retries only the attach step (recoveryToken) after a partial create-but-not-attached failure', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockResolvedValueOnce('https://github.com/heavygee/hapi/issues/42')
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'A plain title' } })
+        fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Plain body text' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        const orphanedLink = await screen.findByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })
+        expect(orphanedLink).toHaveAttribute('href', 'https://github.com/heavygee/hapi/issues/42')
+
+        const retryButton = await screen.findByRole('button', { name: 'Retry adding to board' })
+        fireEvent.click(retryButton)
+
+        await waitFor(() => {
+            expect(onSubmit).toHaveBeenLastCalledWith({
+                repo: 'heavygee/hapi',
+                title: 'A plain title',
+                body: 'Plain body text',
+                templateId: null,
+                templateRevision: null,
+                recoveryToken: 'signed-recovery-token',
+                labels: [],
+                assignees: []
+            })
+        })
+    })
+
+    // Regression (bot review, hapi#238, follow-up): after a partial
+    // failure, Back still let the user edit the title/body and resubmit —
+    // but the hub's retry-attach path ignores title/body entirely and only
+    // attaches the already-created issue, so the edit was silently
+    // discarded while the dialog still reported success.
+    it('abandons the retry-attach association on Back, so an edit after that point creates a fresh issue', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockResolvedValueOnce('https://github.com/heavygee/hapi/issues/99')
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Original title' } })
+        fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Original body' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        await screen.findByRole('button', { name: 'Retry adding to board' })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Edited title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+        // Not "Retry adding to board" — the association was abandoned, and
+        // the stale error/link from before must not still be showing.
+        expect(screen.queryByRole('button', { name: 'Retry adding to board' })).toBeNull()
+        expect(screen.queryByText(/could not be added to the board/)).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        await waitFor(() => {
+            expect(onSubmit).toHaveBeenLastCalledWith({
+                repo: 'heavygee/hapi',
+                title: 'Edited title',
+                body: 'Original body',
+                templateId: null,
+                templateRevision: null,
+                recoveryToken: undefined,
+                labels: [],
+                assignees: []
+            })
+        })
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up on the Back-button fix
+    // above): clicking Back and then Next again without changing anything
+    // must keep retrying the same already-created issue, not abandon it —
+    // the original fix cleared the association on every Back regardless of
+    // whether an edit followed, which orphaned the first issue and filed a
+    // duplicate for this unchanged-answers case too.
+    it('keeps retrying the same issue after Back-then-Next with no edits', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockResolvedValueOnce('https://github.com/heavygee/hapi/issues/42')
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Original title' } })
+        fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Original body' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        await screen.findByRole('button', { name: 'Retry adding to board' })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+        // Still the retry affordance — nothing changed, so nothing was abandoned.
+        expect(await screen.findByRole('button', { name: 'Retry adding to board' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Retry adding to board' }))
+
+        await waitFor(() => {
+            expect(onSubmit).toHaveBeenLastCalledWith({
+                repo: 'heavygee/hapi',
+                title: 'Original title',
+                body: 'Original body',
+                templateId: null,
+                templateRevision: null,
+                recoveryToken: 'signed-recovery-token',
+                labels: [],
+                assignees: []
+            })
+        })
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up on the template-revision
+    // 409 added above): the hub's template_conflict response means no
+    // retry of the same submission can ever succeed — the dialog used to
+    // just show the error and let the user resubmit the same stale
+    // selection from the review step, which hit the same 409 forever.
+    it('refetches and returns to template-picking on a template_conflict 409', async () => {
+        const onSubmit = vi.fn().mockRejectedValueOnce(new ApiError(
+            'HTTP 409', 409, undefined,
+            JSON.stringify({ error: 'This template has changed since you opened it — review it again and try again', code: 'template_conflict' })
+        ))
+        const onTemplateConflict = vi.fn()
+        renderDialog({ templates: [], blankAllowed: true, onSubmit, onTemplateConflict })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Some title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        // Back at template-picking (not stuck on review with a dead retry),
+        // with the refetch requested and the reason visible.
+        expect(await screen.findByText('Open a blank issue')).toBeInTheDocument()
+        expect(onTemplateConflict).toHaveBeenCalledTimes(1)
+        expect(screen.getByText('This template has changed since you opened it — review it again and try again')).toBeInTheDocument()
+    })
+
+    // Review finding (tiann/hapi#2147, follow-up on the Back-then-Next
+    // snapshot comparison above): the snapshot compared title/body/
+    // templateId but not repo, so going all the way back to the repo
+    // picker, switching repos, and re-entering the same title/body read as
+    // "unchanged" — the dialog would submit the new repo with the old
+    // repo's orphaned issue URL still attached.
+    it('abandons the retry-attach association when the repo changes, even with identical title/body', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/repo-a/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/repo-a/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockResolvedValueOnce('https://github.com/heavygee/repo-b/issues/99')
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/repo-a' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Same title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        await screen.findByRole('button', { name: 'Retry adding to board' })
+
+        // All the way back to the repo picker (review → form → template →
+        // repo), switch repos.
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/repo-b' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Same title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+        // Not "Retry adding to board" — the repo changed, so the
+        // association to repo-a's orphaned issue must be gone.
+        expect(screen.queryByRole('button', { name: 'Retry adding to board' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        await waitFor(() => {
+            expect(onSubmit).toHaveBeenLastCalledWith({
+                repo: 'heavygee/repo-b',
+                title: 'Same title',
+                body: '',
+                templateId: null,
+                templateRevision: null,
+                recoveryToken: undefined,
                 labels: [],
                 assignees: []
             })
@@ -330,7 +555,8 @@ describe('NewCardDialog', () => {
     it('surfaces the orphaned issue\'s own URL as a link when the issue was created but adding it to the board failed', async () => {
         const apiError = new ApiError('HTTP 502', 502, undefined, JSON.stringify({
             error: 'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
-            url: 'https://github.com/heavygee/hapi/issues/42'
+            url: 'https://github.com/heavygee/hapi/issues/42',
+            recoveryToken: 'signed-recovery-token'
         }))
         const onSubmit = vi.fn().mockRejectedValue(apiError)
         const { props } = renderDialog({ templates: [], blankAllowed: true, onSubmit })
@@ -347,13 +573,12 @@ describe('NewCardDialog', () => {
         expect(props.onClose).not.toHaveBeenCalled()
     })
 
-    // Review finding (hapi#238): the issue was already created by the first
-    // click (its URL is shown above) — a repeat click on the same button
-    // resubmitted the identical payload and filed a second, duplicate issue,
-    // since the hub has no idea this exact submission already succeeded
-    // partway. Going Back is the one deliberate "try again" action that
-    // re-arms Create.
-    it('disables Create after a partial failure, so a repeat click can\'t file a duplicate issue', async () => {
+    // Bot review, tiann/hapi#2147, follow-up: without a recoveryToken there
+    // is no safe way to retry at all (a url alone used to be enough, which
+    // is exactly the trust the fix removes) — a malformed/legacy error body
+    // carrying url but no token must not offer a retry affordance the hub
+    // would then reject anyway.
+    it('does not offer a retry affordance when the error carries a url but no recoveryToken', async () => {
         const apiError = new ApiError('HTTP 502', 502, undefined, JSON.stringify({
             error: 'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
             url: 'https://github.com/heavygee/hapi/issues/42'
@@ -368,33 +593,121 @@ describe('NewCardDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Next' }))
         fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
 
-        await screen.findByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })
-        expect(screen.getByRole('button', { name: 'Create issue' })).toBeDisabled()
-        expect(onSubmit).toHaveBeenCalledTimes(1)
+        await screen.findByText('Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom')
+        expect(screen.queryByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Retry adding to board' })).toBeNull()
     })
 
-    it('re-arms Create after Back, once the user has deliberately gone to try again', async () => {
-        const apiError = new ApiError('HTTP 502', 502, undefined, JSON.stringify({
-            error: 'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
-            url: 'https://github.com/heavygee/hapi/issues/42'
-        }))
-        const onSubmit = vi.fn().mockRejectedValueOnce(apiError).mockResolvedValueOnce('https://github.com/heavygee/hapi/issues/43')
+    // Bot review, tiann/hapi#2147, follow-up: a recovery token that's
+    // genuinely aged out (not forged, not mismatched) must not leave a
+    // "Retry" button offered that would just 400 forever, or revert to a
+    // plain "Create issue" that — if the user follows the error's own
+    // "start the submission over" wording — files a genuine duplicate of
+    // the issue still sitting at the link below.
+    it('hides the submit button and keeps the issue link visible when a retry reports recovery_expired', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockRejectedValueOnce(new ApiError(
+                'This retry has expired or no longer matches — start the submission over',
+                400, undefined, JSON.stringify({ error: 'This retry has expired or no longer matches — start the submission over', code: 'recovery_expired' })
+            ))
         renderDialog({ templates: [], blankAllowed: true, onSubmit })
 
         fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
         fireEvent.click(screen.getByRole('button', { name: 'Next' }))
         fireEvent.click(await screen.findByText('Open a blank issue'))
-        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'T' } })
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'A plain title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Next' }))
         fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
-        await screen.findByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })
+
+        const retryButton = await screen.findByRole('button', { name: 'Retry adding to board' })
+        fireEvent.click(retryButton)
+
+        await screen.findByText(/This retry window has closed/)
+        expect(await screen.findByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry adding to board' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Create issue' })).toBeNull()
+    })
+
+    // Bot review, tiann/hapi#2147, follow-up: expiry must not be a
+    // permanent dead end either — once the user explicitly navigates back
+    // to the review step (a visible, deliberate choice, after already
+    // having seen the orphaned issue's link), normal submission resumes.
+    // Bot review, tiann/hapi#2147, follow-up: unchanged Back-then-Next
+    // must NOT silently discard the expired-recovery state — a plain
+    // "look at this again" with no edits must not land the user back on
+    // an ordinary "Create issue" button with no warning, since clicking
+    // it would file a genuine duplicate while the first issue stays off
+    // the board.
+    it('keeps the expired recovery state through an unchanged Back-then-Next', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockRejectedValueOnce(new ApiError(
+                'This retry has expired or no longer matches — start the submission over',
+                400, undefined, JSON.stringify({ error: 'This retry has expired or no longer matches — start the submission over', code: 'recovery_expired' })
+            ))
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'A plain title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+
+        const retryButton = await screen.findByRole('button', { name: 'Retry adding to board' })
+        fireEvent.click(retryButton)
+        await screen.findByText(/This retry window has closed/)
 
         fireEvent.click(screen.getByRole('button', { name: 'Back' }))
         fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-        expect(screen.queryByText('https://github.com/heavygee/hapi/issues/42')).not.toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Create issue' })).toBeEnabled()
 
+        expect(await screen.findByText(/This retry window has closed/)).toBeInTheDocument()
+        expect(screen.getByRole('link', { name: 'https://github.com/heavygee/hapi/issues/42' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Create issue' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Retry adding to board' })).toBeNull()
+    })
+
+    it('re-enables a normal create after editing the form once a retry has expired', async () => {
+        const onSubmit = vi.fn()
+            .mockRejectedValueOnce(new ApiError(
+                'Issue created at https://github.com/heavygee/hapi/issues/42 but could not be added to the board: boom',
+                502, undefined, JSON.stringify({ url: 'https://github.com/heavygee/hapi/issues/42', recoveryToken: 'signed-recovery-token' })
+            ))
+            .mockRejectedValueOnce(new ApiError(
+                'This retry has expired or no longer matches — start the submission over',
+                400, undefined, JSON.stringify({ error: 'This retry has expired or no longer matches — start the submission over', code: 'recovery_expired' })
+            ))
+            .mockResolvedValueOnce('https://github.com/heavygee/hapi/issues/99')
+        renderDialog({ templates: [], blankAllowed: true, onSubmit })
+
+        fireEvent.change(screen.getByPlaceholderText('owner/repo'), { target: { value: 'heavygee/hapi' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+        fireEvent.click(await screen.findByText('Open a blank issue'))
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'A plain title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
         fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
-        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+
+        const retryButton = await screen.findByRole('button', { name: 'Retry adding to board' })
+        fireEvent.click(retryButton)
+        await screen.findByText(/This retry window has closed/)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+        // An actual edit — the explicit "create a different issue" signal,
+        // same bar the live-token unchanged-check already uses.
+        fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'A different title' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Create issue' }))
+
+        await waitFor(() => {
+            expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ recoveryToken: undefined }))
+        })
     })
 })

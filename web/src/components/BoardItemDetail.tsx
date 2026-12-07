@@ -7,9 +7,9 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { SessionLinkedBadge } from '@/components/SessionLinkedBadge'
 import { Spinner } from '@/components/Spinner'
-import { CheckIcon, CloseIcon, ExternalLinkIcon, PlusCircleIcon, PlusIcon, RefreshIcon } from '@/components/icons'
+import { CheckIcon, CloseIcon, EditIcon, ExternalLinkIcon, PlusCircleIcon, PlusIcon, RefreshIcon } from '@/components/icons'
 import { chipBaseClass, chipIdleClass } from '@/components/filterChipStyles'
-import { getApiErrorMessage } from '@/lib/apiErrorMessage'
+import { getApiErrorMessage, getApiErrorNativeStatusName } from '@/lib/apiErrorMessage'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
@@ -93,13 +93,6 @@ function TimestampRow(props: { label: string; iso: string | null; t: (key: strin
     )
 }
 
-// GitHub's own UI shows this as a small badge next to the author's name
-// whenever it's meaningful — NONE (most commenters on a public repo) shows
-// nothing, matching GitHub's own chrome rather than labeling every comment
-// "None". Formatted from the enum rather than a locale table: it's account
-// metadata, not prose, and the handful of values (OWNER, MEMBER,
-// COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE) read
-// fine in English across every repo regardless of UI locale.
 function formatAuthorAssociation(association: string): string | null {
     if (association === 'NONE' || association === '') return null
     return association
@@ -109,11 +102,6 @@ function formatAuthorAssociation(association: string): string | null {
         .join('-')
 }
 
-// One GitHub comment, rendered with the same markdown pipeline as the issue
-// body itself (operator feedback, 2026-10-27: "all detail from within those
-// comments") — code blocks, images, mentions, and links all work exactly as
-// they do in the issue body above. `url` deep-links to the comment's own
-// anchor on GitHub ("linked appropriately as if on github").
 function CommentRow(props: { comment: BoardItemComment; t: (key: string, params?: Record<string, string | number>) => string }) {
     const { comment, t } = props
     const ms = toEpochMs(comment.createdAt)
@@ -291,19 +279,21 @@ export function BoardItemDetail(props: {
     onClose: () => Promise<void>
     onReopen: () => void
     onComment: (body: string) => Promise<void>
-    onSetStatus: (status: string | null) => void
-    assignableUsers: BoardAssignableUser[]
-    isLoadingAssignableUsers: boolean
-    assignableUsersError: string | null
+    onEditItem: (fields: { title?: string; body?: string }) => Promise<void>
     comments: BoardItemComment[]
     isLoadingComments: boolean
     commentsError: string | null
+    onSetStatus: (status: string | null, confirmCloses?: boolean) => Promise<void>
+    assignableUsers: BoardAssignableUser[]
+    isLoadingAssignableUsers: boolean
+    assignableUsersError: string | null
     onAssigneePickerOpenChange: (open: boolean) => void
     onAssignableUsersSearchChange: (search: string) => void
     onSetAssignees: (addLogins: string[], removeLogins: string[]) => void
     isClosing: boolean
     isReopening: boolean
     isCommenting: boolean
+    isEditingItem: boolean
     isSettingStatus: boolean
     isSettingAssignees: boolean
 }) {
@@ -313,10 +303,28 @@ export function BoardItemDetail(props: {
     const updatedLabel = item.updatedAt ? formatRelativeTime(new Date(item.updatedAt).getTime(), t) : null
     const chipClass = cn(chipBaseClass, chipIdleClass, 'pointer-events-none h-6 px-2')
     const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
+    // Set only when the hub 409s a status write because the value would
+    // also close the real GitHub issue (native issue-statuses coupling,
+    // 2026-11-23 preview) — `status` is what's resubmitted with
+    // confirmCloses: true on confirm, `nativeStatusName` is what's shown
+    // (the actual native status, which can differ in wording/case from the
+    // Project column value the user picked).
+    const [statusCloseConfirm, setStatusCloseConfirm] = useState<{ status: string; nativeStatusName: string } | null>(null)
     const [commentDraft, setCommentDraft] = useState('')
     const canWrite = item.url !== null
     const bodyMarkdownComponents = useGithubRelativeMarkdownComponents(item.url)
     const isClosed = item.state === 'CLOSED' || item.state === 'MERGED'
+
+    // Title/body edit (operator feedback: the detail pane had a comment box
+    // but no way to edit the issue/PR itself). Local draft state, not a
+    // controlled-from-props textarea — `item` is the server's last-known
+    // snapshot and re-renders mid-edit (e.g. another write's invalidation),
+    // which must not clobber unsaved keystrokes (same reasoning
+    // commentDraft above already follows).
+    const [titleEditing, setTitleEditing] = useState(false)
+    const [titleDraft, setTitleDraft] = useState(item.title)
+    const [bodyEditing, setBodyEditing] = useState(false)
+    const [bodyDraft, setBodyDraft] = useState(item.body ?? '')
 
     const handleSendComment = async () => {
         const body = commentDraft.trim()
@@ -327,6 +335,65 @@ export function BoardItemDetail(props: {
         } catch {
             // Failure is already surfaced as a toast by the caller — keep the
             // draft intact so the user's typed comment isn't lost.
+        }
+    }
+
+    // The router-level onSetStatus rethrows specifically the
+    // requires-confirmation case (everything else is already toasted
+    // there) — catching it here, rather than threading the raw ApiError
+    // body up through props, keeps the native-issue-statuses detail local
+    // to the one component that renders the confirmation.
+    const requestSetStatus = (status: string | null) => {
+        props.onSetStatus(status).catch((err) => {
+            if (status === null) return
+            const nativeStatusName = getApiErrorNativeStatusName(err)
+            if (nativeStatusName) {
+                setStatusCloseConfirm({ status, nativeStatusName })
+            }
+        })
+    }
+
+    const startTitleEdit = () => {
+        setTitleDraft(item.title)
+        setTitleEditing(true)
+    }
+
+    const handleSaveTitle = async () => {
+        const title = titleDraft.trim()
+        if (!title || title === item.title) {
+            setTitleEditing(false)
+            return
+        }
+        try {
+            await props.onEditItem({ title })
+            setTitleEditing(false)
+        } catch {
+            // Failure is already surfaced as a toast by the caller — stay in
+            // edit mode with the attempted title intact, same as the comment
+            // draft above, rather than silently reverting to the stale title.
+        }
+    }
+
+    const startBodyEdit = () => {
+        setBodyDraft(item.body ?? '')
+        setBodyEditing(true)
+    }
+
+    const handleSaveBody = async () => {
+        // Unlike the title, don't trim the body before comparing or saving —
+        // it's markdown, where leading/trailing whitespace can be meaningful
+        // (e.g. an initial indented code block). Trimming both sides here
+        // used to both mask whitespace-only edits (no save would fire) and
+        // strip real formatting from edits that did save.
+        if (bodyDraft === (item.body ?? '')) {
+            setBodyEditing(false)
+            return
+        }
+        try {
+            await props.onEditItem({ body: bodyDraft })
+            setBodyEditing(false)
+        } catch {
+            // Same reasoning as handleSaveTitle above.
         }
     }
 
@@ -348,7 +415,40 @@ export function BoardItemDetail(props: {
                         <span className={cn(chipClass, 'max-w-48 truncate')}>{repoLabel}</span>
                         {updatedLabel ? <span className="text-xs text-[var(--app-hint)]">{updatedLabel}</span> : null}
                     </div>
-                    <h2 className="mt-2 text-base font-semibold text-[var(--app-fg)]">{item.title}</h2>
+                    {titleEditing ? (
+                        <div className="mt-2 flex items-center gap-1.5">
+                            <input
+                                type="text"
+                                value={titleDraft}
+                                onChange={(event) => setTitleDraft(event.target.value)}
+                                disabled={props.isEditingItem}
+                                autoFocus
+                                aria-label={t('boards.detail.editTitle')}
+                                className="min-w-0 flex-1 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-base font-semibold text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                            />
+                            <Button type="button" size="sm" disabled={props.isEditingItem || !titleDraft.trim()} onClick={handleSaveTitle}>
+                                {props.isEditingItem ? <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" /> : t('button.save')}
+                            </Button>
+                            <Button type="button" size="sm" variant="secondary" disabled={props.isEditingItem} onClick={() => setTitleEditing(false)}>
+                                {t('button.cancel')}
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="mt-2 flex items-center gap-1.5">
+                            <h2 className="text-base font-semibold text-[var(--app-fg)]">{item.title}</h2>
+                            {canWrite ? (
+                                <button
+                                    type="button"
+                                    onClick={startTitleEdit}
+                                    aria-label={t('boards.detail.editTitle')}
+                                    title={t('boards.detail.editTitle')}
+                                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
+                                >
+                                    <EditIcon className="h-3 w-3" />
+                                </button>
+                            ) : null}
+                        </div>
+                    )}
                 </div>
                 <button
                     type="button"
@@ -465,7 +565,7 @@ export function BoardItemDetail(props: {
                                     // for an already-unassigned item, so that transition
                                     // could never be performed from HAPI once a status was
                                     // set (Codex review, hapi#238).
-                                    props.onSetStatus(next || null)
+                                    requestSetStatus(next || null)
                                 }}
                                 className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs text-[var(--app-fg)]"
                             >
@@ -480,7 +580,45 @@ export function BoardItemDetail(props: {
                 </div>
 
                 <div className="pt-4">
-                    {item.body ? (
+                    {canWrite ? (
+                        <div className="mb-2 flex items-center justify-between gap-1.5">
+                            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--app-hint)]">
+                                {t('boards.detail.description')}
+                            </h3>
+                            {!bodyEditing ? (
+                                <button
+                                    type="button"
+                                    onClick={startBodyEdit}
+                                    aria-label={t('boards.detail.editBody')}
+                                    title={t('boards.detail.editBody')}
+                                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
+                                >
+                                    <EditIcon className="h-3 w-3" />
+                                </button>
+                            ) : null}
+                        </div>
+                    ) : null}
+                    {bodyEditing ? (
+                        <div className="flex flex-col gap-1.5">
+                            <textarea
+                                value={bodyDraft}
+                                onChange={(event) => setBodyDraft(event.target.value)}
+                                disabled={props.isEditingItem}
+                                autoFocus
+                                rows={8}
+                                aria-label={t('boards.detail.editBody')}
+                                className="w-full resize-y rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] p-2 font-mono text-sm text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                                <Button type="button" size="sm" variant="secondary" disabled={props.isEditingItem} onClick={() => setBodyEditing(false)}>
+                                    {t('button.cancel')}
+                                </Button>
+                                <Button type="button" size="sm" disabled={props.isEditingItem} onClick={handleSaveBody}>
+                                    {props.isEditingItem ? <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" /> : t('button.save')}
+                                </Button>
+                            </div>
+                        </div>
+                    ) : item.body ? (
                         <MarkdownRenderer standalone content={item.body} components={bodyMarkdownComponents} />
                     ) : (
                         <p className="text-sm text-[var(--app-hint)]">{t('boards.detail.noBody')}</p>
@@ -616,6 +754,26 @@ export function BoardItemDetail(props: {
                     }
                 }}
                 isPending={props.isClosing}
+                destructive
+            />
+
+            <ConfirmDialog
+                isOpen={statusCloseConfirm !== null}
+                onClose={() => setStatusCloseConfirm(null)}
+                title={t('boards.detail.statusClosesIssueTitle')}
+                description={t('boards.detail.statusClosesIssueDescription', { nativeStatus: statusCloseConfirm?.nativeStatusName ?? '' })}
+                confirmLabel={t('boards.detail.statusClosesIssueConfirm')}
+                confirmingLabel={t('boards.detail.statusChanging')}
+                onConfirm={async () => {
+                    if (!statusCloseConfirm) return
+                    try {
+                        await props.onSetStatus(statusCloseConfirm.status, true)
+                        setStatusCloseConfirm(null)
+                    } catch (err) {
+                        throw new Error(getApiErrorMessage(err, t('dialog.error.default')))
+                    }
+                }}
+                isPending={props.isSettingStatus}
                 destructive
             />
         </div>

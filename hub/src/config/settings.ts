@@ -17,6 +17,18 @@ export interface StoredTodoBoard {
     viewNumber?: number
 }
 
+export interface StoredTodoBoard {
+    id: string
+    label: string
+    host: string
+    ownerLogin: string
+    projectNumber: number
+    statusFieldName: string
+    doneValues: string[]
+    /** Present when this board is a specific saved view (filter) onto the project, not the whole unfiltered board. */
+    viewNumber?: number
+}
+
 export interface Settings {
     machineId?: string
     machineIdConfirmedByServer?: boolean

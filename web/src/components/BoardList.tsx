@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { BoardItem, BoardSummary, IssueTemplate } from '@/types/api'
+import type { BoardItem, BoardSummary, IssueFormAnswer, IssueTemplate } from '@/types/api'
 import type { SessionSummary } from '@/types/api'
 import { BoardSwitcherBar, BoardSwitcherMenu, type BoardFilterItem } from '@/components/BoardSwitcher'
 import { AddBoardDialog } from '@/components/AddBoardDialog'
@@ -363,8 +363,9 @@ export function BoardList(props: {
     issueTemplatesGithubNewIssueUrl: string | null
     isLoadingIssueTemplates: boolean
     issueTemplatesError: string | null
+    onIssueTemplatesRefetch: () => void
     onNewCardRepoChange: (repo: string | null) => void
-    onCreateCard: (payload: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => Promise<string>
+    onCreateCard: (payload: { repo: string; title: string; body: string; answers?: IssueFormAnswer[]; templateId: string | null; templateRevision: string | null; recoveryToken?: string; labels: string[]; assignees: string[] }) => Promise<string>
 }) {
     const { t } = useTranslation()
     // In-memory cache of explicit user toggles this session, keyed by
@@ -491,6 +492,7 @@ export function BoardList(props: {
                 githubNewIssueUrl={props.issueTemplatesGithubNewIssueUrl}
                 isLoadingTemplates={props.isLoadingIssueTemplates}
                 templatesError={props.issueTemplatesError}
+                onTemplateConflict={props.onIssueTemplatesRefetch}
                 onRepoChange={props.onNewCardRepoChange}
                 onSubmit={props.onCreateCard}
             />

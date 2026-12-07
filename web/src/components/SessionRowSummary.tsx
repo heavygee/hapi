@@ -138,13 +138,19 @@ export function SessionRowSummary(props: {
     projectLabel?: string
     /** Machine label shown next to the project name (pinned "in progress" rows). */
     machineLabel?: string
+    /**
+     * False when the parent renders the issue chip itself as a sibling of an
+     * enclosing `role="button"` row (ARIA forbids a focusable descendant of
+     * a button role — see SessionList.tsx's row wrapper). Defaults to true
+     * for callers like the mention-chip tooltip, which aren't inside one
+     * (fork: issue refs, #2303 era).
+     */
+    showIssueChip?: boolean
     /** Context returned by the opt-in session message-content search. */
     contentSnippet?: string
     /** The indexed message exceeded the search index budget. */
     contentSearchTruncated?: boolean
     /** Extra classes for the right-hand time/progress cluster (e.g. to yield to hover actions). */
-    /** When false, omit the linked-issue chip (fork: issue refs, #2303 era). */
-    showIssueChip?: boolean
     trailingClassName?: string
     /** Show a stopped row's stop time, for lists that order stopped rows by it (Active first). */
     showStoppedTime?: boolean
@@ -155,6 +161,7 @@ export function SessionRowSummary(props: {
         showDetailedStatus = true,
         selected = false,
         nestedTooltips = true,
+        showIssueChip = true,
         attentionTooltipId: attentionTooltipIdProp,
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
@@ -168,7 +175,6 @@ export function SessionRowSummary(props: {
         machineLabel,
         contentSnippet,
         contentSearchTruncated = false,
-        showIssueChip = true,
         trailingClassName,
         showStoppedTime = false,
     } = props
@@ -216,6 +222,10 @@ export function SessionRowSummary(props: {
     const timeStamp = getSessionTimeStamp(s, importedAt)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const primaryPrRef = githubPrAwarenessEnabled
+        ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
+        : null
+    const linkedIssue = getLinkedGithubIssue(s.metadata)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -226,16 +236,12 @@ export function SessionRowSummary(props: {
             noHeartbeat: t('session.item.attachedJob.noHeartbeat'),
         })
         : null
-    const primaryPrRef = githubPrAwarenessEnabled
-        ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
-        : null
 
     // Blocked rides a different visual channel to the attention indicator (chip
     // + row rail), so a session can be both blocked and awaiting a permission
     // without either signal having to win.
     const blocked = getSessionBlockedState(s, { now: nowMs })
     const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
-    const linkedIssue = getLinkedGithubIssue(s.metadata)
 
     // Presence represents work and connection state on the agent icon. Work
     // that outlives the `thinking` flag — background tasks (e.g. a background
@@ -403,7 +409,8 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                    {/* overflow-visible so the PR chip HoverTooltip is not clipped */}
+                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />
