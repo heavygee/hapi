@@ -890,3 +890,66 @@ Tracked as **heavygee/hapi#335**; site-neutral triage steps in
 This side owns: correct notes in the published manifest, and any product change
 to the offer path. The deploying side owns: on-box verification and its own
 install role.
+
+## KNOWN DEFECT — a deferred web swap skips the dogfood gates and pre-dates the publish
+
+**Status: open as of 2026-12-07. Measured, not theorised. Needs an operator decision
+because the fix changes promote semantics.**
+
+When a remat changes `hub/`, `cli/` or `shared/`, `driver_remat_needs_hub_restart`
+sets `HAPI_WEB_SWAP_DEFER=1` and the web bundle is built into `web/dist.next`
+rather than swapped (`hapi-driver-rebuild.sh:638-644`). That deferral exists for a
+good reason — it avoids the 2026-09-11 split-deploy cliff where new web gates on
+hub API fields the old hub does not yet serve. Two consequences are not intended:
+
+**1. The dogfood gates are skipped, not deferred.** `hapi-driver-rebuild.sh:654`
+prints `web/dist verify + session-open-smoke deferred until post-restart swap` and
+then simply does not run them. Nothing runs them after the restart either — the
+restart wrapper completes the swap (`hapi-restart-hub.sh:375` →
+`build_web_finish_deferred_swap`) but runs no gates. So on any hub/cli/shared
+remat, which is most of them, the promote ships with **no web/dist verify and
+neither session smoke**. Measured on remat34 (tip `83a55ff4e`): suites all green,
+zero dogfood gates run. I ran all three by hand afterwards and they passed, but
+nothing in the pipeline would have caught it if they hadn't.
+
+This matters more than it looks: the two session smokes were themselves broken all
+of 2026-12-07 (loose `:has-text("Sign In")` locator, fixed in `3df3f7823`). A gate
+that is skipped on the common path is a gate whose breakage stays invisible.
+
+**2. The fleet artifact is published from the PRE-swap tree.** The single-exe
+publish is `hapi-driver-rebuild.sh:825`, the deferred swap completes later inside
+the restart. The publish path regenerates `embeddedAssets.generated.ts` itself, so
+with a deferral pending it embeds the **previous** web bundle while the artifact is
+tagged with the **new** tip. Not triggered on remat34 — its only `web/` change was
+`web/src/routes/settings/index.test.tsx`, a test file that never enters the bundle
+— so this is an unexercised edge, not an observed incident. Any deferred remat that
+also changes production web source would ship a mislabelled artifact to the fleet.
+Note the local dogfood hub is unaffected: it runs from source, and
+`hub/src/web/server.ts:629` only loads embedded assets when `isBunCompiled()`.
+
+**Why this is not a quick fix.** The obvious repair — run the gates after the
+restart — breaks the atomic-remat contract. Today a failing gate calls
+`remat_rollback_live_tip` and the tip never serves. After a restart the hub is
+already serving the new tip, so a post-restart gate failure would have to roll
+back *and* restart again, with the dogfood browser having already seen the new
+bundle. That is a real semantic change and wants deciding rather than patching.
+
+Options, cheapest first:
+- **(a) Publish after the swap.** Move the single-exe publish to after the restart
+  completes. Fixes defect 2 only; contained but reorders the critical path.
+- **(b) Refuse to publish while a swap is pending** (marker
+  `web/dist.next/.hapi-deferred-swap.json` exists), directing to
+  `hapi-soup-publish-single-exe` afterwards. Cannot ship a wrong artifact; costs a
+  manual step on the common path, and "nothing was published" has its own silent
+  failure history (see the warning at `hapi-driver-rebuild.sh:789`).
+- **(c) Run the deferred gates post-restart with restart-on-failure rollback.**
+  Fixes defect 1 properly; needs the semantics above settled first.
+- **(d) Gate only on whether production web source actually changed.** Defect 2
+  cannot bite when no bundled web file changed, which is why remat34 was safe — a
+  check for changed non-test `web/src` files would narrow the problem to the cases
+  that can really fail.
+
+Until this is decided: **after any remat that reports `deferring web/dist swap`,
+run `hapi-verify-web-dist`, `hapi-session-open-smoke` and `hapi-session-send-smoke`
+by hand against the live hub**, and treat the published artifact as suspect if that
+tip changed production web source.

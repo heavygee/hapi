@@ -1277,16 +1277,42 @@ layers:
   # "Same pattern already shipped on feat/boards" for itself) — keeping
   # both would mean running the less-correct version in the soup while a
   # strictly more-correct one sits unused. Single layer replaces all five:
-  - branch: feat/boards
+  #
+  # SWAPPED AGAIN 2026-12-07: feat/boards above -> driver/boards. feat/boards
+  # IS the live tiann/hapi#2147 upstream PR branch and stays untouched for
+  # that purpose. driver/boards is a thin cherry-pick of the squashed
+  # Boards-only diff (27fef8fbb, upstream/main..feat/boards @ 1fcc351e2) onto
+  # soup tip c79ae977c032, so the soup can dogfood Boards without the PR
+  # branch's own history/rebase churn leaking into the integration branch.
+  # 79-conflict cherry-pick; resolved + re-verified against feat/boards as
+  # canonical source, including several silent (non-conflict-marker) merge
+  # corruptions caught by an exported-symbol diff and a deleted-declaration
+  # diff. The cherry-pick's AA-batch theirs-resolution had silently dropped
+  # BoardList.filter.test.tsx's hapi#302 toolbar-placement test and its
+  # BoardList.tsx counterpart (Refresh + New card as siblings of the title
+  # filter, not the board-switcher header) — restored as a follow-up commit
+  # on top of driver/boards rather than a re-cut, grafting only the #302
+  # button-placement/icon change back in (not reverting the Boards-only
+  # features that had moved into that same region: template-conflict
+  # refetch, the richer onCreateCard payload). Sentinel below guards
+  # against losing it again on a future re-cut. Also carries
+  # feat/boards's two upstream-shaped port-preservation commits
+  # (dd30c6679, df1b45401) affecting isSameGithubPrIdentity's host handling
+  # for link_pr — real behavior change, not just Boards UI; worth an
+  # independent upstream PR once Boards itself lands.
+  - branch: driver/boards
+    sentinel: hapi#302
+    sentinel_path: web/src/components/BoardList.filter.test.tsx
 
-  # heavygee/hapi#238 closed 2026-11-29 (superseded by feat/boards above,
-  # Meta measurement: 33/36 board-ish files already there) — these five
-  # genuinely-new files carried forward on their own branch rather than
-  # bundled into feat/boards itself, since that branch doubles as the
-  # live upstream PR diff for tiann/hapi#2147 and this is fork-only
-  # dogfooding work (a demo-repo-specific e2e suite, a not-yet-consumed
-  # assignee-picker hook + its plumbing). Depends on feat/boards above
-  # for todoBoard.ts/the Boards API surface — layer order matters.
+  # heavygee/hapi#238 closed 2026-11-29 (superseded by feat/boards, now
+  # carried into the soup as driver/boards above; Meta measurement: 33/36
+  # board-ish files already there) — these five genuinely-new files carried
+  # forward on their own branch rather than bundled into feat/boards itself,
+  # since that branch doubles as the live upstream PR diff for
+  # tiann/hapi#2147 and this is fork-only dogfooding work (a demo-repo-
+  # specific e2e suite, a not-yet-consumed assignee-picker hook + its
+  # plumbing). Depends on driver/boards above for todoBoard.ts/the Boards
+  # API surface — layer order matters.
   - branch: driver/238-carry
 
   # Retired 2026-11-28, superseded by feat/boards above — kept commented
