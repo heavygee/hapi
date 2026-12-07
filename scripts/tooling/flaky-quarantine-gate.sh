@@ -120,7 +120,16 @@ trap cleanup EXIT
 # are `&&`-joined, so a failure short-circuits and becomes the subshell's own
 # status. A newline-separated list here would silently report only the last
 # command's result. See docs/tooling/local-ci.md § errexit.
-CLI_MAX_WORKERS="${HAPI_CLI_TEST_MAX_WORKERS:-50%}"
+# Lowered 50% -> 25% on 2026-12-07, matching web, after cli became the failing
+# package twice more while web (already at 25%) passed 510/510 both times:
+#   cursorMcpOverlay.test.ts        "serializes concurrent exclude lease update"
+#   opencodeStorageScanner.test.ts  "keeps old structural markers…"  (15.5s run)
+# Both timing-sensitive, both 1-of-7000, each a DIFFERENT test — the same load
+# signature described above, now the FIFTH distinct test across five runs. The
+# asymmetry was the tell: once web dropped to 25% the failures moved to the
+# package still at 50%, which is what you would expect if the cause is host
+# saturation rather than any individual test.
+CLI_MAX_WORKERS="${HAPI_CLI_TEST_MAX_WORKERS:-25%}"
 echo "  cli vitest --maxWorkers=$CLI_MAX_WORKERS (override: HAPI_CLI_TEST_MAX_WORKERS)"
 set +e
 (cd "$REPO_ROOT/cli" && "$BUN" run tools:unpack && "$BUN" x vitest run --maxWorkers="$CLI_MAX_WORKERS" --reporter=default --reporter=json --outputFile.json="$CLI_JSON")
