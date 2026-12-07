@@ -87,7 +87,9 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 ### Agent title policy (hub Settings)
 
 Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
-`name_once` auto-locks after the first durable title so agents cannot keep renaming.
+`name_once` gives agents one naming shot via `change_title`; the hub auto-locks
+after that agent write. Spawn labels, board summaries, and manual renames do not
+burn the shot. Unlock remains the escape hatch for another agent naming.
 
 ### Chat interface (`src/components/SessionChat.tsx`)
 
