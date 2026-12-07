@@ -54,7 +54,7 @@ import { extractAssistantPlainText, unwrapRoleWrappedRecordEnvelope } from '@hap
 import type { Session } from '@hapi/protocol/types'
 import type { EventStore, StoredSystemEvent } from '../store'
 import type { InboxStore, StoredInboxItem } from '../store/inboxStore'
-import type { StoredInboxOperatorAction } from '../store/inboxItems'
+import type { QueryDispositionsFilter, StoredInboxOperatorAction } from '../store/inboxItems'
 import type { MessageStore } from '../store/messageStore'
 
 export type OverseerEntityDeps = {
@@ -516,16 +516,14 @@ export class OverseerEntity {
 
         if (args.groupBy && args.groupBy.length > 0) {
             // Scope before aggregate — SQL clusterDispositions scans the shared
-            // table with no namespace predicate (#360 P1).
+            // table with no namespace predicate (#360 P1). Page the full matching
+            // history (not a LIMIT 200 sample) then limit the resulting clusters
+            // (#360 P2).
             const cols = args.groupBy.filter((c): c is DispositionPredicateColumn =>
                 (DISPOSITION_PREDICATE_COLUMNS as readonly string[]).includes(c)
             )
-            const scopedRows = this.inbox
-                .listDispositions({ ...filter, limit: 200 })
-                .filter((row) => {
-                    const item = this.inbox.getById(row.inboxItemId)
-                    return item != null && this.itemInCallerScope(item)
-                })
+            const { limit: _clusterResultLimit, ...scanFilter } = filter
+            const scopedRows = this.listAllScopedDispositions(scanFilter)
             const clusters = this.clusterScopedDispositions(
                 scopedRows,
                 cols,
@@ -876,6 +874,40 @@ export class OverseerEntity {
         const related = event.relatedSessionId?.trim()
         if (!related) return this.namespace === 'default'
         return this.matchSessions(related).length === 1
+    }
+
+    /**
+     * Page every matching disposition through the store keyset, keep only
+     * caller-scoped rows. Cluster mode must aggregate full history, not a
+     * 200-row newest sample (#360 P2).
+     */
+    private listAllScopedDispositions(
+        filter: QueryDispositionsFilter
+    ): StoredInboxOperatorAction[] {
+        const pageSize = 200
+        const scoped: StoredInboxOperatorAction[] = []
+        let beforeCreatedAt: number | null = null
+        let beforeId: number | null = null
+        for (;;) {
+            const page = this.inbox.listDispositions({
+                ...filter,
+                limit: pageSize,
+                beforeCreatedAt,
+                beforeId
+            })
+            if (page.length === 0) break
+            for (const row of page) {
+                const item = this.inbox.getById(row.inboxItemId)
+                if (item != null && this.itemInCallerScope(item)) {
+                    scoped.push(row)
+                }
+            }
+            if (page.length < pageSize) break
+            const last = page[page.length - 1]!
+            beforeCreatedAt = last.createdAt
+            beforeId = last.id
+        }
+        return scoped
     }
 
     /**
