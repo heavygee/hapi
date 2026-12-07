@@ -21,7 +21,7 @@ import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider, useAppContext } from '@/lib/app-context'
 import { installOperatorDockSttJwtFetch } from '@/lib/operator-dock-stt-auth'
-import { clearMessageWindow, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
@@ -327,8 +327,12 @@ function AppInner() {
             ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
             refreshAllAgyCatalogs(queryClient)
         ]
+        // Gap reconnects cannot prove continuity for in-place tool-call merges
+        // (content updates without advancing message position). Cursor-only
+        // syncTail leaves those rows stale — recover via authoritative latest
+        // page applied by id (#360 P2 / tiann/hapi#2350 absorb scar).
         const refreshMessages = (selectedSessionId && api)
-            ? syncTailMessages(api, selectedSessionId)
+            ? recoverWindowAfterGapResume(api, selectedSessionId)
             : Promise.resolve()
         Promise.all([...invalidations, refreshMessages])
             .catch((error) => {
@@ -376,6 +380,13 @@ function AppInner() {
         if (info.resumed) {
             return
         }
+        // First connects and gaps cannot prove continuity: reconcile the window
+        // from an authoritative latest page (applied by id, keeping loaded
+        // history) so in-place row updates (merged tool-call ticks) the replay
+        // cannot deliver are recovered too (#360 P2).
+        recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
+            console.error('Failed to recover the message window after an SSE gap:', error)
+        })
         void reconcileQueuedStateAfterConnect(api, selectedSessionId).catch((error) => {
             console.error('Failed to reconcile queued state after SSE connect:', error)
         })
