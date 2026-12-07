@@ -786,9 +786,26 @@ fi
 # iteration loop into the successful runs and `latest` sat 176 commits behind
 # the kitchen for three days, until an operator noticed the fleet missing an
 # upstream capability. Say it out loud instead.
-if [[ "$VERIFY" -eq 1 && "$BUILD_WEB" -eq 1 && "${PROMOTED:-0}" -eq 1 && "${HAPI_SKIP_SOUP_SINGLE_EXE:-}" == "1" ]]; then
+# The warning must not be narrower than the silence it guards against. It used
+# to require --verify AND --build-web, so it could only fire for the skip-flag
+# case — yet a plain `--build-web` promote (no --verify) publishes nothing and
+# got NO warning at all, which is the same silent outcome by a different route.
+# Measured 2026-12-07: remat29 promoted 4c4d28cd60d7 with neither publish nor
+# warning. Trigger on the OUTCOME (promoted, published nothing), then explain
+# which precondition was missing.
+if [[ "${PROMOTED:-0}" -eq 1 ]] &&
+    { [[ "$VERIFY" -ne 1 ]] || [[ "$BUILD_WEB" -ne 1 ]] || [[ "${HAPI_SKIP_SOUP_SINGLE_EXE:-}" == "1" ]]; }; then
+    if [[ "${HAPI_SKIP_SOUP_SINGLE_EXE:-}" == "1" ]]; then
+        publish_blocked_by="HAPI_SKIP_SOUP_SINGLE_EXE=1"
+    elif [[ "$VERIFY" -ne 1 && "$BUILD_WEB" -ne 1 ]]; then
+        publish_blocked_by="neither --verify nor --build-web was passed"
+    elif [[ "$VERIFY" -ne 1 ]]; then
+        publish_blocked_by="--verify was not passed (suites did not run either)"
+    else
+        publish_blocked_by="--build-web was not passed"
+    fi
     echo "" >&2
-    echo "WARN: promote succeeded but HAPI_SKIP_SOUP_SINGLE_EXE=1 — NOTHING WAS PUBLISHED." >&2
+    echo "WARN: promote succeeded but NOTHING WAS PUBLISHED — $publish_blocked_by." >&2
     echo "      Live tip moved to ${WIP_SHA:0:12}; the dogfood tag still points at the previous" >&2
     echo "      publish, so fleet/dogfood consumers will not see this promote." >&2
     echo "      Fine while iterating. On the run you intend to keep, publish it:" >&2
