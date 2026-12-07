@@ -269,8 +269,10 @@ notify() {
     local kind="$1" reason="$2" phase="$3"
     [[ -z "$WEBHOOK_URL" ]] && return 0
     local payload
+    # -I (isolated): do not prepend cwd to sys.path — sudoers can invoke this
+    # as root from an attacker-controlled directory with a planted json.py (#360 P1).
     payload="$(printf '{"kind":"%s","reason":%s,"policy":"auto","at":"%s","phase":"%s","machineId":"__hub__"}' \
-        "$kind" "$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
+        "$kind" "$(printf '%s' "$reason" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase")" || return 0
     curl -fsS -m 5 -H 'content-type: application/json' -d "$payload" "$WEBHOOK_URL" >/dev/null 2>&1 || true
 }
