@@ -29,7 +29,7 @@ import {
     tempDismissRunnerSkew,
 } from '@/lib/runnerSkewBannerState'
 import { getTokenNamespace } from '@/lib/tokenNamespace'
-import { ApiError } from '@/api/client'
+import { ApiError, apiErrorMessage } from '@/api/client'
 
 type RunnerSelfUpgradeStatus = 'started' | 'already-current' | 'unsupported' | 'failed'
 
@@ -354,7 +354,7 @@ export function RunnerVersionSkewBanner({
                 // Soft info — auto machines retry on keepalive; no red sticky 503.
                 setActionInfo(t('runner.skew.upgradeWaitingRpc'))
             } else {
-                setActionError(error instanceof Error ? error.message : t('runner.skew.upgradeFailed'))
+                setActionError(apiErrorMessage(error, t('runner.skew.upgradeFailed')))
             }
         } finally {
             setBusyId(null)
@@ -376,7 +376,7 @@ export function RunnerVersionSkewBanner({
             }
             await refreshFleetQueries()
         } catch (error) {
-            setActionError(error instanceof Error ? error.message : t('runner.skew.restartFailed'))
+            setActionError(apiErrorMessage(error, t('runner.skew.restartFailed')))
         } finally {
             setBusyId(null)
         }
