@@ -635,6 +635,60 @@ describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
         })?.id).toBe(ownerDangling!.id)
     })
 
+    it('query_dispositions cluster mode hides other namespaces (#360 P1)', () => {
+        const store = new Store(':memory:')
+        const owner = store.sessions.getOrCreateSession(
+            'owner-disp-aaaaaaaa',
+            { flavor: 'codex', path: '/tmp/owner' },
+            null,
+            'default'
+        )
+        const tenant = store.sessions.getOrCreateSession(
+            'tenant-disp-bbbbbbbb',
+            { flavor: 'codex', path: '/tmp/tenant' },
+            null,
+            'tenant-a'
+        )
+        const ownerEvent = store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'worker',
+            sourceRef: 'owner',
+            eventType: 'needs_decision',
+            attentionCandidate: 1,
+            severity: 4,
+            summary: 'owner secret repo',
+            relatedSessionId: owner.id,
+            artifactRefs: JSON.stringify([{ kind: 'github_pr', url: 'https://github.com/secret/private/pull/1' }]),
+            payloadJson: JSON.stringify({ session: { project: 'secret', name: 'owner' } })
+        })
+        const tenantEvent = store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'worker',
+            sourceRef: 'tenant',
+            eventType: 'needs_decision',
+            attentionCandidate: 1,
+            severity: 4,
+            summary: 'tenant visible',
+            relatedSessionId: tenant.id,
+            artifactRefs: JSON.stringify([{ kind: 'github_pr', url: 'https://github.com/tenant/public/pull/2' }]),
+            payloadJson: JSON.stringify({ session: { project: 'visible', name: 'tenant' } })
+        })
+        const ownerItem = store.inbox.promoteAttentionEvent(ownerEvent!)
+        const tenantItem = store.inbox.promoteAttentionEvent(tenantEvent!)
+        const engine = buildEngine(store)
+        engine.getOverseer('default').recordDisposition({ itemId: ownerItem!.id, action: 'done' })
+        engine.getOverseer('tenant-a').recordDisposition({ itemId: tenantItem!.id, action: 'done' })
+
+        const leaked = engine.getOverseer('tenant-a').queryDispositions({
+            groupBy: ['repo', 'project'],
+            minCount: 1
+        })
+        expect(leaked.mode).toBe('cluster')
+        expect(leaked.clusters?.map((c) => c.keys.repo)).toEqual(['tenant/public'])
+        expect(leaked.clusters?.map((c) => c.keys.project)).toEqual(['visible'])
+        expect(leaked.clusters?.some((c) => c.keys.repo === 'secret/private')).toBe(false)
+    })
+
     it('query_open_loops and explain_priority stay inside the caller namespace (#360 P1)', () => {
         const store = new Store(':memory:')
         const inA = store.sessions.getOrCreateSession(
