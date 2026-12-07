@@ -1513,7 +1513,9 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
         return syncTailMessages(api, sessionId)
     }
     updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
-    return syncTailMessages(api, sessionId)
+    // An in-flight cursor sync already snapshotted pendingGapRecovery:false.
+    // ensureAfterCurrent schedules a trailing run that sees the flag (#360 P2).
+    return syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
 }
 
 /**

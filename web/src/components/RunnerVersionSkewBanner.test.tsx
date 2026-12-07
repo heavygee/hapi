@@ -11,6 +11,7 @@ import {
     listSkewedMachines,
     machineCanAutoUpgrade,
     machineDisplayHost,
+    skewMachineVersionHint,
 } from './RunnerVersionSkewBanner'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
@@ -179,6 +180,45 @@ describe('listBannerSkewMachines', () => {
         expect(listBannerSkewMachines([upgradeable, legacy], TEST_OFFER, 'auto').map((m) => m.id)).toEqual(['ok', 'legacy'])
         expect(listBannerSkewMachines([upgradeable, legacy], TEST_OFFER, 'alert').map((m) => m.id)).toEqual(['ok', 'legacy'])
         expect(listBannerSkewMachines([upgradeable, legacy], TEST_OFFER, 'silent')).toEqual([])
+    })
+})
+
+describe('skewMachineVersionHint (#370)', () => {
+    it('blames generation, not CLI semver, for soup-tag offers', () => {
+        const soupOffer: HubUpgradeOffer = {
+            channel: 'hub-artifact',
+            targetVersion: 'hapi-soup-v2026.12.07-4b6ed17',
+            targetGeneration: 'hapi-soup-v2026.12.07-4b6ed17',
+            soupTag: 'hapi-soup-v2026.12.07-4b6ed17',
+            targetCapabilities: [...CURRENT_MACHINE_CAPABILITIES],
+        }
+        const machine = {
+            id: 'm1',
+            active: true,
+            metadata: {
+                happyCliVersion: '0.37.3',
+                cliArtifactGeneration: 'hapi-soup-v2026.12.07-aaaaaaa',
+                capabilities: [...CURRENT_MACHINE_CAPABILITIES],
+            },
+        } as Machine
+        const hint = skewMachineVersionHint(machine, soupOffer)
+        expect(hint.driftHintKey).toBe('runner.skew.banner.generationBehind')
+        expect(hint.versionLabel).toContain('tip')
+        expect(hint.versionLabel).not.toContain('CLI 0.37.3')
+    })
+
+    it('keeps CLI behind-hub copy for semver npm offers', () => {
+        const machine = {
+            id: 'm1',
+            active: true,
+            metadata: {
+                happyCliVersion: '0.22.0',
+                capabilities: [...CURRENT_MACHINE_CAPABILITIES],
+            },
+        } as Machine
+        const hint = skewMachineVersionHint(machine, TEST_OFFER)
+        expect(hint.driftHintKey).toBe('runner.skew.banner.upgradeCliFirst')
+        expect(hint.versionLabel).toBe(' · CLI 0.22.0')
     })
 })
 

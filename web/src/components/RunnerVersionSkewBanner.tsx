@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { cliBinaryUpdatedOnDisk, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import {
+    compareHapiVersions,
     DEFAULT_FLEET_UPGRADE_POLICY,
     machineTrailsUpgradeOffer,
     type FleetUpgradePolicy,
@@ -68,6 +69,54 @@ export function machineDisplayHost(machine: Machine): string {
     return machine.metadata?.displayName
         ?? machine.metadata?.host
         ?? machine.id
+}
+
+/** Shorten a soup tag / generation for the skew row label (#370). */
+export function shortenSkewGeneration(raw: string | null | undefined): string | null {
+    if (!raw) return null
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    // hapi-soup-v2026.12.07-4b6ed17 → 4b6ed17; tag:sha256 → tag…sha prefix
+    const soup = /^hapi-soup-v[\d.]+-(.+)$/i.exec(trimmed)
+    if (soup?.[1]) return soup[1].slice(0, 12)
+    if (trimmed.includes(':')) {
+        const [tag, digest] = trimmed.split(':', 2)
+        const shortTag = shortenSkewGeneration(tag) ?? tag.slice(-7)
+        return `${shortTag}:${(digest ?? '').slice(0, 8)}`
+    }
+    return trimmed.length > 16 ? trimmed.slice(0, 16) : trimmed
+}
+
+/**
+ * Label + hint for a skewed machine row. Soup-tag offers make
+ * compareHapiVersions null (non-semver); do not blame "CLI behind hub" (#370).
+ * Does not change listSkewedMachines / machineTrailsUpgradeOffer.
+ */
+export function skewMachineVersionHint(
+    machine: Machine,
+    offer: HubUpgradeOffer | null,
+): { versionLabel: string | null; driftHintKey: 'runner.skew.banner.upgradeCliFirst' | 'runner.skew.banner.generationBehind' } {
+    const version = machine.metadata?.happyCliVersion ?? null
+    const target = offer?.targetVersion ?? ''
+    const generationOnly = Boolean(
+        offer
+        && target
+        && compareHapiVersions(version ?? '0.0.0', target) === null,
+    )
+    if (generationOnly) {
+        const installed = shortenSkewGeneration(machine.metadata?.cliArtifactGeneration)
+        const wanted = shortenSkewGeneration(offer?.targetGeneration ?? offer?.soupTag ?? target)
+        const versionLabel = installed && wanted
+            ? ` · tip ${installed} → ${wanted}`
+            : wanted
+                ? ` · tip → ${wanted}`
+                : null
+        return { versionLabel, driftHintKey: 'runner.skew.banner.generationBehind' }
+    }
+    return {
+        versionLabel: version ? ` · CLI ${version}` : null,
+        driftHintKey: 'runner.skew.banner.upgradeCliFirst',
+    }
 }
 
 /** True when the hub can auto-RPC self-upgrade for this machine. */
@@ -576,7 +625,7 @@ export function RunnerVersionSkewBanner({
             <ul className="mt-2 space-y-2">
                 {skewed.map((machine) => {
                     const host = machineDisplayHost(machine)
-                    const version = machine.metadata?.happyCliVersion
+                    const { versionLabel, driftHintKey } = skewMachineVersionHint(machine, offer ?? null)
                     const newerOnDisk = cliBinaryUpdatedOnDisk(machine.metadata)
                     const handoffDisabled = machine.metadata?.versionHandoffDisabled === true
                     const supervisedRestart = machine.metadata?.supervisedRestart === true
@@ -611,7 +660,7 @@ export function RunnerVersionSkewBanner({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="min-w-0 text-xs text-zinc-900 dark:text-zinc-50">
                                     <span className="font-medium">{host}</span>
-                                    {version ? ` · CLI ${version}` : null}
+                                    {versionLabel}
                                     <span className="ml-1 text-zinc-600 dark:text-zinc-300">
                                         {handoffDisabled
                                             ? t('runner.skew.banner.handoffDisabledHint')
@@ -621,7 +670,7 @@ export function RunnerVersionSkewBanner({
                                                     ? t('runner.skew.banner.platformMissingHint')
                                                     : newerOnDisk
                                                         ? t('runner.skew.banner.binaryUpdatedHint')
-                                                        : t('runner.skew.banner.upgradeCliFirst')}
+                                                        : t(driftHintKey)}
                                     </span>
                                 </div>
                                 <div className="flex shrink-0 gap-1">

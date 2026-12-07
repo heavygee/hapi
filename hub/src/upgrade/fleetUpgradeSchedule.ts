@@ -247,12 +247,14 @@ export function evaluateFleetUpgradeSchedule(
     }
 
     // Idle enough — arm notice (or apply immediately if notice window is 0).
+    // NOTICE_MS=0 removes only the notice delay; pre-deadline applies stay soft
+    // with the idle gate. Force+bypassIdleGate is reserved for forceAt (#360 P2).
     if (knobs.noticeWindowMs <= 0) {
         return {
             action: 'apply',
-            phase: inPressure ? 'force' : 'soft',
+            phase: 'soft',
             reason: 'idle; notice window disabled',
-            bypassIdleGate: inPressure,
+            bypassIdleGate: false,
         }
     }
 

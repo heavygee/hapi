@@ -189,12 +189,16 @@ export class OverseerEntity {
         const statuses = statusesExplicit
             ? args.statuses!
             : ['new', 'surfaced', 'deferred', 'snoozed', 'held']
+        // Namespace before LIMIT — filter-after-page returns empty when the
+        // first N rows belong to other tenants (#360 P2). itemInCallerScope
+        // remains as belt-and-suspenders for session-less ownership edge cases.
         const items = this.inbox.list({
             statuses,
             sessionId: args.sessionId ?? null,
             category: args.category ?? null,
             limit: args.limit ?? 50,
-            includeSleepingSnoozed: statusesExplicit && statuses.includes('snoozed')
+            includeSleepingSnoozed: statusesExplicit && statuses.includes('snoozed'),
+            namespace: this.namespace,
         }).filter((item) => this.itemInCallerScope(item))
         return {
             items,

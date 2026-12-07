@@ -107,6 +107,30 @@ describe('evaluateFleetUpgradeSchedule', () => {
         }
     })
 
+    it('NOTICE_MS=0 keeps soft phase and idle gate before the force deadline (#360 P2)', () => {
+        const nowMs = 1_700_000_000_000
+        // Age 1 day, deadline 10d, pressure window 1d → in pressure but not force.
+        const d = base({
+            nowMs,
+            newerAvailableSinceMs: nowMs - DAY,
+            isWorking: false,
+            continuousIdleMs: 10 * MIN,
+            noticeArmedAtMs: null,
+            knobs: {
+                deadlineDays: 10,
+                idleContinuousMs: 10 * MIN,
+                noticeWindowMs: 0,
+                abortCooldownMs: 60 * MIN,
+                pressureWindowMs: DAY,
+            },
+        })
+        expect(d.action).toBe('apply')
+        if (d.action === 'apply') {
+            expect(d.phase).toBe('soft')
+            expect(d.bypassIdleGate).toBe(false)
+        }
+    })
+
     it('req 4: at deadline, force apply with bypassIdleGate even when WORKING', () => {
         const nowMs = 1_700_000_000_000
         const since = nowMs - 10 * DAY

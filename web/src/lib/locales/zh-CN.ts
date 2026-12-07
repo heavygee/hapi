@@ -735,6 +735,7 @@ export default {
   'runner.skew.banner.restarting': '正在重启…',
   'runner.skew.banner.binaryUpdatedHint': '（磁盘上已有更新 CLI — 重启可加载）',
   'runner.skew.banner.upgradeCliFirst': '（落后于 Hub — Upgrade 可拉取匹配 CLI）',
+  'runner.skew.banner.generationBehind': '（有新的 soup 构建 — Upgrade 应用 tip）',
   'runner.skew.banner.handoffDisabledHint': '（仅重建 — 已禁用 Upgrade；Restart 需要 HAPI_RUNNER_SUPERVISED=1）',
   'runner.skew.banner.upgradeNeedsHandoff': '该主机已退出版本交接（soup/仅重建）。请重建 soup 或清除 HAPI_DISABLE_VERSION_HANDOFF。若要用 Restart，请同时设置 HAPI_RUNNER_SUPERVISED=1。',
   'runner.skew.banner.upgradeNeedsManual': '该运行器过旧，无法从 Hub 自升级。请在该主机上手动安装更新的 HAPI CLI，然后重启运行器。',

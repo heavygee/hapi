@@ -77,6 +77,30 @@ describe('OverseerEntity read-only tools', () => {
         expect(result.held.length).toBe(0)
     })
 
+    it('query_inbox scopes namespace before LIMIT (#360 P2)', () => {
+        const store = new Store(':memory:')
+        const engine = buildEngine(store)
+        for (let i = 0; i < 60; i++) {
+            const session = store.sessions.getOrCreateSession(`owner-${i}`, { flavor: 'codex', path: '/tmp' }, null, 'default')
+            const event = store.events.insert({
+                ts: Date.now(), sourceKind: 'worker', eventType: 'blocked', attentionCandidate: 1, severity: 4,
+                summary: `owner ${i}`, relatedSessionId: session.id,
+                payloadJson: JSON.stringify({ session: { project: 'web' } }),
+            })
+            store.inbox.promoteAttentionEvent(event!)
+        }
+        const tenant = store.sessions.getOrCreateSession('tenant-hit', { flavor: 'codex', path: '/tmp' }, null, 'tenant-a')
+        const tenantEvent = store.events.insert({
+            ts: Date.now(), sourceKind: 'worker', eventType: 'blocked', attentionCandidate: 1, severity: 4,
+            summary: 'tenant only', relatedSessionId: tenant.id,
+            payloadJson: JSON.stringify({ session: { project: 'web' } }),
+        })
+        store.inbox.promoteAttentionEvent(tenantEvent!)
+
+        const result = engine.getOverseer('tenant-a').queryInbox({ limit: 50 })
+        expect(result.items.map((item) => item.summary)).toEqual(['tenant only'])
+    })
+
     it('explain_priority recites the stored reason and the provenance trail', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('prio', { flavor: 'claude', path: '/tmp/web' }, null, 'default')
