@@ -52,6 +52,9 @@ describe('resolveUpgradeOffer', () => {
             targetVersion: '1.0.0',
         })
         expect(offer.channel).toBe('off')
+        // Callers that overlay a published soup tip (startHub / upgrade routes)
+        // must short-circuit on channel=off first — soupTipToUpgradeOffer always
+        // returns hub-artifact and would re-arm auto installs (#360 P1 / AuPuy).
     })
 
     it('preserves envChannel=off even for npm-installed hub executables', () => {

@@ -73,6 +73,11 @@ function resolveOfferFallback(platform: string, arch: string): HubUpgradeOffer {
         hubPackageRoot: defaultHubPackageRoot(),
         execPath: process.execPath,
     })
+    // HAPI_UPGRADE_CHANNEL=off is a hard kill — do not re-arm via soup tip
+    // overlay (#360 P1).
+    if (fallback.channel === 'off') {
+        return fallback
+    }
     // Overlay sealed/published tip whenever prefer-soup is on — pets may detect
     // as npm channel yet still serve hub-artifact tip + NOTES (#304 follow-up).
     if (preferPublishedSoupTip()) {
@@ -384,6 +389,11 @@ export function createUpgradeCliRoutes(): Hono<CliEnv> {
             hubPackageRoot: defaultHubPackageRoot(),
             execPath: process.execPath,
         })
+        // Kill switch before soup overlay — otherwise a published tip turns
+        // channel=off into hub-artifact and this 403 never fires (#360 P1).
+        if (baseOffer.channel === 'off') {
+            return c.json({ error: 'Fleet upgrade disabled' }, 403)
+        }
         let effectiveOffer = baseOffer
         if (preferPublishedSoupTip()) {
             const tip = readPublishedSoupTip()

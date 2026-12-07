@@ -34,6 +34,7 @@ import {
     preferPublishedSoupTip,
     readPublishedSoupTip,
     readSoupReleaseNotes,
+    soupTipGeneration,
     soupTipToUpgradeOffer,
 } from './upgrade/soupArtifact'
 import {
@@ -184,6 +185,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             execPath: process.execPath,
             targetVersion: options.cliVersion,
         })
+        // Hard kill switch beats soup preference — runners only see the offer
+        // channel, so overlaying hub-artifact here would re-arm auto installs
+        // despite HAPI_UPGRADE_CHANNEL=off (#360 P1).
+        if (offer.channel === 'off') {
+            cachedUpgradeOffer = { at: now, platform, arch, offer }
+            return offer
+        }
         // Estate soup tip wins over live-tree fingerprint: policy=auto must
         // not stomp a just-published hapi-soup-v* with hapi-0.<semver>-<fp>.
         // Layer A single-exe pets often detect as npm; still overlay the sealed
@@ -381,9 +389,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 // Re-read tip NOTES at prepare time — keepalive may have cached
                 // a notes-less offer before Layer A refill (#304 follow-up).
                 ...(tipNotes?.trim() ? { releaseNotes: tipNotes } : {}),
-                // Soup tip: sourceFingerprint is the soup tag (matches SCP
-                // durable markers). Live-tree compiles: content fingerprint.
-                targetGeneration: meta.sourceFingerprint,
+                // Soup tip: keep tag:sha256 so same-tag binary refills still
+                // beat an installed tag-only generation (#360 P2). Live-tree
+                // compiles keep the content fingerprint from ensureCliArtifact.
+                targetGeneration: tip
+                    ? soupTipGeneration(tip.tag, meta.sha256)
+                    : meta.sourceFingerprint,
                 artifact: {
                     url: `/cli/upgrade/cli-artifact?sha256=${encodeURIComponent(meta.sha256)}`,
                     sha256: meta.sha256,
