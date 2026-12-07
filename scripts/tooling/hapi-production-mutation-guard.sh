@@ -62,8 +62,19 @@ if [ "$_block" -eq 1 ]; then
     DENY_MSG=$(cat <<EOF
 Production HAPI mutation BLOCKED (rogue-hub / feat-dist-swap / hand-merge class).
 
+Matched rule: ${_HAPI_MUTATION_REASON:-<unknown — guard could not identify the rule, report this>}
+
 Command: $CMD
 Tool:    ${TOOL:-Shell}
+
+NOTE: this guard matches the whole command STRING. It cannot tell "the command
+being run" from "text that happens to appear in it" — so a compound command, an
+echo, a comment, or a loop list that merely MENTIONS a blocked pattern is
+refused identically to a real mutation. If the matched rule above does not
+describe what you were actually doing, re-run the operation as a single minimal
+command with nothing else on the line. That is not a workaround; it removes the
+incidental text the matcher is reacting to. If a minimal command still refuses,
+report the exact string and the matched rule — do NOT reach for the override.
 
 Blocked classes include:
   - kill/nohup/stack-switch/DB-prep/manual hub on :3006

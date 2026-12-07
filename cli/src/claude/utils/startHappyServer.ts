@@ -29,6 +29,8 @@ import {
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
+    PEER_REPLY_VIA_PARAM_DESCRIPTION,
+    PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
     PEER_WAKE_PARAM_DESCRIPTION,
     PING_PEER_TOOL_DESCRIPTION,
     SESSION_ID_PREFIX_PARAM_DESCRIPTION,
@@ -49,6 +51,8 @@ import {
     searchSessionContent,
 } from "@/modules/searchContent/searchContent";
 import { applyLinkIssue } from '@/agent/sessionIssueLink'
+import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
+import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
     SESSION_JOB_TOOL_NAME,
@@ -299,24 +303,56 @@ function createHapiMcpServer(
             z.string(),
         ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
     });
+    /**
+     * Settle how a delivered message's reply comes back; returns the note for
+     * the tool result. `replyVia` beats `waitForReply`: `hub` asks the hub to
+     * post the reply into this session when the peer's turn ends, `caller`
+     * keeps the watch in this process as `waitForReply` always did. Without
+     * either no reply is awaited. When the hub refuses a receipt, this
+     * process watches instead, as it would have without `replyVia`.
+     */
+    const settleReply = async (
+        args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
+        task: { sessionId: string; localId?: string; flavor?: string | null }
+    ): Promise<string> => {
+        const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
+        if (!via) return '';
+        const settled = await settlePeerReply({
+            via,
+            task,
+            callerSessionId: client.sessionId,
+            onHubRefusal: 'forward',
+            flavorSupported: supportsPeerReply(task.flavor),
+            // The MCP server outlives the tool call, so the watch runs detached.
+            forward: async ({ peerSessionId, taskLocalId, callerSessionId }) => {
+                forwardPeerReply({ peerSessionId, taskLocalId, callerSessionId })
+                    .catch((error) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
+            },
+            registerReceipt: registerSessionReceipt
+        });
+        return settled.note;
+    };
 
     const pingPeerInputSchema: z.ZodTypeAny = z.object({
         sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
         message: z.string().min(1).describe('Message text to deliver to the target session'),
         deliveryMode: PeerDeliveryModeSchema.optional().describe(PEER_DELIVERY_MODE_DESCRIPTION),
         wake: z.boolean().optional().describe(PEER_WAKE_PARAM_DESCRIPTION),
-        waitForReply: z.boolean().optional()
-            .describe('Post the peer\'s reply back here when its turn ends.'),
+        waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+        replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
+
+    // Restored 2026-12-07: the schema-39 absorb silently dropped this
+    // definition. fork main has 0 occurrences, the soup tip had 2, and the
+    // merge took main's side in a NON-conflicted region — so archive_peer's
+    // registration survived while the schema it references vanished. Exactly
+    // the producer-dropped/consumer-kept shape the soup gates exist to catch.
     const archivePeerInputSchema: z.ZodTypeAny = z.object({
         sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
     });
 
-
     const spawnPeerInputSchema: z.ZodTypeAny = z.object({
-        waitForReply: z.boolean().optional()
-            .describe('Post the spawned peer\'s reply back here when its turn ends.'),
         directory: z.string().trim().min(1)
             .describe('Working directory for the new session on the target machine (must exist there)'),
         message: z.string().min(1).describe('Required first user message (the remit). Empty spawn is a failed spawn.'),
@@ -339,6 +375,8 @@ function createHapiMcpServer(
                 'Permission mode for the new session. Omit to use hub/stock default (yolo). '
                 + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
             ),
+        waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+        replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
     const maxInlineMediaBytes = 25 * 1024 * 1024;
@@ -684,7 +722,7 @@ registerTool('display_image', {
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean }) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
             try {
                 const result = await pingPeer({
@@ -695,6 +733,7 @@ registerTool('display_image', {
                     // Soft nametag via /cli/.../peer-messages using this session id (#1203).
                     authenticatedSourceSessionId: client.sessionId,
                 });
+                const replyNote = await settleReply(args, result);
                 return {
                     content: [
                         {

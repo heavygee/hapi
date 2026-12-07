@@ -26,6 +26,7 @@ import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
+import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { scanUnverifiedPeerMessages as scanUnverifiedPeerMessagesInDb } from './provenanceMessageScan'
@@ -68,6 +69,8 @@ export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { PasskeyStore } from './passkeyStore'
 export type { StoredPasskeyCredential } from './passkeyStore'
+export { SessionReceiptStore } from './sessionReceipts'
+export type { StoredSessionReceipt } from './sessionReceipts'
 export { UsageStore } from './usageStore'
 export { WorkGraphStore } from './workGraphStore'
 export {
@@ -76,7 +79,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 38
+export const SCHEMA_VERSION: number = 39
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -103,7 +106,8 @@ const REQUIRED_TABLES = [
     'overseer_settings',
     'session_turns',
     'session_redirects',
-    'passkey_credentials'
+    'passkey_credentials',
+    'session_receipts'
 ] as const
 
 export class Store {
@@ -120,6 +124,7 @@ export class Store {
     readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
+    readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
     readonly events: EventStore
     readonly inbox: InboxStore
@@ -192,6 +197,7 @@ export class Store {
         this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
+        this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
         this.events = new EventStore(this.db)
         this.inbox = new InboxStore(this.db)
@@ -411,9 +417,7 @@ export class Store {
 
         if (currentVersion === 0 && !this.hasAnyUserTables()) {
             this.createSchema()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
-            this.finishSchemaInit()
+            this.finishSchemaUpgrade()
             return
         }
 
@@ -449,7 +453,7 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // per-device push preferences_json at v37→v38
+            // per-device push preferences_json at v37→v38; session receipts at v38→v39
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -469,9 +473,31 @@ export class Store {
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
+            38: () => this.migrateFromV38ToV39(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
+            // Fork escape hatch, grafted into upstream's guard during the
+            // schema 38->39 absorb (2026-12-07). Upstream restructured this
+            // region into runStepMigrations/finishSchemaUpgrade, which
+            // conflicted with the fork's standalone tolerance block. Taking
+            // upstream's side wholesale would have DELETED this behaviour —
+            // both of its occurrences lived only inside the conflicted hunk.
+            //
+            // The fork's intent is narrower than the code it sat in: it is an
+            // exception to the `currentVersion > SCHEMA_VERSION` throw only,
+            // i.e. let a hub run against a database NEWER than its source when
+            // the operator opts in. It must NOT excuse a missing migration
+            // step, which is a genuinely broken ladder.
+            const dbAheadOfSource = currentVersion > SCHEMA_VERSION
+            const toleratesNewer = process.env.HAPI_STORE_ALLOW_NEWER_SCHEMA === '1'
+            if (dbAheadOfSource && toleratesNewer) {
+                console.warn(
+                    `[store] tolerating DB schema ahead of source (db=${currentVersion} > source=${SCHEMA_VERSION}); ` +
+                    `proceeding because HAPI_STORE_ALLOW_NEWER_SCHEMA=1. Newer columns/tables are invisible to this build.`
+                )
+                return
+            }
             throw this.buildSchemaMismatchError(currentVersion)
         }
 
@@ -485,58 +511,35 @@ export class Store {
                 stepMigrations[v]?.()
             }
             this.createSchema()
-        } else if (currentVersion === 26) {
+            this.finishSchemaUpgrade()
+        } else {
             // A v26 database predates all three derived-index refinements. Create
             // the final schema and rebuild once instead of running the v26→v27
             // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-            // Keep the individual steps below for databases that resume from an
+            // Keep the individual steps for databases that resume from an
             // intermediate schema version after an interrupted upgrade.
-            this.migrateFromV26ToV30()
-            this.migrateFromV29ToV30()
-            this.migrateFromV30ToV31()
-            this.migrateFromV31ToV32()
-            this.migrateFromV32ToV33()
-            // The trailing steps were missing here while SCHEMA_VERSION moved
-            // on, so a v26 DB was stamped current without session_jobs' wake
-            // columns, and this was the one boot path that never reached the
-            // self-heal. Upstream reached the same fix independently and
-            // extended it to v35 + the usage-scan parser version.
-            this.migrateFromV33ToV34()
-            this.migrateFromV34ToV35()
-            this.migrateFromV35ToV36()
-            this.migrateFromV36ToV37()
-            this.migrateFromV37ToV38()
-        } else {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
             }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
-
-        // Stamp the version the migrations just completed, THEN verify against a
-        // fresh read. The fork's branches each did setUserVersion + early return;
-        // upstream's single-exit path stamps only inside finishSchemaInit(),
-        // which runs AFTER this check — so comparing the pre-migration
-        // `currentVersion` threw "Expected 37, found 21" on every successfully
-        // migrated database. Caught by the v22 migration suite.
-        this.setUserVersion(SCHEMA_VERSION)
-        if (this.getUserVersion() !== SCHEMA_VERSION) {
-            if (
-                currentVersion > SCHEMA_VERSION &&
-                process.env.HAPI_STORE_ALLOW_NEWER_SCHEMA === '1'
-            ) {
-                console.warn(
-                    `[store] tolerating DB schema ahead of source (db=${currentVersion} > source=${SCHEMA_VERSION}); ` +
-                        `proceeding because HAPI_STORE_ALLOW_NEWER_SCHEMA=1. Newer columns/tables are invisible to this build.`
-                )
-            } else {
-                throw this.buildSchemaMismatchError(currentVersion)
-            }
-        }
-
         console.log(`[Store] Database schema migration complete (${versions}).`)
-        this.finishSchemaInit()
+    }
+
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
     }
 
     /** Idempotent Overseer self-heal + loud missing-table check on every boot path. */
@@ -712,6 +715,39 @@ export class Store {
         }
         if (!columns.has('global_pinned')) {
             this.db.exec('ALTER TABLE sessions ADD COLUMN global_pinned INTEGER NOT NULL DEFAULT 0')
+        }
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short, or a fresh schema missing a table, would otherwise
+     * start without it and fail later, at the first query that names it.
+     * Every path that stamps the version goes through here.
+     */
+    private finishSchemaUpgrade(): void {
+        // Fork self-heal runs FIRST, and from here rather than from the migrate
+        // path, because upstream's restructure left one stamping route that did
+        // not reach it: the `currentVersion === 0` branch and runStepMigrations
+        // both call finishSchemaUpgrade(), but only the former also called
+        // finishSchemaInit(). A database migrated through the step ladder would
+        // have been stamped current while missing the Overseer tables,
+        // global_pinned, and lineage convergence. Upstream's own doc comment
+        // above says "every path that stamps the version goes through here" —
+        // so this is the correct chokepoint for the fork's self-heal too.
+        // It is idempotent by design, so the remaining explicit call sites are
+        // harmless.
+        this.finishSchemaInit()
+        this.assertRequiredTablesPresent()
+        this.ensureUsageScanParserVersion()
+        this.setUserVersion(SCHEMA_VERSION)
+        // Verify the stamp against a FRESH READ, never against the
+        // pre-migration version. The fork learned this the hard way: comparing
+        // `currentVersion` after upstream's single-exit path had already moved
+        // the stamping into a later call threw "Expected 37, found 21" on every
+        // successfully migrated database, caught by the v22 migration suite.
+        if (this.getUserVersion() !== SCHEMA_VERSION) {
+            throw this.buildSchemaMismatchError(this.getUserVersion())
         }
     }
 
@@ -924,6 +960,9 @@ export class Store {
                 ON session_redirects(namespace, new_id);
 
             ${PASSKEY_CREDENTIALS_TABLE_SQL}
+
+
+            ${SESSION_RECEIPTS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -1697,6 +1736,15 @@ export class Store {
         if (!cols.some((c) => c.name === 'preferences_json')) {
             this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
         }
+    }
+
+    /**
+     * v38→v39: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 38;`
+     */
+    private migrateFromV38ToV39(): void {
+        this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
     }
 
     private ensureUsageScanParserVersion(): void {

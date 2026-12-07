@@ -5,6 +5,11 @@ import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.PendingSchedule
+import app.hapi.companion.feature.share.PendingShare
+import app.hapi.companion.feature.share.SharedFile
+import app.hapi.companion.feature.share.SharedFileStatus
+import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.MessagesQuery
@@ -34,17 +39,24 @@ import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.CursorModelSummary
+import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.DecryptedMessage
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.InputTranslationFeature
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.FileSearchResponse
+import app.hapi.protocol.wire.GrokReasoningEffortResponse
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MessagesPage
 import app.hapi.protocol.wire.MessagesResponse
+import app.hapi.protocol.wire.OpencodeReasoningEffortResponse
 import app.hapi.protocol.wire.OptionalField
+import app.hapi.protocol.wire.PiModelsResponse
+import app.hapi.protocol.wire.PiModelSummary
+import app.hapi.protocol.wire.PiSelectedModelRef
 import app.hapi.protocol.wire.QueuedStateResponse
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
@@ -69,6 +81,8 @@ import java.io.IOException
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.suspendCoroutine
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -160,10 +174,15 @@ private class InteractionSessionStore : SessionDetailStore {
         reopenFailure?.let { throw it }
         return reopenResult ?: ReopenSessionResponse(sessionId = sessionId, resumed = true)
     }
+
+    override suspend fun updateSessionSummary(sessionId: String, text: String) = record("summary:$sessionId")
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
+    override suspend fun titleSuggestionAvailable(): Boolean = true
 }
 
 private class InteractionMachineStore : MachineListStore {
-    override val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList())
+    val backing = MutableStateFlow<List<Machine>>(emptyList())
+    override val machines: StateFlow<List<Machine>> = backing
     override suspend fun refresh() {}
     override fun scheduleRefresh() {}
     override fun applyMachineEvent(event: SyncEvent.MachineUpdated) {}
@@ -179,6 +198,8 @@ private class RecordingChatApi : ChatSessionApi {
 
     var cancelResult: CancelMessageResponse = CancelMessageResponse(status = "cancelled")
     val cancelCalls = MutableStateFlow<List<String>>(emptyList())
+    /** Hold cancel round-trips open to interleave schedule picks mid-edit. */
+    var cancelGate: CompletableDeferred<Unit>? = null
 
     var steerResult: SteerQueuedMessageResponse = SteerQueuedMessageResponse(status = "steered")
     val steerCalls = MutableStateFlow<List<String>>(emptyList())
@@ -222,6 +243,7 @@ private class RecordingChatApi : ChatSessionApi {
 
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse {
         cancelCalls.value = cancelCalls.value + messageId
+        cancelGate?.await()
         return cancelResult
     }
 
@@ -278,6 +300,16 @@ private class RecordingChatApi : ChatSessionApi {
         return resumeResult ?: throw RuntimeException("resume not scripted")
     }
 
+    /** Cursor chat-store probe script (slice C): null → not-applicable default is erroring. */
+    var cursorChatStoreResult: app.hapi.protocol.wire.CursorChatStoreStatus? = null
+    var cursorChatStoreFailure: Exception? = null
+    val cursorChatStoreCalls = MutableStateFlow(0)
+    override suspend fun getCursorChatStoreStatus(sessionId: String): app.hapi.protocol.wire.CursorChatStoreStatus {
+        cursorChatStoreCalls.value += 1
+        cursorChatStoreFailure?.let { throw it }
+        return cursorChatStoreResult ?: error("cursor chat-store probe not scripted")
+    }
+
     override suspend fun forkConversation(
         sessionId: String,
         messageLocalId: String?,
@@ -287,7 +319,6 @@ private class RecordingChatApi : ChatSessionApi {
         sessionId: String,
         messageLocalId: String,
     ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
-
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {
         approveCalls.value = approveCalls.value + (requestId to options)
         approveFailure?.let { throw it }
@@ -317,9 +348,39 @@ private class RecordingChatApi : ChatSessionApi {
         configFailure?.let { throw it }
     }
 
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {
+        configCalls.value = configCalls.value + "serviceTier:$serviceTier"
+        configFailure?.let { throw it }
+    }
+
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
-    var cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
+
+    var opencodeEffortsResult: OpencodeReasoningEffortResponse =
+        OpencodeReasoningEffortResponse(success = false, error = "not scripted")
+    val opencodeEffortsCalls = MutableStateFlow(0)
+    /** Optional suspending intercept to park a response in flight. */
+    var opencodeEffortsHandler: (suspend (String) -> OpencodeReasoningEffortResponse)? = null
+
+    override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse {
+        opencodeEffortsCalls.value += 1
+        opencodeEffortsHandler?.let { return it(sessionId) }
+        return opencodeEffortsResult
+    }
+
+    var grokEffortsResult: GrokReasoningEffortResponse =
+        GrokReasoningEffortResponse(success = false, error = "not scripted")
+    override suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): GrokReasoningEffortResponse =
+        grokEffortsResult
+
+    var piModelsResult: PiModelsResponse = PiModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionPiModels(sessionId: String): PiModelsResponse = piModelsResult
+
+    var cursorModelsResult = CursorModelsResponse(success = false, error = "not scripted")
     override suspend fun getSessionCursorModels(sessionId: String) = cursorModelsResult
+
+    var machineCursorModelsResult: CursorModelsResponse =
+        CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse = machineCursorModelsResult
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
@@ -376,7 +437,16 @@ private class RecordingChatApi : ChatSessionApi {
 
 private class FakeDrafts : ChatDrafts {
     val map = mutableMapOf<String, String>()
-    override suspend fun load(sessionId: String): String? = map[sessionId]
+    val sharedReceipts = mutableSetOf<Pair<String, String>>()
+    var loadGate: CompletableDeferred<Unit>? = null
+    override suspend fun load(sessionId: String): String? {
+        loadGate?.await()
+        return map[sessionId]
+    }
+    override suspend fun appendSharedText(sessionId: String, requestId: String, currentText: String, text: String): String {
+        if (!sharedReceipts.add(sessionId to requestId)) return currentText
+        return app.hapi.companion.feature.chat.composer.appendSharedText(currentText, text).also { save(sessionId, it) }
+    }
     override suspend fun save(sessionId: String, text: String) {
         if (text.isBlank()) map.remove(sessionId) else map[sessionId] = text
     }
@@ -507,15 +577,16 @@ private class InteractionHarness(
         scope = scope,
     )
     var localIdCounter = 0
+    val machineStore = InteractionMachineStore()
     val viewModel = ChatViewModel(
         sessionId = IX_SESSION,
         api = api,
         sessionStore = sessionStore,
-        machineStore = InteractionMachineStore(),
+        machineStore = machineStore,
         lastSeenStore = LastSeenStore(scope),
         messageWindows = messageWindows,
         sseEngine = engine,
-        syncTargets = StoreSyncTargets(sessionStore, InteractionMachineStore(), scope, messageWindows),
+        syncTargets = StoreSyncTargets(sessionStore, machineStore, scope, messageWindows),
         scope = scope,
         drafts = drafts,
         scratchlist = scratchlist,
@@ -826,6 +897,103 @@ class ChatViewModelInteractionTest {
         }
     }
 
+    private fun sharedBatch() = PendingShare("share-1", 1_000, "shared text", listOf(
+        SharedFile("shared-1", "content://one", "one.jpg", status = SharedFileStatus.Ready),
+        SharedFile("shared-2", "content://two", "two.jpg", status = SharedFileStatus.Ready),
+    ))
+
+    @Test fun `entering the share picker commits unsaved text before a superseding session migration`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        vm.setComposerText("latest keystrokes")
+        assertNull(harness.drafts.map[IX_SESSION])
+        vm.persistComposerDraft()
+        harness.drafts.move(IX_SESSION, "replacement")
+        assertEquals("latest keystrokes", harness.drafts.map["replacement"])
+    }
+
+    @Test fun `share waits for draft restore and handoff before allowing an explicit send`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val loadGate = CompletableDeferred<Unit>()
+        val handoffGate = CompletableDeferred<Unit>()
+        harness.drafts.map[IX_SESSION] = "existing draft"
+        harness.drafts.loadGate = loadGate
+        vm.start()
+        vm.attachments.add(preparedShot("existing"))
+        val prepared = mutableListOf<String>()
+        val importing = async {
+            vm.importShare(sharedBatch(), complete = { handoffGate.await() }) { file ->
+                prepared += file.id
+                PrepareResult.Ready(preparedShot(file.id, file.filename))
+            }
+        }
+        testScheduler.runCurrent()
+        assertTrue(vm.composer.value.isImportingShare)
+        assertTrue(prepared.isEmpty())
+        vm.sendMessage()
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        loadGate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals("existing draft\nshared text", vm.composer.value.text)
+        vm.sendMessage()
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "the inbox handoff has not committed yet")
+        handoffGate.complete(Unit)
+        assertNull(importing.await())
+        vm.attachments.items.first { it.size == 3 && it.all { chip -> chip.status == ComposerAttachmentStatus.Ready } }
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "import never sends automatically")
+        vm.sendMessage()
+        val request = harness.api.sendCalls.first { it.isNotEmpty() }.single().second
+        assertEquals("existing draft\nshared text", request.text)
+        assertEquals(setOf("existing", "shared-1", "shared-2"), request.attachments!!.map { it.id }.toSet())
+        vm.importShare(sharedBatch()) { error("already accepted share must not prepare again") }
+        assertEquals(1, harness.api.sendCalls.value.size)
+    }
+
+    @Test fun `partial share failure and retry do not duplicate text or successful attachments`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.drafts.map[IX_SESSION] = "existing"
+        vm.start()
+        val prepared = mutableListOf<String>()
+        val failure = vm.importShare(sharedBatch()) { file ->
+            prepared += file.id
+            if (file.id == "shared-2") PrepareResult.Unreadable(file.filename)
+            else PrepareResult.Ready(preparedShot(file.id, file.filename))
+        }
+        assertEquals(ShareImportFailure("shared-2", SharedFileStatus.Unreadable), failure)
+        vm.importShare(sharedBatch()) { file ->
+            prepared += file.id
+            PrepareResult.Ready(preparedShot(file.id, file.filename))
+        }
+        assertEquals(listOf("shared-1", "shared-2", "shared-2"), prepared)
+        assertEquals("existing\nshared text", vm.composer.first { !it.isImportingShare }.text)
+        assertEquals(setOf("shared-1", "shared-2"), vm.attachments.items.first { it.size == 2 }.map { it.id }.toSet())
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test fun `canceled import can resume on the same holder without replaying its text`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        val gate = CompletableDeferred<Unit>()
+        val importing = launch {
+            vm.importShare(sharedBatch()) { file ->
+                gate.await()
+                PrepareResult.Ready(preparedShot(file.id, file.filename))
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals("shared text", vm.composer.value.text)
+        importing.cancel()
+        importing.join()
+        vm.importShare(sharedBatch()) { file -> PrepareResult.Ready(preparedShot(file.id, file.filename)) }
+        assertEquals("shared text", vm.composer.first { !it.isImportingShare }.text)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
     @Test
     fun `send rides ready attachments as wire metadata and the optimistic row carries them`() = runTest {
         val harness = InteractionHarness(this)
@@ -955,13 +1123,34 @@ class ChatViewModelInteractionTest {
     // ---------------------------------------------------------- queued bar --
 
     /** Server-echoed queued row (id != localId, explicit `invokedAt: null`). */
-    private fun queuedServerRow(id: String, localId: String, text: String): DecryptedMessage =
+    private fun queuedServerRow(
+        id: String,
+        localId: String,
+        text: String,
+        scheduledAt: Long? = null,
+    ): DecryptedMessage =
         DecryptedMessage(
             id = id,
             seq = 7,
             localId = localId,
             createdAt = 500,
             invokedAt = OptionalField.Present(null),
+            scheduledAt = scheduledAt,
+            content = buildJsonObject {
+                put("role", "user")
+                putJsonObject("content") {
+                    put("type", "text")
+                    put("text", text)
+                }
+            },
+        )
+
+    /** A user message already in the window: invoked, so not queued for invocation. */
+    private fun sentUserRow(id: String, text: String): DecryptedMessage =
+        DecryptedMessage(
+            id = id,
+            seq = 3,
+            createdAt = 400,
             content = buildJsonObject {
                 put("role", "user")
                 putJsonObject("content") {
@@ -1033,10 +1222,373 @@ class ChatViewModelInteractionTest {
         assertEquals(listOf("srv-3"), harness.api.cancelCalls.value)
     }
 
+    // ------------------------------------------------------ scheduled send --
+
+    @Test
+    fun `scheduled send resolves the preset at the send instant and clears the pick`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("later please")
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        assertEquals(PendingSchedule.Preset("+30m"), harness.viewModel.pendingSchedule.value)
+        harness.viewModel.sendMessage()
+
+        val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        // The now() fixture is 1_000 — a preset anchors to the Send tap.
+        assertEquals(1_801_000L, request.scheduledAt)
+        assertEquals("queue", request.deliveryMode)
+        assertNull(harness.viewModel.pendingSchedule.value)
+
+        val row = harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }.messages.single()
+        assertEquals(1_801_000L, row.wire.scheduledAt)
+    }
+
+    @Test
+    fun `pending schedule downgrades a steer long-press to durable queue`() = runTest {
+        val harness = InteractionHarness(this, detail(thinking = true))
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("steer later")
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(50_000))
+        harness.viewModel.sendMessage(steer = true)
+
+        val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        assertEquals(50_000L, request.scheduledAt)
+        // The wire forbids scheduledAt + steer; the web forces the send
+        // intent to 'default' while a schedule is pending.
+        assertEquals("queue", request.deliveryMode)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `absolute pending pick auto-clears on the virtual clock and presets never do`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+
+        // now() fixture is 1_000 → this pick is 4_000 ms out.
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(5_000))
+        assertEquals(PendingSchedule.Absolute(5_000), harness.viewModel.pendingSchedule.value)
+        testScheduler.advanceTimeBy(3_999)
+        testScheduler.runCurrent()
+        assertEquals(PendingSchedule.Absolute(5_000), harness.viewModel.pendingSchedule.value)
+        testScheduler.advanceTimeBy(2)
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.pendingSchedule.value)
+
+        // Presets are send-relative; they never expire on a timer.
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        testScheduler.advanceTimeBy(60_000_000)
+        testScheduler.runCurrent()
+        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
+    }
+
+    @Test
+    fun `within-grace past absolute pick clears immediately`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+
+        // 500 < now() = 1_000, but within the 30 s validation grace: the
+        // web's `remaining <= 0` branch clears it the moment it is picked.
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(500))
+        assertNull(harness.viewModel.pendingSchedule.value)
+    }
+
+    @Test
+    fun `edit of a scheduled queued row re-arms the pending schedule`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-4", "l-4", "scheduled edit", scheduledAt = 99_999),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-4" } }
+
+        harness.viewModel.editQueuedMessage("srv-4")
+        harness.viewModel.composer.first { it.text == "scheduled edit" }
+        assertEquals(PendingSchedule.Absolute(99_999), harness.viewModel.pendingSchedule.value)
+        assertEquals(listOf("srv-4"), harness.api.cancelCalls.value)
+    }
+
+    @Test
+    fun `edit of an unscheduled row clears any pending pick`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-5", "l-5", "plain edit"))),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-5" } }
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+
+        // The web restores unconditionally (computeEditPendingSchedule(null)
+        // → null), so the re-send goes out immediately.
+        harness.viewModel.editQueuedMessage("srv-5")
+        harness.viewModel.composer.first { it.text == "plain edit" }
+        harness.viewModel.pendingSchedule.first { it == null }
+    }
+
+    @Test
+    fun `edit drops the schedule restore while attachments sit in the tray`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-6", "l-6", "with tray", scheduledAt = 77_777),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-6" } }
+        // Any chip (even mid-upload) blocks the restore: the clock button is
+        // disabled with a non-empty tray, so an armed pick would be invisible
+        // and un-clearable, and the send would trip the scheduled+attachments
+        // wire invariant.
+        harness.viewModel.attachments.add(preparedShot())
+
+        // Subscribe before the edit so the zero-replay event flow keeps it.
+        val notice = async {
+            harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().first().notice
+        }
+        harness.viewModel.editQueuedMessage("srv-6")
+        harness.viewModel.composer.first { it.text == "with tray" }
+        assertNull(harness.viewModel.pendingSchedule.value)
+        assertEquals(ChatNotice.QueuedEditScheduleDropped, notice.await())
+    }
+
+    @Test
+    fun `edit keeps a schedule pick re-made while the edit is in flight`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-7", "l-7", "mid-flight pick", scheduledAt = 88_888),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-7" } }
+
+        // The edit snapshots the pick at tap time (null); the operator
+        // re-picks on the clock while the cancel round-trip is in flight.
+        harness.viewModel.editQueuedMessage("srv-7")
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+
+        harness.viewModel.composer.first { it.text == "mid-flight pick" }
+        assertEquals(PendingSchedule.Preset("+1h"), harness.viewModel.pendingSchedule.value)
+    }
+
+    @Test
+    fun `a scheduled clear queues instead of the concurrent shortcut`() = runTest {
+        val concurrent = detail().copy(
+            metadata = SessionMetadata(
+                path = "/repo/app", host = "devbox", flavor = "claude",
+                capabilities = SessionCapabilities(concurrentClients = true),
+            ),
+        )
+        val harness = InteractionHarness(this, concurrent)
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("/clear")
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        harness.viewModel.sendMessage()
+
+        // With a schedule pending the /clear goes out as a queued scheduled
+        // message (web gates the shortcut on scheduledAt == null); the fake's
+        // clearConversation throws, so a regression would surface as no send.
+        val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        assertNotNull(request.scheduledAt)
+        assertEquals("queue", request.deliveryMode)
+    }
+
+    // ------------------------------------------- schedule x attachments gate --
+
+    @Test
+    fun `schedule picks are rejected while attachments sit in the tray`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        // The open-picker scenario: the panel stays interactive after "+"
+        // drops a chip; the ViewModel transition — not the disabled clock
+        // button — must refuse to arm over the tray.
+        harness.viewModel.attachments.add(preparedShot())
+        harness.awaitAttachmentsReady()
+
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        assertNull(harness.viewModel.pendingSchedule.value)
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(999_999))
+        assertNull(harness.viewModel.pendingSchedule.value)
+
+        // Clearing stays allowed over a non-empty tray (it only disarms).
+        harness.viewModel.setPendingSchedule(null)
+        assertNull(harness.viewModel.pendingSchedule.value)
+
+        // A rejected pick never leaks into the attachment send.
+        harness.viewModel.setComposerText("plain attachment send")
+        harness.viewModel.sendMessage()
+        val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        assertNull(request.scheduledAt)
+        assertEquals(1, request.attachments?.size)
+    }
+
+    @Test
+    fun `a scheduled send over tray chips blocks before consuming the draft or uploads`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.viewModel.setComposerText("with chips")
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        // The reverse order (pick armed first, chip lands after — share
+        // import or the still-open panel) must refuse BEFORE the draft
+        // clears or the tray consumes, keeping both recoverable instead of
+        // crashing later on the wire invariant.
+        harness.viewModel.attachments.add(preparedShot())
+        harness.awaitAttachmentsReady()
+
+        val notices = mutableListOf<ChatNotice>()
+        val collector = launch { harness.viewModel.events.collect { if (it is ChatEvent.Notice) notices += it.notice } }
+        testScheduler.runCurrent()
+        harness.viewModel.sendMessage()
+        testScheduler.runCurrent()
+        collector.cancel()
+
+        assertEquals<List<ChatNotice>>(listOf(ChatNotice.ScheduleAttachmentConflict), notices)
+        assertEquals("with chips", harness.viewModel.composer.value.text)
+        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        assertEquals(1, harness.viewModel.attachments.items.value.size, "the refused send must not consume the chip")
+    }
+
+    // ---------------------------------------------- schedule serialization --
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `rapid consecutive absolute picks keep only the newest expiry alive`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+
+        // now() fixture is 1_000 → first pick fires at t+4_000, second at
+        // t+8_000. Registration is one critical section: the second apply
+        // always observes and cancels the first timer, and the revision
+        // guard is the second layer if it ever raced through.
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(5_000))
+        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(9_000))
+        assertEquals(PendingSchedule.Absolute(9_000), harness.viewModel.pendingSchedule.value)
+
+        testScheduler.advanceTimeBy(4_000)
+        testScheduler.runCurrent()
+        assertEquals(PendingSchedule.Absolute(9_000), harness.viewModel.pendingSchedule.value)
+
+        testScheduler.advanceTimeBy(4_001)
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.pendingSchedule.value)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a preset picked after a restored absolute survives the restore's deadline`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-8", "l-8", "stale deadline", scheduledAt = 5_000),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-8" } }
+
+        // The edit re-arms the row's absolute pick (deadline t+4_000), then
+        // the operator re-picks a preset. The restored pick's timer must not
+        // clear the newer preset at its deadline — the review's "next Send
+        // goes out immediately despite the newer preset" symptom.
+        harness.viewModel.editQueuedMessage("srv-8")
+        harness.viewModel.pendingSchedule.first { it == PendingSchedule.Absolute(5_000) }
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+
+        testScheduler.advanceTimeBy(4_100)
+        testScheduler.runCurrent()
+        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
+
+        // And the send under it still resolves the preset, not immediate.
+        harness.viewModel.setComposerText("still scheduled")
+        harness.viewModel.sendMessage()
+        val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        assertNotNull(request.scheduledAt)
+    }
+
+    @Test
+    fun `edit restore loses to a pick and explicit clear made mid-flight`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-9", "l-9", "pick then clear", scheduledAt = 99_999),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-9" } }
+
+        // Edit taps with no pending pick; while the cancel round-trip hangs,
+        // the operator picks a preset and explicitly clears it. The slot is
+        // null again — value equality would call it "unchanged" and restore
+        // the row's old schedule over the explicit clear.
+        harness.api.cancelGate = CompletableDeferred()
+        harness.viewModel.editQueuedMessage("srv-9")
+        testScheduler.runCurrent()
+        assertEquals(listOf("srv-9"), harness.api.cancelCalls.value)
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(null)
+        harness.api.cancelGate!!.complete(Unit)
+
+        harness.viewModel.composer.first { it.text == "pick then clear" }
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.pendingSchedule.value)
+    }
+
+    @Test
+    fun `edit restore loses to a clear and same-preset reselection made mid-flight`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.window().ingestSseMessages(
+            listOf(
+                app.hapi.protocol.window.WindowMessage(
+                    queuedServerRow("srv-10", "l-10", "reselect same", scheduledAt = 88_888),
+                ),
+            ),
+        )
+        harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-10" } }
+
+        // The slot starts AND ends at Preset("+1h") — value equal — but the
+        // clear→reselect interactions in between are newer than the Edit
+        // tap, so the revision must keep the restore off the slot.
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.editQueuedMessage("srv-10")
+        harness.viewModel.setPendingSchedule(null)
+        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+
+        harness.viewModel.composer.first { it.text == "reselect same" }
+        testScheduler.runCurrent()
+        assertEquals(PendingSchedule.Preset("+1h"), harness.viewModel.pendingSchedule.value)
+    }
+
     // --------------------------------------------------------- permissions --
 
     private fun approvedBodies(harness: InteractionHarness): List<String> =
         harness.api.approveCalls.value.map { (_, body) -> HapiJson.encodeToString(body) }
+
+    @Test
+    fun `Cursor plan approval uses the one-shot body`() = runTest {
+        val requests = mapOf("plan" to AgentStateRequest(tool = "CursorCreatePlan"))
+        val harness = InteractionHarness(this, detail(flavor = "cursor", agentState = AgentState(requests = requests)))
+        harness.viewModel.start()
+        harness.viewModel.resolvePermission("plan", PermissionAction.Allow)
+        harness.api.approveCalls.first { it.isNotEmpty() }
+        assertEquals(listOf("{}"), approvedBodies(harness))
+    }
 
     @Test
     fun `claude approve bodies match the web PermissionFooter exactly`() = runTest {
@@ -1306,6 +1858,414 @@ class ChatViewModelInteractionTest {
 
         harness.viewModel.setModel("gpt-5.5-high-fast")
         assertEquals(listOf("model:gpt-5.5-high-fast"), harness.api.configCalls.first { it.isNotEmpty() })
+    }
+
+    @Test
+    fun `codex fast mode gates on the active model, posts explicit tiers and rolls back`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex", model = "gpt-5.3-codex"))
+        harness.api.codexModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(
+                app.hapi.protocol.wire.CodexModelSummary(
+                    id = "gpt-5.3-codex",
+                    displayName = "GPT-5.3 Codex",
+                    isDefault = true,
+                    supportedReasoningEfforts = listOf("high"),
+                    serviceTiers = listOf("standard", "fast"),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.fastModeAvailable }
+        // No persisted tier renders as the standard row (fast not yet selected).
+        assertEquals("standard", SessionConfigSections.displayedServiceTier(config.serviceTier))
+
+        harness.viewModel.setServiceTier("fast")
+        harness.api.configCalls.first { "serviceTier:fast" in it }
+        assertEquals("fast", harness.sessionStore.currentDetail(IX_SESSION)?.serviceTier)
+        assertEquals("fast", SessionConfigSections.displayedServiceTier(harness.viewModel.config.value.serviceTier))
+
+        // Failure rolls back to the scripted server truth (serviceTier = null).
+        harness.api.configFailure = ApiError(409, code = "apply_failed")
+        harness.viewModel.setServiceTier("standard")
+        harness.api.configCalls.first { it.count { it == "serviceTier:standard" } == 1 }
+        // Rollback = second detail reload landing the scripted truth.
+        harness.sessionStore.calls.first { calls -> calls.count { it == "loadDetail:$IX_SESSION" } >= 2 }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION)?.serviceTier)
+    }
+
+    @Test
+    fun `codex fast mode resolves the effective tier from the catalog default without an override`() = runTest {
+        // A priority account: the active model's catalog advertises
+        // defaultServiceTier=priority. The persisted tier is null (no
+        // override) — the sheet must show Fast selected, not Standard-with-
+        // Fast-disabled (web `getEffectiveCodexServiceTier`).
+        val harness = InteractionHarness(this, detail(flavor = "codex", model = "gpt-5.3-pro"))
+        harness.api.codexModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(
+                app.hapi.protocol.wire.CodexModelSummary(
+                    id = "gpt-5.3-pro",
+                    displayName = "GPT-5.3 Pro",
+                    isDefault = true,
+                    defaultServiceTier = "priority",
+                    serviceTiers = listOf("standard", "fast"),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.fastModeAvailable }
+        assertEquals("priority", config.serviceTier)
+        assertEquals("fast", SessionConfigSections.displayedServiceTier(config.serviceTier))
+
+        // An explicit standard override wins over the catalog default.
+        harness.viewModel.setServiceTier("standard")
+        harness.api.configCalls.first { "serviceTier:standard" in it }
+        assertEquals("standard", harness.viewModel.config.value.serviceTier)
+        assertEquals("standard", SessionConfigSections.displayedServiceTier(harness.viewModel.config.value.serviceTier))
+    }
+
+    @Test
+    fun `opencode reasoning options load from the session rpc and route to model-reasoning-effort`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low"),
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("high"),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        // Before the RPC lands the section is hidden (no static fallback).
+        assertNull(harness.viewModel.config.value.effortOptions)
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "low", "high"), config.effortOptions?.map { it.value })
+        // The model picker stays create-form only for opencode.
+        assertNull(config.modelOptions)
+
+        harness.viewModel.setEffort("high")
+        harness.api.configCalls.first { "modelReasoningEffort:high" in it }
+        assertEquals("high", harness.sessionStore.currentDetail(IX_SESSION)?.modelReasoningEffort)
+    }
+
+    @Test
+    fun `opencode options cached for another model are hidden and refetched after a model switch`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low"),
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("high"),
+            ),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "low", "high"), config.effortOptions?.map { it.value })
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client switches the model (an SSE patch lands a new
+        // detail): the stale qwen3-coder options must stop rendering.
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.viewModel.config.first { it.effortOptions == null }
+
+        // Reopening the sheet must refetch — the cache is keyed by model, so
+        // the new model's options replace the old ones.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.loadModelOptions()
+        val switched = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode options invalidate when another client returns the session to Default`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client selects Default: session.model becomes null. The
+        // cache was fetched for the explicit qwen3-coder selection, so it is
+        // stale even though Default may resolve to qwen3-coder — the previous
+        // code treated a null session model as "matches anything".
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = null))
+        harness.viewModel.config.first { it.effortOptions == null }
+
+        // The gate refetches for the Default selection instead of reusing.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.loadModelOptions()
+        val onDefault = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), onDefault.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // And back the other way: an explicit pick after Default is stale too.
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.viewModel.config.first { it.effortOptions == null }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(3, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode discovery restarts when the model changes while a request is in flight`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        // Model A's request stays parked.
+        var parkedA: Continuation<OpencodeReasoningEffortResponse>? = null
+        harness.api.opencodeEffortsHandler = { _ -> suspendCoroutine { parkedA = it } }
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client switches A → B while A is pending. The sheet's
+        // model-keyed effect calls the gate again: it must cancel A's load
+        // and fetch for B immediately (previously it returned because a load
+        // was in flight, and A's late response was only hidden — the section
+        // stayed empty until the sheet was reopened).
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.api.opencodeEffortsHandler = null
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+        val switched = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // A's late response (cancelled) never lands over B's options.
+        parkedA?.resumeWith(
+            Result.success(
+                OpencodeReasoningEffortResponse(
+                    success = true,
+                    options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+                    currentModelId = "qwen3-coder",
+                    targetModelId = "qwen3-coder",
+                ),
+            ),
+        )
+        testScheduler.runCurrent()
+        assertEquals(listOf(null, "medium"), harness.viewModel.config.value.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode options mismatching the effective model are withheld until the switch settles`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        // The backend still reports the previous model while the switch
+        // settles — those variants describe qwen3-coder and must not be
+        // cached or shown for gpt-5.5-codex.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        // The loader keeps polling (bounded); once the backend catches up the
+        // effective model's options land without another sheet open.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), config.effortOptions?.map { it.value })
+    }
+
+    @Test
+    fun `opencode mismatch polling is bounded and marks nothing permanently loaded`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+
+        // 60 mismatched polls at 1s apart, then the loader gives up silently
+        // (an idle session that never settles must not poll forever).
+        testScheduler.advanceTimeBy(120_000)
+        testScheduler.runCurrent()
+        assertEquals(60, harness.api.opencodeEffortsCalls.value)
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        // Giving up left no permanent mark: the next sheet open retries.
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(61, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `grok effort options hide while the rpc list is empty`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "grok", model = "grok-4", effort = "high"))
+        harness.api.grokEffortsResult = GrokReasoningEffortResponse(success = true, options = emptyList())
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        // Drain the load coroutine: loaded flavor settles, but empty options
+        // keep the section hidden (no static fallback for live sessions).
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        harness.api.grokEffortsResult = GrokReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.GrokReasoningEffortOption("high", "Think hard")),
+        )
+        harness.viewModel.setEffort("high")
+        harness.api.configCalls.first { "effort:high" in it }
+        assertEquals("high", harness.sessionStore.currentDetail(IX_SESSION)?.effort)
+    }
+
+    @Test
+    fun `pi thinking rows resolve the provider ref and toggle off posts null`() = runTest {
+        // Bare modelId is ambiguous across providers; the metadata ref must win
+        // or the non-reasoning row would hide the section.
+        val piDetail = detail(flavor = "pi", model = "0.5-pro", effort = "high").copy(
+            metadata = SessionMetadata(
+                path = "/repo/app", host = "devbox", flavor = "pi",
+                piSelectedModel = PiSelectedModelRef(provider = "pi", modelId = "0.5-pro"),
+            ),
+        )
+        val harness = InteractionHarness(this, piDetail)
+        harness.api.piModelsResult = PiModelsResponse(
+            success = true,
+            availableModels = listOf(
+                PiModelSummary(provider = "other", modelId = "0.5-pro", reasoning = false),
+                PiModelSummary(
+                    provider = "pi", modelId = "0.5-pro", reasoning = true,
+                    thinkingLevelMap = mapOf("xhigh" to null),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf("off", "minimal", "low", "medium", "high"), config.effortOptions?.map { it.value })
+
+        // Tapping the selected level posts null (pi toggle-off, web parity).
+        harness.viewModel.setEffort(null)
+        harness.api.configCalls.first { "effort:null" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION)?.effort)
+    }
+
+    @Test
+    fun `cursor model groups merge machine skus and highlight stored ACP wire`() = runTest {
+        val cursorDetail = detail(flavor = "cursor", model = "composer-2.5[fast=true]").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "cursor", machineId = "m-1"),
+        )
+        val harness = InteractionHarness(this, cursorDetail)
+        harness.api.cursorModelsResult = CursorModelsResponse(
+            success = true,
+            availableModels = listOf(
+                CursorModelSummary("composer-2.5[fast=true]"),
+                CursorModelSummary("composer-2.5[]"),
+            ),
+        )
+        harness.api.machineCursorModelsResult = CursorModelsResponse(
+            success = true,
+            cliModelSkus = listOf(
+                CursorModelSummary("composer-2.5"),
+                CursorModelSummary("composer-2.5-high"),
+                CursorModelSummary("composer-2.5-high-fast"),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.cursorModelGroups != null }
+        val group = config.cursorModelGroups!!.single()
+        assertEquals("composer-2.5", group.base)
+        // Machine SKUs attach to the ACP base and replace raw bracket wires.
+        assertEquals(
+            listOf("composer-2.5", "composer-2.5-high", "composer-2.5-high-fast"),
+            group.variants.map { it.value },
+        )
+        assertEquals(
+            "composer-2.5-high-fast",
+            SessionConfigSections.cursorVariantSelected(config.model, group.variants),
+        )
+
+        harness.viewModel.setModel("composer-2.5-high-fast")
+        harness.api.configCalls.first { "model:composer-2.5-high-fast" in it }
+        assertEquals("composer-2.5-high-fast", harness.sessionStore.currentDetail(IX_SESSION)?.model)
+    }
+
+    @Test
+    fun `cursor machine catalog failure degrades to session-only wires`() = runTest {
+        val cursorDetail = detail(flavor = "cursor", model = "composer-2.5[fast=true]").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "cursor", machineId = "m-1"),
+        )
+        val harness = InteractionHarness(this, cursorDetail)
+        harness.api.cursorModelsResult = CursorModelsResponse(
+            success = true,
+            availableModels = listOf(
+                CursorModelSummary("composer-2.5[fast=true]"),
+                CursorModelSummary("composer-2.5[]"),
+            ),
+        )
+        harness.api.machineCursorModelsResult = CursorModelsResponse(success = false, error = "rpc down")
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.cursorModelGroups != null }
+        val group = config.cursorModelGroups!!.single()
+        // Without skus the raw ACP wires stay the variants.
+        assertEquals(
+            listOf("composer-2.5[fast=true]", "composer-2.5[]"),
+            group.variants.map { it.value },
+        )
     }
 
     // --------------------------------------------------------------- misc --
@@ -2429,6 +3389,193 @@ class ChatViewModelInteractionTest {
         assertEquals(listOf("deploy"), suggestions.map { it.name })
     }
 
+    // ------------------------------------------------------------- mentions --
+
+    private fun peerSummary(
+        id: String,
+        name: String? = "Peer chat",
+        hasContent: Boolean = true,
+    ): SessionSummary = SessionSummary(
+        id = id,
+        active = false,
+        updatedAt = 200,
+        hasConversationContent = hasContent,
+        metadata = name?.let {
+            SessionSummaryMetadata(path = "/work/peer", name = it)
+        },
+    )
+
+    @Test
+    fun `at-query merges session rows ahead of file hits and searches files once`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex"))
+        harness.sessionStore.summaries.value = listOf(
+            peerSummary("sess-peer-01"),
+            // Current session and empty stubs are never mentionable.
+            peerSummary(IX_SESSION, name = "this chat"),
+            peerSummary("sess-husk", name = "Husk", hasContent = false),
+        )
+        harness.api.fileSearchResult = FileSearchResponse(
+            success = true,
+            files = listOf(
+                FileSearchItem(fileName = "notes.md", filePath = "docs", fullPath = "docs/notes.md", fileType = "file"),
+            ),
+        )
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("check @peer")
+        val suggestions = harness.viewModel.mentionSuggestions.first { it.size == 2 }
+
+        // Sessions first (web `[...sessionHits, ...fileHits]`), husk/current excluded.
+        assertEquals("session:sess-peer-01", suggestions[0].key)
+        assertEquals("@Peer chat", suggestions[0].label)
+        assertEquals("@\"docs/notes.md\"", suggestions[1].key)
+        assertEquals("@notes.md", suggestions[1].label)
+        assertEquals(listOf(Triple(IX_SESSION, "peer", 50)), harness.api.fileSearchCalls.value)
+
+        // Retyping the query refires the file RPC once per distinct query.
+        harness.viewModel.setComposerText("check @Peer")
+        harness.api.fileSearchCalls.first { it.size == 2 }
+        assertEquals(
+            listOf(Triple(IX_SESSION, "peer", 50), Triple(IX_SESSION, "Peer", 50)),
+            harness.api.fileSearchCalls.value,
+        )
+        harness.viewModel.mentionSuggestions.first { rows -> rows.size == 2 && rows[0].label == "@Peer chat" }
+    }
+
+    @Test
+    fun `file mentions fire only for codex and copilot flavors`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "claude"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("@peer")
+        val suggestions = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }
+
+        assertEquals(listOf("session:sess-peer-01"), suggestions.map { it.key })
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptyList(), harness.api.fileSearchCalls.value)
+    }
+
+    @Test
+    fun `file RPC failure degrades silently to session-only rows`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "copilot"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.api.fileSearchFailure = RuntimeException("hub says no")
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("@peer")
+        val suggestions = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }
+
+        assertEquals(listOf("session:sess-peer-01"), suggestions.map { it.key })
+        assertEquals(listOf(Triple(IX_SESSION, "peer", 50)), harness.api.fileSearchCalls.value)
+    }
+
+    @Test
+    fun `selecting a mention replaces the word and closes the dropdown`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "claude"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("check @peer")
+        val row = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }.single()
+
+        harness.viewModel.selectMentionSuggestion(row)
+
+        val expected = "check " + row.insertText + " "
+        harness.viewModel.composer.first { it.text == expected }
+        harness.viewModel.mentionSuggestions.first { it.isEmpty() }
+    }
+
+    @Test
+    fun `mid-word prefix never queries or fires the file RPC`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("foo@peer")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(emptyList(), harness.viewModel.mentionSuggestions.value)
+        assertEquals(emptyList(), harness.api.fileSearchCalls.value)
+    }
+
+    @Test
+    fun `mention detection follows the caret instead of the text tail`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.viewModel.start()
+
+        // Draft whose tail is plain text — tail-only detection would miss it.
+        harness.viewModel.onComposerChange("a @peer b", 7, 7) // caret right after "@peer"
+        val rows = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }
+        assertEquals(listOf("session:sess-peer-01"), rows.map { it.key })
+
+        // Caret moves inside the word keep the same query (no refire)…
+        harness.viewModel.onComposerChange("a @peer b", 5, 5)
+        // …stepping off it (the space before '@') closes the dropdown…
+        harness.viewModel.onComposerChange("a @peer b", 2, 2)
+        harness.viewModel.mentionSuggestions.first { it.isEmpty() }
+        // …and a selected range suppresses detection entirely (web rule).
+        harness.viewModel.onComposerChange("a @peer b", 3, 8)
+        harness.viewModel.mentionSuggestions.first { it.isEmpty() }
+        testScheduler.advanceUntilIdle()
+        // One caret-anchored query only — caret moves inside the word do not refire.
+        assertEquals(listOf(Triple(IX_SESSION, "peer", 50)), harness.api.fileSearchCalls.value)
+    }
+
+    @Test
+    fun `selecting a mention mid-draft swaps that word and rests the caret after it`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "claude"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.viewModel.start()
+
+        harness.viewModel.onComposerChange("a @peer b", 7, 7)
+        val row = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }.single()
+
+        harness.viewModel.selectMentionSuggestion(row)
+
+        val expected = "a " + row.insertText + " b"
+        val state = harness.viewModel.composer.first { it.text == expected }
+        // Caret rests right after the inserted prose — before the pre-existing
+        // space, not teleported to the draft tail.
+        assertEquals(expected.length - 2, state.caretPosition)
+        harness.viewModel.mentionSuggestions.first { it.isEmpty() }
+    }
+
+    @Test
+    fun `query change drops the previous query's file rows before the new RPC settles`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex"))
+        harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.api.fileSearchResult = FileSearchResponse(
+            success = true,
+            files = listOf(
+                FileSearchItem(fileName = "notes.md", filePath = "docs", fullPath = "docs/notes.md", fileType = "file"),
+            ),
+        )
+        harness.viewModel.start()
+
+        harness.viewModel.setComposerText("@peer")
+        harness.viewModel.mentionSuggestions.first { it.size == 2 }
+
+        // Retype with the next file RPC held in flight: the previous query's
+        // file row must vanish immediately (session-only interim state), and
+        // the new file row only lands once the RPC settles.
+        val gate = CompletableDeferred<Unit>()
+        harness.api.fileSearchGate = gate
+        harness.viewModel.setComposerText("@Peer")
+        val interim = harness.viewModel.mentionSuggestions.first { rows ->
+            rows.isNotEmpty() && rows.none { it.key == "@\"docs/notes.md\"" }
+        }
+        assertEquals(listOf("session:sess-peer-01"), interim.map { it.key })
+
+        gate.complete(Unit)
+        harness.viewModel.mentionSuggestions.first { rows -> rows.size == 2 && rows[1].key == "@\"docs/notes.md\"" }
+        assertEquals(
+            listOf(Triple(IX_SESSION, "peer", 50), Triple(IX_SESSION, "Peer", 50)),
+            harness.api.fileSearchCalls.value,
+        )
+    }
+
     // ------------------------------------------------------------ dictation --
 
     @Test
@@ -2498,5 +3645,268 @@ class ChatViewModelInteractionTest {
         )
 
         harness.viewModel.scratchlistCount.first { it == 2 }
+    }
+
+    // ---------------------------------- slice C: cursor reopen gate ------
+
+    private fun cursorDetail(
+        active: Boolean = false,
+        onDiskMetadata: String? = null,
+        machineId: String? = null,
+    ): Session = detail(active = active).copy(
+        metadata = SessionMetadata(
+            path = "/repo/app",
+            host = "devbox",
+            flavor = "cursor",
+            cursorSessionId = "cu-1",
+            cursorMigrationState = onDiskMetadata,
+            machineId = machineId,
+        ),
+    )
+
+    private fun onlineMachine(id: String): Machine = Machine(
+        id = id,
+        namespace = "default",
+        seq = 1,
+        createdAt = 1,
+        updatedAt = 1,
+        active = true,
+        activeAt = 1,
+        metadata = null,
+        metadataVersion = 1,
+        runnerState = null,
+        runnerStateVersion = 1,
+    )
+
+    @Test
+    fun `applicable cursor sessions probe once and a missing store closes the gate`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.viewModel.start()
+
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+    }
+
+    @Test
+    fun `probe errors soft-allow reopen with the unverified hint`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreFailure = RuntimeException("RPC handler not registered")
+        harness.viewModel.start()
+
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        // Unknown is NOT missing: reopen stays available, with the hint.
+        assertNull(harness.viewModel.cursorReopenGate.value.disabledReason)
+    }
+
+    @Test
+    fun `an on-disk store keeps the gate open and other sessions never probe`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+        harness.viewModel.start()
+
+        // Wait on the probe itself — the gate's open state is also the
+        // initial value, so waiting on it would race ahead of the probe.
+        harness.api.cursorChatStoreCalls.first { it == 1 }
+        assertNull(harness.viewModel.cursorReopenGate.value.disabledReason)
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+
+        // Non-cursor (and active) sessions are not applicable — no probe call.
+        val claude = InteractionHarness(this, detail(active = false))
+        claude.viewModel.start()
+        testScheduler.advanceTimeBy(150)
+        testScheduler.runCurrent()
+        assertEquals(0, claude.api.cursorChatStoreCalls.value)
+        assertNull(claude.viewModel.cursorReopenGate.value.disabledReason)
+    }
+
+    @Test
+    fun `cursor migration banner rides the session metadata`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(onDiskMetadata = "in_progress"))
+        harness.viewModel.start()
+
+        harness.viewModel.cursorMigrationBanner.first { it == CursorMigrationBannerState.InProgress }
+
+        // Sequence past start()'s own detail fetch before staging metadata
+        // transitions — the scripted load overwrites whatever the map holds,
+        // so a later landing would clobber the staged writes below.
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+
+        // Hub flips to ambiguous (#873): same SSE metadata channel, new state.
+        harness.sessionStore.setDetail(cursorDetail(onDiskMetadata = "ambiguous"))
+        harness.viewModel.cursorMigrationBanner.first { it == CursorMigrationBannerState.Ambiguous }
+
+        // …and clears it with the same write that flips cursorSessionProtocol.
+        harness.sessionStore.setDetail(cursorDetail())
+        harness.viewModel.cursorMigrationBanner.first { it == null }
+    }
+
+    @Test
+    fun `session_inactive send on a missing cursor store fails without calling resume`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+
+        // The first POST must 409 (session_inactive) to enter the retry path;
+        // the pre-check there refuses before POST /resume. Android sends first
+        // and resumes on 409 (established interaction architecture), where the
+        // web refuses in resolveSessionId before any request — the refusal
+        // point, not the request count, is the ported semantics.
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+
+        var notice: ChatNotice? = null
+        val collector = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            notice = harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().first().notice
+        }
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+        collector.join()
+
+        // Pre-check refuses before POST /resume: the row fails and the
+        // notice surfaces, but the hub is never asked.
+        assertEquals(ChatNotice.ResumeFailed, notice)
+        assertTrue(harness.api.resumeCalls.value.isEmpty())
+        assertEquals(1, harness.api.sendCalls.value.size)
+        val row = harness.window().state.value.messages.first { it.localId == "local-1" }
+        assertEquals(MessageStatus.Failed, row.status)
+    }
+
+    @Test
+    fun `session_inactive retry with an unloaded detail asks the hub instead of refusing`() = runTest {
+        // Independent review (2026-12-04): the detail fetch can fail on open
+        // (hub unreachable) — loadDetail swallows it and the transcript shows
+        // LoadFailed, but the composer still sends. The hub answers the send
+        // 409 session_inactive: with no metadata the pre-check used to refuse
+        // (cursorChatOnDisk unknown ≠ missing) and never POST /resume, so the
+        // row was stuck Failed until the user found the transcript retry.
+        // Unknown metadata must defer to the hub, like main does.
+        val harness = InteractionHarness(this, cursorDetail())
+        // `GET /sessions/:id` fails on open; the list summary still knows the row.
+        harness.sessionStore.releaseDetail(IX_SESSION)
+        harness.sessionStore.detailToLoad = null
+        harness.sessionStore.summaries.value = listOf(
+            SessionSummary(
+                id = IX_SESSION,
+                active = false,
+                metadata = SessionSummaryMetadata(
+                    path = "/repo/app",
+                    flavor = "cursor",
+                    agentSessionId = "cu-1",
+                ),
+            ),
+        )
+        // The runner is still unreachable, so the store probe is unverified.
+        harness.api.cursorChatStoreFailure = RuntimeException("RPC handler not registered")
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION))
+
+        // The send 409s session_inactive; with no metadata the hub decides:
+        // POST /resume goes out and the row is retried against its answer.
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to null), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
+        assertEquals(IX_SESSION, harness.api.sendCalls.value[1].first)
+    }
+
+    @Test
+    fun `session_inactive send on a DSH session with history resumes through its dshSessionId`() = runTest {
+        // Review 2026-11-04: the resolver used to hand back null for dsh, so an
+        // inactive DSH session with loaded history was refused before POST
+        // /resume although the hub resolves metadata.dshSessionId.
+        val dsh = detail(flavor = "dsh", active = false, permissionMode = "acceptEdits").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"),
+        )
+        val harness = InteractionHarness(this, dsh)
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        // Loaded history: an already-invoked row. The pending send's own
+        // optimistic row is queued and does not count at the pre-check.
+        harness.window().ingestSseMessages(
+            listOf(app.hapi.protocol.window.WindowMessage(sentUserRow("hist-1", "earlier"))),
+        )
+        harness.window().state.first { window ->
+            window.messages.any { row -> row.id == "hist-1" && !row.isQueuedForInvocation }
+        }
+
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to "acceptEdits"), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
+    }
+
+    @Test
+    fun `a probe that failed while the machine was stopped re-probes when it comes back online`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+
+        // Machine stopped → hub 503 → probe fails → soft-allow + unverified.
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+
+        // Machine reconnects (`machine-updated` SSE): the failure was
+        // transient, so the rising edge re-probes and the definitive
+        // verdict unlocks reopen (no unverified hint, no Missing lock).
+        harness.api.cursorChatStoreFailure = null
+        harness.api.cursorChatStoreResult =
+            app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+        harness.machineStore.backing.value = listOf(onlineMachine("m-1"))
+
+        harness.api.cursorChatStoreCalls.first { it == 2 }
+        // The gate recomputes from the definitive verdict: reopen unlocked.
+        harness.viewModel.cursorReopenGate.first {
+            !it.probeUnverified && it.disabledReason == null
+        }
+    }
+
+    @Test
+    fun `a machine online transition re-probes a missing store verdict into a hard block`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+
+        // The runner came back but the store is truly gone: the re-probe
+        // must settle the DEFINITIVE Missing verdict (not stay unverified).
+        harness.api.cursorChatStoreFailure = null
+        harness.api.cursorChatStoreResult =
+            app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.machineStore.backing.value = listOf(onlineMachine("m-1"))
+
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+        assertEquals(2, harness.api.cursorChatStoreCalls.value)
+    }
+
+    @Test
+    fun `a failed probe does not re-probe while the machine stays offline`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+
+        // A different machine reconnects — not this session's machine: the
+        // failure must stand (no probe loop, no false definitive verdict).
+        harness.machineStore.backing.value = listOf(onlineMachine("m-other"))
+        testScheduler.advanceTimeBy(150)
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+        assertTrue(harness.viewModel.cursorReopenGate.value.probeUnverified)
     }
 }
