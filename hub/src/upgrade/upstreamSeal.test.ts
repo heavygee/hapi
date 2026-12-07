@@ -649,6 +649,7 @@ describe('runUpstreamSealTick', () => {
             expect(tip).not.toBeNull()
             const offer = soupTipToUpgradeOffer(tip!, 'linux', 'arm64')
             expect(offer?.artifact?.sha256).toBe(newArmSha)
+            expect(offer?.targetGeneration).toBe(`${tip!.tag}:${newArmSha}`)
         } finally {
             globalThis.fetch = originalFetch
         }

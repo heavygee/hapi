@@ -591,6 +591,9 @@ export class SessionCache {
             updatedAt: stored.updatedAt,
             contentRevision: stored.contentRevision,
             readState: stored.readState,
+            // Persist across reloadAll / cache refresh so list ordering does not
+            // fall back to createdAt after a hub restart (#360 P2).
+            lastUserMessageAt: stored.lastUserMessageAt,
             pinned: stored.pinned,
             globalPinned: stored.globalPinned,
             active: existing?.active ?? stored.active,

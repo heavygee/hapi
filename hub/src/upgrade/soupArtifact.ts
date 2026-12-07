@@ -224,14 +224,21 @@ export function findSoupBinary(
 
 /**
  * Build a hub-artifact offer that tracks the published soup tip.
- * targetVersion and targetGeneration are both the soup tag — same contract as
- * `hapi-fleet-runner-upgrade` durable markers — so semver-skew (tip embeds
- * 0.29.x while stock sits at 0.30.x) cannot stomp the tip via versionBehind.
+ * targetVersion stays the soup tag (same as `hapi-fleet-runner-upgrade` / SCP
+ * markers) so semver-skew cannot stomp the tip via versionBehind. When a
+ * platform binary is present, targetGeneration is `tag:sha256` so same-tag
+ * Layer A binary refills still trail runners that only installed the prior
+ * digest (#360 P2). No-binary offers keep generation === tag.
  *
  * When the tip has no binary for `platform`/`arch`, returns an offer with the
  * tip identity but **no** `artifact` — callers must not fall back to the hub
  * OS binary (gift/Ninja 2026-10-15: linux offer to win32).
  */
+export function soupTipGeneration(tag: string, sha256?: string | null): string {
+    const digest = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : ''
+    return digest.length > 0 ? `${tag}:${digest}` : tag
+}
+
 export function soupTipToUpgradeOffer(
     tip: PublishedSoupTip,
     platform: string = process.platform,
@@ -254,6 +261,7 @@ export function soupTipToUpgradeOffer(
     const { entry } = found
     return {
         ...tipIdentity,
+        targetGeneration: soupTipGeneration(tip.tag, entry.sha256),
         artifact: {
             url: `/cli/upgrade/cli-artifact?sha256=${encodeURIComponent(entry.sha256)}`,
             sha256: entry.sha256,
@@ -335,8 +343,12 @@ export function ensureSoupCliArtifact(options: {
 
 /** True when this offer is keyed on a published soup tip tag. */
 export function isSoupTipOffer(offer: HubUpgradeOffer): boolean {
-    return offer.channel === 'hub-artifact'
-        && typeof offer.targetVersion === 'string'
-        && offer.targetVersion.startsWith('hapi-soup-v')
-        && offer.targetGeneration === offer.targetVersion
+    if (offer.channel !== 'hub-artifact') return false
+    if (typeof offer.targetVersion !== 'string' || !offer.targetVersion.startsWith('hapi-soup-v')) {
+        return false
+    }
+    const generation = offer.targetGeneration ?? ''
+    // Accept tag-only (legacy / no-binary) and tag:sha256 (digest-aware) generations.
+    return generation === offer.targetVersion
+        || generation.startsWith(`${offer.targetVersion}:`)
 }

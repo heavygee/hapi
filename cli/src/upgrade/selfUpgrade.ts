@@ -89,7 +89,11 @@ export function shouldApplyUpgradeOffer(
     // (same contract as hapi-fleet-runner-upgrade durable markers).
     const soupTagOffer = offer.channel === 'hub-artifact'
         && offer.targetVersion.startsWith('hapi-soup-v')
-        && offer.targetGeneration === offer.targetVersion
+        && typeof offer.targetGeneration === 'string'
+        && (
+            offer.targetGeneration === offer.targetVersion
+            || offer.targetGeneration.startsWith(`${offer.targetVersion}:`)
+        )
     const soupGenerationCurrent = soupTagOffer
         && typeof offer.targetGeneration === 'string'
         && offer.targetGeneration.length > 0

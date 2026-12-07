@@ -340,6 +340,38 @@ describe('shouldApplyUpgradeOffer', () => {
         )).toEqual({ apply: true, reason: 'upgrade' })
     })
 
+    it('applies same-tag soup offers when the binary digest in generation drifts', () => {
+        const soupTag = 'hapi-soup-v2026.12.07-17d8859'
+        const digest = 'a'.repeat(64)
+        const soupOffer = baseOffer({
+            channel: 'hub-artifact',
+            targetVersion: soupTag,
+            targetCapabilities: [...CURRENT_MACHINE_CAPABILITIES],
+            targetGeneration: `${soupTag}:${digest}`,
+            soupTag,
+            artifact: {
+                url: `/cli/upgrade/cli-artifact?sha256=${digest}`,
+                sha256: digest,
+                platform: process.platform,
+                arch: process.arch,
+                sizeBytes: 10,
+            },
+        })
+        // Prior install advertised the tag only — must not stay already-current.
+        expect(shouldApplyUpgradeOffer(
+            soupOffer,
+            '0.29.1',
+            CURRENT_MACHINE_CAPABILITIES,
+            soupTag,
+        )).toEqual({ apply: true, reason: 'upgrade' })
+        expect(shouldApplyUpgradeOffer(
+            soupOffer,
+            '0.29.1',
+            CURRENT_MACHINE_CAPABILITIES,
+            `${soupTag}:${digest}`,
+        )).toEqual({ apply: false, reason: 'already-current' })
+    })
+
     it('refuses to downgrade when local version is ahead of the hub offer', () => {
         expect(shouldApplyUpgradeOffer(baseOffer({ targetVersion: '0.23.0' }), '0.25.0')).toEqual({
             apply: false,

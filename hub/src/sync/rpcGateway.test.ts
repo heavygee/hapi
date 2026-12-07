@@ -70,6 +70,16 @@ describe('RpcGateway spawn session-start timeout', () => {
 
         expect(JSON.parse(calls[0]!.params)).not.toHaveProperty('sessionStartTimeoutMs')
     })
+
+    it('extends the outer spawn RPC deadline past a raised session-start wait', async () => {
+        const { gateway, timeouts } = createGateway(async () => 60_000)
+
+        await gateway.spawnSession('machine-1', '/workspace', 'claude')
+        await gateway.spawnSession('machine-1', '/workspace', 'codex')
+
+        // 60s wait + 15s preflight/ack slack; Codex base was already 60s.
+        expect(timeouts).toEqual([75_000, 75_000])
+    })
 })
 
 describe('RpcGateway RPC timeouts', () => {

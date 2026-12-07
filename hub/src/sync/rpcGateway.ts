@@ -85,6 +85,20 @@ const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
+/** Slack above sessionStartTimeoutMs for preflight + Socket.IO ack (#360 P2). */
+const SPAWN_RPC_PREFLIGHT_SLACK_MS = 15_000
+
+/** Outer spawn RPC deadline: at least the flavor default, and never shorter than configured startup wait + slack. */
+export function spawnSessionRpcTimeoutMs(
+    agent: string | undefined,
+    sessionStartTimeoutMs: number | null | undefined,
+): number {
+    const base = agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+    if (typeof sessionStartTimeoutMs !== 'number' || !Number.isFinite(sessionStartTimeoutMs)) {
+        return base
+    }
+    return Math.max(base, sessionStartTimeoutMs + SPAWN_RPC_PREFLIGHT_SLACK_MS)
+}
 
 /**
  * tiann/hapi#916: thrown by {@link RpcGateway.rpcCall} when the target CLI is
@@ -390,7 +404,7 @@ export class RpcGateway {
                     // HAPI_RUNNER_WEBHOOK_TIMEOUT_MS default.
                     ...(typeof sessionStartTimeoutMs === 'number' ? { sessionStartTimeoutMs } : {})
                 },
-                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+                spawnSessionRpcTimeoutMs(agent, sessionStartTimeoutMs)
             )
             if (result && typeof result === 'object') {
                 const obj = result as Record<string, unknown>

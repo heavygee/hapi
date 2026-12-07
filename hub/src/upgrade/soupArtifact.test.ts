@@ -75,7 +75,7 @@ describe('readPublishedSoupTip / soupTipToUpgradeOffer', () => {
                 targetCapabilities: ['runner-self-upgrade'],
             })
             expect(offer?.targetVersion).toBe(tag)
-            expect(offer?.targetGeneration).toBe(tag)
+            expect(offer?.targetGeneration).toBe(`${tag}:${found!.entry.sha256.toLowerCase()}`)
             expect(offer?.soupTag).toBe(tag)
             expect(offer?.releaseNotes).toBeUndefined()
             expect(offer?.artifact?.sha256).toBe(found!.entry.sha256)
