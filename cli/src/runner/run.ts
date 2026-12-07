@@ -1650,16 +1650,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (orphan === 'stopped') return 'stopped';
                 return 'unknown';
               }
-              const currentMarker = getProcessStartMarker(pid);
-              if (currentMarker === null || currentMarker !== persisted.processStartMarker) {
+              // Probe failure (null marker) is quarantined, not a confirmed
+              // mismatch — keep tracking and report still_alive (#360 P2).
+              const generation = probeRecoveredProcessGeneration(pid, persisted);
+              if (generation === 'quarantined') return 'still_alive';
+              if (generation === 'exited') {
                 logger.debug(
                   `[RUNNER RUN] Adopted PID ${pid} generation mismatch; dropping stale tracking for ${sessionId}`
                 );
-                pidToTrackedSession.delete(pid);
-                pidToRequestedSessionId.delete(pid);
-                pidToConfirmedSessionId.delete(pid);
-                if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
-                releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
+                discardStaleProcess(pid);
                 continue;
               }
             }

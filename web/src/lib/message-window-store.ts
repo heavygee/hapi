@@ -828,7 +828,7 @@ function mergeIntoWindow(
     const regularLimit = options.regularLimit
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
-    const { kept, dropped } = trimPreservingQueued(merged, regularLimit, mode)
+    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
     let next = buildState(previous, {
         messages: kept,
         ...(options.advanceTailRevision
@@ -839,15 +839,21 @@ function mergeIntoWindow(
         return next
     }
     if (mode === 'append') {
-        const oldest = derivePosition(kept, 'oldest')
+        // Use trimPreservingQueued's oldest (excludes pinned subagent parents)
+        // so the next older-page request does not skip the intervening gap (#360 P2).
         return buildState(next, {
             hasMore: true,
-            oldestPositionAt: oldest?.at ?? next.oldestPositionAt,
-            oldestPositionSeq: oldest?.seq ?? next.oldestPositionSeq
+            oldestPositionAt: oldestKept?.at ?? next.oldestPositionAt,
+            oldestPositionSeq: oldestKept?.seq ?? next.oldestPositionSeq
         })
     }
     const forwardCursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
-    if (forwardCursor) {
+    // A hit already inside the rendered window skips loadMessageContext, so it
+    // has no cursor yet. Once older paging trims newer rows off such a
+    // search-locked window those messages become unreachable, so seed the
+    // cursor here from what is retained (#360 P2).
+    const searchLocked = messageWindowTargetLocks.has(previous.sessionId)
+    if (forwardCursor || searchLocked) {
         // A context window deliberately keeps the authoritative session head
         // in newestPosition*. Replacing it with the retained boundary (as the
         // ordinary tail case does below) would make forward reading believe it
@@ -860,10 +866,11 @@ function mergeIntoWindow(
             )),
             'newest'
         )
-        const clamped = contiguousNewest
-            && comparePosition(contiguousNewest, forwardCursor) < 0
+        const clamped = !forwardCursor
             ? contiguousNewest
-            : forwardCursor
+            : contiguousNewest && comparePosition(contiguousNewest, forwardCursor) < 0
+                ? contiguousNewest
+                : forwardCursor
         const head = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
         return buildState(next, {
             requiresLatestReset: true,
@@ -1357,10 +1364,10 @@ async function waitForTailSyncDrain(
 }
 
 function enterTailMode(previous: InternalState): InternalState {
-    const { kept, dropped } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
     const forceLatest = previous.requiresLatestReset
     const oldest = dropped.length > 0
-        ? derivePosition(kept, 'oldest')
+        ? oldestKept
         : readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     return buildState(previous, {
         messages: kept,
@@ -1370,7 +1377,14 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
-        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq
+        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
+        // The context window is being left behind; its forward cursor must not
+        // outlive it, or a later hit that is already inside the latest window
+        // would page from the old historical position and splice disconnected
+        // messages in ahead of the tail.
+        contextNewestAt: null,
+        contextNewestSeq: null,
+        hasMoreNewer: false
     })
 }
 

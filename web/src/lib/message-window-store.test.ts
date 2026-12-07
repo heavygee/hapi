@@ -2181,6 +2181,62 @@ describe('seekToMessage', () => {
         // Locked seek would have blocked the latest fetch (call count stays 1).
         expect(api.getMessages).toHaveBeenCalledTimes(2)
     })
+
+    it('keeps the Agent tool call whose sidechain rows survive the trim', async () => {
+        const id = sessionId('subagent-parent')
+        const claudeOutput = (msgId: string, seq: number, data: Record<string, unknown>) => ({
+            id: msgId,
+            seq,
+            localId: null,
+            content: { role: 'agent', content: { type: 'output', data } },
+            createdAt: seq,
+            invokedAt: seq
+        } as DecryptedMessage)
+        const parent = claudeOutput('agent-call', 1, {
+            type: 'assistant',
+            uuid: 'agent-call',
+            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'work' } }] }
+        })
+        const sidechain = Array.from({ length: VISIBLE_WINDOW_SIZE + 5 }, (_, index) => claudeOutput(`side-${index}`, index + 2, {
+            type: 'assistant',
+            uuid: `side-${index}`,
+            isSidechain: true,
+            parentToolUseId: 'toolu_agent',
+            message: { role: 'assistant', content: [{ type: 'text', text: `step ${index}` }] }
+        }))
+        ingestIncomingMessages(id, [parent, ...sidechain])
+
+        const state = getMessageWindowState(id)
+        expect(state.messages[0]?.id).toBe('agent-call')
+        expect(state.messages).toHaveLength(VISIBLE_WINDOW_SIZE + 1)
+
+        // Paging older resumes at the window edge, not at the pinned parent.
+        setMessageViewMode(id, 'history')
+        const getMessages = vi.fn().mockResolvedValue(beforeResponse(
+            [parent, ...sidechain.slice(0, 5)],
+            { nextBeforeAt: null, nextBeforeSeq: null }
+        ))
+        await fetchOlderMessages(createApi(getMessages), id)
+        expect(getMessages.mock.calls[0]?.[1]).toMatchObject({ beforeSeq: 7 })
+        expect(getMessageWindowState(id).messages).toHaveLength(VISIBLE_WINDOW_SIZE + 6)
+
+        // Compacting back to the tail and trimming again keeps both invariants.
+        setMessageViewMode(id, 'tail')
+        ingestIncomingMessages(id, [claudeOutput('side-next', VISIBLE_WINDOW_SIZE + 7, {
+            type: 'assistant',
+            uuid: 'side-next',
+            isSidechain: true,
+            parentToolUseId: 'toolu_agent',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'next step' }] }
+        })])
+        const compacted = getMessageWindowState(id)
+        expect(compacted.messages[0]?.id).toBe('agent-call')
+        expect(compacted.messages[1]?.seq).toBe(8)
+        expect(compacted.messages).toHaveLength(VISIBLE_WINDOW_SIZE + 1)
+
+        await fetchOlderMessages(createApi(getMessages), id)
+        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeSeq: 8 })
+    })
 })
 
 describe('reading forward from a context window', () => {
@@ -2580,6 +2636,65 @@ describe('reading forward from a context window', () => {
         })
 
         expect(getMessageWindowState(id).messages.some((m) => m.id === 'old-a')).toBe(true)
+    })
+
+    it('drops the forward cursor when the window returns to the tail', async () => {
+        const id = sessionId('context-forward-tail-return')
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const api = createApi(vi.fn(async () => latestResponse([])))
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        setMessageViewMode(id, 'tail')
+
+        // Otherwise a later hit already inside the latest window would page
+        // from the stale historical cursor and splice in disconnected rows.
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+        expect(await fetchNewerMessages(api, id))
+            .toEqual({ kind: 'stopped', reason: 'exhausted' })
+    })
+
+    it('seeds the forward cursor when older paging trims a search-locked window', async () => {
+        const id = sessionId('context-forward-already-loaded')
+        // A hit already inside the rendered window: loadMessageContext is
+        // skipped, so there is no cursor, but the search lock is held.
+        sessionStorage.setItem(`hapi:message-window:v2:${id}`, JSON.stringify({
+            messages: Array.from({ length: 700 }, (_, i) => makeAgentMessage({
+                id: `row-${i}`, seq: i + 100, at: (i + 100) * 1_000
+            })),
+            hasMore: true,
+            oldestPositionAt: 100_000,
+            oldestPositionSeq: 100,
+            newestPositionAt: 799_000,
+            newestPositionSeq: 799,
+            epoch: 7,
+            requiresLatestReset: false
+        }))
+        setMessageViewMode(id, 'history')
+        setMessageWindowTargetLock(id, true)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        // Older paging prepends enough rows to push the newer end out.
+        const getMessages = vi.fn().mockResolvedValueOnce(beforeResponse(
+            Array.from({ length: 400 }, (_, i) => makeAgentMessage({
+                id: `older-${i}`, seq: i + 1, at: (i + 1) * 100
+            })),
+            { epoch: 7, hasMore: true, nextBeforeAt: 100, nextBeforeSeq: 1 }
+        ))
+        await fetchOlderMessages(createApi(getMessages), id)
+
+        // The trimmed-away newer rows must stay reachable by reading forward.
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        setMessageWindowTargetLock(id, false)
     })
 
     it('refuses to page forward when there is nothing ahead', async () => {
