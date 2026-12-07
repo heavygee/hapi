@@ -9,21 +9,16 @@ const classifyMock = mock(async () => ({
     statusDetail: 'ready',
 }))
 
-// bun mock.module is process-global — replace one export, keep the real surface
-// so sibling hub suites still import createConfiguration / resolvePrEmojiBatchBin.
+// bun mock.module is process-global — keep the real export surface, override
+// only the classifier. Do NOT mock @/configuration here: stubbing
+// getConfiguration() leaks cliApiToken=undefined into passkey/server/cli suites.
 const actualBatch = await import('@hapi/protocol/runPrEmojiBatch')
 mock.module('@hapi/protocol/runPrEmojiBatch', () => ({
     ...actualBatch,
     classifyGithubPrChipStatus: classifyMock,
 }))
 
-const actualConfig = await import('@/configuration')
-mock.module('@/configuration', () => ({
-    ...actualConfig,
-    getConfiguration: () => ({ githubPrAwareness: true }),
-}))
-
-// Import after mocks so enrich sees the stubbed classifier / config.
+// Import after classifier mock.
 const { enrichSessionExternalRefsStatus } = await import('./enrichExternalRefsStatus')
 
 function createPublisher(): EventPublisher {
@@ -74,7 +69,10 @@ describe('enrichSessionExternalRefsStatus', () => {
             resolveClassify = resolve
         }))
 
-        const enrichPromise = enrichSessionExternalRefsStatus(cache, session.id)
+        // Pass awareness in — avoids process-global getConfiguration mock.
+        const enrichPromise = enrichSessionExternalRefsStatus(cache, session.id, {
+            githubPrAwareness: true,
+        })
 
         // While classifier is in flight, operator swaps PR A for PR B.
         await cache.setSessionExternalRefs(session.id, [prB], { skipStatusEnrichment: true })
