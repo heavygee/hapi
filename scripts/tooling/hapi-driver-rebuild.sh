@@ -672,7 +672,10 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
         # shellcheck source=lib/session-open-smoke-gate.sh
         source "$LIB_DIR/session-open-smoke-gate.sh"
         if ! driver_session_open_smoke_gate "$DRIVER"; then
-            remat_rollback_live_tip "session-open-smoke failed"
+            # The gate runs both open and send smokes and names the one that
+            # failed; don't relabel it as open (that reason lands in the
+            # remat-hold record and misdirects whoever picks it up).
+            remat_rollback_live_tip "${_HAPI_SMOKE_GATE_REASON:-session-open-smoke gate failed}"
             exit 1
         fi
     fi

@@ -47,8 +47,16 @@ driver_session_open_smoke_gate() {
         return 0
     fi
 
+    # This gate runs TWO smokes, so it must say which one failed. The caller used
+    # to hardcode "session-open-smoke failed" for every failure, which then became
+    # the remat-hold reason — on 2026-12-07 a session-SEND failure was recorded and
+    # reported as a session-OPEN failure, pointing the next reader at the wrong
+    # script. Set the reason at every failing return.
+    _HAPI_SMOKE_GATE_REASON=""
+
     if ! curl -sf --max-time 5 "$hub/health" >/dev/null 2>&1; then
         echo "ERROR: hub health failed at $hub — cannot session-open-smoke; refusing to leave unverified dist" >&2
+        _HAPI_SMOKE_GATE_REASON="hub health failed at $hub (no smoke ran)"
         driver_rollback_web_dist "$driver" || true
         return 1
     fi
@@ -59,6 +67,7 @@ driver_session_open_smoke_gate() {
     printf '%s\n' "$out"
     if [[ "$rc" -ne 0 ]]; then
         echo "ERROR: session-open-smoke failed (exit $rc) — rolling back dogfood web/dist" >&2
+        _HAPI_SMOKE_GATE_REASON="session-open-smoke failed"
         driver_rollback_web_dist "$driver" || true
         return 1
     fi
@@ -71,14 +80,17 @@ driver_session_open_smoke_gate() {
     local send_smoke="${HAPI_SESSION_SEND_SMOKE:-$primary/scripts/tooling/hapi-session-send-smoke.mjs}"
     if [[ ! -f "$send_smoke" ]]; then
         echo "ERROR: session-send-smoke script missing ($send_smoke) — refuse unverified send path" >&2
+        _HAPI_SMOKE_GATE_REASON="session-send-smoke script missing ($send_smoke)"
         driver_rollback_web_dist "$driver" || true
         return 1
     fi
     echo "Dogfood gate: hapi-session-send-smoke against $hub ..."
+    rc=0
     out="$("$bun" run "$send_smoke" --hub "$hub" 2>&1)" || rc=$?
     printf '%s\n' "$out"
     if [[ "$rc" -ne 0 ]]; then
         echo "ERROR: session-send-smoke failed (exit $rc) — rolling back dogfood web/dist" >&2
+        _HAPI_SMOKE_GATE_REASON="session-send-smoke failed"
         driver_rollback_web_dist "$driver" || true
         return 1
     fi
