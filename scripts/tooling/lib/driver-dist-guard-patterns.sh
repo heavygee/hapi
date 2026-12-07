@@ -113,31 +113,51 @@ _hapi_production_mutation_match() {
     local lc
     lc=$(printf '%s' "$c" | tr '[:upper:]' '[:lower:]')
 
+    # WHY the reason variable: a refusal that does not say WHICH rule fired is
+    # undiagnosable, and this guard matches the whole command STRING with no
+    # notion of "the command being run" vs "text appearing inside it". So a
+    # compound command, an echo, a comment, or a loop list that merely mentions
+    # a blocked pattern is refused identically to a real mutation.
+    #
+    # 2026-12-07: a peer was blocked on `git -C <path> checkout driver/boards`,
+    # which this matcher ALLOWS when called directly — so the refusal came from
+    # somewhere the reason would have identified instantly. I burned several
+    # rounds on archaeology instead, and the peer burned two. Callers should
+    # print $_HAPI_MUTATION_REASON in the deny message.
+    _HAPI_MUTATION_REASON=""
+
     if _hapi_driver_dist_injection_match "$c"; then
+        _HAPI_MUTATION_REASON="driver-dist-injection (cp/rsync/mv into driver/web/dist, or raw build in driver/web)"
         return 0
     fi
     if _hapi_driver_integration_hand_edit_match "$c"; then
+        _HAPI_MUTATION_REASON="driver-integration-hand-edit (git mutation on driver/integration, or rebuild without --build-web)"
         return 0
     fi
     if _hapi_build_preflight_bypass_match "$c"; then
+        _HAPI_MUTATION_REASON="build-preflight-bypass (swap/memory threshold override on a driver web build)"
         return 0
     fi
 
     # Stack switch / promotion tooling
     if printf '%s' "$lc" | grep -qE 'hapi-driver-db-prep|hapi-use-worktree|hapi-use-driver|hapi-driver-rebuild.*--activate|hapi-watch-activate-driver|hapi_stack_switch_yes=1'; then
+        _HAPI_MUTATION_REASON="stack-switch-tooling (db-prep / use-worktree / use-driver / --activate)"
         return 0
     fi
 
     # Manual hub / port hijack
     if printf '%s' "$lc" | grep -qE 'nohup.*(bun run|src/index\.ts)|manual-hub|>>.*manual-hub'; then
+        _HAPI_MUTATION_REASON="manual-hub (nohup bun run / src/index.ts / manual-hub)"
         return 0
     fi
 
     # Kill production listener / hub processes
     if printf '%s' "$lc" | grep -qE '(^|[[:space:];|&])(kill|pkill|fuser)[[:space:]].*(3006|hapi-hub|/hub/|src/index\.ts)'; then
+        _HAPI_MUTATION_REASON="kill-production-listener (kill/pkill/fuser near 3006 / hapi-hub / hub src)"
         return 0
     fi
     if printf '%s' "$lc" | grep -qE 'kill[[:space:]]+[0-9]+' && printf '%s' "$lc" | grep -qE '3006|hapi-hub|manual-hub|cross-flavor'; then
+        _HAPI_MUTATION_REASON="kill-pid-near-hub (kill <pid> alongside 3006 / hapi-hub / manual-hub)"
         return 0
     fi
 
