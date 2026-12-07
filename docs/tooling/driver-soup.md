@@ -985,3 +985,22 @@ embeds the new web even when the swap defers.
 Done twice on 2026-12-07 (tips `83a55ff4e` and `8623917f1`): all three gates green
 by hand both times, so no promote has actually shipped an unverified web bundle —
 but nothing in the pipeline would have told us if one had.
+
+**Which "is it serving?" test applies depends on what the tip changed.** The
+deferral fires on hub/cli/shared changes, so the two cases separate cleanly:
+
+- **Tip changes hub/cli/shared** → the running process is the tell. Compare the
+  hub process start time against the tip's commit time; a process that predates
+  the tip cannot be running it, no matter how green the rebuild log looks. This is
+  the check `028d0a86` caught me failing on 2026-12-07, when I reported `22a46ba6f`
+  as live while the hub had started 14 minutes before that tip existed.
+- **Tip changes only `web/`** → the BUNDLE is the tell, not the process. The hub
+  serves web from disk (`hub/src/web/server.ts:629` only loads embedded assets when
+  `isBunCompiled()`), so an older hub process still serves a newly swapped bundle.
+  Check `web/dist` mtime against the tip's commit time. Verified on tip
+  `0be16487b` (web-only, 0 hub/cli/shared files): hub pid started 12:48:25, tip
+  committed 13:17:50, bundle swapped 13:27:05 — fully serving despite the process
+  predating the tip by half an hour.
+
+Applying the process-age test to a web-only tip produces a false "not serving" and
+invites a pointless restart. Check what the tip touched first.
