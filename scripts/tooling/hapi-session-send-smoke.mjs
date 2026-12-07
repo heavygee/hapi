@@ -85,7 +85,19 @@ async function signIn(page, hub, token) {
     })
     await page.reload({ waitUntil: 'networkidle', timeout: 90_000 })
     await page.locator('input[type="password"]').fill(token)
-    await page.locator('button:has-text("Sign In")').click()
+    // Exact accessible name — see the long note in hapi-session-open-smoke.mjs.
+    // `button:has-text("Sign In")` is a case-insensitive SUBSTRING match, so it
+    // also matched the passkey button ("Sign in with a passkey") and failed on a
+    // strict-mode violation, rolling back the live tip after a clean promote.
+    const signIn = page.getByRole('button', { name: 'Sign In', exact: true })
+    const signInMatches = await signIn.count()
+    if (signInMatches !== 1) {
+        throw new Error(
+            `login: expected exactly 1 "Sign In" button, found ${signInMatches} — ` +
+                'the login form changed; fix this locator rather than loosening it',
+        )
+    }
+    await signIn.click()
     await page.waitForTimeout(2000)
 }
 
