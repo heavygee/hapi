@@ -1716,9 +1716,9 @@ layers:
   # Upstream review of #2296 does not require this layer — proceeds independently.
 
   # 2026-11-18 tiann/hapi#271 - Settings agentTitlePolicy name-once vs allow-rename.
-  # Thin tip on soup HEAD e7195197a: driver/agent-title-name-once @ 6ff6beb1b
-  # (#372: omit titleLocked = preserve; spawn/briefing/contract tests).
-  # Hub-only delta -> remat --build-web --verify + hapi-restart-hub.
+  # Thin tip on soup HEAD 2b0ea3769: driver/agent-title-name-once @ 113c95d18
+  # (#372: contract tests only — spawn omit=preserve already in live tip).
+  # Test-only -> remat optional; dogfood can proceed on live hub now.
   # Tip-unique: agentTitlePolicy / titleLockSource; consider second sentinel titleLockSource.
   # Worktree: ~/coding/hapi/worktrees/agent-title-name-once
   # Upstream PR after operator dogfood (:3006). Fork PR #373.
