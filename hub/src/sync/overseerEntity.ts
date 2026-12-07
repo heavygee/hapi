@@ -537,30 +537,30 @@ export class OverseerEntity {
             return { mode: 'cluster', clusters, total: clusters.length }
         }
 
-        const rows = this.inbox
-            .listDispositions(filter)
-            .filter((r) => {
-                const item = this.inbox.getById(r.inboxItemId)
-                return item != null && this.itemInCallerScope(item)
+        // Scope before limit — same footgun as cluster mode / query_inbox:
+        // SQL LIMIT on the shared table can return only out-of-namespace rows
+        // and hide the caller's older dispositions (#360 P2).
+        const { limit: listLimit, ...scanFilter } = filter
+        const scopedRows = this.listAllScopedDispositions(scanFilter)
+        const limited = scopedRows.slice(0, listLimit ?? 50)
+        const rows = limited.map(
+            (r): OverseerDispositionRow => ({
+                id: r.id,
+                itemId: r.inboxItemId,
+                action: r.action,
+                statusAfter: r.statusAfter,
+                feedback: r.feedback,
+                createdAt: r.createdAt,
+                sourceKind: r.sourceKind,
+                sourceRef: r.sourceRef,
+                eventType: r.eventType,
+                category: r.category,
+                project: r.project,
+                artifactKind: r.artifactKind,
+                repo: r.repo,
+                title: r.contextSnapshot?.title ?? null
             })
-            .map(
-                (r): OverseerDispositionRow => ({
-                    id: r.id,
-                    itemId: r.inboxItemId,
-                    action: r.action,
-                    statusAfter: r.statusAfter,
-                    feedback: r.feedback,
-                    createdAt: r.createdAt,
-                    sourceKind: r.sourceKind,
-                    sourceRef: r.sourceRef,
-                    eventType: r.eventType,
-                    category: r.category,
-                    project: r.project,
-                    artifactKind: r.artifactKind,
-                    repo: r.repo,
-                    title: r.contextSnapshot?.title ?? null
-                })
-            )
+        )
         return { mode: 'list', rows, total: rows.length }
     }
 

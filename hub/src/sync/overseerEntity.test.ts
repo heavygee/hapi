@@ -700,6 +700,62 @@ describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {
         expect(clusters.clusters?.[0]?.keys.repo).toBe('tiann/hapi')
     })
 
+    it('query_dispositions list mode scopes before LIMIT (#360 P2)', () => {
+        const store = new Store(':memory:')
+        const engine = buildEngine(store)
+        // Older tenant disposition, then 200 newer owner ones — SQL LIMIT alone
+        // would return only owner rows and hide the tenant history.
+        const tenant = store.sessions.getOrCreateSession(
+            'tenant-disp-list-bbbb',
+            { flavor: 'codex', path: '/tmp/tenant' },
+            null,
+            'tenant-a'
+        )
+        const tenantEvent = store.events.insert({
+            ts: Date.now() - 60_000,
+            sourceKind: 'worker',
+            sourceRef: 'tenant-old',
+            eventType: 'needs_decision',
+            attentionCandidate: 1,
+            severity: 4,
+            summary: 'tenant disposition',
+            relatedSessionId: tenant.id,
+            artifactRefs: JSON.stringify([{ kind: 'github_pr', url: 'https://github.com/tenant/public/pull/2' }]),
+            payloadJson: JSON.stringify({ session: { project: 'visible', name: 'tenant' } })
+        })
+        const tenantItem = store.inbox.promoteAttentionEvent(tenantEvent!)
+        engine.getOverseer('tenant-a').recordDisposition({ itemId: tenantItem!.id, action: 'done' })
+
+        for (let i = 0; i < 200; i++) {
+            const session = store.sessions.getOrCreateSession(
+                `owner-disp-list-${i}`,
+                { flavor: 'codex', path: `/tmp/owner-${i}` },
+                null,
+                'default'
+            )
+            const event = store.events.insert({
+                ts: Date.now() - i,
+                sourceKind: 'worker',
+                sourceRef: `owner-${i}`,
+                eventType: 'needs_decision',
+                attentionCandidate: 1,
+                severity: 4,
+                summary: `owner ${i}`,
+                relatedSessionId: session.id,
+                artifactRefs: JSON.stringify([{ kind: 'github_pr', url: 'https://github.com/secret/private/pull/1' }]),
+                payloadJson: JSON.stringify({ session: { project: 'secret', name: `owner-${i}` } })
+            })
+            const item = store.inbox.promoteAttentionEvent(event!)
+            engine.getOverseer('default').recordDisposition({ itemId: item!.id, action: 'done' })
+        }
+
+        const listed = engine.getOverseer('tenant-a').queryDispositions({ limit: 50 })
+        expect(listed.mode).toBe('list')
+        expect(listed.total).toBe(1)
+        expect(listed.rows?.[0]?.sourceRef).toBe('tenant-old')
+        expect(listed.rows?.some((r) => r.repo === 'secret/private')).toBe(false)
+    })
+
     it('query_dispositions cluster mode hides other namespaces (#360 P1)', () => {
         const store = new Store(':memory:')
         const owner = store.sessions.getOrCreateSession(

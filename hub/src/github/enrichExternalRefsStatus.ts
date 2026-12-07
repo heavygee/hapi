@@ -48,6 +48,21 @@ export async function enrichSessionExternalRefsStatus(
         return
     }
 
-    const enriched = withGithubPrChipStatus(refs, needing.number, fields)
-    await sessionCache.setSessionExternalRefs(sessionId, enriched, { skipStatusEnrichment: true })
+    // Merge into the *latest* refs after the await — a stale snapshot here
+    // would clobber link/unlink that landed while the classifier ran (#360 P2).
+    await sessionCache.mutateSessionExternalRefs(
+        sessionId,
+        (current) => {
+            const stillAttached = current.some((ref) => (
+                ref.kind === 'github_pr'
+                && ref.number === needing.number
+                && ref.repo === needing.repo
+            ))
+            if (!stillAttached) {
+                return current
+            }
+            return withGithubPrChipStatus(current, needing.number, fields)
+        },
+        { skipStatusEnrichment: true },
+    )
 }
