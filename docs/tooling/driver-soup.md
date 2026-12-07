@@ -916,15 +916,39 @@ This matters more than it looks: the two session smokes were themselves broken a
 of 2026-12-07 (loose `:has-text("Sign In")` locator, fixed in `3df3f7823`). A gate
 that is skipped on the common path is a gate whose breakage stays invisible.
 
-**2. The fleet artifact is published from the PRE-swap tree.** The single-exe
-publish is `hapi-driver-rebuild.sh:825`, the deferred swap completes later inside
-the restart. The publish path regenerates `embeddedAssets.generated.ts` itself, so
-with a deferral pending it embeds the **previous** web bundle while the artifact is
-tagged with the **new** tip. Not triggered on remat34 — its only `web/` change was
-`web/src/routes/settings/index.test.tsx`, a test file that never enters the bundle
-— so this is an unexercised edge, not an observed incident. Any deferred remat that
-also changes production web source would ship a mislabelled artifact to the fleet.
-Note the local dogfood hub is unaffected: it runs from source, and
+**2. ~~The fleet artifact is published from the PRE-swap tree.~~ RETRACTED
+2026-12-07 — asserted from line-number ordering, then measured false.**
+
+The claim was: publish happens at `hapi-driver-rebuild.sh:825` while the deferred
+swap completes later inside the restart, so the artifact would embed the
+**previous** web bundle under the **new** tip's tag. The ordering is real; the
+conclusion was wrong.
+
+Tested on remat37 (tip `8623917f1`) — exactly the case the original note called
+unexercised: a deferred swap where the layer DID change production web source.
+Discriminators were three i18n keys present at `8623917f1` and absent at
+`83a55ff4e` (`sessions.issueChip.openOnBoard`, `boards.detail.editTitle`,
+`boards.detail.editBody`). All three appear in the published binary
+(`/var/lib/hapi/soup-artifacts/hapi-soup-v2026.12.07-8623917/linux-x64-baseline/hapi`),
+4 matches each, alongside a both-tips positive control (`login.submit`, 5 matches).
+The artifact carries the NEW web.
+
+Why: `build_web_atomic` regenerates `embeddedAssets.generated.ts` from the fresh
+build **before** deferring — remat37 log line 524 precedes the "swap deferred"
+message at line 525. The deferral only holds back the on-disk `web/dist` the
+running hub serves; the embedded assets the compiled artifact uses were already
+written from `dist.next`. There is no window in which the artifact can embed the
+old bundle.
+
+Two methodological notes, since this put a wrong entry in canon for three hours:
+- A plausible mechanism plus correct ordering is not evidence. I had both and was
+  still wrong, because I never checked where the embedded assets were sourced from.
+- My first attempt at the test was invalid: `boards.boardSwitcher.label` exists in
+  BOTH tips (its *value* changed, so it shows as `+` in a diff) and would have
+  "confirmed" whichever answer I was looking for. A discriminator has to be
+  verified absent from the old side before it can prove anything about the new.
+
+The local dogfood hub was never exposed either way: it runs from source, and
 `hub/src/web/server.ts:629` only loads embedded assets when `isBunCompiled()`.
 
 **Why this is not a quick fix.** The obvious repair — run the gates after the
@@ -951,5 +975,13 @@ Options, cheapest first:
 
 Until this is decided: **after any remat that reports `deferring web/dist swap`,
 run `hapi-verify-web-dist`, `hapi-session-open-smoke` and `hapi-session-send-smoke`
-by hand against the live hub**, and treat the published artifact as suspect if that
-tip changed production web source.
+by hand against the live hub.** That is the whole workaround — defect 1 is the only
+live one.
+
+Do NOT treat the published artifact as suspect; an earlier version of this section
+said to, and that advice was retracted above after measurement. The artifact
+embeds the new web even when the swap defers.
+
+Done twice on 2026-12-07 (tips `83a55ff4e` and `8623917f1`): all three gates green
+by hand both times, so no promote has actually shipped an unverified web bundle —
+but nothing in the pipeline would have told us if one had.
