@@ -194,6 +194,8 @@ All three block gate 2 identically: **"nothing is broken" ≠ ready to merge.**
 
 **Endgame re-run discipline:** fix findings → push → let CI settle → **one re-run of any non-green infra check on that final tip** → then classify and freeze. Do **not** re-run mid-sequence (greens collected before the next push are discarded).
 
+**Review-thread pagination (Meta 2026-12-08, #2741):** long PRs exceed GraphQL `reviewThreads(first:100)`. A single page can miss the **newest** threads (`first`) or the **oldest** (`last`) and falsely report gate-3 zero/non-zero. Always paginate with `after`/`$endCursor` and positive-control fetched row count against `totalCount` before trusting unresolved=0. Do not infer body-only vs thread from timing - the tip-matched verdict body lists every Code finding deterministically (`- [Minor|Major] …`).
+
 **Triage `⚠️ Needs changes` by stage, not headline (Meta 2026-12-08; `@codex` step dropped same day):** both Code-reviewed and Approach-rejected tips share the same emoji. Branch on the stage lines before waking a leaf:
 
 1. **`Code — Reviewed`** (Requirement/Approach Pass) → auto-fix is correct. Findings are concrete file:line defects; expect convergence in one or two rounds. Example: #2741 @ `569834544` cleared 1 Major + 2 Minor in a single tip → `bdb51eca5`.
