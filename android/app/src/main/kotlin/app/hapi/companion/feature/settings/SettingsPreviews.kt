@@ -6,9 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.companion.ui.theme.HapiTheme
-import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryRange
@@ -19,11 +17,7 @@ import java.time.LocalDate
 /**
  * Compile-checked previews doubling as visual regressions for the B-M4e
  * dashboards: stat tiles, the daily bar chart, the ranked bar list, and the
- * storage donut — light, dark, and OLED — plus the P2 settings hub (owner and
- * non-owner gating), the General subpage it drills into (stock and under a
- * color theme preset), and the expressive choice dialogs that subpage opens
- * (theme swatches in light and dark, color-theme cards with accent strips,
- * language cards without swatches).
+ * storage donut — light, dark, and OLED.
  */
 
 private fun bucket(

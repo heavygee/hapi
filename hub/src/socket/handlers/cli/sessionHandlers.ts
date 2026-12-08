@@ -1,32 +1,71 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import type { ClientToServerEvents, CopilotAgentMode, SessionEndReason } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import type { CopilotAgentMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
-import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
+import {
+    getReasoningStreamId,
+    getToolCallId,
+    isRedundantGoalStatusEventContent,
+    unwrapRoleWrappedRecordEnvelope,
+} from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
+import { tryPromoteCursorInlineModelErrorFromMessage } from '../../../sync/cursorInlineModelErrorBackstop'
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
+import { extractFailingMermaidBlocks, buildMermaidRenderIssueHint } from '../../../sync/mermaid'
 import type { CliSocketWithData } from '../../socketTypes'
-import type { SessionEndReason } from '@hapi/protocol'
 import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
-import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
+import { externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
+
+/**
+ * CLI `update-metadata` often sends a local cache snapshot. Empty
+ * `externalRefs: []` on that path is almost never an intentional unlink
+ * (unlink is PUT /sessions/:id/external-refs → setSessionExternalRefs).
+ * Drop the key so mergeSessionMetadata carry-forward keeps prior links.
+ *
+ * Incident 2026-07-30: mid-stack hub without CONTRIBUTION_FIELDS + sparse
+ * writes wiped PR chips; empty-[] on this socket path is the same class.
+ */
+function omitEmptyExternalRefsOnCliMetadataWrite(metadata: unknown): unknown {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+        return metadata
+    }
+    if (!Object.prototype.hasOwnProperty.call(metadata, 'externalRefs')) {
+        return metadata
+    }
+    const refs = (metadata as Record<string, unknown>).externalRefs
+    if (!Array.isArray(refs) || refs.length > 0) {
+        return metadata
+    }
+    const next = { ...(metadata as Record<string, unknown>) }
+    delete next.externalRefs
+    return next
+}
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
 
-export { cliMetadataWaitingValid }
-
-function gateExternalRefs(metadata: unknown): unknown {
+function stripExternalRefsWhenAwarenessDisabled(metadata: unknown): unknown {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+        return metadata
+    }
     let awarenessEnabled = false
     try {
         awarenessEnabled = getConfiguration().githubPrAwareness
     } catch {
         awarenessEnabled = false
     }
-    return stripExternalRefsWhenAwarenessDisabled(metadata, awarenessEnabled)
+    if (awarenessEnabled) {
+        return metadata
+    }
+    if (!('externalRefs' in metadata)) {
+        return metadata
+    }
+    const next = { ...(metadata as Record<string, unknown>) }
+    delete next.externalRefs
+    return next
 }
 
 type SessionAlivePayload = {
@@ -65,9 +104,7 @@ const messageSchema = z.object({
     sid: z.string(),
     message: z.union([z.string(), z.unknown()]),
     localId: z.string().optional(),
-    // Client-provided origin timestamp (epoch ms) — e.g. a Claude transcript
-    // entry's own `timestamp`. Only honored for agent messages (no localId);
-    // see addMessage in messages.ts.
+    // Client-provided transcript timestamp (jsonl order). Prefer over hub receive time.
     createdAt: z.number().optional()
 })
 
@@ -91,6 +128,9 @@ const HUB_OWNED_METADATA_KEYS = [
     'supersededBySessionId',
     'opencodeClearOperation',
     'opencodeForkPending',
+    // machineId gates local-resume-capability mint (#1473). Client-writable
+    // rewrite would let a sibling redirect the mint to its own proven machine.
+    'machineId',
     'titleSuggestionAutoAttemptedAt',
     'titleSuggestionTurn',
     'jobsAcceptedFromSessionIds',
@@ -100,6 +140,10 @@ const HUB_OWNED_METADATA_KEYS = [
     'translateInput',
     'groupLeaderId'
 ] as const
+
+// omitEmptyExternalRefsOnCliMetadataWrite: defined once above (soup heal ∪
+// Boards tip 849a2eba5 — identical bodies; tip's longer #238 comment lives
+// in the peer tree / commit message).
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {
     if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return incoming
@@ -170,7 +214,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const { sid, localId, createdAt } = parsed.data
+        const { sid, localId, createdAt: clientCreatedAt } = parsed.data
         const raw = parsed.data.message
 
         const content = typeof raw === 'string'
@@ -194,14 +238,38 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
+        // Trusted peer provenance is minted only via the capability HTTP route.
+        // Generic CLI `message` must not forge meta.sentFrom === 'peer' (#1473).
+        // Unwrap envelopes the web path accepts (`message` / `data.message` /
+        // `payload.message`) before the check — top-level-only was bypassable.
+        const peerProvenanceRecord = unwrapRoleWrappedRecordEnvelope(content)
+        const peerMeta = peerProvenanceRecord?.meta
+        if (
+            peerProvenanceRecord?.role === 'user'
+            && peerMeta
+            && typeof peerMeta === 'object'
+            && !Array.isArray(peerMeta)
+            && (peerMeta as { sentFrom?: unknown }).sentFrom === 'peer'
+        ) {
+            socket.emit('error', {
+                message: 'Peer provenance requires the capability route',
+                code: 'access-denied',
+                scope: 'session',
+                id: sid,
+            })
+            return
+        }
+
         // A background-task snapshot is session state, not chat: apply it
-        // without storing a hidden row.
+        // without storing a hidden row. (#2102 count snapshot replaces soup delta.)
         const backgroundTasks = extractBackgroundTasks(content)
         if (backgroundTasks !== null) {
             onBackgroundTasks?.(sid, backgroundTasks)
             return
         }
 
+        // NOTE: this handler destructures `createdAt: clientCreatedAt` above;
+        // upstream's version of this block names it `createdAt`.
         const wasStored = Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
         // ACP agents re-emit one tool call under a stable callId for every
         // state tick. When that callId is still live in the session tail, fold
@@ -212,8 +280,16 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, clientCreatedAt)
+            // Sweeping, not a plain addMessage: a reasoning or text stream
+            // arrives as a series of growing snapshots under one stable id, and
+            // this retires the earlier live snapshots of the incoming message's
+            // own streams in the SAME transaction (INSERT then DELETE, so a
+            // crash rolls back both). store/messages.ts had the sweep and
+            // messageStore.ts exposed it; only this call site still used the
+            // plain add, so every interval of a stream kept its own row and the
+            // settled message arrived behind 'th', 'thin', 'think'.
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, clientCreatedAt)
         const msg = stored.message
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
@@ -248,6 +324,17 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
 
         if (shouldRecordSessionActivity(content)) {
             onSessionActivity?.(sid, msg.createdAt)
+        }
+
+        if (tryPromoteCursorInlineModelErrorFromMessage({
+            store,
+            sessionId: sid,
+            session,
+            content,
+            atTs: msg.createdAt,
+            messageSeq: msg.seq
+        })) {
+            onWebappEvent?.({ type: 'session-updated', sessionId: sid })
         }
 
         const todos = extractTodoWriteTodosFromMessageContent(content)
@@ -293,6 +380,32 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 })
             }
         }
+
+        const mermaidIssues = extractFailingMermaidBlocks(content)
+        if (mermaidIssues.length > 0) {
+            const hintText = buildMermaidRenderIssueHint(mermaidIssues)
+            const hintCreatedAt = Date.now()
+            socket.emit('update', {
+                id: randomUUID(),
+                seq: msg.seq,
+                createdAt: hintCreatedAt,
+                body: {
+                    t: 'new-message' as const,
+                    sid,
+                    message: {
+                        id: randomUUID(),
+                        seq: msg.seq,
+                        createdAt: hintCreatedAt,
+                        localId: null,
+                        content: {
+                            role: 'user',
+                            content: { type: 'text', text: hintText }
+                        }
+                    }
+                }
+            })
+        }
+
 
         const update = {
             id: randomUUID(),
@@ -347,7 +460,21 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const gatedMetadata = gateExternalRefs(metadata)
+        const gatedMetadata = stripExternalRefsWhenAwarenessDisabled(
+            omitEmptyExternalRefsOnCliMetadataWrite(metadata)
+        )
+
+        // gatedMetadata was computed here and then DISCARDED — the write below
+        // used the un-stripped metadata, so with githubPrAwareness off a CLI
+        // socket write still persisted externalRefs while the HTTP path
+        // stripped them. Same one-path-hardened asymmetry as the ripgrep
+        // symlink guard.
+        //
+        // And validate before persisting, as hub/src/web/routes/cli.ts already
+        // does: externalRefsInMetadataValid rejects a malformed array rather
+        // than storing it, where a later MetadataSchema parse would null the
+        // whole metadata object out. The socket path had no such check, so the
+        // two writers disagreed about what was acceptable.
         if (!externalRefsInMetadataValid(gatedMetadata)) {
             reply({ result: 'error' })
             return

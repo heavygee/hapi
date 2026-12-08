@@ -286,21 +286,18 @@ async function awaitInactivePersist(sessionId: string): Promise<void> {
 }
 
 export type TransferComposerDraftOptions = {
-    preserveTargetAttachments?: boolean
     /**
-     * Text captured at send/resume time, or a resolver sampled before saving.
-     * The resolver can preserve destination edits made during attachment transfer.
+     * Immutable text captured at send/resume time. Prefer this over drafts that
+     * may already have been cleared by assistant-ui while resume was in flight.
      */
-    textOverride?: string | ((sampled: string) => string)
+    textOverride?: string
 }
 
 function resolveTransferredText(
     sampled: string,
     options?: TransferComposerDraftOptions,
 ): string {
-    return typeof options?.textOverride === 'function'
-        ? options.textOverride(sampled)
-        : options?.textOverride ?? sampled
+    return options?.textOverride !== undefined ? options.textOverride : sampled
 }
 
 /** Copy a draft to the new id returned by resume/reopen before navigating. */
@@ -314,13 +311,12 @@ export async function transferComposerDraft(
         // Same-id resume often no-ops attachments, but Send still needs the
         // submitted text restored after assistant-ui cleared the composer.
         if (options?.textOverride !== undefined) {
-            const text = resolveTransferredText(getDraft(sourceSessionId), options)
-            saveDraft(targetSessionId, text)
+            saveDraft(targetSessionId, options.textOverride)
             const existing = liveSnapshots.get(targetSessionId)
             if (existing) {
                 liveSnapshots.set(targetSessionId, {
                     ...existing,
-                    text,
+                    text: options.textOverride,
                 })
             }
         }
@@ -366,17 +362,6 @@ export async function transferComposerDraft(
             }
         }
 
-        let targetAttachments: AttachmentDraftInput[] = []
-        if (options?.preserveTargetAttachments) {
-            try {
-                await awaitInactivePersist(targetSessionId)
-                targetAttachments = await loadPersistedAttachments(targetSessionId, { throwOnError: true })
-            } catch (error) {
-                saveDraft(targetSessionId, resolveTransferredText(text, options))
-                throw error
-            }
-        }
-
         const buildTransferredAttachments = (): AttachmentDraftInput[] => {
             // Sample cancellation at write time (after any awaited IDB drain inside
             // moveDraftAttachments) so a remove() during the wait still drops the file.
@@ -409,10 +394,7 @@ export async function transferComposerDraft(
                     path: undefined,
                     uploadSessionId: undefined,
                 }))
-            const moved = mergeAttachmentsById(normalizedBase, normalizedPending)
-            return options?.preserveTargetAttachments
-                ? mergeAttachmentsById(liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments, moved)
-                : moved
+            return mergeAttachmentsById(normalizedBase, normalizedPending)
         }
 
         let attachments: AttachmentDraftInput[]
@@ -441,7 +423,6 @@ export async function transferComposerDraft(
                     const latest = pendingState?.latest
                     const textMarker = pendingState?.latestText
                     const cancelMarker = cancellationRevision()
-                    const targetSnapshot = liveSnapshots.get(targetSessionId)
                     transferredText = samplePendingTransferText(
                         sourceSessionId,
                         getDraft(sourceSessionId),
@@ -457,7 +438,6 @@ export async function transferComposerDraft(
                         after?.latest === latest
                         && after?.latestText === textMarker
                         && cancellationRevision() === cancelMarker
-                        && (!options?.preserveTargetAttachments || liveSnapshots.get(targetSessionId) === targetSnapshot)
                     ) {
                         break
                     }

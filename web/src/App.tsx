@@ -11,7 +11,6 @@ import { authConnectionMessage } from '@/lib/authConnection'
 import { useAuthSource } from '@/hooks/useAuthSource'
 import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
-import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
@@ -20,12 +19,14 @@ import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
-import { AppContextProvider } from '@/lib/app-context'
+import { AppContextProvider, useAppContext } from '@/lib/app-context'
+import { installOperatorDockSttJwtFetch } from '@/lib/operator-dock-stt-auth'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
 import { VoiceProvider } from '@/lib/voice-context'
+import { GardenXrLauncherProvider, GardenXrOverlayHost } from '@/garden/GardenXrLauncher'
 import { requireHubUrlForLogin } from '@/lib/runtime-config'
 import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib/appSseSubscriptions'
 import { canUseAppBadging, useAppBadge } from '@/hooks/useAppBadge'
@@ -34,11 +35,13 @@ import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliat
 import { LoginPrompt } from '@/components/LoginPrompt'
 import { InstallPrompt } from '@/components/InstallPrompt'
 import { OfflineBanner } from '@/components/OfflineBanner'
+import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { PwaUpdateBanner, PwaUpdateBannerWithStatusOffset } from '@/components/PwaUpdateBanner'
+import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
 import { SyncingBanner } from '@/components/SyncingBanner'
 import { ReconnectingBanner } from '@/components/ReconnectingBanner'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
-import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
+import { TopFleetBanners } from '@/components/TopFleetBanners'
 import { LoadingState } from '@/components/LoadingState'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider } from '@/lib/pwa-update-context'
@@ -49,8 +52,14 @@ import type { SyncEvent } from '@/types/api'
 type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
 
 const REQUIRE_SERVER_URL = requireHubUrlForLogin()
-/** Matches the native apps: transient connection states show after 2s. */
-const CONNECTION_STATUS_DELAY_MS = 2_000
+
+function OperatorDockSttJwtBridge() {
+    const { api, token } = useAppContext()
+    useEffect(() => {
+        return installOperatorDockSttJwtFetch(() => api.getAuthToken() || token)
+    }, [api, token])
+    return null
+}
 
 function withPwaBanner(content: ReactNode) {
     return (
@@ -60,6 +69,10 @@ function withPwaBanner(content: ReactNode) {
         </>
     )
 }
+
+// Transient connection states wait this long before showing, so a quick
+// reconnect never flashes a banner.
+const CONNECTION_STATUS_DELAY_MS = 2_000
 
 export function App() {
     return (
@@ -193,11 +206,7 @@ function AppInner() {
         }
     }, [goBack, pathname])
     const queryClient = useQueryClient()
-    // The files routes can render beside a still-mounted chat (wide viewports),
-    // so keep the session's message stream selected there too.
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId' })
-        || matchRoute({ to: '/sessions/$sessionId/files' })
-        || matchRoute({ to: '/sessions/$sessionId/file' })
     const selectedSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
     const { isSyncing, startSync, endSync } = useSyncingState()
     const {
@@ -318,6 +327,10 @@ function AppInner() {
             ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
             refreshAllAgyCatalogs(queryClient)
         ]
+        // Gap reconnects cannot prove continuity for in-place tool-call merges
+        // (content updates without advancing message position). Cursor-only
+        // syncTail leaves those rows stale — recover via authoritative latest
+        // page applied by id (#360 P2 / tiann/hapi#2350 absorb scar).
         const refreshMessages = (selectedSessionId && api)
             ? recoverWindowAfterGapResume(api, selectedSessionId)
             : Promise.resolve()
@@ -370,7 +383,7 @@ function AppInner() {
         // First connects and gaps cannot prove continuity: reconcile the window
         // from an authoritative latest page (applied by id, keeping loaded
         // history) so in-place row updates (merged tool-call ticks) the replay
-        // cannot deliver are recovered too.
+        // cannot deliver are recovered too (#360 P2).
         recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
             console.error('Failed to recover the message window after an SSE gap:', error)
         })
@@ -443,7 +456,6 @@ function AppInner() {
         [selectedSessionId]
     )
     const sseEnabled = Boolean(api && token)
-
     const { subscriptionId: globalSubscriptionId } = useSSE({
         enabled: sseEnabled,
         token: token ?? '',
@@ -586,7 +598,13 @@ function AppInner() {
 
     return (
         <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
+            <OperatorDockSttJwtBridge />
             <VoiceProvider>
+                <GardenXrLauncherProvider>
+                <TopFleetBanners
+                    isSyncing={isSyncing}
+                    isReconnecting={showReconnectingBanner}
+                />
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner
                     isReconnecting={revealReconnecting && !streamConnected}
@@ -620,6 +638,8 @@ function AppInner() {
                 </div>
                 <ToastContainer />
                 <InstallPrompt />
+                <GardenXrOverlayHost />
+                </GardenXrLauncherProvider>
             </VoiceProvider>
         </AppContextProvider>
     )

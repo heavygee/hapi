@@ -1,8 +1,8 @@
-import { mergeReadState } from '@hapi/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
     compareSessionSummaries,
+    mergeReadState,
     computePendingRequestKinds,
     computePendingRequests,
     computePendingRequestsCount,
@@ -18,8 +18,9 @@ import type {
     Session,
     SessionPatch,
     SessionResponse,
-    SessionsResponse,
     SessionSummary,
+    SessionSummaryMetadata,
+    SessionsResponse,
     SyncEvent
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
@@ -180,7 +181,7 @@ function getSessionPatch(value: unknown): SessionPatch | null {
     if (!parsed.success) {
         return null
     }
-    return Object.keys(parsed.data).length > 0 ? parsed.data : null
+    return Object.keys(parsed.data).length > 0 ? (parsed.data as SessionPatch) : null
 }
 
 function isMachineRecord(value: unknown): value is Machine {
@@ -492,10 +493,10 @@ export function useSSE(options: {
                 const existing = existingIndex >= 0 ? previous.sessions[existingIndex] : undefined
                 const summary = {
                     ...toSessionSummary(session),
-                    attachedJob: existing?.attachedJob ?? null,
-                    attachedJobUpdatedAt: existing?.attachedJobUpdatedAt ?? 0,
                     contentRevision: Math.max(existing?.contentRevision ?? 0, session.contentRevision ?? 0),
                     readState: mergeReadState(existing?.readState, session.readState),
+                    attachedJob: existing?.attachedJob ?? null,
+                    attachedJobUpdatedAt: existing?.attachedJobUpdatedAt ?? 0,
                     lastUserMessageAt: session.lastUserMessageAt === undefined
                         ? existing?.lastUserMessageAt
                         : Math.max(existing?.lastUserMessageAt ?? 0, session.lastUserMessageAt),
@@ -750,8 +751,8 @@ export function useSSE(options: {
 
             if (event.type === 'messages-indeterminate') {
                 event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds)
-                        : markMessagesIndeterminate(event.sessionId, event.localIds)
+                    ? markMessagesDispatching(event.sessionId, event.localIds)
+                    : markMessagesIndeterminate(event.sessionId, event.localIds)
             }
 
             if (event.type === 'messages-requeued') {

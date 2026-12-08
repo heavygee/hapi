@@ -20,4 +20,15 @@ describe('Cursor automatic retry classification', () => {
             'The log said:\n\n    Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream\n\nSo the stream dropped.'
         )).toBeNull();
     });
+
+    it('retries RetriableError resource_exhausted (capacity) but not Error: T: quota form', () => {
+        const capacityWire = 'Error: RetriableError: [resource_exhausted] Error';
+        expect(isRetryableCursorError(new Error(capacityWire))).toBe(true);
+        expect(stripRetryableCursorError(capacityWire)).toBe('');
+        expect(stripRetryableCursorError(`Partial\n\n${capacityWire}`)).toBe('Partial');
+
+        const quotaWire = 'Error: T: [resource_exhausted] Error';
+        expect(isRetryableCursorError(new Error(quotaWire))).toBe(false);
+        expect(stripRetryableCursorError(quotaWire)).toBeNull();
+    });
 });

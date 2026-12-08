@@ -1,3 +1,7 @@
+/**
+ * Claude Code session discovery + transcript parse for machine RPC.
+ * Mirrors `codexSessions.ts` / #1088: hub must not scan its own ~/.claude.
+ */
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { RawJSONLinesSchema, type RawJSONLines } from '@/claude/types'

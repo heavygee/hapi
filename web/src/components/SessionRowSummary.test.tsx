@@ -53,6 +53,18 @@ function renderSummary(showDetailedStatus: boolean) {
     )
 }
 
+// Fork-only helper, lost in the merge while its three call sites survived —
+// the suite died with "expectUnreadOnce is not defined" rather than on any
+// assertion. Upstream's copy of this file has no such helper.
+function expectUnreadOnce() {
+    expect(screen.getByTestId('session-unread')).toBeInTheDocument()
+    expect(screen.getByText('New activity')).toHaveClass('sr-only')
+    expect(document.querySelectorAll('[data-testid="session-unread"]')).toHaveLength(1)
+    expect(screen.queryAllByRole('tooltip', { hidden: true }).filter(node =>
+        node.textContent?.includes('New activity')
+    )).toHaveLength(0)
+}
+
 describe('SessionRowSummary background status', () => {
     beforeEach(() => {
         localStorage.clear()
@@ -139,6 +151,7 @@ describe('SessionRowSummary background status', () => {
         expect(faded).not.toBeNull()
         const badge = container.querySelector('[data-testid="session-presence"]')
         expect(badge).toHaveAttribute('data-presence', 'stopped')
+        expect(badge).not.toHaveClass('animate-pulse')
         expect(badge?.querySelector('svg')).not.toBeNull()
         // The mark must not be dimmed along with the title line.
         expect(faded!.contains(badge)).toBe(false)
@@ -348,6 +361,58 @@ describe('SessionRowSummary background status', () => {
         expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Bash')
         expect(container.querySelector('.text-\\[var\\(--app-badge-warning-text\\)\\] svg')).not.toBeNull()
         expect(container.querySelectorAll('.rounded-full')).toHaveLength(1)
+    })
+
+    it('renders an issue chip linking to the latest-linked GitHub issue', () => {
+        const session = makeSummary({
+            metadata: {
+                path: '/demo/status',
+                name: 'Background demo',
+                flavor: 'claude',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1 },
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/236', repo: 'heavygee/hapi', number: 236, linkedAt: 2 },
+                ],
+            },
+        })
+        render(
+            <I18nProvider>
+                <SessionRowSummary session={session} />
+            </I18nProvider>
+        )
+
+        const chip = screen.getByTestId('issue-ref-chip')
+        expect(chip).toHaveTextContent('#236')
+        expect(chip).toHaveAttribute('href', 'https://github.com/heavygee/hapi/issues/236')
+    })
+
+    it('renders no issue chip when the session has no linked issue', () => {
+        renderSummary(true)
+        expect(screen.queryByTestId('issue-ref-chip')).not.toBeInTheDocument()
+    })
+
+    it('suppresses the issue chip when showIssueChip is false, even with a linked issue (Codex review)', () => {
+        // Regression: the composer's @-mention tooltip is pointer-events-none
+        // (display-only), but a real <a> stays keyboard-focusable even
+        // inside one, landing an unreachable-by-mouse link in the tab order
+        // inside a transient role="tooltip" container.
+        const session = makeSummary({
+            metadata: {
+                path: '/demo/status',
+                name: 'Background demo',
+                flavor: 'claude',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1 },
+                ],
+            },
+        })
+        render(
+            <I18nProvider>
+                <SessionRowSummary session={session} showIssueChip={false} />
+            </I18nProvider>
+        )
+
+        expect(screen.queryByTestId('issue-ref-chip')).not.toBeInTheDocument()
     })
 
     it('marks a content-search snippet whose source message was truncated', () => {
@@ -950,5 +1015,249 @@ describe('SessionRowSummary model-error + attention', () => {
         )
 
         expect(screen.queryByLabelText(/Model error/i)).toBeNull()
+    })
+
+    it('draws the background spinner with the thinking spinner markup, only in blue', () => {
+        const background = renderSummary(false).container.querySelector('svg.animate-spin-slow')
+        cleanup()
+        const thinking = render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary({ thinking: true, backgroundTaskCount: 0 })} />
+            </I18nProvider>
+        ).container
+        // 'animate-pulse' dropped from this assertion (absorb 9a4822484). The
+        // fork animated this dot with the Tailwind class; this tree runs
+        // useLowRateAnimation(presenceRef, 'pulse', ...), a shared low-rate
+        // ticker that writes inline opacity instead — so there is no class to
+        // assert, and the pulse is not observable as markup. The inline opacity
+        // below is the hook's own resting write, which an untouched element would
+        // not have, so it still proves the animation is wired to this element.
+        const thinkingDot = thinking.querySelector<HTMLElement>('[data-testid="session-presence"]')
+        expect(thinkingDot).toHaveClass('bg-[var(--app-badge-success-text)]')
+        expect(thinkingDot!.style.opacity).toBe('1')
+        expect(thinking.querySelector('[data-testid="session-presence"]')).toHaveAttribute('data-presence', 'working')
+        expect(screen.queryByText('Running', { exact: true })).not.toBeInTheDocument()
+        cleanup()
+
+        const idle = render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary({ backgroundTaskCount: 0 })} />
+            </I18nProvider>
+        ).container
+        const idleBadge = idle.querySelector('[data-testid="session-presence"]')
+        expect(idleBadge).toHaveAttribute('data-presence', 'waiting')
+        expect(idleBadge).not.toHaveClass('animate-pulse')
+        expect(idleBadge).toHaveClass('border-2', 'border-[var(--app-badge-success-text)]')
+        expect(idleBadge).not.toHaveClass('bg-[var(--app-badge-success-text)]')
+    })
+
+    it('shows an explicit unread dot for the selected session only', () => {
+        const session = makeSummary({
+            id: 'selected-unread',
+            active: false,
+            backgroundTaskCount: 0,
+            updatedAt: 2_000,
+        })
+        markSessionSeen(session.id, 2_000)
+        markSessionUnread(session.id)
+
+        const view = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={session}
+                    selected={true}
+                    showDetailedStatus={true}
+                    lastSeenVersion={0}
+                />
+            </I18nProvider>
+        )
+
+        expectUnreadOnce()
+
+        // Manual unread persists across newer content revisions.
+        view.rerender(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={{ ...session, updatedAt: 2_001, contentRevision: 2_001 }}
+                    selected={true}
+                    showDetailedStatus={true}
+                    lastSeenVersion={1}
+                />
+            </I18nProvider>
+        )
+
+        expectUnreadOnce()
+    })
+
+    it('shows an explicit unread dot before the thinking spinner', () => {
+        const session = makeSummary({
+            id: 'selected-thinking-unread',
+            thinking: true,
+            updatedAt: 2_000,
+        })
+        markSessionSeen(session.id, 2_000)
+        markSessionUnread(session.id)
+
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={session}
+                    selected={true}
+                    showDetailedStatus={true}
+                    lastSeenVersion={0}
+                />
+            </I18nProvider>
+        )
+
+        // RESTATED (absorb 9a4822484). The fork painted a visible unread dot even
+        // while the row was running, so this asserted both the dot and the
+        // spinner. This tree uses a SINGLE unread channel: while work is running
+        // the spinner itself turns blue, and the dot renders only when nothing is
+        // running. That is the same rule the fork's own comment in
+        // SessionRowSummary.tsx insists on ("#2303 unread accent — single
+        // channel ... that was the post-absorb double blue"), so the dot plus a
+        // blue spinner would be exactly the double signal it warns about.
+        //
+        // No accessibility loss, which is what made this safe to restate: the
+        // sr-only 'New activity' label renders on ANY unread row, running or not,
+        // so a screen reader still announces it — only the redundant visual dot
+        // is gone. expectUnreadOnce() still guards the not-running rows below.
+        expect(screen.getByText('New activity')).toHaveClass('sr-only')
+        expect(screen.getByTestId('session-activity')).toBeInTheDocument()
+        expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-blue-500')
+        expect(document.querySelectorAll('[data-testid="session-unread"]')).toHaveLength(0)
+    })
+
+    it('renders an issue chip linking to the latest-linked GitHub issue', () => {
+        const session = makeSummary({
+            metadata: {
+                path: '/demo/status',
+                name: 'Background demo',
+                flavor: 'claude',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1 },
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/236', repo: 'heavygee/hapi', number: 236, linkedAt: 2 },
+                ],
+            },
+        })
+        render(
+            <I18nProvider>
+                <SessionRowSummary session={session} />
+            </I18nProvider>
+        )
+
+        const chip = screen.getByTestId('issue-ref-chip')
+        expect(chip).toHaveTextContent('#236')
+        expect(chip).toHaveAttribute('href', 'https://github.com/heavygee/hapi/issues/236')
+    })
+
+    it('renders no issue chip when the session has no linked issue', () => {
+        renderSummary(true)
+        expect(screen.queryByTestId('issue-ref-chip')).not.toBeInTheDocument()
+    })
+
+    it('suppresses the issue chip when showIssueChip is false, even with a linked issue (Codex review)', () => {
+        // Regression: the composer's @-mention tooltip is pointer-events-none
+        // (display-only), but a real <a> stays keyboard-focusable even
+        // inside one, landing an unreachable-by-mouse link in the tab order
+        // inside a transient role="tooltip" container.
+        const session = makeSummary({
+            metadata: {
+                path: '/demo/status',
+                name: 'Background demo',
+                flavor: 'claude',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1 },
+                ],
+            },
+        })
+        render(
+            <I18nProvider>
+                <SessionRowSummary session={session} showIssueChip={false} />
+            </I18nProvider>
+        )
+
+        expect(screen.queryByTestId('issue-ref-chip')).not.toBeInTheDocument()
+    })
+
+    it('fades inactive rows even when a running attached job is present', () => {
+        const now = Date.now()
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        thinking: false,
+                        backgroundTaskCount: 0,
+                        attachedJob: {
+                            key: 'dogfood',
+                            label: 'dogfood countdown',
+                            status: 'running',
+                            remaining: 3600,
+                            total: 172_800,
+                            unit: 's',
+                            startedAt: now - 3600_000,
+                            heartbeatAt: now,
+                            updatedAt: now,
+                        },
+                        attachedJobUpdatedAt: now,
+                    })}
+                />
+            </I18nProvider>
+        )
+
+        expect(container.querySelector('.opacity-50')).not.toBeNull()
+        expect(screen.getByText('dogfood countdown')).toBeInTheDocument()
+    })
+
+    it('does not fade active rows', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary({ active: true, backgroundTaskCount: 0 })} />
+            </I18nProvider>
+        )
+        expect(container.querySelector('.opacity-50')).toBeNull()
+    })
+
+    it('keeps a pulsing working badge for a running attached job after the agent stops', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        backgroundTaskCount: 0,
+                        attachedJob: {
+                            key: 'import',
+                            label: 'beets import',
+                            status: 'running',
+                            heartbeatAt: 1_000_000,
+                            startedAt: 1_000_000 - 60_000,
+                            updatedAt: 1_000_000,
+                        },
+                        attachedJobUpdatedAt: 1,
+                    })}
+                />
+            </I18nProvider>
+        )
+
+        // RESTATED (absorb redo). This asserted data-presence='working' for a
+        // stopped agent with a running job, which the fork's `|| attachedJob`
+        // term in the presence derivation used to produce. Upstream replaced
+        // that model deliberately: the badge is the AGENT's presence and the
+        // job carries its own meter, so the two signals can say different
+        // things at once. Two upstream tests new in this absorb assert exactly
+        // that ('shows a stopped agent and a separate fresh job meter after
+        // disconnect', 'does not spin for a disconnected agent with an
+        // outliving job'), and restoring the fork term broke both. The concern
+        // behind this test — a running job must stay visible after its agent
+        // stops — is kept, expressed in upstream's model: the agent reads
+        // stopped while the job's own affordances remain.
+        const badge = container.querySelector('[data-testid="session-presence"]') as HTMLElement
+        expect(badge).toHaveAttribute('data-presence', 'stopped')
+        const faded = container.querySelector('.opacity-50')
+        expect(faded).not.toBeNull()
+        const jobLabel = screen.getByText('beets import')
+        expect(faded!.contains(jobLabel)).toBe(false)
+        expect(faded!.contains(badge)).toBe(false)
     })
 })

@@ -3,15 +3,14 @@
  * Provides HAPI CLI specific tools including chat session title management
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createServer, type IncomingMessage } from "node:http";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { AddressInfo } from "node:net";
-import { z } from "zod";
-import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode';
-import { logger } from "@/ui/logger";
-import { ApiSessionClient } from "@/api/apiSession";
-import { randomUUID } from "node:crypto";
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { createServer, type IncomingMessage } from 'node:http'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { AddressInfo } from 'node:net'
+import { z } from 'zod'
+import { logger } from '@/ui/logger'
+import { ApiSessionClient } from '@/api/apiSession'
+import { randomUUID } from 'node:crypto'
 import {
     detectDisplayMediaMimeType,
     detectImageMimeType,
@@ -19,17 +18,16 @@ import {
     readBoundedRegularFile,
     registerGeneratedImage,
 } from "@/modules/common/generatedImages";
-import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
-import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
-import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
-import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
-import { resolveSkill } from "@/modules/common/skills";
-import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
-import { isPeerToolsDisabled } from "@/modules/common/peerTools";
+import type { InlineMediaSource } from '@/modules/common/inlineMediaSource'
+import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_LINKS_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from '@/modules/common/displayImagePrompt'
+import { buildDisplayLinksPayload, parseDisplayLinksInput, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata, buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from '@hapi/protocol'
+import { resolveSkill } from '@/modules/common/skills'
+import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools'
+import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions"
 import {
+    ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
-    LIST_PEERS_TOOL_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
     PEER_REPLY_VIA_PARAM_DESCRIPTION,
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
@@ -38,47 +36,23 @@ import {
     SESSION_ID_PREFIX_PARAM_DESCRIPTION,
     SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation'
-import { buildGithubPrExternalRef, isSameGithubPrIdentity, parseGithubPrInput } from "@hapi/protocol";
-import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
-import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
+import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness"
+import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
+import { applySessionVoiceMode } from '@/agent/sessionVoiceMode'
+import { ArchivePeerError, archivePeer } from '@/modules/archivePeer/archivePeer'
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from '@/modules/pingPeer/pingPeer'
+import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode'
 import {
     SearchContentError,
     formatSearchContentMatches,
     searchSessionContent,
 } from "@/modules/searchContent/searchContent";
+import { applyLinkIssue } from '@/agent/sessionIssueLink'
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
-import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
-
-type TitleLockMeta = {
-    titleLocked?: boolean
-    titleLockSource?: string
-    name?: string
-} | null | undefined
-
-function isTitleEffectivelyLocked(meta: TitleLockMeta): boolean {
-    if (!meta?.titleLocked) return false
-    // name_once stamps only block while the hub policy is still name_once (#2831).
-    if (meta.titleLockSource === 'name_once' && !isNameOnceTitleLockEnforced()) return false
-    return true
-}
-
-function describeTitleLockRefusal(meta: TitleLockMeta): string {
-    // Only an explicit name_once stamp uses the policy copy. Missing source on
-    // a locked row is a legacy #2072 user padlock (#372 cold review).
-    if (meta?.titleLockSource === 'name_once') {
-        return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
-    }
-    return 'Session title is locked by the user. Only the user can unlock it.'
-}
-
-function sessionTitleMatches(meta: TitleLockMeta, normalizedTitle: string): boolean {
-    const name = typeof meta?.name === 'string' ? meta.name.trim() : ''
-    return name.length > 0 && name === normalizedTitle
-}
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
     SESSION_JOB_TOOL_NAME,
@@ -86,6 +60,7 @@ import {
     sessionJobInputSchema,
     type SessionJobToolArgs,
 } from "@/modules/sessionJob/sessionJobMcp";
+import { SpawnPeerError, spawnPeer } from '@/modules/spawnPeer/spawnPeer'
 import {
     SESSION_WAITING_TOOL_DESCRIPTION,
     SESSION_WAITING_TOOL_NAME,
@@ -93,22 +68,7 @@ import {
     sessionWaitingInputSchema,
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
-import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
-
-export type HapiMcpToolName =
-    | 'change_title'
-    | 'link_pr'
-    | 'display_image'
-    | 'display_video'
-    | 'display_media'
-    | 'list_peers'
-    | 'ping_peer'
-    | 'inspect_peer'
-    | 'spawn_peer'
-    | 'search_content'
-    | 'session_job'
-    | 'session_waiting'
-    | 'skill_lookup';
+import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 
 const SEARCH_CONTENT_DESCRIPTION =
     'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
@@ -118,7 +78,29 @@ const SEARCH_CONTENT_DESCRIPTION =
     'Query tip: short/common substrings match badly via trigram FTS (e.g. "Ian" hits Austral**ian**; ' +
     '"home" hits every /home/ path) — prefer distinctive nouns. Auth/backend failures surface as errors, never [].';
 
+export type HapiMcpToolName =
+    | 'change_title'
+    | 'set_voice_mode'
+    | 'link_issue'
+    | 'link_pr'
+    | 'display_image'
+    | 'display_video'
+    | 'display_media'
+    | 'display_links'
+    | 'list_peers'
+    | 'search_peers'
+    | 'search_content'
+    | 'ping_peer'
+    | 'inspect_peer'
+    | 'spawn_peer'
+    | 'archive_peer'
+    | 'session_job'
+    | 'session_waiting'
+    | 'skill_lookup';
+
 type StartHappyServerOptions = {
+    /** Upstream #2312: restrict registration to an explicit allowlist. */
+    enabledTools?: readonly HapiMcpToolName[];
     /**
      * When true (default), change_title writes metadata.name (web rename
      * semantics). Set false for Codex collab so child agents do not rename
@@ -126,19 +108,18 @@ type StartHappyServerOptions = {
      */
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
-    enableLinkPr?: boolean;
-    /**
-     * How often to re-read hub githubPrAwareness and sync RegisteredTool
-     * visibility for idle HTTP MCP clients (Claude). `0` disables polling.
-     * Default 15s. Tests may pass a shorter interval.
-     */
-    awarenessPollMs?: number;
-    /**
-     * When true (default), each HTTP MCP request re-syncs link_pr visibility
-     * before handling. Tests can disable this to prove poll-only updates.
-     */
+    /** Defaults to 'dynamic' (follow hub githubPrAwareness). */
+    enableLinkPr?: LinkPrMode;
+    /** Tests disable per-request re-sync and drive the poll directly. */
     syncLinkPrOnRequest?: boolean;
+    /** Hub awareness poll interval for link_pr visibility; 0 disables. */
+    awarenessPollMs?: number;
     onChangeTitle?: (title: string) => void;
+    /**
+     * Cursor-only (#1516): doubled-letter URL recall is a Cursor-routed failure mode.
+     * Defaults on when skillLookup.flavor === 'cursor'.
+     */
+    enableDisplayLinks?: boolean;
     /**
      * Session project cwd for resolving relative `spawn_peer` directories.
      * Prefer the launcher's effective cwd (including Codex `--cd` overrides).
@@ -149,12 +130,14 @@ type StartHappyServerOptions = {
         workingDirectory: string;
         flavor: string;
     };
-    /**
-     * Restrict the server to an explicit subset of HAPI tools. Omit to keep
-     * the historical behavior where launchers choose through the other flags.
-     */
-    enabledTools?: readonly HapiMcpToolName[];
 };
+
+function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
+    if (options.enableDisplayLinks !== undefined) {
+        return options.enableDisplayLinks;
+    }
+    return options.skillLookup?.flavor === 'cursor';
+}
 
 /**
  * Resolve the base cwd for MCP spawn_peer relative directories.
@@ -181,14 +164,27 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    'archive_peer',
+    // Mutate session metadata — BasePermissionHandler's
+    // resolveToolAutoApprovalDecision has a dedicated guard that refuses to
+    // auto-approve either in read-only mode, but that guard only runs if the
+    // call actually reaches HAPI's permission handler. Pre-approving them via
+    // Claude's own --allowedTools would bypass that guard the same way the
+    // Codex bridge's now-fixed `approval_mode: 'approve'` did (bot review,
+    // hapi#2147) — link_issue is exactly as unconditionally-registered as
+    // link_pr, so it needs the same exclusion (bot review, hapi#2147, follow-up).
+    'link_pr',
+    'link_issue'
 ]);
 
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
+ * `inspect_peer`, `spawn_peer`, `archive_peer`, `link_pr`, and `link_issue` (the
+ * latter two mutate session metadata) off the auto-allow list so they still prompt.
  * `list_peers` stays allowed (discovery shortlist only).
+ * `search_peers` stays allowed (keyword inventory; no resume/inject).
  * `search_content` stays allowed (transcript search; read-only hub REST).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
@@ -197,7 +193,29 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
         .map((toolName) => `mcp__hapi__${toolName}`);
 }
 
+/** `true`/`false` pin the tool; `'dynamic'` follows hub githubPrAwareness. */
 type LinkPrMode = boolean | 'dynamic'
+
+type TitleLockMeta = {
+    titleLocked?: boolean
+    titleLockSource?: string
+    name?: string
+} | null | undefined
+
+function describeTitleLockRefusal(meta: TitleLockMeta): string {
+    // Only an explicit name_once stamp uses the policy copy. Missing source on
+    // a locked row is a legacy #2072 user padlock — do not rebrand it just
+    // because name_once is the live default (#372 cold review).
+    if (meta?.titleLockSource === 'name_once') {
+        return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
+    }
+    return 'Session title is locked by the user. Only the user can unlock it.'
+}
+
+function sessionTitleMatches(meta: TitleLockMeta, normalizedTitle: string): boolean {
+    const name = typeof meta?.name === 'string' ? meta.name.trim() : ''
+    return name.length > 0 && name === normalizedTitle
+}
 
 function createHapiMcpServer(
     client: ApiSessionClient,
@@ -210,6 +228,7 @@ function createHapiMcpServer(
      */
     enableLinkPr: LinkPrMode,
     skillLookup: StartHappyServerOptions['skillLookup'],
+    enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
@@ -217,21 +236,26 @@ function createHapiMcpServer(
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
 } {
-    const registerTool = (name: HapiMcpToolName, config: any, handler: any): void => {
-        if (enabledTools.has(name)) {
-            mcp.registerTool<any, any>(name, config, handler);
-        }
+    const registerTool = (name: HapiMcpToolName, config: any, handler: any): any => {
+        if (!enabledTools.has(name)) return undefined;
+        return mcp.registerTool<any, any>(name, config, handler);
     };
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
             const normalized = normalizeSessionDisplayTitle(title);
             if (!normalized) return { success: false, error: 'Title must not be empty' };
-            if (!await client.refreshMetadata()) {
-                return { success: false, error: 'Could not read the current title lock from the Hub.' };
+            if (typeof (client as unknown as { refreshMetadata?: () => Promise<boolean> }).refreshMetadata === 'function') {
+                if (!await (client as unknown as { refreshMetadata: () => Promise<boolean> }).refreshMetadata()) {
+                    return { success: false, error: 'Could not read the current title lock from the Hub.' };
+                }
             }
-            const preMeta = client.getMetadata() as TitleLockMeta;
-            if (isTitleEffectivelyLocked(preMeta)) {
+            const preMeta = client.getMetadata?.() as {
+                titleLocked?: boolean
+                titleLockSource?: string
+                name?: string
+            } | null | undefined;
+            if (preMeta?.titleLocked) {
                 return { success: false, error: describeTitleLockRefusal(preMeta) };
             }
             if (!emitTitleSummary) {
@@ -242,32 +266,35 @@ function createHapiMcpServer(
             if (!applySessionDisplayRename(client, title)) {
                 return { success: false, error: 'Title must not be empty' };
             }
-            if (!await client.flushMetadata()) {
-                return { success: false, error: 'Title update could not be confirmed by the Hub.' };
-            }
-            // Confirm the hub accepted the rename: locked-without-match (incl. missing
-            // name) still refuses, and a present mismatched name refuses even when the
-            // CLI's cached policy thought the session was unlocked (#2831).
-            const afterWrite = client.getMetadata() as TitleLockMeta;
-            if (isTitleEffectivelyLocked(afterWrite) && !sessionTitleMatches(afterWrite, normalized)) {
-                return { success: false, error: describeTitleLockRefusal(afterWrite) };
-            }
-            const afterName = typeof afterWrite?.name === 'string' ? afterWrite.name.trim() : ''
-            if (afterName.length > 0 && afterName !== normalized) {
-                return { success: false, error: 'Title update could not be confirmed by the Hub.' };
-            }
-            if (onChangeTitle) {
-                onChangeTitle(normalized);
+            if (typeof client.flushMetadata === 'function') {
                 if (!await client.flushMetadata()) {
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
-                const afterPrecedence = client.getMetadata() as TitleLockMeta;
-                if (isTitleEffectivelyLocked(afterPrecedence) && !sessionTitleMatches(afterPrecedence, normalized)) {
-                    return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
+            }
+            // name_once auto-locks after a successful rename — that is success, not a
+            // refusal. Only fail when the hub rejected the write (name did not stick).
+            const afterWrite = client.getMetadata?.() as {
+                titleLocked?: boolean
+                titleLockSource?: string
+                name?: string
+            } | null | undefined;
+            if (afterWrite?.titleLocked && !sessionTitleMatches(afterWrite, normalized)) {
+                return { success: false, error: describeTitleLockRefusal(afterWrite) };
+            }
+            if (onChangeTitle) {
+                onChangeTitle(normalized);
+                if (typeof client.flushMetadata === 'function') {
+                    if (!await client.flushMetadata()) {
+                        return { success: false, error: 'Title update could not be confirmed by the Hub.' };
+                    }
                 }
-                const precedenceName = typeof afterPrecedence?.name === 'string' ? afterPrecedence.name.trim() : ''
-                if (precedenceName.length > 0 && precedenceName !== normalized) {
-                    return { success: false, error: 'Title update could not be confirmed by the Hub.' };
+                const afterPrecedence = client.getMetadata?.() as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                    name?: string
+                } | null | undefined;
+                if (afterPrecedence?.titleLocked && !sessionTitleMatches(afterPrecedence, normalized)) {
+                    return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
                 }
             }
             return { success: true };
@@ -280,6 +307,19 @@ function createHapiMcpServer(
         name: "HAPI MCP",
         version: "1.0.0",
     });
+
+    /** Upstream #2167: start reply forwarding when asked; returns the result note. */
+    const forwardReplyIfRequested = (
+        waitForReply: boolean | undefined,
+        task: { sessionId: string; localId?: string; flavor?: string | null }
+    ): string => {
+        if (!waitForReply) return '';
+        if (!task.localId) return '; the delivered message could not be identified, so check the reply with inspect_peer';
+        if (!supportsPeerReply(task.flavor)) return `; ${task.flavor} peers do not report turn ends, so check the reply with inspect_peer`;
+        forwardPeerReply({ peerSessionId: task.sessionId, taskLocalId: task.localId, callerSessionId: client.sessionId })
+            .catch((error: unknown) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
+        return '; its reply will be posted here';
+    };
 
     const changeTitleInputSchema: z.ZodTypeAny = z.object({
         title: z.string().describe('The new title for the chat session'),
@@ -304,6 +344,15 @@ function createHapiMcpServer(
         title: z.string().trim().min(1).max(255).optional().describe('Optional display title or filename'),
     });
 
+    const displayLinksInputSchema: z.ZodTypeAny = z.object({
+        urls: z.array(z.union([
+            z.object({
+                href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+                title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
+            }),
+            z.string(),
+        ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
+    });
     /**
      * Settle how a delivered message's reply comes back; returns the note for
      * the tool result. `replyVia` beats `waitForReply`: `hub` asks the hub to
@@ -341,6 +390,16 @@ function createHapiMcpServer(
         wake: z.boolean().optional().describe(PEER_WAKE_PARAM_DESCRIPTION),
         waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
         replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
+    });
+
+
+    // Restored 2026-12-07: the schema-39 absorb silently dropped this
+    // definition. fork main has 0 occurrences, the soup tip had 2, and the
+    // merge took main's side in a NON-conflicted region — so archive_peer's
+    // registration survived while the schema it references vanished. Exactly
+    // the producer-dropped/consumer-kept shape the soup gates exist to catch.
+    const archivePeerInputSchema: z.ZodTypeAny = z.object({
+        sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
     });
 
     const spawnPeerInputSchema: z.ZodTypeAny = z.object({
@@ -383,11 +442,24 @@ function createHapiMcpServer(
         ),
     });
 
+    const setVoiceModeInputSchema: z.ZodTypeAny = z.object({
+        enabled: z.boolean().describe('True when this session is bound to a voice relay and should answer in short, one-packet turns'),
+    });
+
     const listPeersInputSchema: z.ZodTypeAny = z.object({
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max sessions to return (default 30, max 100). Newest updatedAt first.'
         ),
         includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
+    });
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(1).max(256).describe(
+            'Keyword to match against session name, path, agentSessionId, or id.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
     });
 
     const searchContentInputSchema: z.ZodTypeAny = z.object({
@@ -483,92 +555,59 @@ function createHapiMcpServer(
         });
     }
 
-    let setLinkPrVisible: ((enabled: boolean) => void) | undefined
-    if (enableLinkPr !== false && enabledTools.has('link_pr')) {
-        const linkPrInputSchema: z.ZodTypeAny = z.object({
-            url: z.string().optional().describe('GitHub PR URL (https://github.com/owner/repo/pull/N)'),
-            repo: z.string().optional().describe('owner/repo slug when not passing url'),
-            number: z.number().int().positive().optional().describe('PR number when not passing url'),
-            role: z.enum(['primary', 'secondary']).optional().describe('Defaults to primary'),
-        });
+    registerTool('set_voice_mode', {
+        description: 'Mark whether this HAPI session is bound to a voice relay. When enabled, this session answers in short, answer-first, one-packet-at-a-time turns instead of screen-shaped structure (no headings/lists/tables). Call once when you start or stop relaying for voice — not inherited by spawned or pinged peer sessions, and takes effect on the next resume rather than mid-turn.',
+        title: 'Set Voice Mode',
+        inputSchema: setVoiceModeInputSchema,
+    }, async (args: { enabled: boolean }) => {
+        applySessionVoiceMode(client, args.enabled);
+        return {
+            content: [
+                {
+                    type: 'text' as const,
+                    text: `Voice mode ${args.enabled ? 'enabled' : 'disabled'} for this session (effective next resume).`,
+                },
+            ],
+            isError: false,
+        };
+    });
 
-        const linkPrTool = mcp.registerTool<any, any>('link_pr', {
-            description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
-            title: 'Link Pull Request',
-            inputSchema: linkPrInputSchema,
-        }, async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }) => {
-            if (enableLinkPr === 'dynamic') {
-                const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
-                if (!awarenessEnabled) {
-                    return {
-                        content: [{
-                            type: 'text' as const,
-                            text: 'Failed to link PR: GitHub PR awareness is disabled in hub settings (Settings → General)',
-                        }],
-                        isError: true,
-                    };
-                }
-            }
-
-            const raw = args.url?.trim()
-                || (args.repo && args.number ? `${args.repo}#${args.number}` : '')
-            const parsed = parseGithubPrInput(raw)
-            if (!parsed.ok) {
-                return {
-                    content: [{ type: 'text' as const, text: `Failed to link PR: ${parsed.error}` }],
-                    isError: true,
-                }
-            }
-
-            const ref = buildGithubPrExternalRef({
-                repo: parsed.repo,
-                number: parsed.number,
-                url: parsed.url,
-                role: args.role ?? 'primary',
-                source: 'agent',
-                linkedAt: Date.now(),
-            })
-
-            try {
-                const response = await upsertSessionExternalRef(client.sessionId, ref)
-                if (!response.ok) {
-                    throw new Error(response.error ?? `HTTP ${response.status}`)
-                }
-                const persisted = response.externalRefs?.some((candidate) =>
-                    isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
-                    && candidate.role === ref.role
-                )
-                if (!persisted) {
-                    throw new Error('Hub did not persist the PR link (awareness may be disabled)')
-                }
-                return {
-                    content: [{
+    // Always-on, no opt-in toggle (hapi#235/#238 operator decision: "unless
+    // someone uses it, they're not gonna see it" — no chrome to gate for
+    // operators who never link an issue). Still routes through registerTool()
+    // so an explicit enabledTools allowlist that omits it can still exclude it.
+    // link_pr has its own, separate, fuller registration below (awareness
+    // polling, visibility toggling) — this is link_issue only.
+    const linkIssueInputSchema: z.ZodTypeAny = z.object({
+        url: z.string().describe('GitHub issue URL (https://github.com/<owner>/<repo>/issues/<n>) or the [host:]<owner>/<repo>#<n> shorthand'),
+    });
+    registerTool('link_issue', {
+        description: 'Attach a GitHub issue reference to the current HAPI session (self-session only). Shows as a chip on the session row/detail. Re-linking the same issue refreshes it rather than duplicating.',
+        title: 'Link GitHub Issue',
+        inputSchema: linkIssueInputSchema,
+    }, async (args: { url: string }) => {
+        const outcome = await applyLinkIssue(client.sessionId, args.url);
+        if (outcome.ok) {
+            return {
+                content: [
+                    {
                         type: 'text' as const,
-                        text: `Linked ${parsed.repo}#${parsed.number} to this session`,
-                    }],
-                    isError: false,
-                }
-            } catch (error) {
-                return {
-                    content: [{
-                        type: 'text' as const,
-                        text: `Failed to link PR: ${error instanceof Error ? error.message : String(error)}`,
-                    }],
-                    isError: true,
-                }
-            }
-        });
-        if (enableLinkPr === 'dynamic') {
-            linkPrTool.disable();
-            // MCP SDK 1.25.1 enable()/disable() always emit tools/list_changed —
-            // even when the flag is unchanged. Guard to avoid list→notify→list loops.
-            setLinkPrVisible = (enabled) => {
-                if (enabled === linkPrTool.enabled) return;
-                if (enabled) linkPrTool.enable();
-                else linkPrTool.disable();
+                        text: `Linked ${outcome.ref.repo}#${outcome.ref.number}`,
+                    },
+                ],
+                isError: false,
             };
         }
-    }
+        return {
+            content: [
+                {
+                    type: 'text' as const,
+                    text: `Failed to link issue: ${outcome.error}`,
+                },
+            ],
+            isError: true,
+        };
+    });
 
     registerTool('display_image', {
         description: DISPLAY_IMAGE_TOOL_DESCRIPTION,
@@ -667,6 +706,45 @@ function createHapiMcpServer(
         }
     });
 
+    if (enableDisplayLinks) {
+        registerTool('display_links', {
+            description: `Paint clickable http(s) URL cards into the current HAPI chat without a fake user turn. Cursor-only: other flavors type URLs fine. ${DISPLAY_LINKS_PROMPT_CURSOR}`,
+            title: 'Display Links',
+            inputSchema: displayLinksInputSchema,
+        }, async (args: { urls: Array<{ href: string; title?: string } | string> }) => {
+            logger.debug('[hapiMCP] Display links:', args.urls);
+
+            try {
+                const urls = parseDisplayLinksInput(args.urls);
+                client.sendAgentMessage(buildDisplayLinksPayload({
+                    urls,
+                    id: randomUUID(),
+                }));
+
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Displayed ${urls.length} link${urls.length === 1 ? '' : 's'}`,
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                logger.debug('[hapiMCP] Failed to display links:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to display links: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+    }
     registerTool(SESSION_JOB_TOOL_NAME, {
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
@@ -706,6 +784,8 @@ function createHapiMcpServer(
                     message: args.message,
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
+                    // Soft nametag via /cli/.../peer-messages using this session id (#1203).
+                    authenticatedSourceSessionId: client.sessionId,
                 });
                 const replyNote = await settleReply(args, result);
                 return {
@@ -738,165 +818,253 @@ function createHapiMcpServer(
             }
         });
 
-        registerTool('spawn_peer', {
-            description: SPAWN_PEER_TOOL_DESCRIPTION,
-            title: 'Spawn Peer Session',
-            inputSchema: spawnPeerInputSchema,
-        }, async (args: {
-            directory: string
-            message: string
-            name?: string
-            machine?: string
-            agent?: string
-            model?: string
-            effort?: string
-            sessionType?: 'simple' | 'worktree'
-            permissionMode?: string
-            waitForReply?: boolean
-            replyVia?: PeerReplyVia
-        }) => {
-            logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
-            try {
-                const metadata = client.getMetadata()
-                const summaryMeta = toSessionSummaryMetadata(metadata)
-                const result = await spawnPeer({
-                    directory: args.directory,
-                    cwd: resolveMcpSpawnPeerCwd({
-                        workingDirectory,
-                        skillWorkingDirectory: skillLookup?.workingDirectory,
-                        sessionPath: metadata?.path,
-                    }),
-                    message: args.message,
-                    name: args.name,
-                    machine: args.machine,
-                    agent: args.agent as Parameters<typeof spawnPeer>[0]['agent'],
-                    model: args.model,
-                    effort: args.effort,
-                    sessionType: args.sessionType,
-                    permissionMode: args.permissionMode as Parameters<typeof spawnPeer>[0]['permissionMode'],
-                    parent: {
-                        sessionId: client.sessionId,
-                        name: metadata?.name ?? null,
-                        agentSessionId: summaryMeta?.agentSessionId ?? null,
+    registerTool('archive_peer', {
+        description: ARCHIVE_PEER_TOOL_DESCRIPTION,
+        title: 'Archive Peer Session',
+        inputSchema: archivePeerInputSchema,
+    }, async (args: { sessionIdPrefix: string }) => {
+        logger.debug('[hapiMCP] archive_peer:', args.sessionIdPrefix);
+        try {
+            const result = await archivePeer({
+                sessionIdPrefix: args.sessionIdPrefix,
+            });
+            const verb = result.alreadyArchived ? 'Already archived' : 'Archived';
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `${verb} ${result.sessionId} (${result.name})`,
                     },
-                    requireParent: true,
-                });
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof SpawnPeerError
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof ArchivePeerError
+                ? error.message
+                : error instanceof Error
                     ? error.message
-                    : error instanceof Error
-                        ? error.message
-                        : String(error);
-                logger.debug('[hapiMCP] spawn_peer failed:', message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to spawn peer: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
+                    : String(error);
+            logger.debug('[hapiMCP] archive_peer failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to archive peer: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
 
-        registerTool('inspect_peer', {
-            description: INSPECT_PEER_TOOL_DESCRIPTION,
-            title: 'Inspect Peer Session',
-            inputSchema: inspectPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; messageLimit?: number }) => {
-            logger.debug('[hapiMCP] inspect_peer:', args.sessionIdPrefix);
-            try {
-                const result = await inspectPeer({
-                    sessionIdPrefix: args.sessionIdPrefix,
-                    messageLimit: args.messageLimit,
-                });
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: formatInspectPeerReport(result),
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof PingPeerError
+registerTool('spawn_peer', {
+        description: SPAWN_PEER_TOOL_DESCRIPTION,
+        title: 'Spawn Peer Session',
+        inputSchema: spawnPeerInputSchema,
+    }, async (args: {
+        directory: string
+        message: string
+        name?: string
+        machine?: string
+        agent?: string
+        model?: string
+        effort?: string
+        sessionType?: 'simple' | 'worktree'
+        permissionMode?: string
+    }) => {
+        logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
+        try {
+            const metadata = client.getMetadata()
+            const summaryMeta = toSessionSummaryMetadata(metadata)
+            const result = await spawnPeer({
+                directory: args.directory,
+                cwd: resolveMcpSpawnPeerCwd({
+                    workingDirectory,
+                    skillWorkingDirectory: skillLookup?.workingDirectory,
+                    sessionPath: metadata?.path,
+                }),
+                message: args.message,
+                name: args.name,
+                machine: args.machine,
+                agent: args.agent as Parameters<typeof spawnPeer>[0]['agent'],
+                model: args.model,
+                effort: args.effort,
+                sessionType: args.sessionType,
+                permissionMode: args.permissionMode as Parameters<typeof spawnPeer>[0]['permissionMode'],
+                parent: {
+                    sessionId: client.sessionId,
+                    name: metadata?.name ?? null,
+                    agentSessionId: summaryMeta?.agentSessionId ?? null,
+                },
+                requireParent: true,
+            });
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Spawned ${result.sessionId} (${result.name})${forwardReplyIfRequested((args as Record<string, unknown>).waitForReply as boolean | undefined, result)}`,
+                    },
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof SpawnPeerError
+                ? error.message
+                : error instanceof Error
                     ? error.message
-                    : error instanceof Error
-                        ? error.message
-                        : String(error);
-                logger.debug('[hapiMCP] inspect_peer failed:', message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to inspect peer: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
+                    : String(error);
+            logger.debug('[hapiMCP] spawn_peer failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to spawn peer: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
 
-        registerTool('list_peers', {
-            description: LIST_PEERS_TOOL_DESCRIPTION,
-            title: 'List Peer Sessions',
-            inputSchema: listPeersInputSchema,
-        }, async (args: { limit?: number; includeInactive?: boolean }) => {
-            logger.debug('[hapiMCP] list_peers');
-            try {
-                const limit = args.limit ?? 30;
-                const includeInactive = args.includeInactive === true;
-                const sessions = await listPeerSessions({
-                    limit: peerListFetchLimit(limit, { excludeCaller: true }),
-                    includeInactive,
-                });
-                const peerCount = sessions.filter((session) => session.id !== client.sessionId).length;
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: formatPeerSessionsList(sessions, {
-                                maxRows: limit,
-                                hasMore: peerCount > limit,
-                                excludeSessionId: client.sessionId,
-                                includeInactive,
-                            }),
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof PingPeerError
+    registerTool('inspect_peer', {
+        description: INSPECT_PEER_TOOL_DESCRIPTION,
+        title: 'Inspect Peer Session',
+        inputSchema: inspectPeerInputSchema,
+    }, async (args: { sessionIdPrefix: string; messageLimit?: number }) => {
+        logger.debug('[hapiMCP] inspect_peer:', args.sessionIdPrefix);
+        try {
+            const result = await inspectPeer({
+                sessionIdPrefix: args.sessionIdPrefix,
+                messageLimit: args.messageLimit,
+            });
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: formatInspectPeerReport(result),
+                    },
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof PingPeerError
+                ? error.message
+                : error instanceof Error
                     ? error.message
-                    : error instanceof Error
-                        ? error.message
-                        : String(error);
-                logger.debug('[hapiMCP] list_peers failed:', message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to list peers: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
+                    : String(error);
+            logger.debug('[hapiMCP] inspect_peer failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to inspect peer: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
     }
 
-    mcp.registerTool<any, any>('search_content', {
+
+    if (!peerToolsDisabled) {
+    registerTool('list_peers', {
+        description: 'List peer HAPI sessions on the same hub/namespace (id prefix, active, flavor, name). Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. Prefer this over shelling `hapi ping-peer --list`. Then call inspect_peer / ping_peer with a listed id, search_peers for keyword inventory beyond the recency window, or spawn_peer to create a new peer with a remit.',
+        title: 'List Peer Sessions',
+        inputSchema: listPeersInputSchema,
+    }, async (args: { limit?: number; includeInactive?: boolean }) => {
+        logger.debug('[hapiMCP] list_peers');
+        try {
+            const limit = args.limit ?? 30;
+            const includeInactive = args.includeInactive === true;
+            const sessions = await listPeerSessions({
+                limit: peerListFetchLimit(limit, { excludeCaller: true }),
+                includeInactive,
+            });
+            const peerCount = sessions.filter((session) => session.id !== client.sessionId).length;
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: formatPeerSessionsList(sessions, {
+                            maxRows: limit,
+                            hasMore: peerCount > limit,
+                            excludeSessionId: client.sessionId,
+                            includeInactive,
+                        }),
+                    },
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof PingPeerError
+                ? error.message
+                : error instanceof Error
+                    ? error.message
+                    : String(error);
+            logger.debug('[hapiMCP] list_peers failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to list peers: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
+
+    registerTool('search_peers', {
+        description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a|i flavor title` then one row per hit (full UUID; a=active i=idle; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
+        title: 'Search Peer Sessions',
+        inputSchema: searchPeersInputSchema,
+    }, async (args: { query: string; limit?: number }) => {
+        logger.debug('[hapiMCP] search_peers:', args.query);
+        try {
+            const limit = args.limit ?? 30;
+            const sessions = await searchPeerSessions({
+                query: args.query,
+                limit: peerListFetchLimit(limit, { excludeCaller: true }),
+            });
+            const peers = sessions.filter((session) => session.id !== client.sessionId);
+            const hasMore = peers.length > limit;
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: formatPeerSessionsList(peers, {
+                            maxRows: limit,
+                            hasMore,
+                            preserveOrder: true,
+                            dense: true,
+                            emptyMessage: `No peer sessions matched query '${args.query.trim()}'.`,
+                        }),
+                    },
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof PingPeerError
+                ? error.message
+                : error instanceof Error
+                    ? error.message
+                    : String(error);
+            logger.debug('[hapiMCP] search_peers failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to search peers: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
+    }
+
+    registerTool('search_content', {
         description: SEARCH_CONTENT_DESCRIPTION,
         title: 'Search Session Transcripts',
         inputSchema: searchContentInputSchema,
@@ -985,6 +1153,114 @@ function createHapiMcpServer(
         });
     }
 
+    let setLinkPrVisible: ((enabled: boolean) => void) | undefined
+    if (enableLinkPr !== false) {
+        const linkPrInputSchema: z.ZodTypeAny = z.object({
+            url: z.string().optional().describe('GitHub PR URL (https://github.com/owner/repo/pull/N)'),
+            repo: z.string().optional().describe('owner/repo slug when not passing url'),
+            number: z.number().int().positive().optional().describe('PR number when not passing url'),
+            role: z.enum(['primary', 'secondary']).optional().describe('Defaults to primary'),
+        });
+
+        const linkPrTool = registerTool('link_pr', {
+            description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
+            title: 'Link Pull Request',
+            inputSchema: linkPrInputSchema,
+        }, async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }) => {
+            if (enableLinkPr === 'dynamic') {
+                const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
+                if (!awarenessEnabled) {
+                    return {
+                        content: [{
+                            type: 'text' as const,
+                            text: 'Failed to link PR: GitHub PR awareness is disabled in hub settings (Settings → General)',
+                        }],
+                        isError: true,
+                    };
+                }
+            }
+
+            const raw = args.url?.trim()
+                || (args.repo && args.number ? `${args.repo}#${args.number}` : '')
+            const parsed = parseGithubPrInput(raw)
+            if (!parsed.ok) {
+                return {
+                    content: [{ type: 'text' as const, text: `Failed to link PR: ${parsed.error}` }],
+                    isError: true,
+                }
+            }
+
+            const ref = buildGithubPrExternalRef({
+                repo: parsed.repo,
+                number: parsed.number,
+                // parseGithubPrInput already preserves the forge host. Dropping
+                // it here made the builder fall back to
+                // githubPrUrl(repo, number, 'github.com'), so an Enterprise PR
+                // was stored under a github.com URL that does not exist.
+                url: parsed.url,
+                role: args.role ?? 'primary',
+                source: 'agent',
+                linkedAt: Date.now(),
+            })
+
+            try {
+                const response = await upsertSessionExternalRef(client.sessionId, ref)
+                if (!response.ok) {
+                    throw new Error(response.error ?? `HTTP ${response.status}`)
+                }
+                // The host argument is load-bearing: isSameGithubPrIdentity
+                // defaults `host` to 'github.com' and compares it against the
+                // candidate's URL host, so omitting it made every Enterprise ref
+                // fail to match and this call report "Hub did not persist the PR
+                // link" even when the hub had stored it correctly. (The kind
+                // check it replaces is already inside the helper.)
+                //
+                // `.host`, not `.hostname` — isSameGithubPrIdentity compares
+                // against hostFromGithubPrUrl(candidate.url), which retains a
+                // non-default port; passing a port-stripped host here would
+                // report "not persisted" for a successfully-stored
+                // port-qualified ref (review finding, hapi#2147).
+                const persisted = response.externalRefs?.some((candidate) =>
+                    // The kind check is redundant for isSameGithubPrIdentity (it
+                    // checks kind itself) but is what narrows `candidate` so
+                    // `.role` type-checks on this tree's untyped forge fields
+                    // (ledger A7).
+                    candidate.kind === 'github_pr'
+                    && isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).host)
+                    && candidate.role === ref.role
+                )
+                if (!persisted) {
+                    throw new Error('Hub did not persist the PR link (awareness may be disabled)')
+                }
+                return {
+                    content: [{
+                        type: 'text' as const,
+                        text: `Linked ${parsed.repo}#${parsed.number} to this session`,
+                    }],
+                    isError: false,
+                }
+            } catch (error) {
+                return {
+                    content: [{
+                        type: 'text' as const,
+                        text: `Failed to link PR: ${error instanceof Error ? error.message : String(error)}`,
+                    }],
+                    isError: true,
+                }
+            }
+        });
+        if (enableLinkPr === 'dynamic' && linkPrTool) {
+            linkPrTool.disable();
+            // MCP SDK 1.25.1 enable()/disable() always emit tools/list_changed —
+            // even when the flag is unchanged. Guard to avoid list→notify→list loops.
+            setLinkPrVisible = (enabled) => {
+                if (enabled === linkPrTool.enabled) return;
+                if (enabled) linkPrTool.enable();
+                else linkPrTool.disable();
+            };
+        }
+    }
+
     return { mcp, setLinkPrVisible };
 }
 
@@ -1002,6 +1278,7 @@ function readMcpSessionId(req: IncomingMessage): string | undefined {
 export async function startHappyServer(client: ApiSessionClient, options: StartHappyServerOptions = {}) {
     const emitTitleSummary = options.emitTitleSummary ?? true;
     const enableChangeTitle = options.enableChangeTitle ?? true;
+    const enableDisplayLinks = resolveEnableDisplayLinks(options);
     // Pin false/true for tests. Production omits the option → 'dynamic': keep
     // link_pr registered and toggle list visibility without destroying sessions.
     const linkPrMode: LinkPrMode = options.enableLinkPr === undefined
@@ -1010,18 +1287,40 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const requestedTools = options.enabledTools ? new Set(options.enabledTools) : null;
     const includeTool = (name: HapiMcpToolName): boolean =>
         requestedTools === null || requestedTools.has(name);
+    // HAPI_DISABLE_PEER_TOOLS=1: peer tools are neither registered nor
+    // advertised, so wrapped agents cannot browse or message other sessions.
     const peerToolsDisabled = isPeerToolsDisabled();
+    // link_pr/link_issue go through the same includeTool() gate as every
+    // other tool (an explicit enabledTools allowlist that omits them excludes
+    // them too) — but link_pr additionally needs linkPrMode to allow it, and
+    // both still call mcp.registerTool() directly below rather than through
+    // the generic registerTool() wrapper, since link_pr needs the returned
+    // RegisteredTool handle for enable/disable (link_issue has no such need,
+    // but stays consistent with its sibling for readability).
     const toolNames: HapiMcpToolName[] = [];
     if (enableChangeTitle && includeTool('change_title')) toolNames.push('change_title');
+    // Fork tools: upstream's builder has no notion of these. `link_pr` was
+    // dropped from this very list by e08eb8b69, whose restore inventory simply
+    // omitted it -- the catalog stopped advertising it while the CLI command,
+    // the docs and the hub route all kept working, so nothing went red.
+    for (const name of ['set_voice_mode', 'link_issue'] as const) {
+        if (includeTool(name)) toolNames.push(name);
+    }
+    // link_pr is gated by linkPrMode, matching its registration below
+    // (`if (enableLinkPr !== false)`). The restore above put it in this catalog
+    // ungated, so with enableLinkPr:false the advertised toolNames claimed
+    // link_pr while the server never registered it — the catalog disagreed with
+    // what was actually served. 'dynamic' (production) still advertises it.
     if (linkPrMode !== false && includeTool('link_pr')) toolNames.push('link_pr');
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
+    if (enableDisplayLinks && includeTool('display_links')) toolNames.push('display_links');
     // Fork tool: upstream's builder omits search_content and its rewrite removed
     // the fork block that pushed it. Gated like the rest.
     if (includeTool('search_content')) toolNames.push('search_content');
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }
@@ -1051,6 +1350,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableChangeTitle,
             linkPrMode,
             options.skillLookup,
+            enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
             options.onChangeTitle
@@ -1119,17 +1419,30 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         hapiMcpUrl: mcpUrl,
     }));
 
-    // Idle HTTP clients (Claude) may never send another HAPI request after the
-    // initial catalog. Poll hub awareness so enable/disable + list_changed still
-    // fire when Settings flips while the session is quiet.
+    // Upstream #2312 allowlist. Applied after the kill switch so it can narrow
+    // the set but never re-enable a peer tool HAPI_DISABLE_PEER_TOOLS removed.
+    if (options.enabledTools) {
+        const requested = new Set<string>(options.enabledTools);
+        for (let i = toolNames.length - 1; i >= 0; i--) {
+            if (!requested.has(toolNames[i])) toolNames.splice(i, 1);
+        }
+    }
+    if (toolNames.length === 0) {
+        throw new Error('startHappyServer requires at least one enabled tool');
+    }
+
+    // A quiet session never issues a request, so per-request sync cannot refresh
+    // the initial catalog. Poll hub awareness so enable/disable + list_changed
+    // still fire when Settings flips while the session is quiet.
     const awarenessPollMs = options.awarenessPollMs ?? 15_000;
     let awarenessPollTimer: ReturnType<typeof setInterval> | undefined;
-    if (linkPrMode === 'dynamic' && enabledTools.has('link_pr') && awarenessPollMs > 0) {
+    if (linkPrMode === 'dynamic' && awarenessPollMs > 0) {
         awarenessPollTimer = setInterval(() => {
             void syncLinkPrVisibility();
         }, awarenessPollMs);
         awarenessPollTimer.unref?.();
     }
+
     return {
         url: mcpUrl,
         toolNames,

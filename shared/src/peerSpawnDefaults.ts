@@ -2,7 +2,7 @@ import { z } from 'zod'
 import {
     AgentFlavorSchema,
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchPermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from './modes'
@@ -57,7 +57,7 @@ export function resolvePermissionModeForFlavor(
     mode: PermissionMode,
     flavor: AgentFlavor
 ): PermissionMode {
-    const launchModes = getPermissionModesForFlavor(flavor)
+    const launchModes = getLaunchPermissionModesForFlavor(flavor)
     if (launchModes.includes(mode)) {
         return mode
     }

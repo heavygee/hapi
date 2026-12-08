@@ -3,8 +3,6 @@ import HapiClient
 import HapiProtocol
 import HapiUI
 import Observation
-import SwiftUI
-import UniformTypeIdentifiers
 
 /// Chat top-bar state: title cascade + status dot + meta line.
 struct ChatHeaderUI: Equatable {
@@ -41,13 +39,6 @@ final class ChatModel {
     // MARK: Published render state
 
     private(set) var blocks: [VisibleChatBlock] = []
-    /// Tracks `blocks.isEmpty` separately so `ChatView.body` does not observe
-    /// every streaming block update just to choose between empty/transcript state.
-    private(set) var isEmptyBlocks = true
-    /// Prebuilt message/group rows (with footers attached) updated only when
-    /// `blocks` or `streamingBlockIds` change, avoiding main-thread footer
-    /// construction during scroll/viewport state updates.
-    private(set) var transcriptMessageRows: [TranscriptRow] = []
     private(set) var header: ChatHeaderUI
     /// Workspace root, for path display in tool cards.
     private(set) var basePath: String?
@@ -60,34 +51,8 @@ final class ChatModel {
     private(set) var loadFailed = false
     /// Tail-sync warning — the degraded banner.
     private(set) var warning: String?
-    /// Active streaming agent text/reasoning block IDs at the live tail (used to
-    /// defer syntax highlighting inside unclosed code fences until settled).
-    private(set) var streamingBlockIds: Set<String> = []
-    /// Epoch ms when the current active turn started (drives the live elapsed timer).
-    private(set) var activeTurnStartedAtMs: Int?
-    /// Context window token metrics derived from the reducer's latest usage.
-    private(set) var contextMetrics: ContextWindowMetrics?
-    /// Current session todo checklist (`Session.todos`).
-    private(set) var todos: [TodoItem] = []
-    /// Best-effort uncommitted git diff totals for the composer track bar.
-    private(set) var gitDiffStats: SessionGitDiffStats?
-    /// Skills reported by `GET /api/sessions/:id/skills` for the composer picker.
-    private(set) var skills: [SkillSummary] = []
-    /// Primary linked GitHub PR status chip (`GET /api/sessions/:id/external-refs`).
-    private(set) var primaryPr: PrChipDisplay?
-    /// Spawned peer sessions whose `groupLeaderId` points to this session.
-    var groupMembers: [SessionSummary] {
-        hub.sessionStore.sessions.filter { $0.metadata?.groupLeaderId == sessionId }
-    }
-    /// Aggregated status counts across `groupMembers`.
-    var groupStatus: SessionGroupStatus {
-        SessionGroups.summarizeMembers(groupMembers, isUnread: { _ in false })
-    }
     /// Bumps on tail-side content changes.
     private(set) var tailRevision = 0
-    private(set) var readThroughRevision: Int?
-    private(set) var renderedReadState: SessionReadState?
-    private var displayedReadRevision: Int?
     /// Bumps when an older page was prepended (drives scroll re-anchoring).
     private(set) var historyVersion = 0
     private(set) var historyPaging = ChatHistoryPagingState()
@@ -173,16 +138,6 @@ final class ChatModel {
         }
     }
 
-    /// Early-exit check used by the toolbar menu to avoid allocating all
-    /// `historyPointMessages` on every menu render.
-    var hasHistoryPointMessages: Bool {
-        blocks.reversed().contains { visible in
-            guard case .block(.userText(let message)) = visible else { return false }
-            let actions = interactor.historyActions(forMessageLocalId: message.localId)
-            return actions.fork || actions.rewind
-        }
-    }
-
     /// `GET /api/features` `inputTranslation.available` (false until loaded
     /// or on an older hub). The menu toggle also shows while the session's
     /// translation is already on, so it can always be turned off.
@@ -198,31 +153,6 @@ final class ChatModel {
     var sessionIsActive: Bool? {
         hub.sessionStore.detail(for: sessionId)?.active
             ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.active
-    }
-
-    /// Machine hosting this session, used to scope the context-sheet quotas card.
-    var sessionMachineId: String? {
-        hub.sessionStore.detail(for: sessionId)?.metadata?.machineId
-            ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.metadata?.machineId
-    }
-
-    /// Interactive shell terminal support (mirrors web `isRemoteTerminalSupported`
-    /// gated on an active session).
-    var canOpenShellTerminal: Bool {
-        guard sessionIsActive == true else { return false }
-        return hub.sessionStore.detail(for: sessionId)?.metadata?.capabilities?.terminal ?? true
-    }
-
-    /// Live Agent PTY terminal support (active PTY sessions only; mirrors web
-    /// `SessionChat`'s `metadata?.startingMode === 'pty' && session.active`).
-    var canViewAgentTerminal: Bool {
-        guard sessionIsActive == true else { return false }
-        return hub.sessionStore.detail(for: sessionId)?.metadata?.startingMode == .pty
-    }
-
-    /// Whether the Terminal action should be offered for this session.
-    var canOpenTerminal: Bool {
-        canOpenShellTerminal || canViewAgentTerminal
     }
 
     // MARK: Wiring
@@ -242,22 +172,16 @@ final class ChatModel {
     /// Transcripts append to the composer; failures surface as notices.
     let dictation: DictationController
     @ObservationIgnored private let pipeline = ChatPipeline()
-    @ObservationIgnored let mediaLoader: GeneratedMediaLoader
+    @ObservationIgnored let imageLoader: GeneratedImageLoader
     @ObservationIgnored let presentationState = ChatPresentationState()
     @ObservationIgnored let markdownCache = MarkdownRenderCache()
     @ObservationIgnored private var previousMarkdownSources: Set<String> = []
-    @ObservationIgnored private var lastFooterBlocks: [VisibleChatBlock] = []
-    @ObservationIgnored private var cachedFooters: [String: MessageFooter] = [:]
     /// Authed thumbnail/viewer loader for scratchlist attachments (A-M4b).
     @ObservationIgnored let scratchlistAttachments: ScratchlistAttachmentLoader
 
     /// The hub's scratchlist store, for the toolbar-badge sheet (A-M4b).
     var scratchlist: ScratchlistStore { hub.scratchlist }
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    @ObservationIgnored private var gitDiffTask: Task<Void, Never>?
-    @ObservationIgnored private var skillsTask: Task<Void, Never>?
-    @ObservationIgnored private var externalRefsTask: Task<Void, Never>?
-    @ObservationIgnored private var fallbackThinkingStartedAtMs: Int?
 
     @ObservationIgnored private var windowState: MessageWindowState?
     @ObservationIgnored private var detailLoadFailed = false
@@ -275,8 +199,6 @@ final class ChatModel {
     @ObservationIgnored private var lastEpoch: Int?
     @ObservationIgnored private var historyPumpScheduled = false
     @ObservationIgnored private var isActive = false
-    @ObservationIgnored private var wantsTailFollowing = false
-    @ObservationIgnored private var registeredTailFollowing = false
     @ObservationIgnored private var everStarted = false
 
     init(session: HubSession, sessionId: String) {
@@ -288,7 +210,7 @@ final class ChatModel {
             api: session.api,
             recorder: AVAudioRecorderDictation()
         )
-        self.mediaLoader = GeneratedMediaLoader(api: session.api, sessionId: sessionId)
+        self.imageLoader = GeneratedImageLoader(api: session.api, sessionId: sessionId)
         self.scratchlistAttachments = ScratchlistAttachmentLoader(api: session.api, sessionId: sessionId)
         self.header = ChatHeaderUI(
             title: String(sessionId.prefix(8)),
@@ -342,7 +264,6 @@ final class ChatModel {
         guard !isActive else { return }
         let preservingHistory = everStarted && (!followsTail || hasTrimmedTail)
         isActive = true
-        syncTailFollowing()
         if everStarted {
             // Coming back from a stop (e.g. a full-screen cover fired the
             // screen's disappear): fresh wiring, resumed at the saved cursor.
@@ -359,9 +280,6 @@ final class ChatModel {
                 // retry action. A second toast obscures the same input area.
                 if message != self.interactor.scratchlistError { self.showNotice(message) }
             }
-        }
-        interactor.onDirectSendsChanged = { [weak self] in
-            self?.scheduleRecompute()
         }
         interactor.activate()
         if featuresTask == nil {
@@ -389,12 +307,6 @@ final class ChatModel {
             switch event {
             case .transcribed(let text):
                 self.interactor.appendDictatedText(text)
-            case .transcribedAndSend(let text):
-                self.interactor.appendDictatedText(text)
-                if self.interactor.composerDestination == .chat,
-                   !self.interactor.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.interactor.sendMessage()
-                }
             case .noProvider:
                 self.showNotice(String(localized: "No transcription provider configured on hub"))
             case .error(let message):
@@ -408,10 +320,6 @@ final class ChatModel {
         chat.onSessionRemoved = { [weak self] in
             self?.toolInspection.invalidate()
             self?.blocks = []
-            self?.isEmptyBlocks = true
-            self?.transcriptMessageRows = []
-            self?.lastFooterBlocks = []
-            self?.cachedFooters = [:]
             self?.isInitialLoading = false
             self?.hasMore = false
         }
@@ -431,27 +339,16 @@ final class ChatModel {
                 }
             }
             await self.loadDetail()
-            self.refreshGitDiffStats()
-            self.refreshSkills()
-            self.refreshExternalRefs()
         }
     }
 
     func stop() {
         guard isActive else { return }
         isActive = false
-        syncTailFollowing()
-        displayedReadRevision = nil
         statesTask?.cancel()
         statesTask = nil
         pipelineTask?.cancel()
         pipelineTask = nil
-        gitDiffTask?.cancel()
-        gitDiffTask = nil
-        skillsTask?.cancel()
-        skillsTask = nil
-        externalRefsTask?.cancel()
-        externalRefsTask = nil
         cancelHistory()
         jumpTask?.cancel()
         jumpTask = nil
@@ -470,59 +367,6 @@ final class ChatModel {
         chat.stop()
     }
 
-    func refreshGitDiffStats() {
-        guard sessionIsActive != false else { return }
-        gitDiffTask?.cancel()
-        let api = hub.api
-        let id = sessionId
-        gitDiffTask = Task { [weak self] in
-            async let unstagedResult = try? api.gitDiffNumstat(sessionId: id, staged: false)
-            async let stagedResult = try? api.gitDiffNumstat(sessionId: id, staged: true)
-            let (unstagedResponse, stagedResponse) = await (unstagedResult, stagedResult)
-            guard !Task.isCancelled, let self else { return }
-            let unstagedOk = unstagedResponse?.success == true
-            let stagedOk = stagedResponse?.success == true
-            guard unstagedOk || stagedOk else { return }
-            let unstaged = NumstatParser.parse(unstagedOk ? (unstagedResponse?.stdout ?? "") : "")
-            let staged = NumstatParser.parse(stagedOk ? (stagedResponse?.stdout ?? "") : "")
-            let combined = SessionGitDiffStats.combine(unstaged: unstaged, staged: staged)
-            self.gitDiffStats = combined.hasChanges ? combined : nil
-        }
-    }
-
-    private func refreshSkills() {
-        skillsTask?.cancel()
-        let api = hub.api
-        let id = sessionId
-        skillsTask = Task { [weak self] in
-            guard let response = try? await api.skills(sessionId: id),
-                  !Task.isCancelled,
-                  let self,
-                  response.success else { return }
-            let loaded = (response.skills ?? []).sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
-            if self.skills != loaded {
-                self.skills = loaded
-            }
-        }
-    }
-
-    func refreshExternalRefs() {
-        externalRefsTask?.cancel()
-        let api = hub.api
-        let id = sessionId
-        externalRefsTask = Task { [weak self] in
-            guard let refs = try? await api.sessionExternalRefs(sessionId: id),
-                  !Task.isCancelled,
-                  let self else { return }
-            let next = PrChipDisplay.primary(from: refs)
-            if self.primaryPr != next {
-                self.primaryPr = next
-            }
-        }
-    }
-
     private func showNotice(_ message: String) {
         notice = message
         noticeTask?.cancel()
@@ -535,52 +379,12 @@ final class ChatModel {
 
     // MARK: - Actions
 
-    func resetDisplayedReadReceipt() { displayedReadRevision = nil }
-
-    /// The conditions under which `markDisplayed` acknowledges new tail output.
-    var followsReadableTail: Bool {
-        followsTail && !isInspectingContent && !isSyncingTail && !isInitialLoading
-            && !loadFailed && warning == nil && !hasTrimmedTail
-    }
-
-    /// Hides this session's list dot while output it will acknowledge renders.
-    func setTailFollowing(_ value: Bool) {
-        wantsTailFollowing = value
-        syncTailFollowing()
-    }
-
-    private func syncTailFollowing() {
-        let value = wantsTailFollowing && isActive
-        guard value != registeredTailFollowing else { return }
-        registeredTailFollowing = value
-        hub.lastSeenStore.setFollowingTail(sessionId, value)
-    }
-
-    /// Called by the laid-out transcript, with the revision belonging to its rows.
-    func markDisplayed(revision: Int?, serverState: SessionReadState?) {
-        guard isActive, followsReadableTail, let revision, revision != displayedReadRevision else { return }
-        displayedReadRevision = revision
-        Task {
-            await hub.lastSeenStore.markSeen(sessionId: sessionId, revision: revision, serverState: serverState)
-            if let error = hub.lastSeenStore.persistenceError {
-                displayedReadRevision = nil
-                showNotice(error)
-            }
-        }
-    }
-
     func readingViewportChanged(followsTail: Bool, needsOlder: Bool, isAwayFromBottom: Bool) {
         let followsTail = isInspectingContent ? false : followsTail
         let needsOlder = isInspectingContent ? false : needsOlder
         let changedMode = self.followsTail != followsTail
-        if changedMode {
-            self.followsTail = followsTail
-        }
-        if !followsTail { displayedReadRevision = nil }
-        let nextAway = !followsTail && isAwayFromBottom
-        if self.isAwayFromBottom != nextAway {
-            self.isAwayFromBottom = nextAway
-        }
+        self.followsTail = followsTail
+        self.isAwayFromBottom = !followsTail && isAwayFromBottom
         viewportNeedsOlder = needsOlder
         if changedMode, !isJumpingToLatest, let controller = chat.windowController {
             if followsTail && hasTrimmedTail { jumpToLatest(); return }
@@ -757,37 +561,13 @@ final class ChatModel {
                 let detail = hub.sessionStore.detail(for: sessionId)
                 let summary = hub.sessionStore.sessions.first { $0.id == sessionId }
                 let machines = hub.machineStore.machines
-                let output = await pipeline.runWithUsage(
+                let visible = await pipeline.run(
                     messages: window.messages,
                     agentState: detail?.agentState,
-                    hasMoreMessages: window.hasMore,
-                    directSendLocalIds: interactor.directSendLocalIds
+                    hasMoreMessages: window.hasMore
                 )
-                let visible = output.blocks
-                let isThinking = detail?.thinking ?? summary?.thinking ?? false
-                var streamingIds = Set<String>()
-                var streamingEntries: [MarkdownRenderCache.StreamingEntry] = []
-                if isThinking {
-                    for block in visible.reversed() {
-                        guard case .block(let value) = block else { break }
-                        switch value {
-                        case .agentText(let text):
-                            streamingIds.insert(block.stableId)
-                            streamingEntries.append(.init(id: block.stableId, text: text.text))
-                        case .agentReasoning(let text):
-                            streamingIds.insert(block.stableId)
-                            streamingEntries.append(.init(id: block.stableId, text: text.text))
-                        default:
-                            break
-                        }
-                        if case .agentText = value { continue }
-                        if case .agentReasoning = value { continue }
-                        break
-                    }
-                }
-                let settledSources = Set(visible.flatMap { block -> [String] in
-                    guard !streamingIds.contains(block.stableId),
-                          case .block(let value) = block else { return [] }
+                let sources = Set(visible.flatMap { block -> [String] in
+                    guard case .block(let value) = block else { return [] }
                     switch value {
                     case .agentText(let text): return [text.text]
                     case .agentReasoning(let text): return [text.text]
@@ -795,30 +575,10 @@ final class ChatModel {
                     default: return []
                     }
                 })
-                await markdownCache.prepare(
-                    settled: Array(settledSources.subtracting(previousMarkdownSources)),
-                    streaming: streamingEntries
-                )
-                previousMarkdownSources = settledSources
-                let footers: [String: MessageFooter]
-                if visible != lastFooterBlocks {
-                    footers = await Task.detached(priority: .userInitiated) {
-                        buildMessageFooters(visible)
-                    }.value
-                } else {
-                    footers = cachedFooters
-                }
+                await markdownCache.prepare(Array(sources.subtracting(previousMarkdownSources)))
+                previousMarkdownSources = sources
                 guard !Task.isCancelled else { return }
-                apply(
-                    visible,
-                    footers: footers,
-                    latestUsage: output.latestUsage,
-                    window: window,
-                    detail: detail,
-                    summary: summary,
-                    machines: machines,
-                    streamingIds: streamingIds
-                )
+                apply(visible, window: window, detail: detail, summary: summary, machines: machines)
             }
             // No suspension between this check and parking, so a concurrent
             // scheduleRecompute either lands before it (loop again) or finds
@@ -833,20 +593,12 @@ final class ChatModel {
 
     private func apply(
         _ visible: [VisibleChatBlock],
-        footers: [String: MessageFooter],
-        latestUsage: LatestUsage?,
         window: MessageWindowState,
         detail: Session?,
         summary: SessionSummary?,
-        machines: [Machine],
-        streamingIds: Set<String>
+        machines: [Machine]
     ) {
         guard !chat.isRemoved else { return }
-        let wasThinking = header.thinking
-        let streamingChanged = streamingBlockIds != streamingIds
-        if streamingChanged {
-            streamingBlockIds = streamingIds
-        }
         if let previousEpoch = lastEpoch, let epoch = window.epoch, previousEpoch != epoch {
             cancelHistory()
             jumpToLatestToken += 1
@@ -856,11 +608,8 @@ final class ChatModel {
         if let epoch = window.epoch { lastEpoch = epoch }
         // Session/machine status events can arrive without new messages.
         // Do not invalidate the entire lazy transcript for identical output.
-        let blocksChanged = blocks != visible
-        if blocksChanged {
+        if blocks != visible {
             blocks = visible
-            lastFooterBlocks = visible
-            cachedFooters = footers
             toolInspection.update(visible)
             var liveIDs = Set<String>()
             func collect(_ block: ChatBlock) {
@@ -880,93 +629,37 @@ final class ChatModel {
             }
             presentationState.prune(to: liveIDs)
         }
-        if blocksChanged || streamingChanged {
-            var nextRows: [TranscriptRow] = []
-            nextRows.reserveCapacity(visible.count)
-            for block in visible {
-                let row: TranscriptRow = if case .toolGroup(let group) = block {
-                    .group(ToolGroupPresentation(group))
-                } else {
-                    .message(block, isStreaming: streamingIds.contains(block.stableId))
-                }
-                nextRows.append(footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row)
-            }
-            if transcriptMessageRows != nextRows {
-                transcriptMessageRows = nextRows
-            }
-        }
-        let nextHeader = Self.buildHeader(
+        header = Self.buildHeader(
             sessionId: sessionId,
             detail: detail,
             summary: summary,
             machines: machines
         )
-        if header != nextHeader {
-            header = nextHeader
-        }
-        if header.thinking {
-            let serverStart = detail?.activeTurnStartedAt
-                ?? (detail?.thinkingAt ?? 0 > 0 ? detail?.thinkingAt : nil)
-            let nextStart: Int?
-            if let serverStart, serverStart > 0 {
-                fallbackThinkingStartedAtMs = serverStart
-                nextStart = serverStart
-            } else {
-                if fallbackThinkingStartedAtMs == nil {
-                    fallbackThinkingStartedAtMs = Int(Date().timeIntervalSince1970 * 1000)
-                }
-                nextStart = fallbackThinkingStartedAtMs
-            }
-            if activeTurnStartedAtMs != nextStart {
-                activeTurnStartedAtMs = nextStart
-            }
-        } else {
-            fallbackThinkingStartedAtMs = nil
-            if activeTurnStartedAtMs != nil {
-                activeTurnStartedAtMs = nil
-            }
-            if wasThinking {
-                refreshGitDiffStats()
-                refreshExternalRefs()
-            }
-        }
-        let nextMetrics = ContextWindowMetrics.resolve(
-            usage: latestUsage,
-            sessionModel: detail?.model ?? summary?.model,
-            flavor: header.flavor
-        )
-        if contextMetrics != nextMetrics {
-            contextMetrics = nextMetrics
-        }
-        let nextTodos = detail?.todos ?? []
-        if todos != nextTodos {
-            todos = nextTodos
-        }
-        let nextBasePath = detail?.metadata?.path ?? summary?.metadata?.path
-        if basePath != nextBasePath { basePath = nextBasePath }
-        if hasMore != window.hasMore { hasMore = window.hasMore }
+        basePath = detail?.metadata?.path ?? summary?.metadata?.path
+        hasMore = window.hasMore
         historyPaging.refreshAvailability(hasMore: hasMore)
-        if isLoadingOlder != window.isLoadingMore { isLoadingOlder = window.isLoadingMore }
-        if isSyncingTail != window.isSyncingTail { isSyncingTail = window.isSyncingTail }
-        if warning != window.warning { warning = window.warning }
-        if tailRevision != window.tailRevision { tailRevision = window.tailRevision }
-        if historyVersion != window.historyVersion { historyVersion = window.historyVersion }
-        if hasTrimmedTail != window.requiresLatestReset { hasTrimmedTail = window.requiresLatestReset }
+        isLoadingOlder = window.isLoadingMore
+        isSyncingTail = window.isSyncingTail
+        warning = window.warning
+        tailRevision = window.tailRevision
+        historyVersion = window.historyVersion
+        hasTrimmedTail = window.requiresLatestReset
         scheduleHistoryPump()
 
         let isEmpty = visible.isEmpty
-        if isEmptyBlocks != isEmpty { isEmptyBlocks = isEmpty }
         // syncGeneration 0 = no tail sync has even begun (the moment between
         // open and syncTail) — still "loading", never a flash of empty state.
         let syncSettled = !window.isSyncingTail && window.syncGeneration > 0
-        let nextInitialLoading = isEmpty && !syncSettled && window.warning == nil
-        if isInitialLoading != nextInitialLoading { isInitialLoading = nextInitialLoading }
-        let nextLoadFailed = isEmpty && syncSettled && (window.warning != nil || detailLoadFailed)
-        if loadFailed != nextLoadFailed { loadFailed = nextLoadFailed }
+        isInitialLoading = isEmpty && !syncSettled && window.warning == nil
+        loadFailed = isEmpty && syncSettled && (window.warning != nil || detailLoadFailed)
 
-        if readThroughRevision != window.readThroughRevision { readThroughRevision = window.readThroughRevision }
-        let nextReadState = SessionReadState.merge(detail?.readState, summary?.readState)
-        if renderedReadState != nextReadState { renderedReadState = nextReadState }
+        // Watermark = the updatedAt currently on screen, from whichever cache
+        // is fresher (summary via the global pipe, detail via this one).
+        // markSeen is monotonic, so stale inputs cannot rewind it.
+        let updatedAt = max(detail?.updatedAt ?? 0, summary?.updatedAt ?? 0)
+        if updatedAt > 0 && !isInspectingContent {
+            hub.lastSeenStore.markSeen(sessionId: sessionId, seenAt: updatedAt)
+        }
     }
 
     // MARK: - Header derivation (Android `buildHeader` port)
@@ -1027,24 +720,5 @@ final class ChatModel {
             return String(tail)
         }
         return nil
-    }
-}
-
-/// The export as a Files document (`fileExporter`); never read back.
-struct SessionExportDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-
-    let file: SessionExportFile
-
-    init(file: SessionExportFile) {
-        self.file = file
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        throw CocoaError(.featureUnsupported)
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: file.data)
     }
 }

@@ -32,19 +32,24 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_skill_lookup',
     'happy__skill_lookup',
     'mcp__hapi__skill_lookup',
-    // Discovery shortlist only (id/active/flavor/name) - same as ping-peer --list.
+    // Discovery shortlist / keyword inventory — same as ping-peer --list / search-peers.
     'list_peers',
     'hapi_list_peers',
     'happy__list_peers',
     'mcp__hapi__list_peers',
-    // Transcript fleet search — read-only hub REST, same trust as list_peers.
+    'search_peers',
+    'hapi_search_peers',
+    'happy__search_peers',
+    'mcp__hapi__search_peers',
+    // Transcript fleet search — read-only hub REST, same trust as search_peers.
     'search_content',
     'hapi_search_content',
     'happy__search_content',
     'mcp__hapi__search_content',
-    'search session transcripts',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
-    'list peer sessions'
+    'list peer sessions',
+    'search peer sessions',
+    'search session transcripts',
 ]);
 export type AutoApprovalContext = {
     /** Set only from trusted transport metadata (e.g. MCP elicitation envelope), never from tool args. */
@@ -61,6 +66,23 @@ const HAPI_LINK_PR_TOOL_NAMES = new Set([
     'mcp__happy__link_pr'
 ]);
 
+// link_issue mutates session metadata the same way link_pr does (bot review,
+// hapi#2147) — it must never be waved through read-only mode just because its
+// name doesn't match a generic "write" hint.
+const HAPI_LINK_ISSUE_TOOL_NAMES = new Set([
+    'link_issue',
+    'link issue',
+    // Advertised MCP registerTool() title (startHappyServer.ts,
+    // happyMcpStdioBridge.ts) — ACP permission-name derivation prefers this
+    // title over the raw tool name (bot review, hapi#2147, follow-up pass).
+    'link github issue',
+    'happy__link_issue',
+    'hapi_link_issue',
+    'hapi__link_issue',
+    'mcp__hapi__link_issue',
+    'mcp__happy__link_issue'
+]);
+
 function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContext): boolean {
     if (!HAPI_LINK_PR_TOOL_NAMES.has(toolName.toLowerCase())) {
         return false
@@ -73,12 +95,12 @@ function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContex
 // session_job is intentionally NOT in this name-only allowlist: ACP titles are
 // spoofable (tool-name derivation prefers backend title). Auto-approve only via
 // trusted HAPI bridge config (Codex tools map / Claude --allowedTools).
-// ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
+// ping_peer / inspect_peer / spawn_peer / archive_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
 // Treat them as write-like in read-only so ACP titles such as "Ping Peer Session"
 // / "Inspect Peer Session" / "Spawn Peer Session" also require approval.
-// list_peers / search_content are discovery-only and auto-approved above.
+// list_peers / search_peers / search_content are discovery-only and auto-approved above.
 const AUTO_APPROVE_TOOL_ID_HINTS = ['change_title', 'save_memory'];
 const SENSITIVE_TOOL_NAME_HINTS = [
     'ping_peer',
@@ -87,6 +109,8 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    'archive_peer',
+    'archive peer',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',
@@ -118,9 +142,9 @@ export function resolveToolAutoApprovalDecision(
     const lowerId = toolCallId.toLowerCase();
     const decisionForMode: AutoApprovalDecision = (mode === 'yolo' || mode === 'always-proceed') ? 'approved_for_session' : 'approved';
 
-    // link_pr mutates session metadata — never auto-approve in read-only,
-    // even when the call arrives on a trusted HAPI MCP transport.
-    if (HAPI_LINK_PR_TOOL_NAMES.has(lowerTool) && mode === 'read-only') {
+    // link_pr/link_issue mutate session metadata — never auto-approve in
+    // read-only, even when the call arrives on a trusted HAPI MCP transport.
+    if ((HAPI_LINK_PR_TOOL_NAMES.has(lowerTool) || HAPI_LINK_ISSUE_TOOL_NAMES.has(lowerTool)) && mode === 'read-only') {
         return null;
     }
 

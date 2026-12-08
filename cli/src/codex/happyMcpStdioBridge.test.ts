@@ -5,6 +5,7 @@ type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 const harness = vi.hoisted(() => ({
     tools: new Map<string, ToolHandler>(),
     configs: new Map<string, Record<string, unknown>>(),
+    registered: new Map<string, { enabled: boolean; enable(): void; disable(): void }>(),
     callTool: vi.fn(async (_request: unknown) => ({
         content: [{ type: 'text', text: 'forwarded' }],
         isError: false
@@ -13,9 +14,28 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('@modelcontextprotocol/sdk/server/mcp.js', () => ({
     McpServer: class {
-        registerTool(name: string, config: Record<string, unknown>, handler: ToolHandler): void {
+        // The real SDK returns a RegisteredTool handle; link_pr uses its
+        // enable()/disable() to track hub githubPrAwareness, so the mock has to
+        // return one too or the bridge dies on an undefined handle.
+        registerTool(name: string, config: Record<string, unknown>, handler: ToolHandler) {
+            // The real SDK throws on a second registration of the same name, and
+            // the bridge does not catch it: the process dies with
+            // "[hapi-mcp] Fatal: Tool <name> is already registered" and the
+            // session gets NO tools at all. A bare Map just overwrote, so this
+            // whole suite stayed green while an absorb had duplicated the
+            // session_job block and broken MCP for every new session
+            // (2026-11-12). Match the SDK so the next duplicate fails here
+            // rather than in production.
+            if (harness.tools.has(name)) throw new Error(`Tool ${name} is already registered`)
             harness.tools.set(name, handler)
             harness.configs.set(name, config)
+            const tool = {
+                enabled: true,
+                enable(): void { tool.enabled = true },
+                disable(): void { tool.enabled = false }
+            }
+            harness.registered.set(name, tool)
+            return tool
         }
 
         async connect(): Promise<void> {}
@@ -85,13 +105,14 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             '--url',
             'http://127.0.0.1:43006',
             '--tools',
-            'change_title,display_image,display_video,display_media,list_peers,ping_peer,inspect_peer,session_job,skill_lookup'
+            'change_title,display_image,display_video,display_media,display_links,list_peers,ping_peer,inspect_peer,session_job,skill_lookup'
         ])
 
         expect([...harness.tools.keys()].sort()).toEqual([
             'change_title',
             'display_image',
             'display_media',
+            'display_links',
             'display_video',
             'inspect_peer',
             'list_peers',
@@ -123,6 +144,26 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         expect([...harness.tools.keys()]).toEqual(['change_title', 'display_image', 'display_video'])
     })
 
+    it('forwards display_links arguments unchanged', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'display_links'
+        ])
+
+        const handler = harness.tools.get('display_links')
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        await expect(handler?.({ urls: [{ href, title: 'Issue 1516' }] })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false
+        })
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: 'display_links',
+            arguments: { urls: [{ href, title: 'Issue 1516' }] }
+        })
+    })
+
     it('forwards display_media arguments unchanged', async () => {
         await runHappyMcpStdioBridge([
             '--url',
@@ -145,20 +186,23 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-        // Defaults include peer + session_job + search_content; link_pr stays opt-in.
+        // Defaults include peer + session_job + session_waiting + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
-            'change_title',
-            'display_image',
-            'display_media',
-            'display_video',
-            'inspect_peer',
-            'list_peers',
-            'ping_peer',
-            'search_content',
-            'session_job',
-            'session_waiting',
-            'spawn_peer',
-        ].sort())
+                'archive_peer',
+                'change_title',
+                'display_image',
+                'display_media',
+                'display_video',
+                'inspect_peer',
+                'link_issue',
+                'list_peers',
+                'ping_peer',
+                'search_content',
+                'search_peers',
+                'session_job',
+                'session_waiting',
+                'spawn_peer',
+            ].sort())
         expect(harness.tools.has('link_pr')).toBe(false)
     })
 
@@ -229,6 +273,38 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'inspect_peer'
         ])
     })
+    it('registers and forwards link_issue when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title,link_issue'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['change_title', 'link_issue'])
+
+        const handler = harness.tools.get('link_issue')
+        await expect(handler?.({ url: 'heavygee/hapi#235' })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false
+        })
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: 'link_issue',
+            arguments: { url: 'heavygee/hapi#235' }
+        })
+    })
+
+    it('keeps link_issue hidden when the upstream HTTP server does not enable it', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['change_title'])
+    })
+
     it('registers spawn_peer when included in --tools', async () => {
         await runHappyMcpStdioBridge([
             '--url',
@@ -246,12 +322,26 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         ])
     })
 
+    it('registers and forwards link_issue when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title,link_issue'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['change_title', 'link_issue'])
+
+        const handler = harness.tools.get('link_issue')
+        expect(handler).toBeTypeOf('function')
+    })
+
     it('registers list_peers when included in --tools', async () => {
         await runHappyMcpStdioBridge([
             '--url',
             'http://127.0.0.1:43006',
             '--tools',
-            'change_title,display_image,display_video,display_media,list_peers,ping_peer,inspect_peer'
+            'change_title,display_image,display_video,display_media,list_peers,search_peers,ping_peer,inspect_peer'
         ])
 
         expect([...harness.tools.keys()]).toEqual([
@@ -262,9 +352,31 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'inspect_peer',
             'list_peers',
+            'search_peers',
         ])
     })
 
+    it('registers search_peers when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'search_peers'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['search_peers'])
+    })
+
+    it('registers archive_peer when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'archive_peer'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['archive_peer'])
+    })
 
     it('hides peer tools under HAPI_DISABLE_PEER_TOOLS even when listed in --tools', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1'
@@ -273,7 +385,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 '--url',
                 'http://127.0.0.1:43006',
                 '--tools',
-                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer'
+                'change_title,list_peers,ping_peer,inspect_peer'
             ])
 
             expect([...harness.tools.keys()]).toEqual(['change_title'])
@@ -288,19 +400,35 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         // filtering rather than an empty seed.
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-        expect([...harness.tools.keys()]).toEqual([
-            'change_title',
-            'display_image',
-            'display_video',
-            'display_media',
-            'session_job',
-            'session_waiting',
-            'ping_peer',
-            'spawn_peer',
-            'inspect_peer',
-            'list_peers',
-            'search_content'
-        ])
+        const seeded = [...harness.tools.keys()]
+        for (const name of ['change_title', 'list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer', 'search_content']) {
+            expect(seeded).toContain(name)
+        }
+        // The fork's default list, not upstream's: link_issue/link_pr and the
+        // soup peer tools (search_peers, archive_peer) are fork-only. The
+        // upstream expectation here contradicted the positive control three
+        // lines above, which already required search_peers and archive_peer.
+            // Compared as a SET: the harness records registration order, which is
+            // not a contract. This is the positive control — no env var yet — so
+            // the fork's peer tools MUST be here. (An earlier pass of mine
+            // rewrote this to the stripped list, which quietly destroyed the
+            // control: the test would then pass whether filtering worked or not.)
+            expect([...harness.tools.keys()].sort()).toEqual([
+                'archive_peer',
+                'change_title',
+                'display_image',
+                'display_media',
+                'display_video',
+                'inspect_peer',
+                'link_issue',
+                'list_peers',
+                'ping_peer',
+                'search_content',
+                'search_peers',
+                'session_job',
+                'session_waiting',
+                'spawn_peer',
+            ].sort())
 
         harness.tools.clear()
         harness.configs.clear()
@@ -309,18 +437,27 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         try {
             await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-            // session_job / session_waiting / search_content are own-session —
-            // kept when peer tools are stripped. Order matches registration
-            // (session_* before search_content).
-            expect([...harness.tools.keys()]).toEqual([
+            const remaining = [...harness.tools.keys()]
+            for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer']) {
+                expect(remaining).not.toContain(name)
+            }
+            // search_content is a transcript search, not a peer tool: it survives the kill switch.
+            for (const name of ['change_title', 'display_image', 'display_video', 'display_media', 'search_content']) {
+                expect(remaining).toContain(name)
+            }
+            // session_job is own-session — kept when peer tools are stripped.
+            // link_pr is gone from this list: it is opt-in now, added via --tools
+            // after the hub awareness probe, matching startHappyServer.ts.
+            expect([...harness.tools.keys()].sort()).toEqual([
                 'change_title',
                 'display_image',
-                'display_video',
                 'display_media',
+                'display_video',
+                'link_issue',
+                'search_content',
                 'session_job',
                 'session_waiting',
-                'search_content',
-            ])
+            ].sort())
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS
         }

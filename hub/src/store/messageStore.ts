@@ -20,6 +20,7 @@ import {
     getFirstMessages,
     getDeliverableMessagesAfter,
     getMessagesByPosition,
+    getMessageByIdForSession,
     getMessagesAfterPosition,
     getNewestMessagePosition,
     getMessageEpoch,
@@ -33,8 +34,8 @@ import {
     minFutureScheduledAtBySessionIds,
     countMessages,
     markMessagesInvoked,
-    markMessagesIndeterminate,
     markDispatchingMessagesIndeterminate,
+    markMessagesIndeterminate,
     setMessagesDeliveryState,
     markUninvokedImmediateMessages,
     mergeSessionMessages,
@@ -172,6 +173,10 @@ export class MessageStore {
         return getMessagesByPosition(this.db, sessionId, limit, before)
     }
 
+    getMessageByIdForSession(sessionId: string, messageId: string): StoredMessage | null {
+        return getMessageByIdForSession(this.db, sessionId, messageId)
+    }
+
     getMessagesAfterPosition(
         sessionId: string,
         limit: number,
@@ -295,12 +300,12 @@ export class MessageStore {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt)
     }
 
-    markDispatchingMessagesIndeterminate(sessionId: string): string[] {
-        return markDispatchingMessagesIndeterminate(this.db, sessionId)
-    }
-
     markMessagesIndeterminate(sessionId: string, localIds: string[]): number {
         return markMessagesIndeterminate(this.db, sessionId, localIds)
+    }
+
+    markDispatchingMessagesIndeterminate(sessionId: string): string[] {
+        return markDispatchingMessagesIndeterminate(this.db, sessionId)
     }
 
     setMessagesDeliveryState(sessionId: string, localIds: string[], state: 'queued' | 'dispatching' | 'indeterminate'): number {

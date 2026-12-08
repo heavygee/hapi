@@ -97,6 +97,7 @@ describe('fork preview error display in the chat', () => {
                             messagesWarning={null}
                             hasMoreMessages={false}
                             isSyncingTail={false}
+                            sendSettlement={null}
                             isCatchingUpFromCache={false}
                             cachedTailFirstFrame={false}
                             isLoadingMoreMessages={false}

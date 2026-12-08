@@ -635,7 +635,15 @@ describe('Codex Desktop import routes', () => {
             })
             const body = await response.json() as { success: boolean }
             expect(body.success).toBe(true)
-            expect(listCalls).toEqual([{ machineId: 'machine-1', cwd: '/home/user/workspace/project' }])
+            // FORK DIVERGENCE: fanOutImportAcrossOnlineMachines (fork-only,
+            // absent from both the merge-base and upstream) deliberately asks
+            // EVERY online machine instead of selecting one by cwd ownership —
+            // the same path can exist on several machines and the cwd metadata
+            // can be stale, so the fork does not trust it to pick. Asserted as
+            // a SET because the route lists and then imports, contacting the
+            // winning machine twice; the ordering is not the contract.
+            expect(new Set(listCalls.map((call) => call.machineId))).toEqual(new Set(['machine-1', 'machine-2']))
+            expect(listCalls.some((call) => call.cwd === '/home/user/workspace/project')).toBe(true)
             const session = store.sessions.getSessionsByNamespace('default')[0]
             expect(session.metadata).toMatchObject({
                 path: '/home/user/workspace/project',
@@ -678,7 +686,14 @@ describe('Codex Desktop import routes', () => {
             })
             const body = await response.json() as { success: boolean }
             expect(body.success).toBe(true)
-            expect(listCalls).toEqual(['machine-1'])
+            // FORK DIVERGENCE: fanOutImportAcrossOnlineMachines (fork-only,
+            // absent from both the merge-base and upstream) deliberately asks
+            // EVERY online machine instead of selecting one by cwd ownership —
+            // the same path can exist on several machines and the cwd metadata
+            // can be stale, so the fork does not trust it to pick. Asserted as
+            // a SET because the route lists and then imports, contacting the
+            // winning machine twice; the ordering is not the contract.
+            expect(new Set(listCalls)).toEqual(new Set(['machine-1', 'machine-2']))
             const session = store.sessions.getSessionsByNamespace('default')[0]
             expect(session.metadata).toMatchObject({ machineId: 'machine-1' })
         } finally {
@@ -717,7 +732,14 @@ describe('Codex Desktop import routes', () => {
             })
             const body = await response.json() as { success: boolean }
             expect(body.success).toBe(true)
-            expect(listCalls).toEqual(['machine-1'])
+            // FORK DIVERGENCE: fanOutImportAcrossOnlineMachines (fork-only,
+            // absent from both the merge-base and upstream) deliberately asks
+            // EVERY online machine instead of selecting one by cwd ownership —
+            // the same path can exist on several machines and the cwd metadata
+            // can be stale, so the fork does not trust it to pick. Asserted as
+            // a SET because the route lists and then imports, contacting the
+            // winning machine twice; the ordering is not the contract.
+            expect(new Set(listCalls)).toEqual(new Set(['machine-1']))
             const session = store.sessions.getSessionsByNamespace('default')[0]
             expect(session.metadata).toMatchObject({ machineId: 'machine-1' })
         } finally {

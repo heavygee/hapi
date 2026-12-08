@@ -3,6 +3,7 @@ import type { SessionReadState } from './sessionReadState'
 import type { ConversationHistoryCapabilities } from './conversationHistory'
 import { isKnownFlavor } from './flavors'
 import type { AgentFlavor } from './modes'
+import type { SessionBlockedAck, SessionNotifySignal } from './notifyAttention'
 
 export type ForkSessionSummary = {
     text: string
@@ -70,6 +71,8 @@ export type SessionSummaryMetadata = {
     /** Leader of this session's group; absent for leaders and ungrouped sessions. */
     groupLeaderId?: string
     agentSessionId?: string
+    /** Native Claude transcript id when flavor is claude (not the flattened agentSessionId). */
+    claudeSessionId?: string
     codexImportedAt?: number | null
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
@@ -131,6 +134,12 @@ export type SessionSummary = {
      * Optional because older hubs never send it.
      */
     derivedToolWork?: boolean
+    /** Last `AGENT_NOTIFY_SUMMARY` footer. Orthogonal to `pendingRequestKinds`:
+     *  pending requests mean "live, waiting on a click", this means "the turn
+     *  ended and the agent said it is stuck". See `./notifyAttention`. */
+    lastNotify?: SessionNotifySignal | null
+    /** Operator's manual "not blocked" watermark + rationale. */
+    blockedAck?: SessionBlockedAck | null
     futureScheduledMessageCount: number
     /** Epoch ms of the soonest uninvoked future scheduled message, or null. */
     nextScheduledAt: number | null
@@ -272,6 +281,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         worktree: metadata.worktree,
         groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
+        claudeSessionId: metadata.claudeSessionId ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,
@@ -324,6 +334,8 @@ export function toSessionSummary(
         pendingRequests: computePendingRequests(session.agentState, session.updatedAt),
         backgroundTaskCount: session.backgroundTaskCount ?? 0,
         derivedToolWork: session.derivedToolWork === true,
+        lastNotify: session.lastNotify ?? null,
+        blockedAck: session.blockedAck ?? null,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
         attachedJob,

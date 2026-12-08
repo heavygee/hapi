@@ -2,13 +2,31 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
-import { HappyUserMessage } from './UserMessage'
+import {
+    HappyUserMessage,
+    selectIsPeerDelivery,
+    selectPeerSourceId,
+    selectPeerSourceName,
+} from './UserMessage'
+import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
+
+// Peer-delivery fixture: a message this session received FROM another session,
+// which is what the three selectors above read.
+const peerCustom: Partial<HappyChatMessageMetadata> = {
+    kind: 'user',
+    sentFrom: 'peer',
+    peer: {
+        sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4',
+        sourceName: 'Orchestrator',
+    },
+}
 
 const onBranch = vi.fn()
 const onFork = vi.fn(async (_localId?: string) => {})
-const state = {
+let state = {
     message: { id: 'user-text:interrupted', role: 'user', createdAt: new Date(10),
         content: [{ type: 'text', text: 'Interrupted prompt' }],
         metadata: { custom: { kind: 'user', localId: 'local-interrupted' as string | null, sourceMessageId: 'stored-message', invokedAt: 10 as number | null, isTranscriptEcho: false } } },
@@ -224,6 +242,42 @@ describe('HAPI system notes', () => {
         expect(root).not.toBeNull()
         expect(screen.getByText(/Attached job "batch"/)).toBeTruthy()
         expect(document.querySelector('[data-hapi-message-role="user"]')).toBeNull()
+    })
+
+    it('returns Object.is-stable primitives so useSyncExternalStore cannot loop', () => {
+        const snapshot = {
+            message: {
+                role: 'user',
+                metadata: { custom: peerCustom },
+            },
+        }
+        expect(Object.is(selectIsPeerDelivery(snapshot), selectIsPeerDelivery(snapshot))).toBe(true)
+        expect(Object.is(selectPeerSourceId(snapshot), selectPeerSourceId(snapshot))).toBe(true)
+        expect(Object.is(selectPeerSourceName(snapshot), selectPeerSourceName(snapshot))).toBe(true)
+        expect(selectIsPeerDelivery(snapshot)).toBe(true)
+        expect(selectPeerSourceId(snapshot)).toBe('6212dae5-8a60-4284-b7a5-c09aa3571ce4')
+        expect(selectPeerSourceName(snapshot)).toBe('Orchestrator')
+    })
+
+    it('renders PeerSenderChip for an attributed peer user row', () => {
+        state = {
+            message: {
+                role: 'user',
+                id: 'msg-peer-1',
+                createdAt: new Date(10),
+                content: [{ type: 'text', text: 'handoff body' }],
+                metadata: { custom: peerCustom as typeof state.message.metadata.custom },
+            },
+            thread: { isRunning: false, messages: [] },
+        }
+        render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <I18nProvider><HappyUserMessage /></I18nProvider>
+            </QueryClientProvider>
+        )
+        const chip = screen.getByRole('button', { name: /Orchestrator/i })
+        expect(chip).toHaveAttribute('data-hapi-peer-delivery', 'true')
+        expect(chip).toHaveAttribute('data-session-id', '6212dae5-8a60-4284-b7a5-c09aa3571ce4')
     })
 })
 

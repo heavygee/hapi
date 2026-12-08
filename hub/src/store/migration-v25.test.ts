@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { Store, SCHEMA_VERSION } from './index'
 
 const tempDirs: string[] = []
 
@@ -13,23 +13,30 @@ afterEach(() => {
     }
 })
 
-describe('schema migration v25 to v26', () => {
-    it('adds an index used by immediate queued-message replay', () => {
+describe('fork schema self-heal: reenroll grants (was soup ladder v26→v27)', () => {
+    it('adds machine_reenroll_grants and advances user_version', () => {
         const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v25-'))
         tempDirs.push(dir)
         const dbPath = join(dir, 'hapi.db')
 
         new Store(dbPath).close()
         const legacy = new Database(dbPath)
-        legacy.exec(`
-            DROP INDEX idx_messages_immediate_queued;
-            PRAGMA user_version = 25;
-        `)
+        legacy.exec('DROP TABLE IF EXISTS machine_reenroll_grants')
+        legacy.exec('PRAGMA user_version = 24')
         legacy.close()
 
         const migrated = new Store(dbPath)
         const internalDb = (migrated as unknown as { db: Database }).db
         const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
+        expect(version.user_version).toBe(SCHEMA_VERSION)
+        const table = internalDb.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'machine_reenroll_grants'"
+        ).get() as { name: string } | undefined
+        expect(table?.name).toBe('machine_reenroll_grants')
+        const columns = (internalDb.prepare('PRAGMA table_info(machine_reenroll_grants)').all() as Array<{ name: string }>)
+            .map((row) => row.name)
+        expect(columns).toContain('grant_hash')
+        expect(columns).toContain('machine_id')
         const plan = internalDb.prepare(`
             EXPLAIN QUERY PLAN
             SELECT * FROM messages

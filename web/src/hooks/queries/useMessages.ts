@@ -8,6 +8,8 @@ import {
     fetchOlderMessages,
     getMessageWindowState,
     loadMessageContext,
+    returnToLatestMessages,
+    seekToMessage,
     setMessageWindowTargetLock,
     setMessageViewMode,
     subscribeMessageWindow,
@@ -29,13 +31,20 @@ export const EMPTY_STATE: MessageWindowState = {
     preferLatestOnActivation: false,
     isLoadingMore: false,
     warning: null,
+    // MessageWindowState requires this (TS2741): the merge dropped it from
+    // EMPTY_STATE while the store kept the field and its default.
     pendingGapRecovery: false,
     viewMode: 'tail',
     requiresLatestReset: false,
     hasMoreNewer: false,
+    newestPositionAt: null,
+    newestPositionSeq: null,
+    contextNewestAt: null,
+    contextNewestSeq: null,
     messagesVersion: 0,
     historyVersion: 0,
     tailRevision: 0,
+    historySeekActive: false,
 }
 
 export function useMessages(
@@ -65,12 +74,17 @@ export function useMessages(
     messagesVersion: number
     historyVersion: number
     tailRevision: number
+    historySeekActive: boolean
     loadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
-    loadNewer: (resolvePreserveMessageId?: () => string | null) => Promise<NewerLoadOutcome>
+    loadNewer: (
+        preserveMessageId?: string | null | (() => string | null | undefined)
+    ) => Promise<NewerLoadOutcome>
     loadMessageContext: (messageId: string) => Promise<boolean>
     cancelLoadMore: () => void
     refetch: () => Promise<void>
     setViewMode: (mode: MessageViewMode) => void
+    seekToMessage: (hubMessageId: string) => Promise<boolean>
+    returnToLatest: () => Promise<void>
     jumpToTail: () => void
 } {
     const initialSyncKey = api && sessionId ? sessionId : null
@@ -101,6 +115,10 @@ export function useMessages(
             // Avoid fetching the latest 200 messages first: inactive sessions
             // can contain very large tool payloads, and that request can delay
             // the much smaller, targeted context request for a long time.
+            // Enter history mode BEFORE marking the initial sync ready. The
+            // merge dropped this line, so a search-target open that restored a
+            // legacy cached window stayed in 'tail' mode even though the window
+            // it had just loaded is a history window.
             setMessageViewMode(sessionId, 'history')
             setInitialSyncReadyKey(sessionId)
             return () => {
@@ -126,11 +144,18 @@ export function useMessages(
         return await fetchOlderMessages(api, sessionId, { onBeforeApply })
     }, [api, sessionId])
 
-    const loadNewer = useCallback(async (resolvePreserveMessageId?: () => string | null) => {
+    const loadNewer = useCallback(async (
+        preserveMessageId?: string | null | (() => string | null | undefined)
+    ) => {
         if (!api || !sessionId) {
             return { kind: 'stopped', reason: 'unavailable' } as const
         }
-        return await fetchNewerMessages(api, sessionId, { resolvePreserveMessageId })
+        if (typeof preserveMessageId === 'function') {
+            return await fetchNewerMessages(api, sessionId, {
+                resolvePreserveMessageId: preserveMessageId
+            })
+        }
+        return await fetchNewerMessages(api, sessionId, { preserveMessageId })
     }, [api, sessionId])
 
     const cancelLoadMore = useCallback(() => {
@@ -166,6 +191,16 @@ export function useMessages(
         }
     }, [api, sessionId])
 
+    const seek = useCallback(async (hubMessageId: string) => {
+        if (!api || !sessionId) return false
+        return await seekToMessage(api, sessionId, hubMessageId)
+    }, [api, sessionId])
+
+    const returnToLatest = useCallback(async () => {
+        if (!api || !sessionId) return
+        await returnToLatestMessages(api, sessionId)
+    }, [api, sessionId])
+
     return {
         messages: state.messages,
         readThroughRevision: state.readThroughRevision,
@@ -193,12 +228,15 @@ export function useMessages(
         messagesVersion: state.messagesVersion,
         historyVersion: state.historyVersion,
         tailRevision: state.tailRevision,
+        historySeekActive: state.historySeekActive,
         loadMore,
         loadNewer,
         loadMessageContext: loadMessageContextForSession,
         cancelLoadMore,
         refetch,
         setViewMode,
+        seekToMessage: seek,
+        returnToLatest,
         jumpToTail,
     }
 }

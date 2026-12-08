@@ -74,14 +74,10 @@ export function findConversationMessageTextRange(anchor: HTMLElement, query: str
             if (/\s/.test(character)) {
                 if (normalizedText.endsWith(' ')) continue
                 normalizedText += ' '
-                positions.push({ node, offset })
             } else {
-                const normalizedCharacter = character.toLocaleLowerCase()
-                normalizedText += normalizedCharacter
-                for (let normalizedOffset = 0; normalizedOffset < normalizedCharacter.length; normalizedOffset += 1) {
-                    positions.push({ node, offset })
-                }
+                normalizedText += character.toLocaleLowerCase()
             }
+            positions.push({ node, offset })
         }
     }
 
@@ -114,15 +110,6 @@ function getConversationMessageCandidates(messageId: string): HTMLElement[] {
 
     for (const element of document.querySelectorAll<HTMLElement>('[data-hapi-source-message-id]')) {
         if (element.getAttribute('data-hapi-source-message-id') === messageId) add(element)
-    }
-
-    // Per-part ids before the group-wide marker below: a block that kept both
-    // its live and terminal rows only exposes the first as
-    // data-hapi-source-message-id, and falling through to the group marker
-    // would match the first occurrence anywhere in the joined reply.
-    for (const element of document.querySelectorAll<HTMLElement>('[data-hapi-source-part-message-ids]')) {
-        const partIds = element.getAttribute('data-hapi-source-part-message-ids')?.split(/\s+/) ?? []
-        if (partIds.includes(messageId)) add(element)
     }
 
     add(document.getElementById(getConversationMessageAnchorId(messageId)))

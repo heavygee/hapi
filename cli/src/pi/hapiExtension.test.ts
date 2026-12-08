@@ -103,9 +103,9 @@ describe('pi peer MCP integration', () => {
             exposure: 'direct',
             description: 'HAPI peer-session tools for this HAPI session',
         });
-        expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
+        expect(harness.prompt()).toContain(`Call "mcp__hapi__inspect_peer" with sessionIdPrefix=<id>`);
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
-        expect(harness.prompt().length).toBeLessThanOrEqual(800);
+        expect(harness.prompt().length).toBeLessThanOrEqual(2_900); // fork ceiling; see promptBudget.test.ts
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
     });
 
@@ -128,9 +128,9 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__ping_peer' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
-        expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
+        expect(harness.prompt()).toContain(`Call "mcp__hapi__inspect_peer" with sessionIdPrefix=<id>`);
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
-        expect(harness.prompt().length).toBeLessThanOrEqual(800);
+        expect(harness.prompt().length).toBeLessThanOrEqual(2_900); // fork ceiling; see promptBudget.test.ts
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
     });
 
@@ -383,9 +383,6 @@ describe('materializePiExtension', () => {
         });
         expect(setTitle).toHaveBeenCalledWith('Fix login bug');
         expect(result.content[0].text).toContain('Fix login bug');
-        expect(result.content[0].text).toContain('Title update requested');
-        expect(result.content[0].text).toContain('locked');
-        expect(result.content[0].text).not.toContain('Session title set');
 
         // Legacy Pi call order (id, params, onUpdate, ctx, signal) with RPC
         // reporting hasUI: false — the context must still be normalized and

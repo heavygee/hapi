@@ -38,6 +38,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
     const openedRef = useRef(false)
     const sessionRef = useRef(sessionId)
     const titleLockButtonRef = useRef<HTMLButtonElement>(null)
+    const inputRef = useRef<HTMLInputElement>(null)
     const titleLockFue = useFue('session-title-lock')
 
     const handleClose = () => {
@@ -65,6 +66,14 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
             setDraftSource('manual')
             setDraftEdited(false)
             setIsGenerating(false)
+            // Fork behaviour upstream does not have: focus the field and select
+            // the existing title so a rename is type-over, not click-and-edit.
+            // Kept on the first-open branch only — re-focusing on an SSE-driven
+            // re-render would steal the caret mid-edit.
+            setTimeout(() => {
+                inputRef.current?.focus()
+                inputRef.current?.select()
+            }, 100)
         } else if (!padlockTouched) {
             // Keep the padlock draft aligned with hub locks when the user has not
             // toggled it (avoids submitting titleLocked:false over a new name_once stamp).
@@ -145,6 +154,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                 <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
                     <div className="relative">
                         <input
+                            ref={inputRef}
                             type="text"
                             value={name}
                             onChange={(e) => {

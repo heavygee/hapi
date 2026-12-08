@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { SyncEvent } from '../sync/syncEngine'
-import type { VisibilityState } from '../visibility/visibilityTracker'
-import type { VisibilityTracker } from '../visibility/visibilityTracker'
+import type { VisibilityState, VisibilityTracker } from '../visibility/visibilityTracker'
 
 export type SSESubscription = {
     id: string

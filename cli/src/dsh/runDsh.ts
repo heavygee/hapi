@@ -5,6 +5,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff'
 import { createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle'
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { formatUserMessageForAgent } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
 import type { AgentState, SessionPermissionMode } from '@/api/types'
@@ -52,6 +53,9 @@ export async function runDsh(opts: {
             reservedSessionId: opts.reservedSessionId,
             model: opts.model
         })
+    // sessionInfo is read below for metadata.dshSessionId (the native resume
+    // anchor); the merge dropped it from this destructure, leaving that read
+    // referring to a name that does not exist.
     const { api, session, sessionInfo } = bootstrap
     if (opts.existingSessionId && session.getMetadata()?.dshConfirmedNativeId !== undefined) {
         throw new Error('Existing DSH session retained native-id confirmation after bootstrap')
@@ -111,8 +115,14 @@ export async function runDsh(opts: {
         queue.push(
             // Non-image attachments keep the @path text form; inline-capable
             // images ride the mode and become ACP image content blocks at
-            // prompt time (utils/dshPromptContent).
-            formatDshUserMessage(message.content.text, message.content.attachments),
+            // prompt time (utils/dshPromptContent). Wrapped so peer-delivered
+            // messages still carry their sender nametag (annotatePeerDelivery);
+            // attachments are already folded in above, hence undefined here.
+            formatUserMessageForAgent(
+                formatDshUserMessage(message.content.text, message.content.attachments),
+                undefined,
+                message.meta
+            ),
             {
                 ...dshModeForPreference(currentModel),
                 ...(currentReasoningEffort !== undefined ? { modelReasoningEffort: currentReasoningEffort } : {}),

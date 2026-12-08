@@ -4,7 +4,7 @@ import { agyLoop } from './loop';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
-import type { AgentState } from '@/api/types';
+import type { AgentState, SessionEffort, SessionModel } from '@/api/types'
 import type { AgyMode, PermissionMode } from './types';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
@@ -12,7 +12,6 @@ import { createModeChangeHandler, createRunnerLifecycle } from '@/agent/runnerLi
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
-import type { SessionEffort, SessionModel } from '@/api/types';
 import { splitAgyModelSelection } from '@hapi/protocol';
 import { listAgyModels } from '@/modules/common/agyModels';
 import { parseAgySwarmBoardCommand } from './agySwarmBoard';
@@ -150,6 +149,9 @@ export async function runAgy(opts: {
                     sessionModel = selection.model;
                     sessionEffort = selection.effort;
                 }
+                // sessionConfigRpc Object.assigns this into the RPC `applied`
+                // payload, so the normalized model surfaces even when only
+                // effort was requested.
                 return selection;
             },
             onAfterApply: syncSessionMode

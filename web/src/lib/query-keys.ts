@@ -5,10 +5,22 @@ export const queryKeys = {
     messages: (sessionId: string) => ['messages', sessionId] as const,
     sessionContentSearch: (sessionId: string, query: string) => ['session-content-search', sessionId, query] as const,
     machines: ['machines'] as const,
+    boards: ['boards'] as const,
+    boardItems: (boardId: string) => ['board-items', boardId] as const,
+    // Prefix-only, for invalidating every configured board's items cache at
+    // once (useBoardItemActions, Codex review hapi#238) — the same issue can
+    // be a member of more than one board (e.g. an unfiltered project and one
+    // of its saved views), so a write started from board A must not leave
+    // board B's cache silently stale, with no polling to ever self-correct.
+    boardItemsAll: ['board-items'] as const,
+    boardAssignableUsers: (boardId: string, url: string, search: string) => ['board-assignable-users', boardId, url, search] as const,
+    issueTemplates: (boardId: string, repo: string) => ['issue-templates', boardId, repo] as const,
+    boardItemComments: (boardId: string, url: string) => ['board-item-comments', boardId, url] as const,
     sqliteStorage: ['sqlite-storage'] as const,
     hubSettings: ['hub-settings'] as const,
     passkeys: ['passkeys'] as const,
     usageSummary: (range: string, timeZone: string) => ['usage-summary', range, timeZone] as const,
+    upgradeInfo: ['upgrade-info'] as const,
     usageQuotas: ['usage-quotas'] as const,
     machineAgentQuotas: (machineId: string) => ['machine-agent-quotas', machineId] as const,
     machineCodexModels: (machineId: string) => ['machine-codex-models', machineId] as const,
@@ -42,12 +54,15 @@ export const queryKeys = {
     sessionKimiModels: (sessionId: string) => ['session-kimi-models', sessionId] as const,
     sessionKimiReasoningEffortOptions: (sessionId: string, model: string | null) => ['session-kimi-reasoning-effort-options', sessionId, model] as const,
     sessionGrokReasoningEffortOptions: (sessionId: string) => ['session-grok-reasoning-effort-options', sessionId] as const,
+    // Needed by useClaudeModels, which was absent here along with this key.
+    machineClaudeModels: (machineId: string) => ['machine-claude-models', machineId] as const,
     machineAgyModels: (machineId: string) => ['machine-agy-models', machineId] as const,
     machineDshModels: (machineId: string) => ['machine-dsh-models', machineId] as const,
     sessionDshModels: (sessionId: string) => ['session-dsh-models', sessionId] as const,
     machinePiModels: (machineId: string) => ['machine-pi-models', machineId] as const,
-    machineClaudeModels: (machineId: string) => ['machine-claude-models', machineId] as const,
     skills: (sessionId: string) => ['skills', sessionId] as const,
     scratchlist: (sessionId: string) => ['scratchlist', sessionId] as const,
+    sessionSystemEvents: (sessionId: string, filter: string) => ['session-system-events', sessionId, filter] as const,
     features: ['features'] as const,
+    kitchenStatus: ['kitchen-status'] as const,
 }

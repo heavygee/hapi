@@ -12,17 +12,21 @@ import Foundation
 public enum ClaudeModels {
     /// Preset ids in declaration (picker) order.
     public static let presets: [String] = [
-        "opus",
-        "fable",
         "sonnet",
-        "haiku",
+        "sonnet[1m]",
+        "opus",
+        "opus[1m]",
+        "fable",
+        "fable[1m]",
     ]
 
     private static let labels: [String: String] = [
-        "opus": "Opus",
-        "fable": "Fable",
         "sonnet": "Sonnet",
-        "haiku": "Haiku",
+        "sonnet[1m]": "Sonnet 1M",
+        "opus": "Opus",
+        "opus[1m]": "Opus 1M",
+        "fable": "Fable",
+        "fable[1m]": "Fable 1M",
     ]
 
     /// `getClaudeModelLabel`: trimmed lookup; unknown/blank → nil.

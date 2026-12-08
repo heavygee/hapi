@@ -3,7 +3,6 @@
 package app.hapi.companion.feature.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.data.api.ApiError
 import app.hapi.protocol.wire.HubSettingsResponse

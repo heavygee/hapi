@@ -30,6 +30,10 @@ vi.mock('@/lib/app-context', () => ({
     })
 }))
 
+vi.mock('@/hooks/queries/useSession', () => ({
+    useSession: () => ({ session: { metadata: { path: '/workspace/project' } } }),
+}))
+
 vi.mock('@/hooks/useAppGoBack', () => ({ useAppGoBack: () => vi.fn() }))
 
 vi.mock('@/lib/shiki', () => ({

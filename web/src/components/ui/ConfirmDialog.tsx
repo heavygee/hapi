@@ -18,16 +18,18 @@ type ConfirmDialogProps = {
     confirmingLabel: string
     onConfirm: () => Promise<void>
     isPending: boolean
-    isConfirmDisabled?: boolean
-    allowDismissWhilePending?: boolean
     /** Error-dialog mode: a single Retry action, dismissed via Esc/backdrop/X. */
     hideCancel?: boolean
     /** Stay open after a successful confirm (the caller unmounts or swaps the
      * dialog when the follow-up work completes). */
     keepOpenAfterConfirm?: boolean
-    onBackgroundError?: (message: string) => void
     destructive?: boolean
     centerTitle?: boolean
+    isConfirmDisabled?: boolean
+    /** Lets Cancel/overlay dismiss the dialog while onConfirm is still pending. */
+    allowDismissWhilePending?: boolean
+    /** A later onConfirm rejection after a dismiss-while-pending close reports here instead of the (already closed) inline error. */
+    onBackgroundError?: (message: string) => void
 }
 
 export function ConfirmDialog(props: ConfirmDialogProps) {
@@ -41,29 +43,32 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         confirmingLabel,
         onConfirm,
         isPending,
+        destructive = false,
+        centerTitle = false,
         isConfirmDisabled = false,
         allowDismissWhilePending = false,
         hideCancel = false,
         keepOpenAfterConfirm = false,
-        onBackgroundError,
-        destructive = false,
-        centerTitle = false
+        onBackgroundError
     } = props
 
     const [error, setError] = useState<string | null>(null)
-    const openRef = useRef(isOpen)
-    openRef.current = isOpen
-    useEffect(() => {
-        openRef.current = isOpen
-        return () => { openRef.current = false }
-    }, [isOpen])
+    const dismissedWhilePendingRef = useRef(false)
 
     // Clear error when dialog opens/closes
     useEffect(() => {
         if (isOpen) {
             setError(null)
+            dismissedWhilePendingRef.current = false
         }
     }, [isOpen])
+
+    const handleClose = () => {
+        if (isPending && allowDismissWhilePending) {
+            dismissedWhilePendingRef.current = true
+        }
+        onClose()
+    }
 
     const handleConfirm = async () => {
         setError(null)
@@ -75,16 +80,16 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
                 err instanceof Error && err.message
                     ? err.message
                     : t('dialog.error.default')
-            if (openRef.current) {
-                setError(message)
-            } else {
+            if (dismissedWhilePendingRef.current) {
                 onBackgroundError?.(message)
+            } else {
+                setError(message)
             }
         }
     }
 
     return (
-        <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+        <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
             <DialogContent className="max-w-sm">
                 <DialogHeader className={centerTitle ? 'pr-0' : undefined}>
                     <DialogTitle
@@ -110,7 +115,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
                         <Button
                             type="button"
                             variant="secondary"
-                            onClick={onClose}
+                            onClick={handleClose}
                             disabled={isPending && !allowDismissWhilePending}
                         >
                             {t(isPending && allowDismissWhilePending ? 'button.close' : 'button.cancel')}

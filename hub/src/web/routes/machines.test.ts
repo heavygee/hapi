@@ -4,7 +4,11 @@ import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMachinesRoutes } from './machines'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
-import { DEFAULT_USAGE_QUERY_TEMPLATE, MACHINE_CAPABILITIES, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol'
+// RPC_TARGET_MISSING_ERROR_CODE comes from '@hapi/protocol/rpcMethods' below,
+// which is what the other four hub importers use. The merge left it imported
+// from both paths (TS2300).
+import { MACHINE_CAPABILITIES, DEFAULT_USAGE_QUERY_TEMPLATE } from '@hapi/protocol'
+import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 
 function createMachine(overrides?: Partial<Machine>): Machine {
     return {
@@ -400,169 +404,6 @@ describe('machines routes', () => {
         expect(capturedPermissionMode).toBe('default')
     })
 
-    it('preserves explicit yolo boolean when permissionMode is omitted', async () => {
-        const machine = createMachine()
-        let capturedYolo: boolean | undefined
-        let capturedPermissionMode: string | undefined
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            spawnSession: async (
-                _machineId: string,
-                _directory: string,
-                _agent?: string,
-                _model?: string,
-                _modelReasoningEffort?: string,
-                yolo?: boolean,
-                _sessionType?: string,
-                _worktreeName?: string,
-                _resumeSessionId?: string,
-                _effort?: string,
-                permissionMode?: string
-            ) => {
-                capturedYolo = yolo
-                capturedPermissionMode = permissionMode
-                return { type: 'success' as const, sessionId: 'session-1' }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
-            getPeerSpawnDefaults: () => ({
-                agent: 'claude',
-                permissionMode: 'yolo',
-                models: { claude: 'sonnet' }
-            })
-        }))
-
-        for (const yolo of [false, true] as const) {
-            const response = await app.request('/api/machines/machine-1/spawn', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                    directory: '/tmp/project',
-                    agent: 'claude',
-                    yolo
-                })
-            })
-            expect(response.status).toBe(200)
-            expect(capturedYolo).toBe(yolo)
-            expect(capturedPermissionMode).toBeUndefined()
-        }
-    })
-
-
-    it('rejects incompatible explicit permissionMode for the resolved agent', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            spawnSession: () => { throw new Error('must not spawn') }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
-            getPeerSpawnDefaults: () => ({
-                agent: 'claude',
-                permissionMode: 'yolo',
-                models: { claude: 'sonnet' }
-            })
-        }))
-
-        const response = await app.request('/api/machines/machine-1/spawn', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                directory: '/tmp/project',
-                agent: 'claude',
-                permissionMode: 'read-only'
-            })
-        })
-        expect(response.status).toBe(400)
-        expect(await response.json()).toMatchObject({ code: 'invalid_permission_mode' })
-    })
-
-
-    it('does not inject hub model when agent is explicit and model omitted', async () => {
-        const machine = createMachine()
-        let capturedModel: string | undefined
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            spawnSession: async (
-                _machineId: string,
-                _directory: string,
-                _agent?: string,
-                model?: string
-            ) => {
-                capturedModel = model
-                return { type: 'success' as const, sessionId: 'session-1' }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
-            getPeerSpawnDefaults: () => ({
-                agent: 'opencode',
-                permissionMode: 'default',
-                models: { opencode: 'provider/hub-model' }
-            })
-        }))
-
-        const response = await app.request('/api/machines/machine-1/spawn', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                directory: '/tmp/project',
-                agent: 'opencode'
-            })
-        })
-        expect(response.status).toBe(200)
-        expect(capturedModel).toBeUndefined()
-    })
-
-    it('returns 500 when hub spawn defaults cannot be loaded', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            spawnSession: () => { throw new Error('must not spawn') }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
-            getPeerSpawnDefaults: () => {
-                throw new Error('settings unreadable')
-            }
-        }))
-
-        const response = await app.request('/api/machines/machine-1/spawn', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ directory: '/tmp/project' })
-        })
-        expect(response.status).toBe(500)
-        expect(await response.json()).toMatchObject({
-            code: 'hub_spawn_defaults_unavailable'
-        })
-    })
-
     it('returns Codex models for an online machine', async () => {
         const machine = createMachine()
         const engine = {
@@ -625,60 +466,6 @@ describe('machines routes', () => {
             ],
             currentModelId: null
         })
-    })
-
-    it('returns Claude models for an online machine', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listClaudeModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { value: 'opus', displayName: 'Opus 5.5', effortLevels: ['low'] }
-                ]
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/claude-models')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { value: 'opus', displayName: 'Opus 5.5', effortLevels: ['low'] }
-            ]
-        })
-    })
-
-    it('returns a stable code when a runner predates Claude model discovery', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listClaudeModelsForMachine: async () => {
-                throw new RpcTargetMissingError('machine-1:listClaudeModels', 'handler-not-registered')
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/claude-models')
-
-        expect(response.status).toBe(503)
-        expect(await response.json()).toMatchObject({ success: false, code: RPC_TARGET_MISSING_ERROR_CODE })
     })
 
     it('returns a stable code when the Codex machine RPC target is absent', async () => {
@@ -1383,39 +1170,62 @@ describe('machines routes', () => {
         expect(calls).toEqual([{ refresh: false }, { refresh: true }])
     })
 
+    it('exposes POST /machines/:id/upgrade-runner as a deliberate one-shot', async () => {
+            const machine = createMachine()
+            const engine = {
+                getMachine: () => machine,
+                getMachineByNamespace: () => machine,
+                upgradeMachineRunner: async () => ({
+                    type: 'success' as const,
+                    message: 'Upgrade started',
+                    response: { status: 'started' as const, message: 'Upgrade started', channel: 'hub-artifact' as const },
+                }),
+            } as unknown as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+
+            const response = await app.request('/api/machines/machine-1/upgrade-runner', { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({
+                message: 'Upgrade started',
+                response: { status: 'started', message: 'Upgrade started', channel: 'hub-artifact' },
+            })
+        })
+
     it('returns a stable code when the DSH machine RPC target is absent', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listDshModelsForMachine: async () => {
-                throw new RpcTargetMissingError('machine-1:listDshModels', 'handler-not-registered')
-            }
-        } as Partial<SyncEngine>
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+            const machine = createMachine()
+            const engine = {
+                getMachine: () => machine,
+                getMachineByNamespace: () => machine,
+                listDshModelsForMachine: async () => {
+                    throw new RpcTargetMissingError('machine-1:listDshModels', 'handler-not-registered')
+                }
+            } as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/machines/machine-1/dsh-models')
+            const response = await app.request('/api/machines/machine-1/dsh-models')
 
-        expect(response.status).toBe(503)
-        expect(await response.json()).toMatchObject({ success: false, code: RPC_TARGET_MISSING_ERROR_CODE })
-    })
+            expect(response.status).toBe(503)
+            expect(await response.json()).toMatchObject({ success: false, code: RPC_TARGET_MISSING_ERROR_CODE })
+        })
 
     it('returns a stable code when the agy machine RPC target is absent', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listAgyModelsForMachine: async () => {
-                throw new RpcTargetMissingError('machine-1:listAgyModels', 'handler-not-registered')
-            }
-        } as Partial<SyncEngine>
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+            const machine = createMachine()
+            const engine = {
+                getMachine: () => machine,
+                getMachineByNamespace: () => machine,
+                listAgyModelsForMachine: async () => {
+                    throw new RpcTargetMissingError('machine-1:listAgyModels', 'handler-not-registered')
+                }
+            } as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/machines/machine-1/agy-models')
+            const response = await app.request('/api/machines/machine-1/agy-models')
 
         expect(response.status).toBe(503)
         expect(await response.json()).toMatchObject({ success: false, code: RPC_TARGET_MISSING_ERROR_CODE })

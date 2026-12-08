@@ -101,6 +101,6 @@ private fun QuestionAnswerCard(
 }
 
 @Composable
-internal fun QuestionMarkdown(text: String) {
+private fun QuestionMarkdown(text: String) {
     if (text.length > TOOL_TEXT_PAGE_SIZE) ToolTextContent(code = text, language = "markdown") else Markdown(text)
 }

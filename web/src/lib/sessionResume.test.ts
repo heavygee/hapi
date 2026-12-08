@@ -201,25 +201,34 @@ describe('sessionResume', () => {
         }), 3)).toBe(true)
     })
 
-    it('uses dshSessionId and ignores stale cross-flavor metadata', () => {
+    it('does not infer a DSH resume id from stale cross-flavor metadata', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p',
             host: 'h',
             flavor: 'dsh',
-            claudeSessionId: 'stale-claude-id',
-            dshSessionId: 'dsh-session-1'
-        })).toBe('dsh-session-1')
+            claudeSessionId: 'stale-claude-id'
+        })).toBeUndefined()
     })
 
-    it('allows inactive DSH sessions with a native resume id', () => {
+    it('resolveAgentSessionIdFromMetadata returns dshSessionId for dsh flavor', () => {
+        expect(resolveAgentSessionIdFromMetadata({
+            path: '/p',
+            host: 'h',
+            flavor: 'dsh',
+            dshSessionId: 'dsh-native-1',
+            claudeSessionId: 'stale-claude-id',
+        })).toBe('dsh-native-1')
+    })
+
+    it('inactiveSessionCanResume allows dsh resume when dshSessionId exists', () => {
         expect(inactiveSessionCanResume(makeSession({
             metadata: {
                 path: '/tmp/project',
                 host: 'localhost',
                 flavor: 'dsh',
-                dshSessionId: 'dsh-session-1'
-            }
-        }), 4)).toBe(true)
+                dshSessionId: 'dsh-native-1',
+            },
+        }), 3)).toBe(true)
     })
 
     it('inactiveSessionCanResume rejects non-recovering flavors with messages but no flavor-specific id', () => {

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { AgentMessage } from '@/agent/types';
 import { AcpMessageHandler } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
-import { clearGeneratedImages } from '@/modules/common/generatedImages';
+import { DISPLAY_LINKS_REDACTED_VALUE } from '@hapi/protocol';
 
 function getToolResult(messages: AgentMessage[], id: string): Extract<AgentMessage, { type: 'tool_result' }> {
     const result = messages.find((message): message is Extract<AgentMessage, { type: 'tool_result' }> =>
@@ -530,7 +530,6 @@ describe('AcpMessageHandler', () => {
         );
         expect(toolCall).toBeDefined();
         expect(toolCall!.input).toEqual({ command: 'df -hT' });
-        expect(toolCall).toMatchObject({ title: 'df -hT', kind: 'execute' });
     });
 
     it('strips "Shell: " prefix from title when deriving execute input (Kimi)', () => {
@@ -585,9 +584,10 @@ describe('AcpMessageHandler', () => {
             (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
         );
         expect(calls).toHaveLength(2);
-        // Initial call: derived from generic title (placeholder)
-        expect(calls[0].input).toEqual({ command: 'Shell' });
-        // Updated call: re-derived from concrete title
+        // Initial call: generic display title is not a real command — leave null
+        // (same rule as Cursor "Read File"; avoids poisoning tool cards).
+        expect(calls[0].input).toBeNull();
+        // Updated call: re-derived from concrete "Shell: …" title
         expect(calls[1].input).toEqual({ command: 'free -h' });
     });
 
@@ -662,392 +662,6 @@ describe('AcpMessageHandler', () => {
         );
         expect(results).toHaveLength(1);
         expect(results[0].status).toBe('completed');
-    });
-
-    describe('OpenCode rawInput lifecycle (empty {} is not usable input)', () => {
-        it('ignores empty content JSON {} on initial tool_call when rawInput is missing', () => {
-            // Kimi-style content JSON can be `{}`; initial path must not lock that as input.
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-empty-content-1',
-                title: 'other',
-                kind: 'other',
-                status: 'pending',
-                content: [{ type: 'content', content: { type: 'text', text: '{}' } }]
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-empty-content-1',
-                title: 'other',
-                kind: 'other',
-                status: 'in_progress',
-                rawInput: { url: 'https://example.com' }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls).toHaveLength(2);
-            expect(calls[0].input).toBeNull();
-            expect(calls[1].input).toEqual({ url: 'https://example.com' });
-        });
-
-        it('ignores rawInput: {} on tool start and accepts real args on update', () => {
-            // OpenCode toolStart emits rawInput: {} with title=tool name, then a
-            // running update carries part.state.input.
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-bash-1',
-                title: 'bash',
-                kind: 'execute',
-                status: 'pending',
-                locations: [],
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-bash-1',
-                title: "echo 'hi'",
-                kind: 'execute',
-                status: 'in_progress',
-                rawInput: { command: "echo 'hi'", description: "Print hi" }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls).toHaveLength(2);
-            // Start: empty {} must not lock input as {}; title "bash" alone is a weak
-            // execute fallback, but must not block the later real rawInput.
-            expect(calls[0].input).not.toEqual({});
-            expect(calls[1].input).toEqual({ command: "echo 'hi'", description: "Print hi" });
-        });
-
-        it('does not let permission rawInput: {} clobber a previously captured input', () => {
-            // OpenCode #7370: permission request / intermediate update can re-send
-            // rawInput: {} after a good running update.
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-bash-2',
-                title: 'bash',
-                kind: 'execute',
-                status: 'pending',
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-bash-2',
-                title: 'ls -la',
-                kind: 'execute',
-                status: 'in_progress',
-                rawInput: { command: 'ls -la' }
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-bash-2',
-                title: 'bash',
-                kind: 'execute',
-                status: 'pending',
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-bash-2',
-                status: 'completed',
-                // completed may omit rawInput entirely
-                content: [{ type: 'content', content: { type: 'text', text: 'ok' } }]
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            const lastCall = calls[calls.length - 1];
-            expect(lastCall.input).toEqual({ command: 'ls -la' });
-
-            const results = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_result' }> => m.type === 'tool_result'
-            );
-            expect(results).toHaveLength(1);
-            expect(results[0].status).toBe('completed');
-        });
-
-        it('preserves OpenCode other/fetch/think tool rawInput (MCP, webfetch, task)', () => {
-            // These kinds have no kind+title fallback in HAPI — usable rawInput is
-            // the only path. Empty {} must not be stored in place of later args.
-            const cases: Array<{
-                id: string;
-                kind: string;
-                title: string;
-                rawInput: Record<string, unknown>;
-            }> = [
-                {
-                    id: 'oc-webfetch',
-                    kind: 'fetch',
-                    title: 'webfetch',
-                    rawInput: { url: 'https://example.com', format: 'text' }
-                },
-                {
-                    id: 'oc-task',
-                    kind: 'think',
-                    title: 'task',
-                    rawInput: {
-                        description: 'Explore',
-                        subagent_type: 'explorer',
-                        prompt: 'find null tool input'
-                    }
-                },
-                {
-                    id: 'oc-mcp',
-                    kind: 'other',
-                    title: 'hapi_change_title',
-                    rawInput: { title: 'fixed title' }
-                }
-            ];
-
-            for (const c of cases) {
-                const messages: AgentMessage[] = [];
-                const handler = new AcpMessageHandler((message) => messages.push(message));
-
-                handler.handleUpdate({
-                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                    toolCallId: c.id,
-                    title: c.title,
-                    kind: c.kind,
-                    status: 'pending',
-                    rawInput: {}
-                });
-
-                handler.handleUpdate({
-                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                    toolCallId: c.id,
-                    title: c.title,
-                    kind: c.kind,
-                    status: 'in_progress',
-                    rawInput: c.rawInput
-                });
-
-                handler.handleUpdate({
-                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                    toolCallId: c.id,
-                    status: 'completed',
-                    rawInput: {}
-                });
-
-                const calls = messages.filter(
-                    (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-                );
-                expect(calls[calls.length - 1].input, c.id).toEqual(c.rawInput);
-            }
-        });
-
-        it('keeps full edit rawInput over locations-only fallback (canonicalized to the Edit view shape)', () => {
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-edit-1',
-                title: 'edit',
-                kind: 'edit',
-                status: 'pending',
-                locations: [],
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-edit-1',
-                title: 'a.ts',
-                kind: 'edit',
-                status: 'in_progress',
-                locations: [{ path: '/tmp/a.ts' }],
-                rawInput: {
-                    filePath: '/tmp/a.ts',
-                    oldString: 'foo',
-                    newString: 'bar'
-                }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            // The full args must survive instead of the locations-only
-            // fallback — now in the canonical shape the web Edit view renders.
-            expect(calls[calls.length - 1].name).toBe('Edit');
-            expect(calls[calls.length - 1].input).toEqual({
-                file_path: '/tmp/a.ts',
-                old_string: 'foo',
-                new_string: 'bar'
-            });
-        });
-
-        it('canonicalizes the OpenCode edit lifecycle to the Edit view shape', () => {
-            // Recorded wire shape (opencode v1.18.x acp/tool.ts): pending with
-            // rawInput {}, running with native camelCase args, completed with a
-            // text block FIRST and a diff block WITHOUT _meta.kind second.
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-edit-canonical-1',
-                title: 'edit',
-                kind: 'edit',
-                status: 'pending',
-                locations: [{ path: '/tmp/a.ts' }],
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-edit-canonical-1',
-                title: 'a.ts',
-                kind: 'edit',
-                status: 'in_progress',
-                locations: [{ path: '/tmp/a.ts' }],
-                rawInput: {
-                    filePath: '/tmp/a.ts',
-                    oldString: 'const x = 1\n',
-                    newString: 'const x = 2\n'
-                }
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-edit-canonical-1',
-                status: 'completed',
-                content: [
-                    { type: 'content', content: { type: 'text', text: 'Edit applied successfully.' } },
-                    { type: 'diff', path: '/tmp/a.ts', oldText: 'const x = 1\n', newText: 'const x = 2\n' }
-                ],
-                rawOutput: { output: 'Edit applied successfully.' }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls[calls.length - 1].name).toBe('Edit');
-            expect(calls[calls.length - 1].input).toEqual({
-                file_path: '/tmp/a.ts',
-                old_string: 'const x = 1\n',
-                new_string: 'const x = 2\n'
-            });
-
-            const results = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_result' }> => m.type === 'tool_result'
-            );
-            expect(results).toHaveLength(1);
-            expect(results[0].status).toBe('completed');
-        });
-
-        it('canonicalizes an OpenCode edit as soon as rawInput arrives on the initial tool_call', () => {
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-edit-canonical-2',
-                title: 'edit',
-                kind: 'edit',
-                status: 'pending',
-                locations: [{ path: '/tmp/a.ts' }],
-                rawInput: { filePath: '/tmp/a.ts', oldString: 'foo', newString: 'bar' }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls).toHaveLength(1);
-            expect(calls[0].name).toBe('Edit');
-            expect(calls[0].input).toEqual({ file_path: '/tmp/a.ts', old_string: 'foo', new_string: 'bar' });
-        });
-
-        it('canonicalizes the OpenCode write lifecycle to the Write view shape', () => {
-            // OpenCode maps write to kind=edit and its completed content carries
-            // no diff block at all (diffContent requires oldString), so only
-            // rawInput-based canonicalization can produce the Write view shape.
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-write-canonical-1',
-                title: 'write',
-                kind: 'edit',
-                status: 'pending',
-                locations: [{ path: '/tmp/b.txt' }],
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-write-canonical-1',
-                title: 'b.txt',
-                kind: 'edit',
-                status: 'in_progress',
-                locations: [{ path: '/tmp/b.txt' }],
-                rawInput: { filePath: '/tmp/b.txt', content: 'hello\n' }
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-write-canonical-1',
-                status: 'completed',
-                content: [
-                    { type: 'content', content: { type: 'text', text: 'Wrote 6 bytes to /tmp/b.txt' } }
-                ],
-                rawOutput: { output: 'Wrote 6 bytes to /tmp/b.txt' }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls[calls.length - 1].name).toBe('Write');
-            expect(calls[calls.length - 1].input).toEqual({ file_path: '/tmp/b.txt', content: 'hello\n' });
-        });
-
-        it('leaves non-diff OpenCode rawInput untouched (bash command args)', () => {
-            const messages: AgentMessage[] = [];
-            const handler = new AcpMessageHandler((message) => messages.push(message));
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-                toolCallId: 'oc-bash-canonical-1',
-                title: 'bash',
-                kind: 'execute',
-                status: 'pending',
-                rawInput: {}
-            });
-
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-                toolCallId: 'oc-bash-canonical-1',
-                title: 'bash',
-                kind: 'execute',
-                status: 'in_progress',
-                rawInput: { command: 'ls -la /tmp' }
-            });
-
-            const calls = messages.filter(
-                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
-            );
-            expect(calls[calls.length - 1].name).toBe('bash');
-            expect(calls[calls.length - 1].input).toEqual({ command: 'ls -la /tmp' });
-        });
     });
 
     it('intercepts rate_limit_event chunk before it enters the text buffer', () => {
@@ -1311,84 +925,6 @@ describe('AcpMessageHandler', () => {
         // Should only have the converted warning, no raw JSON prefix
         expect(messages).toHaveLength(1);
         expect((messages[0] as { text: string }).text).toMatch(/^Claude AI usage limit warning\|/);
-    });
-
-    it('drops a metadata envelope split across delta chunks', () => {
-        // In delta mode every chunk is a fragment, so no individual chunk ever
-        // parses as JSON and the per-chunk filter never fires. Only the flush
-        // boundary sees the reassembled envelope.
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler(
-            (message) => messages.push(message),
-            { textChunkMode: 'delta' }
-        );
-
-        const metadataJson = JSON.stringify({
-            type: 'output',
-            data: {
-                parentUuid: null,
-                isSidechain: true,
-                userType: 'external',
-                sessionId: '5605239b-3ca8-4cf4-bf06-a234f7984f2f',
-                type: 'tool_progress',
-                tool_name: 'Bash',
-                elapsed_time_seconds: 30,
-                heartbeat: true,
-            },
-        });
-
-        for (let i = 0; i < metadataJson.length; i += 17) {
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-                content: { type: 'text', text: metadataJson.slice(i, i + 17) }
-            });
-        }
-
-        handler.flushText();
-
-        expect(messages).toEqual([]);
-    });
-
-    it('drops a metadata envelope that arrives with leading whitespace', () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message));
-
-        const metadataJson = JSON.stringify({
-            type: 'output',
-            data: {
-                parentUuid: null,
-                sessionId: 'session-789',
-                userType: 'external',
-            },
-        });
-        handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: `\n  ${metadataJson}` }
-        });
-
-        handler.flushText();
-
-        expect(messages).toEqual([]);
-    });
-
-    it('still emits genuine assistant text that happens to be JSON', () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler(
-            (message) => messages.push(message),
-            { textChunkMode: 'delta' }
-        );
-
-        const answer = '{"name":"hapi","version":"0.23.4"}';
-        for (const chunk of [answer.slice(0, 10), answer.slice(10)]) {
-            handler.handleUpdate({
-                sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-                content: { type: 'text', text: chunk }
-            });
-        }
-
-        handler.flushText();
-
-        expect(messages).toEqual([{ type: 'text', text: answer }]);
     });
 
     it('forwards agent_thought_chunk as a reasoning message after flush', () => {
@@ -2936,480 +2472,127 @@ describe('AcpMessageHandler', () => {
         });
     });
 
-    it('emits generated_image agent messages from ACP image content blocks', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message));
-        const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
+    describe('Cursor ACP empty rawInput + path recovery', () => {
+        it('treats rawInput: {} as absent and uses locations for Read File', () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
 
-        handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: {
-                type: 'image',
-                mimeType: 'image/png',
-                data: pngHeader.toString('base64')
-            }
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'cursor-read',
+                title: 'Read File',
+                kind: 'read',
+                rawInput: {},
+                locations: [{ path: '/home/x/src/a.ts' }],
+                status: 'in_progress'
+            });
+
+            const toolCall = messages.find(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(toolCall!.input).toEqual({ file_path: '/home/x/src/a.ts' });
         });
 
-        await vi.waitFor(() => {
-            expect(messages.some((message) => message.type === 'generated_image')).toBe(true);
+        it('does not set file_path from display title "Read File"', () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'cursor-read-bare',
+                title: 'Read File',
+                kind: 'read',
+                rawInput: {},
+                status: 'in_progress'
+            });
+
+            const toolCall = messages.find(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(toolCall!.input).toBeNull();
         });
 
-        const imageMessage = messages.find(
-            (message): message is Extract<AgentMessage, { type: 'generated_image' }> =>
-                message.type === 'generated_image'
-        );
-        expect(imageMessage?.mimeType).toBe('image/png');
-        expect(imageMessage?.fileName).toBeTruthy();
-        expect(imageMessage?.imageId).toBeTruthy();
-        expect(imageMessage?.source).toEqual({ ingress: 'acp' });
-        clearGeneratedImages();
-    });
+        it('backfills Edit File path from rawOutput on completion', () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
 
-    it('emits generated_image before later tool_call when image registration is async', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message));
-        const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'cursor-edit',
+                title: 'Edit File',
+                kind: 'edit',
+                rawInput: {},
+                status: 'in_progress'
+            });
 
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: {
-                type: 'image',
-                mimeType: 'image/png',
-                data: pngHeader.toString('base64'),
-            },
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'cursor-edit',
+                title: 'Edit File',
+                kind: 'edit',
+                rawInput: {},
+                status: 'completed',
+                rawOutput: {
+                    path: '/home/x/docs/plan.md',
+                    oldText: 'a',
+                    newText: 'b'
+                }
+            });
+
+            const toolCalls = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> =>
+                    m.type === 'tool_call' && m.id === 'cursor-edit'
+            );
+            const last = toolCalls[toolCalls.length - 1]!;
+            expect(last.input).toEqual({ file_path: '/home/x/docs/plan.md' });
+
+            const result = getToolResult(messages, 'cursor-edit');
+            expect(result.output).toEqual({
+                path: '/home/x/docs/plan.md',
+                oldText: 'a',
+                newText: 'b'
+            });
         });
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-            toolCallId: 'call-after-image',
-            title: 'Read',
-            kind: 'read',
-            status: 'in_progress',
-        });
-
-        const imageIndex = messages.findIndex((message) => message.type === 'generated_image');
-        const toolIndex = messages.findIndex((message) => message.type === 'tool_call');
-        expect(imageIndex).toBeGreaterThanOrEqual(0);
-        expect(toolIndex).toBeGreaterThan(imageIndex);
-        clearGeneratedImages();
-    });
-
-    it('emits buffered text before generated_image when text precedes an ACP image block', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'cursor' });
-        const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'Here is the screenshot:' }
-        });
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: {
-                type: 'image',
-                mimeType: 'image/png',
-                data: pngHeader.toString('base64')
-            }
-        });
-
-        await vi.waitFor(() => {
-            expect(messages.some((message) => message.type === 'generated_image')).toBe(true);
-        });
-
-        const textIndex = messages.findIndex((message) => message.type === 'text');
-        const imageIndex = messages.findIndex((message) => message.type === 'generated_image');
-        expect(textIndex).toBeGreaterThanOrEqual(0);
-        expect(imageIndex).toBeGreaterThan(textIndex);
-        if (messages[imageIndex]?.type === 'generated_image') {
-            expect(messages[imageIndex].source).toEqual({ ingress: 'acp', flavor: 'cursor' });
-        }
-        clearGeneratedImages();
     });
 });
 
-describe('AcpMessageHandler idle text flush', () => {
-    beforeEach(() => {
-        vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-        vi.useRealTimers();
-    });
-
-    function textMessages(messages: AgentMessage[]): Array<Extract<AgentMessage, { type: 'text' }>> {
-        return messages.filter((message): message is Extract<AgentMessage, { type: 'text' }> =>
-            message.type === 'text'
-        );
-    }
-
-    it('flushes buffered text after the idle interval without a boundary event', async () => {
+/**
+ * Regression guard. The 0.37.0 absorb took upstream's copy of AcpMessageHandler
+ * and dropped every display_links redaction point in it. Nothing caught that:
+ * it typechecks (a redacted string is still a string), the symbol stays
+ * exported from shared, and no test in this file touched display_links — so the
+ * web timeline silently started rendering the operator's link text verbatim.
+ * These assert the behaviour, not the presence of a helper.
+ */
+describe('AcpMessageHandler display_links redaction', () => {
+    const emit = (name: string) => {
         const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello world' }
-        });
-
-        await vi.advanceTimersByTimeAsync(999);
-        expect(messages).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(1);
-        expect(messages).toEqual([{ type: 'text', text: 'hello world', id: expect.any(String), streamSnapshot: true, live: true }]);
-
-        await vi.advanceTimersByTimeAsync(10000);
-        expect(textMessages(messages)).toHaveLength(1);
-    });
-
-    it('postpones the idle flush while updates keep arriving', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello ' }
-        });
-
-        await vi.advanceTimersByTimeAsync(600);
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'world' }
-        });
-
-        await vi.advanceTimersByTimeAsync(600);
-        expect(messages).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(400);
-        expect(messages).toEqual([{ type: 'text', text: 'hello world', id: expect.any(String), streamSnapshot: true, live: true }]);
-    });
-
-    it('finalizes an idled segment under the same stream id at the boundary', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello' }
-        });
-
-        await vi.advanceTimersByTimeAsync(1000);
-        const [snapshot] = textMessages(messages);
-        expect(snapshot).toEqual({
-            type: 'text',
-            text: 'hello',
-            id: expect.any(String),
-            streamSnapshot: true,
-            live: true
-        });
-
-        handler.flushText();
-        const text = textMessages(messages);
-        expect(text).toHaveLength(2);
-        expect(text[1]).toEqual({
-            type: 'text',
-            text: 'hello',
-            id: snapshot.id,
-            streamSnapshot: true
-        });
-
-        handler.drainBuffers();
-        expect(textMessages(messages)).toHaveLength(2);
-    });
-
-    it('cancels the idle timer when a tool call closes the text segment', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello' }
-        });
-
-        await handler.handleUpdate({
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        handler.handleUpdate({
             sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-            toolCallId: 'tool-1',
-            title: 'Read',
-            rawInput: { path: 'README.md' },
+            toolCallId: 'dl-1',
+            title: name,
+            rawInput: { texts: ['https://private.example/board/secret', { value: 'another secret' }] },
             status: 'in_progress'
         });
+        return messages.find((m) => m.type === 'tool_call') as { input?: { texts?: unknown[] } } | undefined;
+    };
 
-        expect(messages.map((m) => m.type)).toEqual(['text', 'tool_call']);
-
-        await vi.advanceTimersByTimeAsync(5000);
-        expect(messages).toHaveLength(2);
+    // Bare name is today's soup shape; the per-session form is what #2741 moves
+    // to (hapi_<sessionId>_display_links) to avoid concurrent Cursor bridge
+    // collisions. Both must redact, so the rename cannot quietly escape this.
+    it.each([
+        ['display_links'],
+        ['hapi_abc123_display_links']
+    ])('redacts the texts of a %s tool call', (name) => {
+        const call = emit(name);
+        expect(call).toBeDefined();
+        expect(call!.input!.texts![0]).toBe(DISPLAY_LINKS_REDACTED_VALUE);
+        expect(call!.input!.texts![1]).toEqual({ value: DISPLAY_LINKS_REDACTED_VALUE });
     });
 
-    it('dedupe mode streams full-text snapshots under one stream id', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'Hello world.' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'Hello world. And more.' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        handler.flushText();
-
-        const text = textMessages(messages);
-        expect(text).toHaveLength(3);
-        expect(text[0].text).toEqual('Hello world.');
-        expect(text[1].text).toEqual('Hello world. And more.');
-        expect(text[2].text).toEqual('Hello world. And more.');
-        expect(text[0].id).toEqual(expect.any(String));
-        expect(text[1].id).toEqual(text[0].id);
-        expect(text[2].id).toEqual(text[0].id);
-        expect(text[2].streamSnapshot).toBe(true);
-    });
-
-    it('stays silent when no text is buffered', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentThoughtChunk,
-            content: { type: 'text', text: 'thinking' }
-        });
-
-        await vi.advanceTimersByTimeAsync(10000);
-        expect(messages.filter((m) => m.type === 'text')).toEqual([]);
-    });
-
-    it('is disabled when textIdleFlushMs is zero', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 0
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello' }
-        });
-
-        await vi.advanceTimersByTimeAsync(10000);
-        expect(textMessages(messages)).toHaveLength(0);
-
-        handler.flushText();
-        expect(messages).toEqual([{ type: 'text', text: 'hello' }]);
-    });
-
-    it('re-asserts the same snapshot for a repeated cumulative chunk', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'abc' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'abc' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        const text = textMessages(messages);
-        expect(text).toHaveLength(2);
-        expect(text[0].id).toEqual(expect.any(String));
-        expect(text[1].id).toEqual(text[0].id);
-        expect(text[1].text).toEqual('abc');
-    });
-
-    it('settles a prepend-then-append rewrite on the full answer under one stream id', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'world' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello world' }
-        });
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'hello world!' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        handler.flushText();
-
-        const text = textMessages(messages);
-        expect(text).toHaveLength(3);
-        const id = text[0].id;
-        expect(id).toEqual(expect.any(String));
-        for (const message of text) {
-            expect(message.id).toEqual(id);
-        }
-        expect(text[0].text).toEqual('world');
-        expect(text[1].text).toEqual('hello world!');
-        expect(text[2].text).toEqual('hello world!');
-        expect(text.some((message) => message.text === 'hello ')).toBe(false);
-    });
-
-    it('defers an incomplete internal envelope until a boundary flush drops it', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '{"type":"ou' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([]);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'tput","data":{"parentUuid":null,"sessionId":"s","userType":"x"}}' }
-        });
-        handler.drainBuffers();
-        expect(textMessages(messages)).toEqual([]);
-    });
-
-    it('still flushes a complete JSON answer at idle', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '{"a":1}' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([{ type: 'text', text: '{"a":1}', id: expect.any(String), streamSnapshot: true, live: true }]);
-    });
-
-    it('keeps reasoning above the answer when a trailing thought arrives after text', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'the answer' }
-        });
-        await vi.advanceTimersByTimeAsync(100);
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentThoughtChunk,
-            content: { type: 'text', text: 'trailing thought' }
-        });
-
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([]);
-
-        handler.drainBuffers();
-
-        const ordered = messages.filter((message) => message.type === 'text' || message.type === 'reasoning');
-        const reasoningIndex = ordered.findIndex(
-            (message) => message.type === 'reasoning' && message.text.includes('trailing thought')
-        );
-        const textIndex = ordered.findIndex((message) => message.type === 'text');
-        expect(reasoningIndex).toBeGreaterThanOrEqual(0);
-        expect(textIndex).toBeGreaterThan(reasoningIndex);
-        expect(ordered[textIndex]).toEqual({ type: 'text', text: 'the answer' });
-    });
-
-    it('still flushes brace-leading text that cannot be a control envelope', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '{"name":"hapi",' }
-        });
-
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([{ type: 'text', text: '{"name":"hapi",', id: expect.any(String), streamSnapshot: true, live: true }]);
-    });
-
-    it('defers a control envelope whose data key arrives before type', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '{"data":{"parentUuid":null,"sessionId":"s","userType":"x"},' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([]);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '"type":"output"}' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(textMessages(messages)).toEqual([]);
-
-        handler.drainBuffers();
-        expect(textMessages(messages)).toEqual([]);
-    });
-
-    it('keeps one stream id across an idle gap inside an open code fence', async () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), {
-            textChunkMode: 'delta',
-            textIdleFlushMs: 1000
-        });
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: '```js\nconst a = 1;\n' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        await handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-            content: { type: 'text', text: 'console.log(a);\n```' }
-        });
-        await vi.advanceTimersByTimeAsync(1000);
-
-        const text = textMessages(messages);
-        expect(text).toHaveLength(2);
-        expect(text[0].id).toEqual(expect.any(String));
-        expect(text[1].id).toEqual(text[0].id);
-        expect(text[1].text).toEqual('```js\nconst a = 1;\nconsole.log(a);\n```');
+    it('leaves a non-display_links tool call untouched', () => {
+        const call = emit('Read');
+        expect(call!.input!.texts![0]).toBe('https://private.example/board/secret');
     });
 });

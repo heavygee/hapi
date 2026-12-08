@@ -1,0 +1,8 @@
+# Hub test configuration.
+#
+# `preload` clears ambient provider env before any test file runs — see
+# test-setup.ts for why (an operator's real HAPI_TITLE_PROVIDER_* export
+# otherwise changes what the suite exercises and fails timing-sensitive
+# session-cache tests).
+[test]
+preload = ["./test-setup.ts"]

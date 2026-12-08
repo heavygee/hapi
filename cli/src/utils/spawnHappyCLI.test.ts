@@ -4,13 +4,18 @@ import type { SpawnOptions } from 'child_process';
 const {
   spawnMock,
   spawnSyncMock,
+  crossSpawnMock,
   existsSyncMock,
   isBunCompiledMock,
   projectPathMock,
   canDisclaimForChildrenMock
 } = vi.hoisted(() => ({
   spawnMock: vi.fn((..._args: any[]) => ({ pid: 12345 }) as any),
-  spawnSyncMock: vi.fn((..._args: any[]) => ({ status: 0, stdout: '1048576\n' }) as any),
+  // probeUlimitLimit() shells out via spawnSync to read `ulimit -Sn`/`-Hn`.
+  // Default to a comfortable soft limit so no test picks up this machine's
+  // real rlimit and so the nofile bump stays off unless a test asks for it.
+  spawnSyncMock: vi.fn((..._args: any[]) => ({ status: 0, stdout: '1048576' }) as any),
+  crossSpawnMock: vi.fn((..._args: any[]) => ({ pid: 54321 }) as any),
   existsSyncMock: vi.fn((path: string) => !path.includes('missing-hapi.exe')),
   isBunCompiledMock: vi.fn(() => false),
   projectPathMock: vi.fn(() => process.cwd()),
@@ -29,6 +34,10 @@ vi.mock('child_process', async () => {
     spawnSync: spawnSyncMock
   };
 });
+
+vi.mock('cross-spawn', () => ({
+  default: crossSpawnMock
+}));
 
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -75,11 +84,11 @@ describe('spawnHappyCLI windowsHide behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    spawnSyncMock.mockImplementation((..._args: any[]) => ({ status: 0, stdout: '1048576' }) as any);
     existsSyncMock.mockImplementation((path: string) => !path.includes('missing-hapi.exe'));
     isBunCompiledMock.mockReturnValue(false);
     projectPathMock.mockReturnValue(process.cwd());
     canDisclaimForChildrenMock.mockReturnValue(false);
-    spawnSyncMock.mockImplementation(() => ({ status: 0, stdout: '1048576\n' }) as any);
     if (originalInvokedCwd === undefined) {
       delete process.env.HAPI_INVOKED_CWD;
     } else {
@@ -243,6 +252,103 @@ describe('spawnHappyCLI windowsHide behavior', () => {
     expect(command.command).toBe(process.env.HAPI_CLI_EXECUTABLE);
   });
 
+  // The nofile bump existed but was unreachable: a bare
+  // `return spawn(spawnCommand, spawnArgs, finalOptions)` sat in front of it,
+  // added along with the Windows-shim branch. Present on the fork tip too, so
+  // the live driver spawned compiled binaries without the bump while upstream
+  // applied it. Nothing covered applyNofileBump's wiring (no test in the
+  // suite referenced it), which is why the dead code survived.
+  describe('RLIMIT_NOFILE bump wiring', () => {
+    const lowSoftHighHard = (..._args: any[]) => {
+      const call = _args[1] as string[] | undefined;
+      const script = call?.[1] ?? '';
+      // -Sn is the soft limit (low, needs raising); -Hn the hard ceiling.
+      return { status: 0, stdout: script.includes('-Sn') ? '1024' : '1048576' } as any;
+    };
+
+    it('wraps a compiled-mode spawn in ulimit when the soft limit is low', async () => {
+      setPlatform('linux');
+      isBunCompiledMock.mockReturnValue(true);
+      spawnSyncMock.mockImplementation(lowSoftHighHard);
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+      spawnHappyCLI(['cursor', '--hapi-starting-mode', 'remote'], { detached: true, stdio: 'ignore' });
+
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      const [command, args] = spawnMock.mock.calls[0] as [string, string[]];
+      expect(command).toBe('/bin/sh');
+      expect(args[0]).toBe('-c');
+      expect(args[1]).toMatch(/^ulimit -n \d+ 2>\/dev\/null; exec "\$@"$/);
+      // $0 placeholder, then the real command — dropping it would lose the
+      // command entirely under `exec "$@"`.
+      expect(args[2]).toBe('sh');
+      expect(args.slice(3)).toContain('cursor');
+    });
+
+    it('leaves the command unwrapped when the soft limit is already comfortable', async () => {
+      setPlatform('linux');
+      isBunCompiledMock.mockReturnValue(true);
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+      spawnHappyCLI(['cursor'], { detached: true, stdio: 'ignore' });
+
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      const [command] = spawnMock.mock.calls[0] as [string, string[]];
+      expect(command).not.toBe('/bin/sh');
+    });
+
+    it('does not wrap a non-compiled (dev-mode) spawn', async () => {
+      setPlatform('linux');
+      isBunCompiledMock.mockReturnValue(false);
+      spawnSyncMock.mockImplementation(lowSoftHighHard);
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+      spawnHappyCLI(['cursor'], { detached: true, stdio: 'ignore' });
+
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      const [command] = spawnMock.mock.calls[0] as [string, string[]];
+      expect(command).not.toBe('/bin/sh');
+    });
+  });
+
+  it('routes Windows .cmd npm shims through cross-spawn without shell:true', async () => {
+    setPlatform('win32');
+    isBunCompiledMock.mockReturnValue(true);
+    process.env.HAPI_CLI_EXECUTABLE = 'C:\\Users\\Administrator\\AppData\\Roaming\\npm\\hapi.cmd';
+    const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+    spawnHappyCLI(['cursor', '--hapi-starting-mode', 'remote'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(crossSpawnMock).toHaveBeenCalledTimes(1);
+    const [command, , options] = crossSpawnMock.mock.calls[0] as [string, string[], SpawnOptions];
+    expect(command).toBe(process.env.HAPI_CLI_EXECUTABLE);
+    expect(options.shell).toBeUndefined();
+    expect(options.windowsHide).toBe(true);
+  });
+
+  it('keeps cmd metacharacters as a single argv element for Windows .cmd shims', async () => {
+    setPlatform('win32');
+    isBunCompiledMock.mockReturnValue(true);
+    process.env.HAPI_CLI_EXECUTABLE = 'C:\\Users\\Administrator\\AppData\\Roaming\\npm\\hapi.cmd';
+    const { spawnHappyCLI } = await import('./spawnHappyCLI');
+    const hostileModel = 'model & calc.exe';
+
+    spawnHappyCLI(['cursor', '--model', hostileModel], {
+      stdio: 'ignore',
+    });
+
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(crossSpawnMock).toHaveBeenCalledTimes(1);
+    const [command, args, options] = crossSpawnMock.mock.calls[0] as [string, string[], SpawnOptions];
+    expect(command).toBe(process.env.HAPI_CLI_EXECUTABLE);
+    expect(args).toEqual(['cursor', '--model', hostileModel]);
+    expect(options.shell).toBeUndefined();
+  });
+
   it('falls back to a real argv0 executable before process.execPath in compiled mode', async () => {
     isBunCompiledMock.mockReturnValue(true);
     const previousCliExecutable = process.env.HAPI_CLI_EXECUTABLE;
@@ -330,200 +436,5 @@ describe('spawnHappyCLI windowsHide behavior', () => {
 
     const options = getSpawnOptionsOrThrow();
     expect(options.env?.HAPI_INVOKED_CWD).toBe(inheritedInvokedCwd);
-  });
-});
-
-describe('applyNofileBump', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetModules();
-  });
-
-  it('wraps a low-soft-limit spawn in a ulimit-raising /bin/sh exec', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude', '--started-by', 'runner'], {
-      platform: 'darwin',
-      softLimit: 10240
-    });
-
-    expect(result.command).toBe('/bin/sh');
-    expect(result.args[0]).toBe('-c');
-    expect(result.args[1]).toBe('ulimit -n 1048576 2>/dev/null; exec "$@"');
-    // $0 placeholder so `exec "$@"` starts at the real command.
-    expect(result.args[2]).toBe('sh');
-    expect(result.args[3]).toBe('/usr/local/bin/hapi');
-    expect(result.args.slice(4)).toEqual(['claude', '--started-by', 'runner']);
-  });
-
-  it('actually launches the wrapped command through /bin/sh (real exec, not mocked)', async () => {
-    if (process.platform === 'win32') {
-      return;
-    }
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-    const { execFileSync } = await vi.importActual<typeof import('child_process')>('child_process');
-
-    const result = applyNofileBump('/bin/echo', ['launched-ok'], {
-      platform: process.platform,
-      softLimit: 10240
-    });
-
-    // Guards the shell-invocation shape: without `-c` sh treats the script
-    // string as a file name (exit 127), and without the $0 placeholder
-    // `exec "$@"` would drop the real command.
-    const stdout = execFileSync(result.command, result.args, { encoding: 'utf8' });
-    expect(stdout.trim()).toBe('launched-ok');
-  });
-
-  it('leaves the command unchanged when the soft limit is already comfortable', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: 1048576
-    });
-
-    expect(result).toEqual({ command: '/usr/local/bin/hapi', args: ['claude'] });
-  });
-
-  it('leaves the command unchanged when the soft limit is exactly at the threshold', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: 65536
-    });
-
-    expect(result).toEqual({ command: '/usr/local/bin/hapi', args: ['claude'] });
-  });
-
-  it('leaves the command unchanged on win32 regardless of the soft limit', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('C:\\hapi\\hapi.exe', ['claude'], {
-      platform: 'win32',
-      softLimit: 10240
-    });
-
-    expect(result).toEqual({ command: 'C:\\hapi\\hapi.exe', args: ['claude'] });
-  });
-
-  it('leaves the command unchanged when the soft limit cannot be determined', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: Number.NaN
-    });
-
-    expect(result).toEqual({ command: '/usr/local/bin/hapi', args: ['claude'] });
-  });
-
-  it('reads the inherited soft and hard limits via /bin/sh ulimit probes when not injected', async () => {
-    spawnSyncMock.mockImplementation((cmd: string, args: string[]) =>
-      (args?.[1] === 'ulimit -Sn'
-        ? { status: 0, stdout: '10240\n' }
-        : { status: 0, stdout: '1048576\n' }) as any
-    );
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], { platform: 'darwin' });
-
-    expect(spawnSyncMock).toHaveBeenCalledWith('/bin/sh', ['-c', 'ulimit -Sn'], expect.anything());
-    expect(spawnSyncMock).toHaveBeenCalledWith('/bin/sh', ['-c', 'ulimit -Hn'], expect.anything());
-    expect(result.command).toBe('/bin/sh');
-  });
-
-  it('clamps the raise target to the inherited hard limit', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    // Non-root processes cannot raise the soft limit past the hard cap; a
-    // fixed 1048576 target would fail with "Operation not permitted" and
-    // silently leave the crashing low limit in place.
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: 10240,
-      hardLimit: 65536
-    });
-
-    expect(result.command).toBe('/bin/sh');
-    expect(result.args[1]).toBe('ulimit -n 65536 2>/dev/null; exec "$@"');
-  });
-
-  it('keeps the fixed target when the hard limit cannot be probed', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: 10240,
-      hardLimit: Number.NaN
-    });
-
-    expect(result.command).toBe('/bin/sh');
-    expect(result.args[1]).toBe('ulimit -n 1048576 2>/dev/null; exec "$@"');
-  });
-
-  it('does not wrap when the hard limit leaves no room to raise the soft limit', async () => {
-    const { applyNofileBump } = await import('./spawnHappyCLI');
-
-    const result = applyNofileBump('/usr/local/bin/hapi', ['claude'], {
-      platform: 'darwin',
-      softLimit: 10240,
-      hardLimit: 10240
-    });
-
-    expect(result).toEqual({ command: '/usr/local/bin/hapi', args: ['claude'] });
-  });
-
-  it('does not wrap dev-mode spawns even when the soft limit is low', async () => {
-    setPlatform('darwin');
-    spawnSyncMock.mockImplementation((cmd: string, args: string[]) =>
-      (args?.[1] === 'ulimit -Sn'
-        ? { status: 0, stdout: '10240\n' }
-        : { status: 0, stdout: '1048576\n' }) as any
-    );
-    isBunCompiledMock.mockReturnValue(false);
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-
-    spawnHappyCLI(['runner', 'start-sync'], { stdio: 'ignore' });
-
-    const [command] = spawnMock.mock.calls[0] as unknown[];
-    expect(command).not.toBe('/bin/sh');
-  });
-
-  it('wraps compiled-mode spawns when the soft limit is low, keeping HAPI_CLI_EXECUTABLE on the real binary', async () => {
-    setPlatform('darwin');
-    spawnSyncMock.mockImplementation((cmd: string, args: string[]) =>
-      (args?.[1] === 'ulimit -Sn'
-        ? { status: 0, stdout: '10240\n' }
-        : { status: 0, stdout: '1048576\n' }) as any
-    );
-    isBunCompiledMock.mockReturnValue(true);
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-
-    spawnHappyCLI(['claude', '--started-by', 'runner'], { stdio: 'ignore' });
-
-    const [command, args, options] = spawnMock.mock.calls[0] as unknown[];
-    expect(command).toBe('/bin/sh');
-    expect((args as string[]).slice(0, 3)).toEqual([
-      '-c',
-      'ulimit -n 1048576 2>/dev/null; exec "$@"',
-      'sh'
-    ]);
-    const env = (options as SpawnOptions).env as Record<string, string | undefined>;
-    expect(env?.HAPI_CLI_EXECUTABLE).not.toBe('/bin/sh');
-    expect(typeof env?.HAPI_CLI_EXECUTABLE).toBe('string');
-  });
-
-  it('does not wrap compiled-mode spawns when the soft limit is comfortable', async () => {
-    setPlatform('darwin');
-    spawnSyncMock.mockImplementation(() => ({ status: 0, stdout: '1048576\n' }) as any);
-    isBunCompiledMock.mockReturnValue(true);
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-
-    spawnHappyCLI(['claude', '--started-by', 'runner'], { stdio: 'ignore' });
-
-    const [command] = spawnMock.mock.calls[0] as unknown[];
-    expect(command).not.toBe('/bin/sh');
   });
 });

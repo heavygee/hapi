@@ -2,10 +2,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
+import { getTerminalToolDisplayModeOptions, useTerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
 import { getToolCardDisplayModeOptions, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
-import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import {
     getChatSurfaceColorPickerValue,
     getChatSurfaceColorPresetOptions,
@@ -15,8 +15,9 @@ import {
     type ChatSurfaceColorPreference,
     type ChatSurfaceColorPreset,
 } from '@/hooks/useChatSurfaceColors'
+import { useAutoBridgeTransientModelErrors } from '@/hooks/useAutoBridgeTransientModelErrors'
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { isOwnerNamespace } from '@/lib/namespace'
 import { ComposerToolbarLayoutControl } from '@/components/settings/ComposerToolbarLayoutControl'
 import { ToolCardDisplayModePreview } from '@/components/settings/ToolCardDisplayModePreview'
 import { queryKeys } from '@/lib/query-keys'
@@ -56,13 +57,13 @@ function ChatSurfaceColorControl(props: {
 export default function SettingsChatPage() {
     const { t } = useTranslation()
     const { api, token } = useAppContext()
-    const isOwner = Boolean(token) && getNamespaceFromToken(token) === 'default'
+    const isOwner = isOwnerNamespace(token)
     const queryClient = useQueryClient()
     const { composerEnterBehavior, setComposerEnterBehavior } = useComposerEnterBehavior()
+    const { terminalToolDisplayMode, setTerminalToolDisplayMode } = useTerminalToolDisplayMode()
     const { toolCardDisplayMode, setToolCardDisplayMode } = useToolCardDisplayMode()
     const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
-    const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
 
     const hubSettingsQuery = useQuery({
@@ -93,19 +94,6 @@ export default function SettingsChatPage() {
         },
     })
 
-    const followUpMutation = useMutation({
-        mutationFn: async (followUpDefault: 'queue' | 'steer') => {
-            if (!api) throw new Error('API unavailable')
-            return await api.updateHubSettings({ followUpDefault })
-        },
-        onSuccess: (data) => {
-            queryClient.setQueryData(queryKeys.hubSettings, data)
-        },
-        onError: async () => {
-            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
-        },
-    })
-
     return (
         <SettingsPageContent description={t('settings.chat.description')}>
             <SettingsSection title={t('settings.chat.input')}>
@@ -115,31 +103,21 @@ export default function SettingsChatPage() {
                     options={getComposerEnterBehaviorOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setComposerEnterBehavior}
                 />
-                {isOwner && hubSettingsQuery.data ? (
-                    <SettingsChoiceGroup
-                        label={t('settings.chat.followUpDefault')}
-                        description={followUpMutation.error instanceof Error
-                            ? followUpMutation.error.message
-                            : t('settings.chat.followUpDefault.desc')}
-                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'queue'}
-                        options={[
-                            { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
-                            { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
-                        ]}
-                        onChange={(value) => {
-                            if (!followUpMutation.isPending) followUpMutation.mutate(value)
-                        }}
-                    />
-                ) : null}
                 <ComposerToolbarLayoutControl />
             </SettingsSection>
             <SettingsSection title={t('settings.chat.tools')}>
-                <SettingsSwitch
-                    label={t('settings.chat.conciseView')}
-                    description={t('settings.chat.conciseView.desc')}
-                    checked={conciseChatMode}
-                    onChange={setConciseChatMode}
+                <SettingsChoiceGroup
+                    label={t('settings.chat.terminalToolDisplay')}
+                    value={terminalToolDisplayMode}
+                    options={getTerminalToolDisplayModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+                    onChange={setTerminalToolDisplayMode}
                 />
+                {/* The whole tool-card display control was missing: only the
+                    ToolCardDisplayModePreview IMPORT survived the merge, with no
+                    hook, no choice group and no render. The Codex exploration
+                    switch below is disabled in grouped mode because grouping
+                    already collapses exploration — without the control there was
+                    nothing to disable it against. */}
                 <SettingsChoiceGroup
                     label={t('settings.chat.toolCardDisplay')}
                     value={toolCardDisplayMode}

@@ -84,7 +84,7 @@ export function isOpencodeReasoningEffortValid(
 }
 
 export const CLAUDE_EFFORT_OPTIONS: { value: LaunchEffort; label: string }[] = [
-    { value: 'auto', label: 'Default' },
+    { value: 'auto', label: 'Auto' },
     ...CLAUDE_EFFORT_LEVELS.map((value) => ({ value, label: CLAUDE_EFFORT_LABELS[value] })),
 ]
 

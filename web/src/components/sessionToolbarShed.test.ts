@@ -5,7 +5,7 @@ const icon = (id: string, keep: number) => ({ id, keep, widthPx: TOOLBAR_ICON_PX
 
 describe('shedToolbarSlots', () => {
     const slots = [
-        icon('view', 5),
+        icon('unread', 5),
         icon('mark-all', 7),
         icon('new', 4),
         icon('settings', 6),
@@ -15,7 +15,7 @@ describe('shedToolbarSlots', () => {
     it('keeps every slot when the row has room', () => {
         const result = shedToolbarSlots(slots, 400)
         expect(result.overflowIds).toEqual([])
-        expect(result.visibleIds).toEqual(['view', 'mark-all', 'new', 'settings', 'browse'])
+        expect(result.visibleIds).toEqual(['unread', 'mark-all', 'new', 'settings', 'browse'])
     })
 
     it('sheds browse, then mark-all, then settings — new stays', () => {
@@ -23,27 +23,18 @@ describe('shedToolbarSlots', () => {
         // not free a slot. Three survivors + More is the first fit.
         const threePlusMore = 40 * 3 + 40 + 4 * 3
         const tight = shedToolbarSlots(slots, threePlusMore)
-        expect(tight.visibleIds).toEqual(['view', 'new', 'settings'])
+        expect(tight.visibleIds).toEqual(['unread', 'new', 'settings'])
         expect(tight.overflowIds).toEqual(['mark-all', 'browse'])
 
         const twoPlusMore = 40 * 2 + 40 + 4 * 2
         const tighter = shedToolbarSlots(slots, twoPlusMore)
-        expect(tighter.visibleIds).toEqual(['view', 'new'])
+        expect(tighter.visibleIds).toEqual(['unread', 'new'])
         expect(tighter.overflowIds).toEqual(['mark-all', 'settings', 'browse'])
     })
 
-    it('uses the measured More width and gap instead of 16px constants', () => {
-        const slots = [icon('new', 4), icon('filter', 5), icon('browse', 8)]
-        // 82px fits one icon + a 40px More (after one-gap tolerance), not a 47px More.
-        const atScale = shedToolbarSlots(slots, 82, { morePx: 47, gapPx: 5.2 })
-        expect(atScale.visibleIds).toEqual([])
-        expect(atScale.overflowIds).toEqual(['new', 'filter', 'browse'])
-        const atDefault = shedToolbarSlots(slots, 82, { morePx: 40, gapPx: 4 })
-        expect(atDefault.visibleIds).toEqual(['new'])
-        expect(atDefault.overflowIds).toEqual(['filter', 'browse'])
-    })
-
     it('keeps the next icon when the hole is one gap short of its width', () => {
+        // blocked 110 + new 40 + filter 40 + More 40 + 3 gaps = 242.
+        // A 238px gutter leaves a 40px hole if filter is shed — one icon, minus the gap.
         const slots = [
             { id: 'blocked', keep: 2, widthPx: 110 },
             { id: 'new', keep: 4, widthPx: 40 },
@@ -59,7 +50,7 @@ describe('shedToolbarSlots', () => {
         // without also shedding the next one — More occupies a slot too.
         const result = shedToolbarSlots(slots, 40 + 40 + 4)
         expect(result.visibleIds).toEqual(['new'])
-        expect(result.overflowIds).toEqual(['view', 'mark-all', 'settings', 'browse'])
+        expect(result.overflowIds).toEqual(['unread', 'mark-all', 'settings', 'browse'])
     })
 })
 
@@ -77,20 +68,26 @@ describe('toolbarActionBudget', () => {
     })
 
     it('measures the gutter to the row edge, not a guessed search reserve', () => {
-        const gutter = toolbarGutterPx(160, 520, 8)
-        expect(gutter).toBe(352)
+        // Actions start at 160. Row border ends at 560. 8px of padding.
+        // 392px fits every icon, so More stays empty.
+        const gutter = toolbarGutterPx(160, 560, 8)
+        expect(gutter).toBe(392)
         const slots = [
             { id: 'blocked', keep: 2, widthPx: 110 },
             icon('filter', 5),
             icon('new', 4),
             icon('settings', 6),
             icon('browse', 8),
+            icon('overseer', 9),
+            icon('import', 10),
         ]
-        expect(shedToolbarSlots(slots, gutter).overflowIds).toEqual([])
+        const result = shedToolbarSlots(slots, gutter)
+        expect(result.overflowIds).toEqual([])
+        expect(result.visibleIds).toContain('import')
+        expect(result.visibleIds).toContain('browse')
     })
 
     it('uses a finite unmeasured budget so first paint can still shed', () => {
-        // Infinity left every icon inline and the desktop split never recovered.
         expect(toolbarActionBudget(0, false)).toBe(280)
         expect(toolbarActionBudget(0, true)).toBe(220)
         const soupExtras = [

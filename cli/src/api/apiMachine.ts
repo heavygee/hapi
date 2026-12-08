@@ -2,17 +2,19 @@
  * WebSocket client for machine/runner communication with hapi-hub
  */
 
+import axios from 'axios'
 import { io, type Socket } from 'socket.io-client'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { logger } from '@/ui/logger'
-import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
+import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineBody } from '@hapi/protocol'
 import {
     ArchiveCodexSessionRpcRequestSchema,
     ListCodexSessionsRpcRequestSchema,
-    ListOpencodeSessionsRpcRequestSchema,
+    ListClaudeSessionsRpcRequestSchema,
+    ListCursorImportableSessionsRpcRequestSchema,
     ListPiSessionsRpcRequestSchema,
     PrepareCursorImportRpcRequestSchema,
     type ArchiveCodexSessionRpcResponse,
@@ -20,13 +22,17 @@ import {
     type AgentQuotasRequest,
     type AgentQuotasResponse,
     type ListCodexSessionsRpcResponse,
-    type ListOpencodeSessionsRpcResponse,
+    type ListClaudeSessionsRpcResponse,
+    type ListCursorImportableSessionsRpcResponse,
     type ListPiSessionsRpcResponse,
+    type PrepareCursorImportRpcResponse,
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
     type PathExistsResponse,
-    type PrepareCursorImportRpcResponse
+    ListOpencodeSessionsRpcRequestSchema,
+    type ListOpencodeSessionsRpcResponse,
 } from '@hapi/protocol/apiTypes'
+import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
@@ -68,11 +74,8 @@ import {
 } from '../modules/common/kimiModels'
 import type { SpawnSessionOptions, SpawnSessionResult } from '../modules/common/rpcTypes'
 import { applyVersionedAck } from './versionedUpdate'
-import {
-    archiveLocalCodexSession,
-    listLocalCodexSessionSummaries,
-    listLocalCodexSessionsWithMessagesByIds
-} from '../modules/common/codexSessions'
+import { archiveLocalCodexSession, listLocalCodexSessionSummaries, listLocalCodexSessionsWithMessagesByIds } from '../modules/common/codexSessions'
+import { listLocalClaudeSessionSummaries, listLocalClaudeSessionsWithMessagesByIds } from '../modules/common/claudeSessions'
 import { listLocalPiSessionSummaries, listLocalPiSessionsWithMessagesByIds } from '../modules/common/piSessions'
 import { listLocalOpencodeSessionSummaries, listLocalOpencodeSessionsWithMessagesByIds } from '../modules/common/opencodeSessions'
 import { registerLocalSessionHandlers } from '../modules/common/localSessions/rpcHandlers'
@@ -88,6 +91,12 @@ import { inspectCursorChatStore } from '@/cursor/cursorChatStoreStatus'
 import { inspectClaudeTranscript } from '@/claude/utils/claudeCheckSession'
 import { homedir } from 'node:os'
 import type { ClaudeTranscriptStatus, CursorChatStoreStatus } from '@hapi/protocol/apiTypes'
+import type { HubUpgradeOffer, RunnerSelfUpgradeResponse } from '@hapi/protocol/upgradeChannel'
+import { applyRunnerSelfUpgrade } from '@/upgrade/selfUpgrade'
+import { buildMachineMetadata } from '@/agent/sessionFactory'
+import {
+    machineRegistrationNeedsRefresh,
+} from '@hapi/protocol/machineRegistration'
 import { MachinePathPolicy } from './machinePathPolicy'
 import { getAgentAvailabilityResponse } from '@/agent/agentAvailability'
 import {
@@ -203,7 +212,10 @@ export class ApiMachineClient {
     constructor(
         private readonly token: string,
         private readonly machine: Machine,
-        private readonly workspaceRoots?: string[]
+        private readonly workspaceRoots?: string[],
+        private readonly machineTag?: string,
+        /** Memory-only runner-generation proof — never settings / child env (#1473). */
+        private readonly runnerProof?: string
     ) {
         this.pathPolicy = new MachinePathPolicy({
             workspaceRoots,
@@ -218,6 +230,9 @@ export class ApiMachineClient {
         })
 
         registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
+        // Machine-scoped workspace RPCs for inactive-session fallback (#1727).
+        // Soup tip-forward dropped this registration; SyncEngine still routes
+        // through Workspace* methods, so the runner must advertise them.
         registerWorkspaceFileHandlers(this.rpcHandlerManager, {
             resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
             isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),
@@ -508,15 +523,34 @@ export class ApiMachineClient {
             }
         )
 
-        this.rpcHandlerManager.registerHandler<unknown, ArchiveCodexSessionRpcResponse>(
-            RPC_METHODS.ArchiveCodexSession,
+        this.rpcHandlerManager.registerHandler<unknown, ListClaudeSessionsRpcResponse>(
+            RPC_METHODS.ListClaudeSessions,
             async (params) => {
-                const parsed = ArchiveCodexSessionRpcRequestSchema.safeParse(params)
-                if (!parsed.success) return { success: false, error: 'Invalid Codex archive request' }
-                const sessionId = parsed.data.sessionId.trim()
-                return await archiveLocalCodexSession(sessionId, {
-                    canArchive: (session) => this.isLocalSessionWithinWorkspaceRoots(session)
-                })
+                const parsed = ListClaudeSessionsRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Claude sessions request' }
+                const rawCwd = typeof parsed.data.cwd === 'string' ? parsed.data.cwd.trim() : ''
+                if (rawCwd) {
+                    const resolvedCwd = await this.pathPolicy.resolveForCheck(rawCwd)
+                    if (!this.pathPolicy.isWithinSpawnRoots(resolvedCwd)) {
+                        return { success: false, error: 'Path is outside workspace roots' }
+                    }
+                }
+                const requestedIds = parsed.data.sessionIds
+                    ? new Set(parsed.data.sessionIds)
+                    : null
+                // await: the fork's readers were synchronous, upstream's are
+                // async. Taking upstream's implementation without awaiting here
+                // left a Promise being iterated by the for..of below.
+                const allSessions = await (requestedIds
+                    ? listLocalClaudeSessionsWithMessagesByIds(requestedIds)
+                    : listLocalClaudeSessionSummaries())
+                const sessions = []
+                for (const session of allSessions) {
+                    if (await this.isLocalSessionWithinWorkspaceRoots(session)) {
+                        sessions.push(session)
+                    }
+                }
+                return { success: true, sessions }
             }
         )
 
@@ -544,30 +578,24 @@ export class ApiMachineClient {
             }
         )
 
-        this.rpcHandlerManager.registerHandler<unknown, ListOpencodeSessionsRpcResponse>(
-            RPC_METHODS.ListOpencodeSessions,
+        this.rpcHandlerManager.registerHandler<unknown, ListCursorImportableSessionsRpcResponse>(
+            RPC_METHODS.ListCursorImportableSessions,
             async (params) => {
-                const parsed = ListOpencodeSessionsRpcRequestSchema.safeParse(params)
-                if (!parsed.success) return { success: false, error: 'Invalid Opencode sessions request' }
-                const rawCwd = typeof parsed.data.cwd === 'string' ? parsed.data.cwd.trim() : ''
-                if (rawCwd) {
-                    const resolvedCwd = await this.pathPolicy.resolveForCheck(rawCwd)
-                    if (!this.pathPolicy.isWithinSpawnRoots(resolvedCwd)) {
-                        return { success: false, error: 'Path is outside workspace roots' }
-                    }
-                }
-                const requestedIds = parsed.data.sessionIds ? new Set(parsed.data.sessionIds) : null
-                let allSessions
-                try {
-                    allSessions = requestedIds
-                        ? await listLocalOpencodeSessionsWithMessagesByIds(requestedIds)
-                        : await listLocalOpencodeSessionSummaries()
-                } catch (error) {
-                    return { success: false, error: error instanceof Error ? error.message : 'Failed to read local OpenCode sessions' }
-                }
+                const parsed = ListCursorImportableSessionsRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Cursor importable sessions request' }
+                // Dynamic import: cursorImportSessions pulls bun:sqlite, which Vitest/Node
+                // cannot resolve at module-graph time. Keep that off the apiMachine hot path.
+                const { listCursorImportableSessionsOnDisk } = await import('../modules/common/cursorImportSessions')
+                const allSessions = listCursorImportableSessionsOnDisk({
+                    home: homedir(),
+                    candidateWorkspacePaths: parsed.data.candidateWorkspacePaths,
+                    limit: parsed.data.limit
+                })
                 const sessions = []
                 for (const session of allSessions) {
-                    if (await this.isLocalSessionWithinWorkspaceRoots(session)) sessions.push(session)
+                    if (await this.isLocalSessionWithinWorkspaceRoots({ cwd: session.workspacePath })) {
+                        sessions.push(session)
+                    }
                 }
                 return { success: true, sessions }
             }
@@ -642,6 +670,59 @@ export class ApiMachineClient {
                 return prepared
             }
         )
+
+        // Restored 2026-11-24: the tip-forward merge of origin/main dropped
+        // these three registrations AND their imports. ArchiveCodexSession was
+        // in BOTH parents, so its loss is a merge defect, not a choice;
+        // ForkArchivedCodex and ListOpencodeSessions are upstream additions.
+        // They belong in the CONSTRUCTOR, where origin/main has them — my first
+        // restore put them in setRPCHandlers(), which apiMachine.test.ts never
+        // calls, so the handler existed and stayed unreachable ('Method not
+        // found'). Present is not the same as wired.
+        this.rpcHandlerManager.registerHandler<unknown, ArchiveCodexSessionRpcResponse>(
+            RPC_METHODS.ArchiveCodexSession,
+            async (params) => {
+                const parsed = ArchiveCodexSessionRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Codex archive request' }
+                const sessionId = parsed.data.sessionId.trim()
+                return await archiveLocalCodexSession(sessionId, {
+                    canArchive: (session) => this.isLocalSessionWithinWorkspaceRoots(session)
+                })
+            }
+        )
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
+            const request = ForkArchivedCodexRequestSchema.parse(raw)
+            const { forkArchivedCodex } = await import('@/codex/shared/archivedFork')
+            return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
+        })
+        this.rpcHandlerManager.registerHandler<unknown, ListOpencodeSessionsRpcResponse>(
+            RPC_METHODS.ListOpencodeSessions,
+            async (params) => {
+                const parsed = ListOpencodeSessionsRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid Opencode sessions request' }
+                const rawCwd = typeof parsed.data.cwd === 'string' ? parsed.data.cwd.trim() : ''
+                if (rawCwd) {
+                    const resolvedCwd = await this.pathPolicy.resolveForCheck(rawCwd)
+                    if (!this.pathPolicy.isWithinSpawnRoots(resolvedCwd)) {
+                        return { success: false, error: 'Path is outside workspace roots' }
+                    }
+                }
+                const requestedIds = parsed.data.sessionIds ? new Set(parsed.data.sessionIds) : null
+                let allSessions
+                try {
+                    allSessions = requestedIds
+                        ? await listLocalOpencodeSessionsWithMessagesByIds(requestedIds)
+                        : await listLocalOpencodeSessionSummaries()
+                } catch (error) {
+                    return { success: false, error: error instanceof Error ? error.message : 'Failed to read local OpenCode sessions' }
+                }
+                const sessions = []
+                for (const session of allSessions) {
+                    if (await this.isLocalSessionWithinWorkspaceRoots(session)) sessions.push(session)
+                }
+                return { success: true, sessions }
+            }
+        )
     }
 
     private async isLocalSessionWithinWorkspaceRoots(session: { cwd?: string | null }): Promise<boolean> {
@@ -653,13 +734,8 @@ export class ApiMachineClient {
     }
 
     setRPCHandlers({ spawnSession, stopSession, requestShutdown }: MachineRpcHandlers): void {
-        this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
-            const request = ForkArchivedCodexRequestSchema.parse(raw)
-            const { forkArchivedCodex } = await import('@/codex/shared/archivedFork')
-            return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
-        })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
-            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt } = params || {}
+            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, sessionStartTimeoutMs, resumeSessionAt } = params || {}
 
             if (!directory) {
                 throw new Error('Directory is required')
@@ -698,6 +774,7 @@ export class ApiMachineClient {
                 worktreeName,
                 startingMode,
                 forkSession: forkSession === true,
+                sessionStartTimeoutMs: typeof sessionStartTimeoutMs === 'number' ? sessionStartTimeoutMs : undefined,
                 resumeSessionAt: typeof resumeSessionAt === 'string' ? resumeSessionAt : undefined,
                 validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path),
             })
@@ -733,6 +810,31 @@ export class ApiMachineClient {
         this.rpcHandlerManager.registerHandler(RPC_METHODS.StopRunner, () => {
             setTimeout(() => requestShutdown(), 100)
             return { message: 'Runner stop request acknowledged' }
+        })
+
+        this.rpcHandlerManager.registerHandler<
+            { offer: HubUpgradeOffer },
+            RunnerSelfUpgradeResponse
+        >(RPC_METHODS.RunnerSelfUpgrade, async (params) => {
+            const offer = params?.offer
+            if (!offer || typeof offer !== 'object') {
+                throw new Error('offer is required')
+            }
+            return await applyRunnerSelfUpgrade({
+                offer,
+                downloadBaseUrl: configuration.apiUrl,
+                authToken: configuration.cliApiToken,
+                releaseRpcOwnership: () => {
+                    this.rpcHandlerManager.releaseRegisteredMethods()
+                },
+                restoreRpcOwnership: () => {
+                    this.rpcHandlerManager.resumeRegistration()
+                },
+                rebindRunnerProof: () => this.rebindStoredRunnerProof(),
+                requestShutdown: () => {
+                    setTimeout(() => requestShutdown(), 500)
+                },
+            })
         })
     }
 
@@ -846,7 +948,9 @@ export class ApiMachineClient {
             auth: {
                 token: this.token,
                 clientType: 'machine-scoped' as const,
-                machineId: this.machine.id
+                machineId: this.machine.id,
+                ...(this.machineTag ? { machineTag: this.machineTag } : {}),
+                ...(this.runnerProof ? { runnerProof: this.runnerProof } : {}),
             },
             path: '/socket.io/',
             reconnection: true,
@@ -876,26 +980,42 @@ export class ApiMachineClient {
 
             const hubWorkspaceRoots = this.machine.metadata?.workspaceRoots
             const desiredWorkspaceRoots = this.workspaceRoots
-            if (!workspaceRootsEqual(desiredWorkspaceRoots, hubWorkspaceRoots)) {
-                if (desiredWorkspaceRoots?.length) {
-                    console.log(`[HAPI] Syncing workspace roots to hub: ${formatWorkspaceRoots(desiredWorkspaceRoots)} (current hub value: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
-                } else {
-                    console.log(`[HAPI] Clearing workspace roots on hub (was: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
+            const identity = buildMachineMetadata({
+                workspaceRoots: desiredWorkspaceRoots?.length ? desiredWorkspaceRoots : undefined,
+                startedCliMtimeMs: this.machine.metadata?.startedCliMtimeMs,
+                asRunner: true,
+            })
+            const needsRoots = !workspaceRootsEqual(desiredWorkspaceRoots, hubWorkspaceRoots)
+            const needsIdentity = machineRegistrationNeedsRefresh(this.machine.metadata, identity)
+
+            if (needsRoots || needsIdentity) {
+                if (needsRoots) {
+                    if (desiredWorkspaceRoots?.length) {
+                        console.log(`[HAPI] Syncing workspace roots to hub: ${formatWorkspaceRoots(desiredWorkspaceRoots)} (current hub value: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
+                    } else {
+                        console.log(`[HAPI] Clearing workspace roots on hub (was: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
+                    }
+                }
+                if (needsIdentity) {
+                    console.log(`[HAPI] Refreshing machine identity on hub (version=${identity.happyCliVersion}, capabilities=${(identity.capabilities ?? []).join(',') || '(none)'})`)
                 }
                 this.updateMachineMetadata((current) => {
-                    const base = current ?? this.machine.metadata
-                    if (!base) {
-                        return { workspaceRoots: desiredWorkspaceRoots } as MachineMetadata
+                    const merged = {
+                        ...identity,
+                        displayName: current?.displayName,
+                        startedCliMtimeMs: current?.startedCliMtimeMs ?? identity.startedCliMtimeMs,
                     }
                     if (desiredWorkspaceRoots?.length) {
-                        return { ...base, workspaceRoots: desiredWorkspaceRoots }
+                        return { ...merged, workspaceRoots: desiredWorkspaceRoots }
                     }
-                    const { workspaceRoots: _workspaceRoots, ...rest } = base
+                    const { workspaceRoots: _workspaceRoots, ...rest } = merged
                     return rest as MachineMetadata
                 }).then(() => {
-                    console.log(`[HAPI] Workspace roots synced: ${formatWorkspaceRoots(this.machine.metadata?.workspaceRoots)}`)
+                    if (needsRoots) {
+                        console.log(`[HAPI] Workspace roots synced: ${formatWorkspaceRoots(this.machine.metadata?.workspaceRoots)}`)
+                    }
                 }).catch((error) => {
-                    console.error('[HAPI] Failed to sync workspace roots:', error instanceof Error ? error.message : error)
+                    console.error('[HAPI] Failed to sync machine metadata:', error instanceof Error ? error.message : error)
                 })
             } else if (desiredWorkspaceRoots?.length) {
                 console.log(`[HAPI] Workspace roots already up to date on hub: ${formatWorkspaceRoots(desiredWorkspaceRoots)}`)
@@ -966,27 +1086,144 @@ export class ApiMachineClient {
         })
     }
 
+    /**
+     * Create the socket and resolve only after the first successful `connect`
+     * event (after onSocketConnect / RPC registration). Used by upgrade/mtime
+     * handoff so hubReadyAt is not written for a half-connected child.
+     *
+     * Transient `connect_error` events are ignored — Socket.IO reconnection
+     * stays active until success or timeout.
+     */
+    /**
+     * Child registration can rebind runner_proof_hash before hubReadyAt.
+     * Put this process's proof back or the next reconnect is rejected.
+     */
+    async rebindStoredRunnerProof(): Promise<void> {
+        const proof = this.runnerProof?.trim()
+        const tag = this.machineTag?.trim()
+        if (!proof || !tag) {
+            return
+        }
+        let lastError: unknown
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+                await axios.post(
+                    `${configuration.apiUrl}/cli/machines`,
+                    {
+                        id: this.machine.id,
+                        tag,
+                        runnerProof: proof,
+                        metadata: this.machine.metadata ?? undefined,
+                        runnerState: this.machine.runnerState ?? null,
+                    },
+                    {
+                        headers: buildHubRequestHeaders({
+                            Authorization: `Bearer ${this.token}`,
+                            'Content-Type': 'application/json',
+                        }),
+                        timeout: 60_000,
+                    },
+                )
+                return
+            } catch (error) {
+                lastError = error
+                logger.debug(`[API MACHINE] Runner proof restore attempt ${attempt} failed`, error)
+                if (attempt < 3) {
+                    await new Promise((resolve) => setTimeout(resolve, 500))
+                }
+            }
+        }
+        throw lastError instanceof Error
+            ? lastError
+            : new Error('Failed to restore runner proof')
+    }
+
+    /** Let a replacement runner register the same methods during handoff. */
+    releaseRpcOwnership(): void {
+        this.rpcHandlerManager.releaseRegisteredMethods()
+    }
+
+    /** Re-claim methods after a failed handoff so this process can keep serving. */
+    restoreRpcOwnership(): void {
+        this.rpcHandlerManager.resumeRegistration()
+    }
+
+    /** Socket connect plus hub ack of the machine RPC handlers. */
+    async connectUntilRpcReady(timeoutMs = 30_000): Promise<void> {
+        await this.connectUntilReady(timeoutMs)
+        await this.rpcHandlerManager.whenHandlersRegistered(timeoutMs)
+    }
+
+    connectUntilReady(timeoutMs = 30_000): Promise<void> {
+        return new Promise((resolve, reject) => {
+            this.connect()
+            if (!this.socket) {
+                reject(new Error('Machine socket was not created'))
+                return
+            }
+            const timer = setTimeout(() => {
+                this.socket?.off('connect', onConnect)
+                reject(new Error(`Machine socket connect timed out after ${timeoutMs}ms`))
+            }, timeoutMs)
+            const onConnect = (): void => {
+                clearTimeout(timer)
+                resolve()
+            }
+            // Registered after connect()'s own handlers so onSocketConnect runs first.
+            this.socket.once('connect', onConnect)
+        })
+    }
+
     private startKeepAlive(): void {
         this.stopKeepAlive()
         const emitAlive = () => {
+            // Re-register RPCs every heartbeat. Hub restarts clear the in-memory
+            // RpcRegistry; fire-and-forget connect-time registration can be
+            // dropped while this socket keeps sending machine-alive. Without
+            // this, Teemo/proxmox stay "active" with zero machine RPCs until a
+            // full reconnect.
+            this.rpcHandlerManager.reregisterAll()
             this.socket.emit('machine-alive', {
                 machineId: this.machine.id,
                 time: Date.now(),
                 health: collectMachineHealth()
             })
             const installedCliMtimeMs = getInstalledCliMtimeMs()
-            if (
-                typeof installedCliMtimeMs === 'number'
-                && this.machine.metadata
-                && this.machine.metadata.installedCliMtimeMs !== installedCliMtimeMs
-            ) {
-                void this.updateMachineMetadata((current) => ({
-                    ...(current ?? this.machine.metadata!),
-                    installedCliMtimeMs,
-                })).catch((error) => {
-                    logger.debug('[API MACHINE] Failed to refresh installedCliMtimeMs', error)
-                })
+            if (!this.machine.metadata) {
+                return
             }
+            // Keepalive must refresh capabilities/version too — `/cli/machines`
+            // historically returned stale rows for existing machines, and a
+            // long-lived socket may never reconnect after a binary upgrade.
+            const identity = buildMachineMetadata({
+                workspaceRoots: this.workspaceRoots?.length ? this.workspaceRoots : undefined,
+                startedCliMtimeMs: this.machine.metadata.startedCliMtimeMs,
+                asRunner: true,
+            })
+            const needsIdentity = machineRegistrationNeedsRefresh(this.machine.metadata, identity)
+            const needsInstalledMtime = typeof installedCliMtimeMs === 'number'
+                && this.machine.metadata.installedCliMtimeMs !== installedCliMtimeMs
+            if (!needsIdentity && !needsInstalledMtime) {
+                return
+            }
+            void this.updateMachineMetadata((current) => {
+                const base: MachineMetadata = {
+                    ...identity,
+                    displayName: current?.displayName,
+                    startedCliMtimeMs: current?.startedCliMtimeMs ?? identity.startedCliMtimeMs,
+                    ...(typeof installedCliMtimeMs === 'number' ? { installedCliMtimeMs } : {}),
+                }
+                if (this.workspaceRoots?.length) {
+                    return { ...base, workspaceRoots: this.workspaceRoots }
+                }
+                // Keepalive must not clear workspace roots; connect owns that sync.
+                if (current?.workspaceRoots?.length) {
+                    return { ...base, workspaceRoots: current.workspaceRoots }
+                }
+                return base
+            }).catch((error) => {
+                logger.debug('[API MACHINE] Failed to refresh machine identity on keepalive', error)
+            })
         }
         // Prime CPU sampling so the first heartbeat already includes CPU %.
         collectMachineHealth()

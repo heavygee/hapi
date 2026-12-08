@@ -1747,6 +1747,17 @@ layers:
   # Supersedes ansible's bespoke hapi_update.py for ROUTINE upgrades; first-boot
   # provisioning stays ansible's. Built by /sessions/23bf4abc.
   # Worktree: /home/heavygee/coding/hapi/worktrees/359-fleet-a65
+  # HISTORY, grafted from the tip-side manifest edit this park conflicted with:
+  # Re-enabled 2026-12-05 at tip 7505df0ee after being held out earlier the same
+  # day (branch churned rounds 6-13, three keepalive tests still encoded the OLD
+  # `auto` semantics its design replaced). The owner confirmed the semantics are
+  # intended (schedule-then-apply, force at the A6.5 deadline) and rewrote those
+  # tests to assert the SCHEDULE is armed, finding a real bug while doing so: the
+  # orchestrator started the 60m ABORT cooldown on a transient
+  # `upgrade_unavailable`, which a vacuous not-called inversion would have hidden.
+  # That re-enable was at 7505df0ee; the park below is against the LATER tip
+  # 9ab9063a7, so it supersedes rather than contradicts it.
+  #
   #
   # UNPARKED 2026-12-05 — fixed by its owner and verified here. Kept the park
   # history below because it records a defect shape worth recognising again.

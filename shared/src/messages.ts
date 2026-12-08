@@ -806,7 +806,14 @@ export function hasConversationMessageContent(value: unknown): boolean {
     return false
 }
 
-const NOTIFY_SUMMARY_PREFIX = 'AGENT_NOTIFY_SUMMARY '
+// FORK: the matcher below is the fork's, not upstream's. Upstream matches
+// the footer with a plain indexOf on a literal prefix; the fork normalises
+// repeated-character corruption first (collapseRepeats), because Cursor drops
+// one of a doubled letter in roughly 1 of 7 turns across 354k stored messages,
+// mangling AGENT_NOTIFY_SUMMARY -> AGENT_NOTIFY_SUMARY. Dropping it silently
+// reintroduces heavygee/hapi#322. The public API matches upstream exactly;
+// only the matcher internals differ, and they are exported for overseerEvents.
+export const NOTIFY_SUMMARY_TOKEN = 'AGENT_NOTIFY_SUMMARY'
 
 export type NotifySummary = {
     version?: number
@@ -818,6 +825,16 @@ export type NotifySummary = {
 }
 
 /**
+ * Collapse every run of a repeated character down to a single instance
+ * (`"SUMMARY"` -> `"SUMARY"`, `"aaa-bb"` -> `"a-b"`).
+ *
+ * Corruption-normalizer for the notify contract. Observed in the wild (354k
+ * stored messages): Cursor drops one of a doubled letter in roughly 1 of 7
+ * turns, mangling `AGENT_NOTIFY_SUMMARY` -> `AGENT_NOTIFY_SUMARY`.
+ */
+export const NOTIFY_SUMMARY_PREFIX = 'AGENT_NOTIFY_SUMMARY '
+
+/**
  * Match a well-formed `AGENT_NOTIFY_SUMMARY {...}` footer on a single line.
  *
  * Allows an optional *glued* prose prefix on the same line (agents sometimes
@@ -827,9 +844,33 @@ export type NotifySummary = {
  * is valid JSON through end of line - so a literal `AGENT_NOTIFY_SUMMARY `
  * inside a JSON string value does not steal the match from the real footer.
  */
-type NotifySummaryLineMatch = {
-    jsonPart: string
-    start: number
+
+/**
+ * Token offsets on a line that are positionally eligible to start a footer.
+ *
+ * Shared by the strict matcher and near-miss detection so both agree on what
+ * counts as an *attempted* footer regardless of whether the payload parses.
+ */
+
+function findNotifyTokenStart(before: string): number {
+    for (let i = 0; i < before.length; i++) {
+        const candidate = before.slice(i)
+        if (/\s/.test(candidate)) continue
+        if (collapseRepeats(candidate) === NOTIFY_SUMMARY_TOKEN_NORM) return i
+    }
+    return -1
+}
+
+/**
+ * Match a well-formed `AGENT_NOTIFY_SUMMARY {...}` footer on a single line.
+ *
+ * Corruption-tolerant token match plus upstream glued-prose / whitespace rules.
+ */
+
+const NOTIFY_SUMMARY_TOKEN_NORM = collapseRepeats(NOTIFY_SUMMARY_TOKEN)
+
+function collapseRepeats(value: string): string {
+    return value.replace(/(.)\1+/g, '$1')
 }
 
 /**
@@ -855,17 +896,81 @@ function eligibleTokenStarts(line: string): number[] {
     return starts
 }
 
-function matchNotifySummaryLine(line: string): NotifySummaryLineMatch | null {
-    for (const idx of eligibleTokenStarts(line)) {
-        const jsonPart = line.slice(idx + NOTIFY_SUMMARY_PREFIX.length).trim()
-        if (!jsonPart.startsWith('{') || !jsonPart.endsWith('}')) continue
-        try {
-            if (isObject(JSON.parse(jsonPart))) return { jsonPart, start: idx }
-        } catch {
-            // Try the next occurrence (e.g. token mentioned inside a value).
+
+/**
+ * Index of the `}` closing the object opened at `braceAt`, or -1.
+ *
+ * String- and escape-aware, so a brace inside a summary value (an agent
+ * writing "fixed the {foo} handler") does not move the depth counter.
+ */
+function findJsonObjectEnd(line: string, braceAt: number): number {
+    let depth = 0
+    let inString = false
+    let escape = false
+    for (let i = braceAt; i < line.length; i += 1) {
+        const ch = line[i]!
+        if (inString) {
+            if (escape) { escape = false; continue }
+            if (ch === '\\') { escape = true; continue }
+            if (ch === '"') inString = false
+            continue
+        }
+        if (ch === '"') { inString = true; continue }
+        if (ch === '{') depth += 1
+        else if (ch === '}') {
+            depth -= 1
+            if (depth === 0) return i
         }
     }
-    return null
+    return -1
+}
+
+export function matchNotifySummaryLine(line: string): NotifySummaryLineMatch | null {
+    const trimmedEnd = line.trimEnd()
+
+    // NOTE: there is deliberately no `endsWith('}')` precondition here any
+    // more. It made a glued SUFFIX (`...}Shell finished.`) unmatchable, so the
+    // summary was not extracted, the footer was not stripped, and the raw JSON
+    // was rendered to the user. Agents emit that shape; the closing brace is
+    // found by scanning instead of assumed to be at end of line.
+    let matched: NotifySummaryLineMatch | null = null
+    for (let braceIdx = 0; braceIdx < trimmedEnd.length; braceIdx++) {
+        if (trimmedEnd[braceIdx] !== '{') continue
+        const before = trimmedEnd.slice(0, braceIdx).replace(/\s+$/, '')
+        if (!before) continue
+        // findNotifyTokenStart requires the WHOLE tail of `before` to be the
+        // token, so a `{` sitting inside trailing prose cannot match.
+        const tokenStart = findNotifyTokenStart(before)
+        if (tokenStart < 0) continue
+        // Reject whitespace-delimited mentions (`Example: AGENT_NOTIFY_SUMMARY ...`).
+        const prefix = before.slice(0, tokenStart)
+        if (prefix.trim().length > 0 && /\s/.test(before[tokenStart - 1]!)) continue
+        // Inline-code example: `AGENT_NOTIFY_SUMMARY {...}` inside a sentence.
+        if (tokenStart > 0 && before[tokenStart - 1] === '`') continue
+        const end = findJsonObjectEnd(trimmedEnd, braceIdx)
+        if (end < 0) continue
+        // What follows the payload decides whether this is a footer at all.
+        // An example always CLOSES its delimiter after the payload — that one
+        // rule covers every quoting style (backtick, quote, paren, bracket) —
+        // and prose separated by whitespace is trailing content. Neither is a
+        // footer, so neither is stripped. A word character welded straight
+        // onto the brace still is one (`...}Shell finished.`), which is the
+        // shape the glued-prose handling in stripNotifySummaryFooter exists
+        // for; the fork dropped upstream's `endsWith('}')` precondition
+        // because it made that shape unmatchable and rendered raw JSON to the
+        // reader. Checking the delimiter instead of the line end keeps both.
+        const after = trimmedEnd.slice(end + 1)
+        if (after.length > 0 && /^[\s`"'\)\]>]/.test(after)) continue
+        const jsonPart = trimmedEnd.slice(braceIdx, end + 1)
+        try {
+            if (isObject(JSON.parse(jsonPart))) {
+                matched = { jsonPart, start: tokenStart, endExclusive: end + 1 }
+            }
+        } catch {
+            // Try an earlier `{` (e.g. nested braces / truncated payload).
+        }
+    }
+    return matched
 }
 
 function parseNotifySummaryJson(jsonPart: string): NotifySummary | null {
@@ -902,10 +1007,24 @@ function lastNonEmptyLine(text: string): LastLine | null {
 }
 
 /** Everything the reader should still see once the footer at `start` is removed. */
-function visibleTextBefore(last: LastLine, start: number): string {
+/**
+ * The line with the footer span removed, keeping prose on BOTH sides.
+ *
+ * `endExclusive` is the index just past the footer's closing `}`. Omit it for a
+ * near miss, whose payload runs to end of line by definition so there is no
+ * suffix to keep.
+ *
+ * Dropping the suffix silently deletes text the agent wrote for the reader,
+ * which is worse than showing the raw footer (heavygee/hapi#322). Both callers
+ * go through here: `splitNotifySummary` previously computed the suffix and then
+ * returned a prefix-only value, so the two paths had already drifted apart once.
+ */
+function visibleTextBefore(last: LastLine, start: number, endExclusive?: number): string {
     const prefix = last.line.slice(0, start).trimEnd()
+    const suffix = endExclusive === undefined ? '' : last.line.slice(endExclusive).trim()
+    const remainder = [prefix, suffix].filter((part) => part.length > 0).join(' ')
     const visibleLines = last.lines.slice(0, last.lastIdx)
-    if (prefix.length > 0) visibleLines.push(prefix)
+    if (remainder.length > 0) visibleLines.push(remainder)
     return visibleLines.join('\n').trimEnd()
 }
 
@@ -1047,17 +1166,6 @@ export function detectNotifySummaryNearMiss(text: unknown): NotifySummaryNearMis
 /**
  * Look for an `AGENT_NOTIFY_SUMMARY {...json...}` footer as the **last
  * non-empty line** of an agent's plain-text message.
- *
- * End-anchor: trailing blank lines are fine, but prose on a later
- * non-empty line is non-compliant and returns null. Mid-body quotes of
- * the token are ignored for the same reason. An optional *glued* prose prefix
- * on the last line itself is tolerated (`Done.AGENT_NOTIFY_SUMMARY {…}`);
- * whitespace-delimited examples on that line are not.
- *
- * Returns the parsed object on success, `null` on any deviation. The
- * shape is intentionally loose - we only trust `summary`, `action`, and
- * `status` for notification rendering, but the full object is forwarded
- * onto the meta-event bus when Phase 2 lands.
  */
 export function extractNotifySummary(text: unknown): NotifySummary | null {
     if (typeof text !== 'string' || text.length === 0) return null
@@ -1071,20 +1179,16 @@ export type NotifySummaryDisplay = {
     summary: NotifySummary
 }
 
-/**
- * Split a valid trailing summary footer into user-facing prose and metadata.
- *
- * The original message remains untouched; callers can use `visibleText` only
- * for presentation while retaining the raw text for copy/export/notifications.
- */
 export function splitNotifySummary(text: unknown): NotifySummaryDisplay | null {
     if (typeof text !== 'string' || text.length === 0) return null
 
     const found = findNotifySummary(text)
     if (found === null) return null
 
+    // Prose can be welded to either side; keep both. This used to compute the
+    // remainder here and then return a prefix-only value, discarding it.
     return {
-        visibleText: visibleTextBefore(found, found.match.start),
+        visibleText: visibleTextBefore(found, found.match.start, found.match.endExclusive),
         summary: found.summary
     }
 }
@@ -1143,10 +1247,21 @@ export function stripNotifySummaryFooter(text: string): string {
     const last = lastNonEmptyLine(text)
     if (last === null) return text
 
-    const start = matchNotifySummaryLine(last.line)?.start ?? strippableNearMissStart(last.line)
+    // A real match knows where its object ends, so prose after it survives. A
+    // near miss has no object end to measure and runs to EOL by definition, so
+    // it is stripped to the end of the line (see strippableNearMissStart).
+    const matched = matchNotifySummaryLine(last.line)
+    const start = matched?.start ?? strippableNearMissStart(last.line)
     if (start === undefined) return text
 
-    return visibleTextBefore(last, start)
+    return visibleTextBefore(last, start, matched?.endExclusive)
 }
 
 export type { RoleWrappedRecord }
+
+export type NotifySummaryLineMatch = {
+    jsonPart: string
+    start: number
+    /** Index just past the footer's closing `}` — prose after this is visible. */
+    endExclusive: number
+}

@@ -11,10 +11,16 @@ import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { buildAgentTitleSteer, isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy';
 import { withSessionJobInstruction } from '@/modules/common/sessionJobInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
-import { buildTitleInstruction } from '@/modules/common/titleInstruction';
+import { withVoiceModeInstruction } from '@/modules/common/voiceModeInstruction';
+import { buildTitleInstruction } from '@/modules/common/titleInstruction'
 
 const PEER_STEER = isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
     inspectTool: 'functions.hapi__inspect_peer',
+    pingTool: 'functions.hapi__ping_peer',
+    listPeersTool: 'functions.hapi__list_peers',
+    spawnTool: 'functions.hapi__spawn_peer',
+    searchPeersTool: 'functions.hapi__search_peers',
+    searchContentTool: 'functions.hapi__search_content',
 });
 
 const CODEX_TITLE_ALIASES =
@@ -45,7 +51,10 @@ function buildCodexTitleInstruction(env: NodeJS.ProcessEnv): string {
  * Session-summary contract and agent title policy are resolved at call time.
  */
 export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(buildCodexTitleInstruction(env)), env)
+    return withSessionSummaryInstruction(
+        withVoiceModeInstruction(withSessionJobInstruction(buildCodexTitleInstruction(env))),
+        env
+    )
 }
 
 /** Alias kept for existing call sites / tests that expect a string constant name. */

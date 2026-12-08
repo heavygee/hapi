@@ -32,7 +32,11 @@ describe('getAgySystemPromptAppend & server-side AGY HAPI MCP bridge boundary', 
         expect(prompt).toContain('Session jobs (`hapi job run`)');
         expect(prompt).toContain('/sessions/<id> is a HAPI hub path');
         expect(prompt).toContain('Peer session MCP tools are not exposed in this Antigravity session');
-        expect(prompt).not.toContain('read it with inspect_peer');
+        // Re-anchored from upstream's 'read it with <tool>' marker: upstream
+        // shrank buildSessionCitationSteerInstruction to a one-line pointer, the
+        // fork still emits the long form. Both halves of the pair move together —
+        // leaving not.toContain on a phrase the fork never emits is a false green.
+        expect(prompt).not.toContain(`Call "inspect_peer" with sessionIdPrefix=<id>`);
         expect(prompt).not.toContain('call "ping_peer"');
         expect(prompt).not.toContain('call "list_peers"');
         expect(prompt).not.toContain('call "spawn_peer"');
@@ -44,7 +48,7 @@ describe('getAgySystemPromptAppend & server-side AGY HAPI MCP bridge boundary', 
             ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
             {}
         );
-        expect(prompt).toContain('read it with inspect_peer');
+        expect(prompt).toContain(`Call "inspect_peer" with sessionIdPrefix=<id>`);
         expect(prompt).toContain('Session jobs (`hapi job run`)');
     });
 

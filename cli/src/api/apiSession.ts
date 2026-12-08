@@ -10,18 +10,8 @@ import { apiValidationError } from '@/utils/errorUtils'
 import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
-import type { SessionEndReason } from '@hapi/protocol'
-import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
-import {
-    AgentTerminalInputPayloadSchema,
-    AgentTerminalRefreshPayloadSchema,
-    AgentTerminalResizePayloadSchema,
-    TerminalClosePayloadSchema,
-    TerminalOpenPayloadSchema,
-    TerminalResizePayloadSchema,
-    TerminalWritePayloadSchema
-} from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, AgentTerminalInputPayloadSchema, AgentTerminalRefreshPayloadSchema, AgentTerminalResizePayloadSchema, TerminalClosePayloadSchema, TerminalOpenPayloadSchema, TerminalResizePayloadSchema, TerminalWritePayloadSchema } from "@hapi/protocol"
+import type { SessionEndReason, ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import type {
     AgentState,
     MessageContent,

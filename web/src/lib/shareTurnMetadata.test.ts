@@ -5,7 +5,6 @@ import { getShareTurnReasoningLabel, selectShareTurnMetadata } from './shareTurn
 describe('selectShareTurnMetadata', () => {
     const available = {
         agent: { text: 'codex', flavor: 'codex' },
-        project: { text: 'Project: coding/hapi' },
         machine: { text: 'Machine: workstation' },
         lastActive: { text: '2 minutes ago' },
         model: { text: 'Model: gpt-5.6-sol' },
@@ -13,12 +12,13 @@ describe('selectShareTurnMetadata', () => {
         fastMode: { text: 'fast' },
         createdAt: { text: 'Created: Aug 2, 2026, 10:00' },
         updatedAt: { text: 'Updated: Aug 2, 2026, 10:30' },
+        project: { text: 'path: coding/hapi' },
         worktree: { text: 'Worktree: feat/example' },
     }
 
     it('uses the desktop session-header order and default visibility', () => {
         expect(selectShareTurnMetadata(DEFAULT_SESSION_HEADER_METADATA, available).map((item) => item.key)).toEqual([
-            'agent', 'project', 'machine', 'lastActive', 'model', 'reasoning', 'fastMode', 'worktree',
+            'agent', 'machine', 'project', 'lastActive', 'model', 'reasoning', 'fastMode', 'worktree',
         ])
     })
 
@@ -38,7 +38,7 @@ describe('selectShareTurnMetadata', () => {
     })
 
     it('uses Pi effort for shared reasoning metadata', () => {
-        expect(getShareTurnReasoningLabel('pi', null, 'max', true)).toBe('effort max')
+        expect(getShareTurnReasoningLabel('pi', null, 'max', true)).toBe('reasoning max')
         expect(getShareTurnReasoningLabel('pi', null, 'max', false)).toBe('max')
     })
 })

@@ -5,7 +5,9 @@ import type { StartOptions } from '@/claude/runClaude'
 import { Flavors } from '@hapi/protocol/modes'
 import { configuration } from '@/configuration'
 import { isRunnerRunningCurrentlyInstalledHappyVersion } from '@/runner/controlClient'
+import { readRunnerState } from '@/persistence'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
+import { detachedReplacementOwnsState } from '@/runner/detachedReplacement'
 import { logger } from '@/ui/logger'
 import { initializeToken } from '@/ui/tokenInit'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
@@ -52,12 +54,27 @@ async function applyClaudeResumeIdentity(options: StartOptions, machineId: strin
     }
     // An explicit resume must never degrade into a fresh conversation under
     // the existing HAPI id: the local launcher drops a resume id whose
-    // transcript is gone. Check before any handoff or archive change.
+    // transcript is gone. When the local file is missing, reconstitute it from
+    // hub-stored messages before handoff/archive changes (issue #2824).
     if (!claudeCheckSession(target.agentSessionId, target.directory)) {
-        throw new Error(
-            `Claude conversation ${target.agentSessionId} of HAPI session ${target.sessionId} `
-            + `has no transcript in ${target.directory}; nothing to resume`
-        )
+        const { ensureClaudeColdResumeFromApi } = await import('@/claude/ensureClaudeColdResume')
+        const cold = await ensureClaudeColdResumeFromApi(api, {
+            hapiSessionId: target.sessionId,
+            agentSessionId: target.agentSessionId,
+            workingDirectory: target.directory
+        })
+        if (cold.status === 'unavailable') {
+            throw new Error(
+                `Claude conversation ${target.agentSessionId} of HAPI session ${target.sessionId} `
+                + `has no transcript in ${target.directory} and could not be reconstituted `
+                + `from the hub (${cold.reason}); nothing to resume`
+            )
+        }
+        if (cold.status === 'reconstituted') {
+            console.log(chalk.gray(
+                `Reconstituted Claude transcript (${cold.lineCount} lines) from hub for ${target.agentSessionId}`
+            ))
+        }
     }
     await prepareLocalResume(api, target, machineId)
 
@@ -216,6 +233,10 @@ export const claudeCommand: CommandDefinition = {
         if (!(await isRunnerRunningCurrentlyInstalledHappyVersion())) {
             logger.debug('Starting hapi background service...')
 
+            // Old runner may still own runner.state.json until handoff finishes.
+            const previous = await readRunnerState().catch(() => null)
+            const previousPid = typeof previous?.pid === 'number' ? previous.pid : null
+
             const runnerProcess = spawnHappyCLI(['runner', 'start-sync'], {
                 detached: true,
                 stdio: 'ignore',
@@ -223,7 +244,16 @@ export const claudeCommand: CommandDefinition = {
             })
             runnerProcess.unref()
 
-            await new Promise(resolve => setTimeout(resolve, 200))
+            // Stay until the replacement owns runner.state.json and is hub-ready.
+            // A still-live previous PID must not count (#288).
+            const spawnedDeadline = Date.now() + 150_000
+            while (Date.now() < spawnedDeadline) {
+                const state = await readRunnerState().catch(() => null)
+                if (detachedReplacementOwnsState(state, runnerProcess.pid, previousPid)) {
+                    break
+                }
+                await new Promise(resolve => setTimeout(resolve, 200))
+            }
         }
 
         try {

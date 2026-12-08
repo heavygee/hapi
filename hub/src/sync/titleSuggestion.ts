@@ -5,8 +5,8 @@ import {
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
 import { isObject } from '@hapi/protocol'
-import type { Store, StoredMessage } from '../store'
 import { extractMessageEventType } from '../notifications/eventParsing'
+import type { Store, StoredMessage } from '../store'
 
 export const TITLE_SUGGESTION_MESSAGE_LIMIT = 200
 export const TITLE_SUGGESTION_MAX_INPUT_CHARS = 16_000
@@ -118,6 +118,8 @@ function extractChatText(value: unknown): string | null {
     return null
 }
 
+// Exported for promptTitle.test.ts. Dropping the keyword turned that whole
+// suite into an "Unhandled error between tests", which no failure count shows.
 export function extractUserText(content: unknown): string | null {
     if (Array.isArray(content)) {
         const text = content

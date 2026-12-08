@@ -6,9 +6,14 @@ describe('getClaudeComposerModelOptions', () => {
         expect(getClaudeComposerModelOptions('claude-opus-4-1-20250805')).toEqual([
             { value: null, label: 'Default' },
             { value: 'claude-opus-4-1-20250805', label: 'claude-opus-4-1-20250805' },
-            { value: 'opus', label: 'Opus' },
-            { value: 'fable', label: 'Fable' },
             { value: 'sonnet', label: 'Sonnet' },
+            { value: 'sonnet[1m]', label: 'Sonnet 1M' },
+            { value: 'opus', label: 'Opus' },
+            { value: 'opus[1m]', label: 'Opus 1M' },
+            { value: 'fable', label: 'Fable' },
+            { value: 'fable[1m]', label: 'Fable 1M' },
+            // haiku is upstream's addition, kept alongside the fork's [1m]
+            // variants (see the adjudication comment in shared/src/models.ts).
             { value: 'haiku', label: 'Haiku' },
         ])
     })
@@ -16,9 +21,14 @@ describe('getClaudeComposerModelOptions', () => {
     it('does not duplicate preset Claude models', () => {
         expect(getClaudeComposerModelOptions('opus')).toEqual([
             { value: null, label: 'Default' },
-            { value: 'opus', label: 'Opus' },
-            { value: 'fable', label: 'Fable' },
             { value: 'sonnet', label: 'Sonnet' },
+            { value: 'sonnet[1m]', label: 'Sonnet 1M' },
+            { value: 'opus', label: 'Opus' },
+            { value: 'opus[1m]', label: 'Opus 1M' },
+            { value: 'fable', label: 'Fable' },
+            { value: 'fable[1m]', label: 'Fable 1M' },
+            // haiku is upstream's addition, kept alongside the fork's [1m]
+            // variants (see the adjudication comment in shared/src/models.ts).
             { value: 'haiku', label: 'Haiku' },
         ])
     })
@@ -26,6 +36,6 @@ describe('getClaudeComposerModelOptions', () => {
 
 describe('getNextClaudeComposerModel', () => {
     it('cycles from a non-preset Claude model to the next selectable model instead of auto', () => {
-        expect(getNextClaudeComposerModel('claude-opus-4-1-20250805')).toBe('opus')
+        expect(getNextClaudeComposerModel('claude-opus-4-1-20250805')).toBe('sonnet')
     })
 })

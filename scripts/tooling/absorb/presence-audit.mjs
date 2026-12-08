@@ -39,6 +39,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const arg = (name, dflt) => {
     const i = process.argv.indexOf(name)
@@ -201,6 +202,31 @@ export const auditTrees = ({ base, fork, theirs, resolved }) => {
     return { absent, classes, orphanTests, definite }
 }
 
+/**
+ * Drop paths a deletion was ADJUDICATED for from an auditTrees() result.
+ *
+ * A path this absorb removed on purpose, with its evidence recorded in the
+ * allowlist, is not a loss — but it must still be reported, under its own
+ * heading, or suppression becomes the same silence the tool exists to break.
+ * Returns the hit paths so the caller can print them.
+ */
+export function suppressAllowlisted(result, allowed) {
+    const hit = []
+    if (!allowed || allowed.size === 0) return hit
+    for (const key of Object.keys(result.classes)) {
+        result.classes[key] = result.classes[key].filter((path) => {
+            if (!allowed.has(path)) return true
+            hit.push(path)
+            return false
+        })
+    }
+    result.definite = result.definite.filter((path) => !allowed.has(path))
+    result.orphanTests = result.orphanTests.filter(
+        (o) => !allowed.has(o.test) && !allowed.has(o.impl)
+    )
+    return hit
+}
+
 if (import.meta.main) {
     // --trees: file-level audit across the two merge parents.
     if (has('--trees')) {
@@ -223,7 +249,28 @@ if (import.meta.main) {
         const untracked = statusLines.filter((l) => l.startsWith('??')).map((l) => l.slice(3))
         const resolved = new Set([...lsTree('HEAD'), ...untracked])
 
+        // A path this absorb deleted ON PURPOSE, with its evidence recorded, is
+        // not a loss. The completeness check already reads this allowlist; this
+        // tool did not, so an evidenced deletion kept reporting as a "definite
+        // loss" and the next reader had to re-derive the adjudication. Same
+        // blindness, sibling tool. Allowlisted paths are still PRINTED, under
+        // their own heading — suppressed from the fatal count, never hidden.
+        const allowFile = arg('--allow') || 'config/soup-base-completeness-allow.txt'
+        let allowed = new Set()
+        try {
+            allowed = new Set(readFileSync(join(gitTree, allowFile), 'utf8')
+                .split('\n')
+                .map((l) => l.replace(/#.*$/, '').trim())
+                .filter(Boolean))
+        } catch (err) {
+            // Only a missing allowlist is benign. Swallowing everything here hid
+            // a ReferenceError once and the suppression silently did nothing,
+            // which is worse than no suppression at all.
+            if (err?.code !== 'ENOENT') throw err
+        }
+
         const r = auditTrees({ base: lsTree(baseRef), fork: lsTree(forkRef), theirs: lsTree(theirsRef), resolved })
+        const allowHit = suppressAllowlisted(r, allowed)
         const label = {
             forkAdded: 'added by ours, absent here      (LOSS)',
             theirsAdded: 'added by theirs, absent here    (LOSS)',
@@ -244,6 +291,11 @@ if (import.meta.main) {
             console.log('  Nothing imports a test file, so neither the compiler nor the test run')
             console.log('  can notice these. They are never ambiguous.')
             for (const o of r.orphanTests) console.log(`      ${o.test}   (impl ${o.impl}, from ${o.side})`)
+        }
+        if (allowHit.length) {
+            console.log('')
+            console.log(`allowlisted deletions (evidence in ${allowFile}): ${allowHit.length}`)
+            for (const pth of allowHit) console.log(`      ${pth}`)
         }
         console.log('')
         console.log(`tree audit: ${r.absent.length} path(s) absent · ${r.definite.length} definite loss(es) · ${r.orphanTests.length} orphaned test(s)`)

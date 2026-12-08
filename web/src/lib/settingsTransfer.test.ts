@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { CHAT_SHORTCUTS_STORAGE_KEY, DEFAULT_CHAT_SHORTCUTS } from './chatShortcuts'
 import { exportSettings, importSettings, SETTINGS_STORAGE_KEYS } from './settingsTransfer'
 
 /**
@@ -26,6 +25,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-recent-skills',
     'hapi:recentPaths',
     'hapi:lastMachineId',
+    'hapi-board-selection',
     'hapi:newSession:agent',
     'hapi:newSession:yolo',
     'hapi:newSession:launchSettings:v1',
@@ -37,8 +37,6 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:message-window:v2:',
     // Transient UI state and filters
     'hapi.closed-projects.v1:',
-    'hapi.open-session-groups.v1:',
-    'hapi.dissolve-unconfirmed.v1:',
     'hapi-dir-scroll-',
     'hapi-dir-expanded-',
     'hapi-file-candidate',
@@ -46,6 +44,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-mention-inactive-collapsed',
     'hapi-session-list-machine-filter',
     'hapi.scratchlist-collapsed.v1.',
+    'hapi.boardGroupCollapsed.v2.',
     // Onboarding and dismissals
     'hapi.nativeAppPromo.v1',
     'hapi.fue.v1.',
@@ -53,9 +52,43 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-voice-context-notice',
     'hapi.scratchlist.v2.banner-dismissed.',
     'hapi.scratchlist.v2.migrated.',
+    // ---- Fork-only keys (absorb 9a4822484) ----
+    // settingsTransfer.ts and this test are UPSTREAM-ONLY; the fork has neither,
+    // so this scan enumerates 16 storage keys that did not exist when upstream
+    // wrote the classification. All are listed as NOT settings, which preserves
+    // today's behaviour exactly — SETTINGS_STORAGE_KEYS never contained them, so
+    // nothing starts or stops transferring because of this commit.
+    //
+    // FOR THE OPERATOR (ledger A15): four of these read like genuine preferences
+    // someone would want carried to a new browser rather than local state —
+    // 'hapi-blocked-alert-mode', 'hapi-fixed-session-order' and the two
+    // show-agent-contract spellings. Moving them into SETTINGS_STORAGE_KEYS is a
+    // product call about what a settings export should contain, so it is flagged
+    // here rather than taken.
+    'hapi-blocked-alert-mode',
+    'hapi-fixed-session-order',
+    'hapi-show-agent-contract',
+    'hapi:show-agent-contract',
+    // Data and caches, like 'hapi.codexImportedSessions' above
+    'hapi.claudeImportedSessions',
+    // Transient UI state
+    'hapi.boardGroupCollapsed.v2.',
+    'hapi-board-selection',
+    'hapi-operator-dock',
+    // Onboarding, dismissals and acknowledgements
+    'hapi_garden_seen_v1',
+    'hapi.runnerSkew.minimized.v1',
+    'hapi.runnerSkew.dismissUntil.v1',
+    'hapi.fleetUpgrade.acknowledgedOffer.v1',
+    'hapi.fue.v1.disabled',
+    'hapi.onboarding.v1.shell-tour',
+    // Event name, not a storage key
+    'hapi:claude-imported-sessions-updated',
+    // Not a storage key at all: a script FILENAME in source that this scan's
+    // `hapi`-prefix match picks up. Worth knowing the scan over-matches.
+    'hapi-meta-daily.sh',
     // Not storage keys: event names and the export file format tag
     'hapi-web-settings',
-    'hapi-chat-shortcuts-change',
     'hapi-color-theme-change',
     'hapi-composer-toolbar-layout-change',
     'hapi-session-preview-limit-changed',
@@ -126,16 +159,5 @@ describe('settings export/import', () => {
         expect(() => importSettings('{"format":"hapi-web-settings","version":2,"settings":{}}')).toThrow()
         expect(() => importSettings('not json')).toThrow()
         expect(localStorage.getItem('hapi-appearance')).toBe('dark')
-    })
-
-    it('round-trips custom chat shortcuts', () => {
-        const shortcuts = JSON.stringify({ ...DEFAULT_CHAT_SHORTCUTS, permission: null, effort: 'shift+Tab' })
-        localStorage.setItem(CHAT_SHORTCUTS_STORAGE_KEY, shortcuts)
-        const file = exportSettings()
-        expect(file.settings[CHAT_SHORTCUTS_STORAGE_KEY]).toBe(shortcuts)
-
-        localStorage.clear()
-        expect(importSettings(JSON.stringify(file))).toBe(1)
-        expect(localStorage.getItem(CHAT_SHORTCUTS_STORAGE_KEY)).toBe(shortcuts)
     })
 })
