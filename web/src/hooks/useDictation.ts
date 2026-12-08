@@ -58,6 +58,9 @@ export function useDictation(config: {
     const mountedRef = useRef(true)
     const operationRef = useRef(0)
     const transcribingRef = useRef(false)
+    // MediaRecorder can deliver partial data + stop after onerror; do not
+    // transcribe those bytes (#360 P2).
+    const recordingFailedRef = useRef(false)
 
     const stopTracks = useCallback(() => {
         streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -84,10 +87,12 @@ export function useDictation(config: {
             streamRef.current = stream
             recorderRef.current = recorder
             chunksRef.current = []
+            recordingFailedRef.current = false
             recorder.ondataavailable = (event) => {
                 if (event.data.size > 0) chunksRef.current.push(event.data)
             }
             recorder.onerror = () => {
+                recordingFailedRef.current = true
                 stopTracks()
                 setError('Audio recording failed')
                 setStatus('error')
@@ -99,6 +104,11 @@ export function useDictation(config: {
                 recorderRef.current = null
                 chunksRef.current = []
                 if (!mountedRef.current) return
+                if (recordingFailedRef.current) {
+                    recordingFailedRef.current = false
+                    transcribingRef.current = false
+                    return
+                }
                 if (!blob.size) {
                     transcribingRef.current = false
                     setError('No audio was recorded')

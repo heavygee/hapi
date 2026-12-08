@@ -107,6 +107,66 @@ describe('useDictation', () => {
         expect(onTextChange).not.toHaveBeenCalled()
     })
 
+    it('does not transcribe after MediaRecorder onerror (#360 P2)', async () => {
+        const stopTrack = vi.fn()
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) }
+        })
+
+        let recorder: {
+            onerror: (() => void) | null
+            onstop: (() => void) | null
+            ondataavailable: ((event: BlobEvent) => void) | null
+            mimeType: string
+        } | null = null
+        class MockMediaRecorder {
+            static isTypeSupported() { return true }
+            state: RecordingState = 'inactive'
+            mimeType = 'audio/webm'
+            ondataavailable: ((event: BlobEvent) => void) | null = null
+            onerror: (() => void) | null = null
+            onstop: (() => void) | null = null
+            start() {
+                this.state = 'recording'
+                recorder = this
+            }
+            stop() {
+                this.state = 'inactive'
+                this.ondataavailable?.({ data: new Blob(['partial'], { type: this.mimeType }) } as BlobEvent)
+                this.onstop?.()
+            }
+        }
+        vi.stubGlobal('MediaRecorder', MockMediaRecorder)
+
+        const onTextChange = vi.fn()
+        const api = {
+            transcribeVoice: vi.fn(async () => ({ text: 'should never apply' }))
+        }
+        const { result } = renderHook(() => useDictation({
+            api: api as unknown as ApiClient,
+            provider: 'openai',
+            mode: 'standard',
+            getCurrentText: () => 'existing draft',
+            onTextChange
+        }))
+
+        await act(() => result.current.toggle())
+        expect(result.current.status).toBe('connected')
+        expect(recorder).not.toBeNull()
+
+        await act(async () => {
+            recorder!.onerror?.()
+            recorder!.ondataavailable?.({ data: new Blob(['partial'], { type: 'audio/webm' }) } as BlobEvent)
+            await recorder!.onstop?.()
+        })
+
+        expect(result.current.status).toBe('error')
+        expect(result.current.error).toBe('Audio recording failed')
+        expect(api.transcribeVoice).not.toHaveBeenCalled()
+        expect(onTextChange).not.toHaveBeenCalled()
+    })
+
     it('cancel() invalidates a start() still awaiting getUserMedia — the stream is stopped once it resolves', async () => {
         const stopTrack = vi.fn()
         let resolveGetUserMedia: (stream: { getTracks: () => { stop: () => void }[] }) => void = () => {}

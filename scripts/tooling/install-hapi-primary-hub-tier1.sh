@@ -309,6 +309,14 @@ LAYER_B_CONF_TMP="$(mktemp)"
     printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}"
     printf 'SERVICE_USER=%s\n' "$LAYER_B_SERVICE_USER"
     printf 'HAPI_HOME=%s\n' "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}"
+    # Optional outsides: launcher allowlists exact DB_PATH / LISTEN_HOST from conf
+    # so Layer B still works when the DB or bind host is not under HAPI_HOME (#360).
+    if [[ -n "${DB_PATH:-${HAPI_DB_PATH:-}}" ]]; then
+        printf 'DB_PATH=%s\n' "${DB_PATH:-$HAPI_DB_PATH}"
+    fi
+    if [[ -n "${HAPI_LISTEN_HOST:-}" ]]; then
+        printf 'LISTEN_HOST=%s\n' "$HAPI_LISTEN_HOST"
+    fi
 } >"$LAYER_B_CONF_TMP"
 install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf
 rm -f "$LAYER_B_CONF_TMP"

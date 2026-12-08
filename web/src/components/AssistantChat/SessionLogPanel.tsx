@@ -225,18 +225,20 @@ export function SessionLogPanel(props: {
         true
     )
 
+    // Unfiltered merge drives pagination — All-tab exclusions / summary query
+    // must not stall beforeId on a filtered last row (#360 P2).
+    const fetchedEvents = useMemo(() => {
+        if (older.length === 0) return page
+        const seen = new Set(page.map((event) => event.id))
+        return [...page, ...older.filter((event) => !seen.has(event.id))]
+    }, [page, older])
+
     const events = useMemo(() => {
-        const merged = older.length === 0
-            ? page
-            : (() => {
-                const seen = new Set(page.map((event) => event.id))
-                return [...page, ...older.filter((event) => !seen.has(event.id))]
-            })()
         const tabFiltered = filter === 'links' || filter === 'pinned'
-            ? merged
-            : merged.filter((event) => !ALL_TAB_EXCLUDED_EVENT_TYPES.has(event.eventType))
+            ? fetchedEvents
+            : fetchedEvents.filter((event) => !ALL_TAB_EXCLUDED_EVENT_TYPES.has(event.eventType))
         return tabFiltered.filter((event) => eventMatchesSessionLogQuery(event, query))
-    }, [page, older, filter, query])
+    }, [fetchedEvents, filter, query])
 
     const handleFilterChange = useCallback((next: SessionLogFilter) => {
         setFilter(next)
@@ -253,8 +255,8 @@ export function SessionLogPanel(props: {
     }, [refetch])
 
     const handleLoadOlder = useCallback(async () => {
-        if (loadingOlder || reachedEnd || events.length === 0) return
-        const beforeId = events[events.length - 1]?.id
+        if (loadingOlder || reachedEnd || fetchedEvents.length === 0) return
+        const beforeId = fetchedEvents[fetchedEvents.length - 1]?.id
         if (beforeId === undefined) return
         setLoadingOlder(true)
         setOlderError(null)
@@ -275,8 +277,7 @@ export function SessionLogPanel(props: {
         } finally {
             setLoadingOlder(false)
         }
-    }, [events, eventType, loadingOlder, props.api, props.sessionId, reachedEnd])
-
+    }, [eventType, fetchedEvents, loadingOlder, props.api, props.sessionId, reachedEnd])
     return (
         <aside
             className="absolute inset-y-0 right-0 z-30 flex w-full max-w-[24rem] flex-col border-l border-[var(--app-border)] bg-[var(--app-bg)] shadow-2xl sm:w-[24rem]"
@@ -400,7 +401,7 @@ export function SessionLogPanel(props: {
                 )}
             </div>
 
-            {!reachedEnd && events.length > 0 ? (
+            {!reachedEnd && fetchedEvents.length > 0 ? (
                 <div className="border-t border-[var(--app-border)] p-3">
                     <Button
                         variant="outline"

@@ -376,7 +376,11 @@ export async function fetchUpstreamManifest(url: string): Promise<SoupManifest> 
     return assertManifestSchema(await res.json())
 }
 
-async function downloadToFile(url: string, destPath: string): Promise<void> {
+async function downloadToFile(
+    url: string,
+    destPath: string,
+    expectedSha256?: string,
+): Promise<void> {
     mkdirSync(dirname(destPath), { recursive: true })
     const res = await fetch(url, {
         headers: { 'User-Agent': 'hapi-hub-upstream-seal' },
@@ -388,6 +392,17 @@ async function downloadToFile(url: string, destPath: string): Promise<void> {
     const tmp = `${destPath}.partial`
     const nodeBody = Readable.fromWeb(res.body as import('node:stream/web').ReadableStream)
     await pipeline(nodeBody, createWriteStream(tmp))
+    // Same-tag seal refresh keeps fleet-latest → tipDir; renaming into that
+    // tree before digest check lets Layer B install rejected bytes (#360 P2).
+    if (expectedSha256) {
+        const got = await sha256File(tmp)
+        if (got.toLowerCase() !== expectedSha256.toLowerCase()) {
+            rmSync(tmp, { force: true })
+            throw new Error(
+                `digest mismatch after download: got ${got} want ${expectedSha256} (${destPath})`,
+            )
+        }
+    }
     renameSync(tmp, destPath)
 }
 
@@ -486,20 +501,13 @@ export async function materializeUpstreamSeal(options: {
     const downloadAndVerify = async (entry: SoupBinaryEntry): Promise<string> => {
         const destBinary = join(tipDir, entry.path)
         const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
-        await downloadToFile(downloadUrl, destBinary)
+        await downloadToFile(downloadUrl, destBinary, entry.sha256)
         try {
             chmodSync(destBinary, 0o755)
         } catch {
             // best-effort
         }
-        const got = await sha256File(destBinary)
-        if (got.toLowerCase() !== entry.sha256.toLowerCase()) {
-            rmSync(destBinary, { force: true })
-            throw new Error(
-                `digest mismatch after download: got ${got} want ${entry.sha256} (${entry.path})`,
-            )
-        }
-        return got
+        return (await sha256File(destBinary)).toLowerCase()
     }
 
     // Hub platform first (drives Layer A "current" comparison).
@@ -593,20 +601,13 @@ async function refillMissingSealBinaries(options: {
     const downloadAndVerify = options.downloadAndVerify ?? (async (entry: SoupBinaryEntry) => {
         const destBinary = join(options.tipDir, entry.path)
         const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
-        await downloadToFile(downloadUrl, destBinary)
+        await downloadToFile(downloadUrl, destBinary, entry.sha256)
         try {
             chmodSync(destBinary, 0o755)
         } catch {
             // best-effort
         }
-        const got = await sha256File(destBinary)
-        if (got.toLowerCase() !== entry.sha256.toLowerCase()) {
-            rmSync(destBinary, { force: true })
-            throw new Error(
-                `digest mismatch after download: got ${got} want ${entry.sha256} (${entry.path})`,
-            )
-        }
-        return got
+        return (await sha256File(destBinary)).toLowerCase()
     })
 
     let filled = 0
