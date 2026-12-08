@@ -1846,3 +1846,17 @@ layers:
   - branch: driver/web-proxy-error-body-leak
     sentinel: sanitizeErrorBodyForMessage
     sentinel_path: web/src/api/client.ts
+
+  # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
+  # Thin tip on soup HEAD 5f6baf38b: driver/hub-backed-cold-resume @ a0bb07972
+  # (cherry-pick of feat/hub-backed-cold-resume @ 2409311c9; launcher hooks
+  # unioned with soup resume-guard helpers). CLI/hub dogfood: remat
+  # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
+  # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts
+  # Worktree (PR): ~/coding/hapi/worktrees/cold-resume @ feat/hub-backed-cold-resume
+  # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
+  # Measure vs soup tip: 9 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
+  # Re-thin after dogfood bump.
+  - branch: driver/hub-backed-cold-resume
+    sentinel: ensureClaudeTranscriptFromHub
+    sentinel_path: cli/src/claude/coldResumeTranscript.ts
