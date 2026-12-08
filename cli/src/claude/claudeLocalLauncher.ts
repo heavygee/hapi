@@ -112,6 +112,13 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 session.armResumeGuard(
                     resolveClaudeLocalResumeGuardId(resumeSessionId, session.claudeArgs)
                 );
+                const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+                await maybeReconstituteClaudeTranscriptBeforeLaunch({
+                    api: session.api,
+                    hapiSessionId: session.client.sessionId,
+                    agentSessionId: resumeSessionId,
+                    workingDirectory: session.path
+                });
                 await claudeLocal({
                     path: session.path,
                     sessionId: resumeSessionId,
