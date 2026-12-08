@@ -1,12 +1,22 @@
 export const CURSOR_AUTO_RETRY_LIMIT = 3;
 
-// RetriableError:[resource_exhausted] is Cursor capacity/"high load" (forum +
-// classifier transient:true) — retry like canceled/unavailable.
-// Error: T:[resource_exhausted] stays OUT of this list: that form is treated as
-// hard quota in the classifier (transient:false); retrying would hide the
-// actionable quota message. Terminal path stamps Blocked instead.
-const RETRYABLE_CURSOR_ERROR = /(?:Error: RetriableError: \[(?:canceled|deadline_exceeded|unavailable|resource_exhausted)\]|Error: T: \[(?:canceled|deadline_exceeded|unavailable)\]|http\/(?:1\.1|2).*stream closed|connection (?:reset|stalled|closed)|ACP request 'session\/prompt' timed out after \d+ms)/i;
-const INLINE_CURSOR_ERROR = /^[ \t]*Error: (?:T|RetriableError):/im;
+// Graft of both sides — the prefixes are deliberately NOT collapsed back into
+// `(?:T|RetriableError)`, which is what upstream's form does.
+//
+// FORK (c11c027c7): RetriableError:[resource_exhausted] is Cursor
+// capacity/"high load" (forum + classifier transient:true) — retry like
+// canceled/unavailable. `Error: T: [resource_exhausted]` stays OUT: that form is
+// hard quota in the classifier (transient:false), and retrying would hide the
+// actionable quota message. The terminal path stamps Blocked instead. Collapsing
+// the two prefixes would silently start retrying hard quota.
+//
+// UPSTREAM (117d5436e, #2821): "Stream ended without turnEnded" is a retryable
+// stream drop — applies to BOTH prefixes, so it is listed under each.
+const RETRYABLE_CURSOR_ERROR = /(?:Error: RetriableError: (?:\[(?:canceled|deadline_exceeded|unavailable|resource_exhausted)\]|Stream ended without turnEnded)|Error: T: (?:\[(?:canceled|deadline_exceeded|unavailable)\]|Stream ended without turnEnded)|http\/(?:1\.1|2).*stream closed|connection (?:reset|stalled|closed)|ACP request 'session\/prompt' timed out after \d+ms)/i;
+// Upstream's form, kept over the fork's `^[ \t]*`: 4+ spaces or a tab is
+// CommonMark indented code (a quoted example), same as the classifier. Strictly
+// more correct than matching any leading whitespace.
+const INLINE_CURSOR_ERROR = /^ {0,3}Error: (?:T|RetriableError):/im;
 
 export function isRetryableCursorError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error);

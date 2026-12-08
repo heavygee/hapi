@@ -13,6 +13,12 @@ describe('Cursor automatic retry classification', () => {
         expect(stripRetryableCursorError(
             'Example:\n```text\nError: RetriableError: [canceled] http/2 stream closed\n```'
         )).toBeNull();
+        expect(stripRetryableCursorError(
+            'Partial answer\n\nError: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream'
+        )).toBe('Partial answer');
+        expect(stripRetryableCursorError(
+            'The log said:\n\n    Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream\n\nSo the stream dropped.'
+        )).toBeNull();
     });
 
     it('retries RetriableError resource_exhausted (capacity) but not Error: T: quota form', () => {
