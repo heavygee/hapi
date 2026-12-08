@@ -1715,16 +1715,9 @@ layers:
   # in soup). Worktree: ~/coding/hapi/worktrees/2296-presence-badges
   # Upstream review of #2296 does not require this layer — proceeds independently.
 
-  # 2026-11-18 tiann/hapi#271 - Settings agentTitlePolicy name-once vs allow-rename.
-  # Thin tip on soup HEAD 2b0ea3769: driver/agent-title-name-once @ 113c95d18
-  # (#372: contract tests only — spawn omit=preserve already in live tip).
-  # Test-only -> remat optional; dogfood can proceed on live hub now.
-  # Tip-unique: agentTitlePolicy / titleLockSource; consider second sentinel titleLockSource.
-  # Worktree: ~/coding/hapi/worktrees/agent-title-name-once
-  # Upstream PR after operator dogfood (:3006). Fork PR #373.
-  - branch: driver/agent-title-name-once
-    sentinel: agentTitlePolicy
-    sentinel_path: shared/src/apiTypes.ts
+  # DROPPED 2026-12-08: driver/agent-title-name-once MERGED UPSTREAM as tiann/hapi#2831
+  # (squash f19bab0f8). Fixes tiann/hapi#271. Fork dogfood runway heavygee/hapi#373 closed.
+  # Worktree was ~/coding/hapi/worktrees/agent-title-name-once (+ -up).
 
   # 2026-12-02 tiann/hapi#2733 / PR #2735 — work-graph open-loops query over
   # elevated AGENT_NOTIFY_SUMMARY work_ads. Hub-only tip on upstream/main.
@@ -1854,6 +1847,44 @@ layers:
   # The raw body stays on `ApiError.body` so `apiErrorMessage()` still recovers
   # the hub's own message.
   #
+  # Sentinel renamed 2026-12-08: this fix LANDED UPSTREAM as tiann/hapi#2812
+  # (9d99e33ca) under the name `errorBodyForMessage`, exported rather than
+  # private. The soup kept its own implementation — it reports the body length in
+  # the placeholder and matches `<html[\s>]` rather than any `<html` prefix — but
+  # adopted upstream's NAME so future syncs stop conflicting on this symbol.
+  #
+  # The sentinel caught that rename within minutes: it reported "behaviour lost
+  # despite being composed" and rolled the tip back. TRUE positive on "the named
+  # symbol is gone", false positive on "behaviour lost" — which is the documented
+  # limit of the mechanism, since a rename is indistinguishable from a deletion.
+  # The declaration has to move with the code.
   - branch: driver/web-proxy-error-body-leak
-    sentinel: sanitizeErrorBodyForMessage
+    sentinel: errorBodyForMessage
     sentinel_path: web/src/api/client.ts
+
+  # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
+  # Thin tip on soup HEAD 5f6baf38b: driver/hub-backed-cold-resume @ a0bb07972
+  # (cherry-pick of feat/hub-backed-cold-resume @ 2409311c9; launcher hooks
+  # unioned with soup resume-guard helpers). CLI/hub dogfood: remat
+  # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
+  # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts
+  # Worktree (PR): ~/coding/hapi/worktrees/cold-resume @ feat/hub-backed-cold-resume
+  # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
+  # Measure vs soup tip: 9 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
+  # Re-thin after dogfood bump.
+  - branch: driver/hub-backed-cold-resume
+    sentinel: ensureClaudeTranscriptFromHub
+    sentinel_path: cli/src/claude/coldResumeTranscript.ts
+
+  # 2026-12-08 tiann/hapi#2846 - always offer OpenAI-compatible dictation in Settings.
+  # Thin tip on soup HEAD 2ce1721db: driver/dictation-openai-compatible-selectable @ 2eef6f4d8
+  # (cherry-pick of feat/dictation-openai-compatible-selectable @ d1f9e1372).
+  # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION 39==39.
+  # Tip-unique: always-available generic / dictationOnboardProviders always appends openai-compatible
+  # Worktree (PR): ~/coding/hapi/worktrees/dictation-openai-compat @ feat/dictation-openai-compatible-selectable
+  # Worktree (soup): ~/coding/hapi/worktrees/dictation-openai-compat-soup
+  # Measure vs soup tip: 4 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
+  # Re-thin after dogfood bump.
+  - branch: driver/dictation-openai-compatible-selectable
+    sentinel: always-available generic
+    sentinel_path: web/src/components/settings/transcriptionProviders.ts
