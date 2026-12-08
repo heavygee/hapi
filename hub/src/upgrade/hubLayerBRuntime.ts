@@ -98,22 +98,15 @@ export function resolveStagedTipBinary(): string | null {
 }
 
 /**
- * Resolve hub listen port the same way serverSettings does:
- * env (`HAPI_LISTEN_PORT`) > legacy env (`HAPI_PORT`) > settings.json
- * `listenPort` > 3006. Finalizer health checks must hit the port the hub
- * actually bound — file-only configs previously fell through to 3006 and
- * rolled back healthy replacements (#360 P2).
+ * Resolve hub listen port the same way loadServerSettings does:
+ * env (`HAPI_LISTEN_PORT`) > settings.json `listenPort` > 3006.
+ * Do not consult `HAPI_PORT` — the hub listener never does, so probing
+ * it would roll back a healthy upgrade when env and file disagree (#360 P2).
  */
 export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.env): number {
     const listen = env.HAPI_LISTEN_PORT?.trim()
     if (listen) {
         const n = Number(listen)
-        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
-    }
-    // Legacy alias some units still set — after HAPI_LISTEN_PORT only.
-    const legacy = env.HAPI_PORT?.trim()
-    if (legacy) {
-        const n = Number(legacy)
         if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
     }
     const fromFile = readListenSettingsFromFile(env)
