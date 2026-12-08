@@ -14,7 +14,8 @@
 - **Effective lock ≠ env prompt override.** Name-once padlock must survive unlock persist + CLI rename paths; summary/spawn "name shot" was a separate hole from the Settings contract.
 - **Codex sweep can skip until `workflow_dispatch`.** Waiting on auto PR Review alone stalled #2831; kick the workflow when the chip stays quiet.
 - **Accept residual Minors + `cold-review-clean` beats endless polish.** Last two Minors were judgment calls; stop when tip is merge-ready for lane A.
-- **Soup layer `driver/agent-title-name-once` dropped** same turn as wt/branch cleanup (Gate A).
+- **#2831 was five-of-five at land** (Meta verified on tip `2669e23b1`): 15 checks green, 0 unresolved non-outdated threads, tip-matched All-stages + Code Reviewed, clean trial merge, `cold-review-clean`. Ready→merged with zero remediation rounds (lane A by @tiann). Contrast archive-workstream PRs that needed many.
+- **Soup layer `driver/agent-title-name-once` dropped** same turn as wt/branch cleanup (Gate A). Meta independently confirmed ancestry + content on `upstream/main` (`f19bab0f8`) before clearing archive.
 
 ## Promote?
 
