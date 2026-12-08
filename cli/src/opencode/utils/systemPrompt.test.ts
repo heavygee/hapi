@@ -17,10 +17,11 @@ describe('OpenCode local HAPI instructions', () => {
 
     it('writes the skill lookup instruction into the configured system prompt', async () => {
         configDirectory = await mkdtemp(join(tmpdir(), 'hapi-opencode-prompt-'))
+        const titleInstruction = getTitleInstruction({})
         const { instructionsPath } = ensureOpencodeConfig(
             configDirectory,
             { command: 'hapi', args: ['mcp'] },
-            getTitleInstruction({})
+            titleInstruction
         )
 
         const instructions = await readFile(instructionsPath, 'utf8')
@@ -36,8 +37,22 @@ describe('OpenCode local HAPI instructions', () => {
         // common-margin dedent differs and the identity check was really a
         // whitespace assertion. Asserting the substance that must reach the
         // configured prompt instead, which survives re-rendering.
+        // AMENDED 2026-12-08 (upstream sync): the literal 'Use the title tool
+        // sparingly' was the fork's own title wording. We adopted upstream's
+        // titleInstruction module, so upstream now OWNS that text and it reads
+        // 'Set the chat title once with hapi_change_title...' — the fragment broke
+        // on the reword while the behaviour was intact. Deriving the anchor from
+        // getTitleInstruction keeps the invariant this test exists for (the steer we
+        // passed in actually reaches the written file) and survives the next reword.
+        // Compare a trimmed line, not bytes: trimIdent re-renders the margin, which
+        // is what defeated the original byte-identity assertion.
+        const titleAnchor = titleInstruction
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)[0]
+        expect(titleAnchor).toBeTruthy()
         for (const fragment of [
-            'Use the title tool sparingly',
+            titleAnchor,
             'hapi_change_title',
             'HAPI display tools (display_image, display_video, display_media)'
         ]) {
