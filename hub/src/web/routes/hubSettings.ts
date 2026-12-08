@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { UpdateHubSettingsRequestSchema, type HubSettingsResponse } from '@hapi/protocol'
+import { UpdateHubSettingsRequestSchema, clampSessionStartTimeoutMs, type HubSettingsResponse } from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import {
     agentTitlePolicyFromSettings,
@@ -29,7 +29,10 @@ function serializeHubSettings(settings: Settings): HubSettingsResponse {
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
         agentTitlePolicy: agentTitlePolicyFromSettings(settings),
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
+        // Fork field: HubSettingsResponse requires it (our apiTypes is a
+        // superset of upstream's), so upstream's serializer is incomplete here.
+        sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs)
     }
 }
 
@@ -106,6 +109,17 @@ export function createHubSettingsRoutes(
         const settingsFile = getSettingsFile(dataDir)
         const response = await updateSettings(settingsFile, (current) => {
             const settings: Settings = { ...current }
+            // Fork field, grafted back: upstream's PUT handler has no branch for
+            // it, so without this the setting would serialize but never persist —
+            // a control that displays and cannot be changed.
+            if (parsed.data.sessionStartTimeoutMs !== undefined) {
+                // null clears the override so runners fall back to their default.
+                if (parsed.data.sessionStartTimeoutMs === null) {
+                    delete settings.sessionStartTimeoutMs
+                } else {
+                    settings.sessionStartTimeoutMs = parsed.data.sessionStartTimeoutMs
+                }
+            }
             if (parsed.data.sessionSummaryContract !== undefined) {
                 settings.sessionSummaryContract = parsed.data.sessionSummaryContract
             }
