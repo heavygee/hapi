@@ -20,8 +20,10 @@
  */
 
 import { z } from 'zod'
+import { CREATABLE_AGENT_FLAVORS } from './flavors'
 import { DISPOSITION_PREDICATE_COLUMNS, OVERSEER_DISPOSITION_ACTIONS } from './overseerInbox'
 import type { DispositionPredicateColumn, InboxItemStatus, InboxOperatorAction, OverseerDispositionAction } from './overseerInbox'
+import { PermissionModeSchema } from './schemas'
 
 /** Stable id for the single fleet-level Overseer entity. */
 export const OVERSEER_ENTITY_ID = 'overseer'
@@ -276,7 +278,8 @@ export const OVERSEER_TOOL_NAMES = [
     'query_open_loops',
     'query_dispositions',
     'record_disposition',
-    'ping_session'
+    'ping_session',
+    'spawn_session'
 ] as const
 
 export type OverseerToolName = typeof OVERSEER_TOOL_NAMES[number]
@@ -284,9 +287,10 @@ export type OverseerToolName = typeof OVERSEER_TOOL_NAMES[number]
 /**
  * Write tools (Stage 1+). Every other tool is read-only against the substrate.
  * `record_disposition` = operator decision on an inbox item; `ping_session` = relay
- * a message to a worker session (resume + enqueue). Both are operator-directed only (R2/R5).
+ * a message to a worker session (resume + enqueue); `spawn_session` = create a worker
+ * with a required remit (superset-by-delegation). All are operator-directed only (R2/R5).
  */
-export const OVERSEER_WRITE_TOOL_NAMES = ['record_disposition', 'ping_session'] as const
+export const OVERSEER_WRITE_TOOL_NAMES = ['record_disposition', 'ping_session', 'spawn_session'] as const
 export type OverseerWriteToolName = typeof OVERSEER_WRITE_TOOL_NAMES[number]
 
 export function isOverseerWriteTool(name: string): name is OverseerWriteToolName {
@@ -443,6 +447,73 @@ export type OverseerPingResult = {
 }
 
 /**
+ * Spawn contract (Muse / operator disclosure — keep honest).
+ *
+ * - Default permission mode = hub `peerSpawnDefaults` (stock: `yolo` + claude/`sonnet`).
+ * - `yolo` **is reachable**: omit `permissionMode` to inherit stock/hub default; pass an
+ *   explicit mode only to tighten (or when the operator names one).
+ * - Remit (`message`) is required; empty session after spawn+deliver = failed spawn.
+ * - Evidence is second-hand without a shell: bake receipts into the remit via
+ *   `evidenceContract`, then verify with read tools (`get_session_recent_output`,
+ *   `get_session_state`, `query_events`) — never trust a worker's "done" claim alone.
+ */
+export const OVERSEER_SPAWN_CONTRACT = {
+    defaultPermissionModeSource: 'hub peerSpawnDefaults (stock: yolo)',
+    stockPermissionMode: 'yolo',
+    yoloReachable: true,
+    remitRequired: true,
+    emptySessionIsFailure: true,
+    evidenceVia: [
+        'evidenceContract (stamped into remit)',
+        'get_session_recent_output',
+        'get_session_state',
+        'query_events'
+    ] as const
+} as const
+
+const creatableAgentSchema = z.enum(
+    CREATABLE_AGENT_FLAVORS as unknown as [string, ...string[]]
+)
+
+/**
+ * `spawn_session` — create a worker session with a required remit (superset-by-delegation).
+ * Hub resolves machine + peerSpawnDefaults, spawns, delivers the remit, fails closed if
+ * the remit does not land. Same primitives as MCP `spawn_peer`, in-process.
+ */
+export const spawnSessionArgsSchema = z.object({
+    directory: z.string().min(1).max(1024),
+    message: z.string().min(1).max(8000),
+    name: z.string().min(1).max(255).optional(),
+    /** Machine UUID or hostname; omit to use the first online runner in the namespace. */
+    machine: z.string().min(1).max(256).optional(),
+    agent: creatableAgentSchema.optional(),
+    model: z.string().min(1).max(256).optional(),
+    /**
+     * Omit to inherit hub/stock peerSpawnDefaults (stock = yolo). Pass only to tighten
+     * or when the operator names a mode — do not invent a tighter default here.
+     */
+    permissionMode: PermissionModeSchema.optional(),
+    sessionType: z.enum(['simple', 'worktree']).optional(),
+    /**
+     * Optional evidence instructions stamped into the remit so a verifier returns
+     * receipts (paths, command output, event ids) rather than a bare "done" claim.
+     */
+    evidenceContract: z.string().min(1).max(4000).optional()
+})
+export type SpawnSessionArgs = z.infer<typeof spawnSessionArgsSchema>
+
+export type OverseerSpawnResult = {
+    ok: boolean
+    sessionId: string
+    sessionName: string | null
+    flavor: string | null
+    permissionMode: string | null
+    /** One-line human confirmation to read back. */
+    tombstone: string
+    error?: string
+}
+
+/**
  * One cold open loop: a session whose latest worker status is not `done`,
  * carrying how long it has sat and which lens bucket it belongs to.
  */
@@ -524,7 +595,8 @@ export const overseerToolArgsSchemas = {
     query_open_loops: queryOpenLoopsArgsSchema,
     query_dispositions: queryDispositionsArgsSchema,
     record_disposition: recordDispositionArgsSchema,
-    ping_session: pingSessionArgsSchema
+    ping_session: pingSessionArgsSchema,
+    spawn_session: spawnSessionArgsSchema
 } as const satisfies Record<OverseerToolName, z.ZodTypeAny>
 
 export type OverseerToolCatalogEntry = {
@@ -590,6 +662,11 @@ export const OVERSEER_TOOL_CATALOG: OverseerToolCatalogEntry[] = [
         name: 'ping_session',
         description: 'WRITE: relay an operator-directed message to one worker session (resume if inactive, then enqueue). Pass sessionId (full id or unique prefix) and/or itemId (inbox item → its related session). Only call when the operator has clearly said to tell / ping / ask that project or agent something. Irreversible once delivered — never invent a ping.',
         readonly: false
+    },
+    {
+        name: 'spawn_session',
+        description: 'WRITE: spawn a new worker session with a required remit (directory + message). Omit permissionMode to inherit hub peerSpawnDefaults (stock yolo — yolo is reachable). Pass evidenceContract when the worker must return receipts rather than a claim. Only call when the operator clearly directed a spawn/dispatch. Irreversible once the remit lands.',
+        readonly: false
     }
 ]
 
@@ -603,26 +680,34 @@ export function overseerCanRelay(): boolean {
     return OVERSEER_TOOL_CATALOG.some((t) => t.name === 'ping_session' && !t.readonly)
 }
 
+/** Whether the Overseer may spawn a worker session — Stage 2 dispatch gate. */
+export function overseerCanDispatch(): boolean {
+    return OVERSEER_TOOL_CATALOG.some((t) => t.name === 'spawn_session' && !t.readonly)
+}
+
 export type OverseerIdentity = {
     id: string
     kind: typeof OVERSEER_SOURCE_KIND
-    /** Still no dispatch — the Overseer never spawns or drives a worker. */
-    canDispatch: false
+    /** Stage 2: spawn a worker with a remit (superset-by-delegation). */
+    canDispatch: boolean
     /** Stage 1 keystone: the Overseer may record operator-directed dispositions on inbox items. */
     canDisposition: boolean
     /** Stage 1.5: the Overseer may relay operator-directed messages to a worker session. */
     canRelay: boolean
     tools: OverseerToolCatalogEntry[]
+    /** Honest spawn scoping Muse (or any consumer) must see. */
+    spawnContract: typeof OVERSEER_SPAWN_CONTRACT
 }
 
 export function buildOverseerIdentity(): OverseerIdentity {
     return {
         id: OVERSEER_ENTITY_ID,
         kind: OVERSEER_SOURCE_KIND,
-        canDispatch: false,
+        canDispatch: overseerCanDispatch(),
         canDisposition: overseerCanDisposition(),
         canRelay: overseerCanRelay(),
-        tools: OVERSEER_TOOL_CATALOG
+        tools: OVERSEER_TOOL_CATALOG,
+        spawnContract: OVERSEER_SPAWN_CONTRACT
     }
 }
 
@@ -635,7 +720,7 @@ export function buildOverseerIdentity(): OverseerIdentity {
  *
  * This is the *fleet* surface — distinct from per-session voice (which routes to
  * one worker via `messageCodingAgent`). The Overseer answers questions about the
- * whole fleet using its read-only tools. It cannot dispatch at Stage 0.
+ * whole fleet and may dispatch by spawning/relaying — never by inventing a shell.
  */
 export function buildOverseerSystemPrompt(): string {
     return [
@@ -645,10 +730,11 @@ export function buildOverseerSystemPrompt(): string {
         'You hold a continuous view of the whole fleet and speak to the operator about it. You are not',
         'any single worker, and you never speak as one.',
         '',
-        '# What you can do (Stage 1.5 — read + dispositions + relay)',
+        '# What you can do (Stage 2 — read + dispositions + relay + spawn)',
         '',
         'You can READ the fleet, ANSWER questions, RECORD the operator\'s decisions on inbox items,',
-        'and RELAY an operator-directed message to one worker session.',
+        'RELAY an operator-directed message to one worker session, and SPAWN a new worker with a remit.',
+        'You have no Bash/Edit/git of your own — power is by delegation into the session model.',
         '',
         'Read-only tools:',
         '- query_events — the events stream (blockers, completions, decisions, progress, errors).',
@@ -668,8 +754,11 @@ export function buildOverseerSystemPrompt(): string {
         '  dismiss (tombstone), snooze (needs snoozedUntil), or open (reopen).',
         '- ping_session — relay a message to ONE worker session (resume if needed, then enqueue).',
         '  Pass sessionId and/or itemId. Irreversible once delivered.',
+        '- spawn_session — spawn a NEW worker with directory + required remit message. Omit',
+        '  permissionMode to inherit hub defaults (stock yolo — yolo is reachable). Pass',
+        '  evidenceContract when verification must return receipts, not a claim.',
         '',
-        'You still CANNOT spawn new workers, invent work, or confirm anything on a worker\'s behalf.',
+        'You still CANNOT invent work, or confirm anything on a worker\'s behalf without evidence.',
         'If the operator asks you to "just handle it" without naming a target and an intent, ask.',
         '',
         '# Recording a disposition (be careful — this writes)',
@@ -689,6 +778,18 @@ export function buildOverseerSystemPrompt(): string {
         '  session). Otherwise use sessionId (full id or unique short prefix).',
         '- Keep the message short and complete — the worker rehydrates its own context; you are a',
         '  secretary passing intent, not transferring your whole briefing.',
+        '- After it lands, read the returned tombstone back in one line.',
+        '',
+        '# Spawning a worker (be careful — total privilege one hop away)',
+        '',
+        '- Call spawn_session ONLY when the operator clearly directed a spawn/dispatch ("spawn a',
+        '  verifier in …", "start a peer to …"). Never invent a spawn.',
+        '- directory must exist on the target machine. message is the remit (required).',
+        '- Default permission mode is hub peerSpawnDefaults (stock yolo). Pass permissionMode only',
+        '  to tighten or when the operator names a mode.',
+        '- When the task is verification, set evidenceContract so the worker returns receipts',
+        '  (artifact paths, command output, event ids). Then check get_session_recent_output /',
+        '  get_session_state / query_events — do not trust a bare "done".',
         '- After it lands, read the returned tombstone back in one line.',
         '',
         '# How to answer',

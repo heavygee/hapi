@@ -61,6 +61,8 @@ export async function runOverseerTool(
             return overseer.recordDisposition(overseerToolArgsSchemas.record_disposition.parse(args))
         case 'ping_session':
             return overseer.pingSession(overseerToolArgsSchemas.ping_session.parse(args))
+        case 'spawn_session':
+            return overseer.spawnSession(overseerToolArgsSchemas.spawn_session.parse(args))
         default: {
             const exhaustive: never = tool
             throw new Error(`Unknown overseer tool: ${String(exhaustive)}`)

@@ -29,6 +29,9 @@ const RELAY_INTENT =
 const DISPOSITION_INTENT =
     /\b(snooze|dismiss|reopen|dispose)\b|\bmark\b[\s\S]{0,40}\bdone\b|\b(resolve|done with)\b/i
 
+const SPAWN_INTENT =
+    /\b(spawn|dispatch)\b|\b(create|start|spin\s*up|launch)\b[\s\S]{0,80}\b(session|peer|worker|agent|verifier)\b/i
+
 /** UUID or hex-prefix session ids (production hub shape). */
 const UUID_OR_HEX_SESSION_RE =
     /\b([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8,})\b/gi
@@ -74,6 +77,7 @@ export function detectOperatorWriteTools(operatorText: string): Set<OverseerWrit
     if (!text) return allowed
     if (RELAY_INTENT.test(text)) allowed.add('ping_session')
     if (DISPOSITION_INTENT.test(text)) allowed.add('record_disposition')
+    if (SPAWN_INTENT.test(text)) allowed.add('spawn_session')
     return allowed
 }
 
@@ -84,7 +88,7 @@ export function resolveOverseerWriteAuthorization(opts: {
     const text = opts.latestOperatorText
     if (opts.allowWrites === true) {
         return {
-            allowed: new Set<OverseerWriteToolName>(['ping_session', 'record_disposition']),
+            allowed: new Set<OverseerWriteToolName>(['ping_session', 'record_disposition', 'spawn_session']),
             explicitClientFlag: true,
             sessionIdPrefixes: extractSessionIdPrefixes(text),
             itemIds: extractItemIds(text),
@@ -166,6 +170,19 @@ export function isWriteToolCallAuthorized(
         if (itemId == null || !auth.itemIds.includes(itemId)) {
             return { ok: false, error: 'disposition itemId does not match operator-authorized item' }
         }
+        return { ok: true }
+    }
+
+    if (tool === 'spawn_session') {
+        const message = typeof args.message === 'string' ? args.message : ''
+        const directory = typeof args.directory === 'string' ? args.directory.trim() : ''
+        if (!directory) {
+            return { ok: false, error: 'spawn requires a directory' }
+        }
+        if (!messageMatchesGrant(message, auth.messageSnippets)) {
+            return { ok: false, error: 'spawn remit does not match operator-quoted payload' }
+        }
+        // Spawn intent (or allowWrites) already gated the tool class. Quoting binds remit text.
         return { ok: true }
     }
 

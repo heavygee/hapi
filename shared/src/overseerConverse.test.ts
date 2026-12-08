@@ -32,4 +32,18 @@ describe('buildOverseerOpenAiTools OpenAI compatibility', () => {
             message: expect.objectContaining({ type: 'string' })
         })
     })
+
+    it('advertises spawn_session with directory + message required', () => {
+        const spawn = buildOverseerOpenAiTools().find((t) => t.function.name === 'spawn_session')
+        expect(spawn).toBeDefined()
+        const params = spawn!.function.parameters
+        expect(params.type).toBe('object')
+        expect(params.required).toEqual(['directory', 'message'])
+        expect(params).not.toHaveProperty('anyOf')
+        expect(params.properties).toMatchObject({
+            directory: expect.objectContaining({ type: 'string' }),
+            message: expect.objectContaining({ type: 'string' }),
+            evidenceContract: expect.objectContaining({ type: 'string' })
+        })
+    })
 })

@@ -589,6 +589,56 @@ describe('OverseerEntity dispositions (Stage 1 keystone)', () => {
         expect(conflict.error).toMatch(/Conflicting relay targets/)
         expect(lastRelay?.message).not.toBe('wrong target')
     })
+
+    it('spawn_session stamps evidenceContract and returns a tombstone via injected spawn', async () => {
+        let lastSpawn: { directory: string; message: string; permissionMode?: string } | undefined
+        const store = new Store(':memory:')
+        const o = new OverseerEntity({
+            events: store.events,
+            inbox: store.inbox,
+            messages: store.messages,
+            getSession: () => undefined,
+            getSessions: () => [],
+            spawnWorkerSession: async (args) => {
+                lastSpawn = {
+                    directory: args.directory,
+                    message: args.message,
+                    permissionMode: args.permissionMode
+                }
+                return {
+                    ok: true,
+                    sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                    sessionName: 'Verifier',
+                    flavor: 'claude',
+                    permissionMode: args.permissionMode ?? 'yolo'
+                }
+            }
+        })
+
+        await expect(runOverseerTool(o, 'spawn_session', {
+            directory: '/tmp/x',
+            message: 'check the chown'
+        })).rejects.toBeInstanceOf(OverseerWriteNotAllowedError)
+
+        const res = await runOverseerTool(o, 'spawn_session', {
+            directory: '/tmp/x',
+            message: 'check the chown',
+            evidenceContract: 'Return the ls -ld output as a receipt.'
+        }, true) as {
+            ok: boolean
+            sessionId: string
+            tombstone: string
+            permissionMode: string | null
+        }
+        expect(res.ok).toBe(true)
+        expect(res.sessionId).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+        expect(res.tombstone).toMatch(/Spawned/)
+        expect(res.permissionMode).toBe('yolo')
+        expect(lastSpawn?.directory).toBe('/tmp/x')
+        expect(lastSpawn?.message).toContain('[Overseer evidence contract]')
+        expect(lastSpawn?.message).toContain('Return the ls -ld output as a receipt.')
+        expect(lastSpawn?.message).toContain('check the chown')
+    })
 })
 
 describe('OverseerEntity namespace isolation (#107 kill criterion)', () => {

@@ -204,7 +204,25 @@ const OVERSEER_TOOL_PARAMS: Record<OverseerToolName, JsonSchema> = {
             description: 'Inbox item id — resolves its relatedSessionId when sessionId omitted. Provide this and/or sessionId (at least one required at runtime).'
         },
         message: { type: 'string', description: 'Operator-directed message to relay to that session.' }
-    }, ['message'])
+    }, ['message']),
+    // OpenAI forbids top-level anyOf; keep optional fields plain. Zod enforces remit + directory.
+    spawn_session: obj({
+        directory: { type: 'string', description: 'Working directory on the target machine (must exist there).' },
+        message: { type: 'string', description: 'Required remit — first user message delivered to the new session.' },
+        name: { type: 'string', description: 'Optional display name for the new session.' },
+        machine: { type: 'string', description: 'Optional machine UUID or hostname; omit for first online runner in the namespace.' },
+        agent: { type: 'string', description: 'Optional agent flavor; omit to inherit hub peerSpawnDefaults (stock claude).' },
+        model: { type: 'string', description: 'Optional model id for the resolved flavor.' },
+        permissionMode: {
+            type: 'string',
+            description: 'Optional permission mode. Omit to inherit hub peerSpawnDefaults (stock yolo — yolo is reachable). Pass only to tighten or when the operator names a mode.'
+        },
+        sessionType: { type: 'string', enum: ['simple', 'worktree'], description: 'simple (default) uses directory as cwd; worktree creates a new tree from directory.' },
+        evidenceContract: {
+            type: 'string',
+            description: 'Optional evidence instructions stamped into the remit so the worker returns receipts, not a bare done claim.'
+        }
+    }, ['directory', 'message'])
 }
 
 /** Keys OpenAI forbids at the root of `function.parameters` (Chat Completions / Responses). */
