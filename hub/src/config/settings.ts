@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
+import type { FleetUpgradePolicy } from '@hapi/protocol/upgradeChannel'
 
 export interface Settings {
     machineId?: string
@@ -72,6 +73,10 @@ export interface Settings {
      * ELEVENLABS_MAX_DURATION_SECONDS still wins when set at process start.
      */
     elevenLabsMaxDurationSeconds?: number
+    /** Operator fleet-upgrade policy (silent / alert / auto). Hub default. */
+    fleetUpgradePolicy?: FleetUpgradePolicy
+    /** Per-machine fleet-upgrade policy overrides (machineId → silent|alert|auto). */
+    fleetUpgradeMachinePolicies?: Record<string, FleetUpgradePolicy>
 }
 
 export function getSettingsFile(dataDir: string): string {

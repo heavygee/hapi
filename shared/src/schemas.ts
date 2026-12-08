@@ -897,6 +897,15 @@ export const MachineMetadataSchema = z.object({
      * may stop-runner; unsupervised detached runners must not use that path.
      */
     supervisedRestart: z.boolean().optional(),
+    /**
+     * Hub-artifact build generation this runner last applied (source fingerprint).
+     * Used to detect same-semver soup rebuilds that still need fleet upgrade.
+     */
+    cliArtifactGeneration: z.string().optional(),
+    /** CPU arch for platform-specific hub-artifact offers. */
+    arch: z.string().optional(),
+    /** When true, this machine opts out of version handoff / auto fleet apply. */
+    versionHandoffDisabled: z.boolean().optional(),
 })
 
 export type MachineMetadata = z.infer<typeof MachineMetadataSchema>

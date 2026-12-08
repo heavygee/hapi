@@ -1,6 +1,7 @@
 import type { Machine, MachinePatch } from '@hapi/protocol/types'
 import { MachineHealthSchema, MachineMetadataSchema, RunnerStateSchema } from '@hapi/protocol/schemas'
 import type { Store } from '../store'
+import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 
@@ -48,7 +49,8 @@ export class MachineCache {
 
     constructor(
         private readonly store: Store,
-        private readonly publisher: EventPublisher
+        private readonly publisher: EventPublisher,
+        private readonly rpcRegistry?: RpcRegistry,
     ) {
     }
 
@@ -240,6 +242,14 @@ export class MachineCache {
             })
         }
     }
+    /** True when the machine socket currently has `method` registered live. */
+    hasLiveRpc(machineId: string, method: string): boolean {
+        if (!this.rpcRegistry) {
+            return false
+        }
+        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
+    }
+
 }
 
 export type { Machine }
