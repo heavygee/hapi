@@ -1,9 +1,13 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { RawJSONLines } from './types'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { getProjectPath } from './utils/path'
 import { logger } from '@/ui/logger'
+import { parseSpecialCommand } from '@/parsers/specialCommands'
+import type { AttachmentMetadata } from '@/api/types'
+import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 
 export type HubMessageForColdResume = {
     seq: number
@@ -18,10 +22,33 @@ export type ColdResumeBuildOptions = {
 
 type ClassifiedHubRow =
     | { kind: 'hub-user'; text: string; createdAt?: number }
-    | { kind: 'raw'; data: Record<string, unknown> & { uuid?: string; parentUuid?: string | null; type?: string; timestamp?: string } }
+    | { kind: 'raw'; data: Record<string, unknown> & { uuid?: string; parentUuid?: string | null; type?: string; timestamp?: string; isSidechain?: boolean } }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Hub-user rows that never became a Claude user turn (mode / session control). */
+function isLocalOnlyHubUserText(text: string): boolean {
+    const command = parseSpecialCommand(text)
+    if (command.type === 'clear') return true
+    return command.type === 'plan' && !command.prompt
+}
+
+function attachmentPaths(body: Record<string, unknown>): AttachmentMetadata[] {
+    if (!Array.isArray(body.attachments)) return []
+    return body.attachments.flatMap((attachment) => {
+        if (!isRecord(attachment) || typeof attachment.path !== 'string' || !attachment.path) {
+            return []
+        }
+        return [{
+            id: typeof attachment.id === 'string' ? attachment.id : attachment.path,
+            filename: typeof attachment.filename === 'string' ? attachment.filename : attachment.path,
+            mimeType: typeof attachment.mimeType === 'string' ? attachment.mimeType : 'application/octet-stream',
+            size: typeof attachment.size === 'number' ? attachment.size : 0,
+            path: attachment.path
+        }]
+    })
 }
 
 function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
@@ -32,7 +59,10 @@ function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
 
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
-        return { kind: 'hub-user', text: body.text, createdAt: undefined }
+        if (isLocalOnlyHubUserText(body.text)) return null
+        const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
+        if (!text) return null
+        return { kind: 'hub-user', text, createdAt: undefined }
     }
 
     if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
@@ -48,6 +78,42 @@ function leafUuid(entry: Record<string, unknown>): string | null {
 
 const PLACEHOLDER_TEXT =
     '[hapi: reconstituted placeholder — original user turn was not stored in the hub]'
+
+const STRIPPED_IMAGE_PLACEHOLDER =
+    '[hapi: image payload was stripped before hub storage and is unavailable for cold resume]'
+
+function isStrippedImageBlock(part: unknown): boolean {
+    if (!isRecord(part) || part.type !== 'image') return false
+    const source = part.source
+    if (!isRecord(source)) return false
+    if (source.type !== 'base64') return false
+    return typeof source.data !== 'string' || source.data.length === 0
+}
+
+/** Hub-stored tool results keep image shape after stripImageBlock removes bytes. */
+function sanitizeStrippedImagePayloads(data: Record<string, unknown>): Record<string, unknown> {
+    const message = data.message
+    if (!isRecord(message) || !Array.isArray(message.content)) return data
+
+    let changed = false
+    const content = message.content.map((part) => {
+        if (!isRecord(part) || part.type !== 'tool_result' || !Array.isArray(part.content)) {
+            return part
+        }
+        const nextContent = part.content.map((block) => {
+            if (!isStrippedImageBlock(block)) return block
+            changed = true
+            return { type: 'text', text: STRIPPED_IMAGE_PLACEHOLDER }
+        })
+        return changed ? { ...part, content: nextContent } : part
+    })
+
+    if (!changed) return data
+    return {
+        ...data,
+        message: { ...message, content }
+    }
+}
 
 function synthesizeUser(opts: {
     uuid: string
@@ -112,18 +178,26 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             continue
         }
 
-        const data = { ...row.data }
-        if (typeof data.sessionId !== 'string') data.sessionId = opts.sessionId
+        let data = { ...row.data }
+        // Forked HAPI sessions copy the parent's raw transcript rows into the
+        // child hub history, still carrying the source Claude sessionId. Keep
+        // those inherited turns and rewrite them onto the resume id. Partitioning
+        // /clear boundaries still needs lineage metadata (deferred).
+        if (typeof data.sessionId !== 'string' || data.sessionId !== opts.sessionId) {
+            data.sessionId = opts.sessionId
+        }
         if (typeof data.cwd !== 'string') data.cwd = opts.cwd
+        data = sanitizeStrippedImagePayloads(data)
 
         const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
-        if (
-            parentUuid
-            && !knownUuids.has(parentUuid)
-            && (data.type === 'user' || data.type === 'assistant')
-        ) {
+        const isMainChainTurn =
+            (data.type === 'user' || data.type === 'assistant')
+            && data.isSidechain !== true
+        const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
+
+        if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
+            // Local / first-turn remote: recover the missing user uuid from parentUuid.
             const pending = pendingUsers.shift()
-            const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
             lines.push(synthesizeUser({
                 uuid: parentUuid,
                 parentUuid: lastLeaf,
@@ -135,13 +209,35 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             }))
             knownUuids.add(parentUuid)
             lastLeaf = parentUuid
+        } else if (
+            data.type === 'assistant'
+            && data.isSidechain !== true
+            && pendingUsers.length > 0
+        ) {
+            // Later remote turns: converter parents assistants onto the previous
+            // assistant (parent already known), so dangling-parent recovery never
+            // fires. Bridge each pending hub prompt and reparent this assistant.
+            const pending = pendingUsers.shift()!
+            const userUuid = randomUUID()
+            lines.push(synthesizeUser({
+                uuid: userUuid,
+                parentUuid: lastLeaf,
+                text: pending.text,
+                sessionId: opts.sessionId,
+                cwd: opts.cwd,
+                createdAt: pending.createdAt,
+                timestampHint
+            }))
+            knownUuids.add(userUuid)
+            lastLeaf = userUuid
+            data.parentUuid = userUuid
         }
 
         lines.push(data as RawJSONLines)
         const uuid = leafUuid(data)
         if (uuid) {
             knownUuids.add(uuid)
-            if (data.type === 'user' || data.type === 'assistant') {
+            if (isMainChainTurn) {
                 lastLeaf = uuid
             }
         }
@@ -156,14 +252,24 @@ export function buildClaudeTranscriptLinesFromHubMessages(
 
 export type FetchCliMessagesPage = (afterSeq: number, limit: number) => Promise<HubMessageForColdResume[]>
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) {
+        const reason = signal.reason
+        throw reason instanceof Error ? reason : new Error('cold-resume reconstitution aborted')
+    }
+}
+
 export async function fetchAllHubMessagesForColdResume(
     fetchPage: FetchCliMessagesPage,
-    pageSize = 200
+    pageSize = 200,
+    signal?: AbortSignal
 ): Promise<HubMessageForColdResume[]> {
     const all: HubMessageForColdResume[] = []
     let afterSeq = 0
     while (true) {
+        throwIfAborted(signal)
         const page = await fetchPage(afterSeq, pageSize)
+        throwIfAborted(signal)
         if (page.length === 0) break
         all.push(...page)
         afterSeq = page[page.length - 1]!.seq
@@ -182,16 +288,52 @@ export type EnsureClaudeColdResumeResult =
  * the path Claude Code's `--resume <id>` expects, then leave the existing
  * resume path untouched.
  */
+const CLAUDE_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isClaudeSessionId(value: string): boolean {
+    return CLAUDE_SESSION_ID_RE.test(value)
+}
+
+/** Create the transcript only if absent so a late writer cannot truncate a live file. */
+function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' | 'exists' {
+    try {
+        const fd = openSync(targetPath, 'wx')
+        try {
+            writeSync(fd, body)
+            return 'wrote'
+        } finally {
+            closeSync(fd)
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
+        throw error
+    }
+}
+
 export async function ensureClaudeTranscriptFromHub(opts: {
     agentSessionId: string
     workingDirectory: string
     fetchMessages: FetchCliMessagesPage
+    signal?: AbortSignal
 }): Promise<EnsureClaudeColdResumeResult> {
+    if (!isClaudeSessionId(opts.agentSessionId)) {
+        return {
+            status: 'unavailable',
+            reason: 'agent session id is not a Claude UUID; refusing transcript path write'
+        }
+    }
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return { status: 'present' }
     }
 
-    const messages = await fetchAllHubMessagesForColdResume(opts.fetchMessages)
+    const messages = await fetchAllHubMessagesForColdResume(opts.fetchMessages, 200, opts.signal)
+    throwIfAborted(opts.signal)
+
+    // Another launch attempt may have reconstituted while we were fetching.
+    if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
+        return { status: 'present' }
+    }
+
     const lines = buildClaudeTranscriptLinesFromHubMessages(messages, {
         sessionId: opts.agentSessionId,
         cwd: opts.workingDirectory
@@ -214,11 +356,26 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         }
     }
 
-    const projectDir = getProjectPath(opts.workingDirectory)
+    throwIfAborted(opts.signal)
+    // Final race check immediately before mutating disk.
+    if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
+        return { status: 'present' }
+    }
+
+    const projectDir = resolve(getProjectPath(opts.workingDirectory))
     mkdirSync(projectDir, { recursive: true })
-    const targetPath = join(projectDir, `${opts.agentSessionId}.jsonl`)
+    const targetPath = resolve(projectDir, `${opts.agentSessionId}.jsonl`)
+    if (!targetPath.startsWith(projectDir + '/') ) {
+        return {
+            status: 'unavailable',
+            reason: 'resolved transcript path escaped the Claude project directory'
+        }
+    }
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
-    writeFileSync(targetPath, body, 'utf8')
+    const published = publishTranscriptAtomically(targetPath, body)
+    if (published === 'exists') {
+        return { status: 'present' }
+    }
 
     if (!claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return {
