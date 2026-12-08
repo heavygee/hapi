@@ -1863,7 +1863,7 @@ layers:
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
-  # Thin tip on soup HEAD aba8d20f0: driver/hub-backed-cold-resume @ e063141ff
+  # Thin tip on soup HEAD aba8d20f0: driver/hub-backed-cold-resume @ 6d301c6b6
   # (48d31d0fa + Codex P1 abort-on-timeout + reconstitution hardenings;
   # cherry-picks of feat/hub-backed-cold-resume through 1051abc5a; launcher
   # hooks still unioned with soup resume-guard helpers). CLI/hub dogfood: remat
