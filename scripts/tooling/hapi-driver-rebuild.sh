@@ -606,6 +606,47 @@ remat_rollback_live_tip() {
         driver_remat_restore_tip "$DRIVER" "$DRIVER_BRANCH" "$PREV_TIP"
         PROMOTED=0
     fi
+
+    # Roll the WIP back too. "Atomic" used to mean only the LIVE TIP, leaving
+    # driver/integration-wip still carrying the merge of the layer that was just
+    # rejected. That residue is not inert: when the layer owner AMENDS their tip —
+    # the normal response to a rejection — the amended commit REPLACES rather than
+    # descends from the rejected one, so the next remat conflicts on exactly the
+    # file they just fixed, and reports it as "merge conflict on <their branch>".
+    # The owner is then sent to debug their own correct work.
+    #
+    # Measured 2026-12-07/08 on driver/359-fleet-a65-scheduler: three consecutive
+    # conflicts across four attempts, every one this residue, every one needing a
+    # hand-resolve. rerere cannot cover it — rerere keys on CONFLICT CONTENT, and
+    # an iterating owner produces a different conflict each round, so the recorded
+    # resolution never matches the next one.
+    #
+    # Cheap in tip-forward, which is the mode that hits this: the WIP restarts from
+    # the live tip, and layers already contained in that tip are skipped rather
+    # than re-merged. Full-recipe pays a real recompose, so it is left alone.
+    # `reset --hard` acts on whatever branch the worktree has checked out, so the
+    # checked-out branch is verified to BE the WIP branch first. Without that this
+    # could hard-reset an unrelated branch — a destructive edit guarded by an
+    # assumption rather than a check.
+    if [[ -n "${REMAT:-}" && -n "${WIP_BRANCH:-}" && -n "${PREV_TIP:-}" ]] \
+        && [[ "${REMAT_MODE:-}" == "tip-forward" ]]; then
+        local _wip_head
+        _wip_head="$(git -C "$REMAT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+        if [[ "$_wip_head" != "$WIP_BRANCH" ]]; then
+            echo "WARN: $REMAT has '${_wip_head:-<detached>}' checked out, not $WIP_BRANCH —" >&2
+            echo "      NOT resetting. Next run may need HAPI_REMAT_RESUME=0 to clear the" >&2
+            echo "      rejected layer merge." >&2
+        elif ! git -C "$REMAT" rev-parse -q --verify "${PREV_TIP}^{commit}" >/dev/null 2>&1; then
+            echo "WARN: ${PREV_TIP:0:12} not resolvable in $REMAT — NOT resetting the WIP." >&2
+        else
+            echo "       resetting $WIP_BRANCH to ${PREV_TIP:0:12} so the rejected layer merge" >&2
+            echo "       cannot collide with the owner's amended tip on the next run" >&2
+            git -C "$REMAT" merge --abort >/dev/null 2>&1 || true
+            git -C "$REMAT" reset -q --hard "$PREV_TIP" \
+                || echo "WARN: reset of $WIP_BRANCH failed — next run may need HAPI_REMAT_RESUME=0" >&2
+        fi
+    fi
+
     driver_remat_hold_set \
         "$reason" \
         "${REMAT:-}" "${PREV_TIP:-}" "${WIP_BRANCH:-}" ""
