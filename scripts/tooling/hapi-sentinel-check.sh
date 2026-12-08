@@ -49,6 +49,8 @@ QUIET=0
 AUTO=0
 REQUIRED=0
 REQFILE=""
+REQUIRE_DECLARED=0
+SENTINEL_ALLOWLIST=""
 SINGLE_PARENT=""
 AUTO_PARENTS=""
 ADJUDICATIONS=""
@@ -61,6 +63,8 @@ while [[ $# -gt 0 ]]; do
         --quiet) QUIET=1; shift ;;
         --auto) AUTO=1; shift ;;
         --required) REQUIRED=1; shift ;;
+        --require-declared) REQUIRE_DECLARED=1; shift ;;
+        --sentinel-allowlist) SENTINEL_ALLOWLIST="$2"; shift 2 ;;
         --required-file) REQFILE="$2"; shift 2 ;;
         --single-parent) SINGLE_PARENT="$2"; shift 2 ;;
         --parents) AUTO_PARENTS="$2"; shift 2 ;;
@@ -646,6 +650,65 @@ flush_sentinels
 total_layers="$(grep -c '^[[:space:]]*-[[:space:]]*branch:' "$MANIFEST" || echo 0)"
 say ""
 say "sentinels: $checked checked, $missing missing, $queued queued (not yet composed), $((total_layers - declared)) of $total_layers layers undeclared"
+
+# --require-declared: ENFORCE the declaration rule, not just report the gap.
+#
+# The operator's standing rule (2026-11-11, quoted above) is that everything the
+# manifest claims to keep on the soup gets a sentinel. On 2026-12-08 only 8 of 81
+# layers honoured it — because the undeclared count was printed on every single
+# remat and never once failed one. A rule that is reported but not gated decays to
+# a default of "no coverage", which is the same silent-default class this tool
+# exists to close.
+#
+# Why it matters concretely, both found by humans rather than tooling 2026-12-07/08:
+#   - web/src/routes/sessions/file.tsx lost workspacePath + fileSearch in a soup
+#     merge. File present, non-empty, contract exports intact — base-completeness
+#     passed. Degraded silently since the #2211 merge.
+#   - recoverWindowAfterGapResume survived but degraded to a cursor-only syncTail.
+# Both are present-but-degraded, which defeats every other gate here. A sentinel
+# naming the specific symbol is the only mechanism that catches it at the point of
+# loss.
+#
+# Existing undeclared layers live in a burn-down allowlist so this can gate NEW
+# layers today without blocking the soup on a 73-layer backfill. Stale entries are
+# reported so the list cannot quietly rot into a permanent exemption.
+if [[ "${REQUIRE_DECLARED:-0}" -eq 1 ]]; then
+    allow_file="${SENTINEL_ALLOWLIST:-$(dirname "$MANIFEST")/sentinel-backfill-allowlist.txt}"
+    undeclared_now="$(awk '
+        /^[[:space:]]*-[[:space:]]*branch:/ {
+            if (cur != "" && !has) print cur
+            cur=$0; sub(/^[[:space:]]*-[[:space:]]*branch:[[:space:]]*/,"",cur); has=0; next
+        }
+        /^[[:space:]]+sentinel:/ { has=1 }
+        END { if (cur != "" && !has) print cur }
+    ' "$MANIFEST" | sort -u)"
+    if [[ -f "$allow_file" ]]; then
+        allowed="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$allow_file" | sort -u)"
+    else
+        allowed=""
+        err "WARN: no allowlist at $allow_file — every undeclared layer will fail."
+    fi
+    offenders="$(comm -23 <(printf '%s\n' "$undeclared_now") <(printf '%s\n' "$allowed") | grep -c . || true)"
+    stale="$(comm -13 <(printf '%s\n' "$undeclared_now") <(printf '%s\n' "$allowed") | grep -c . || true)"
+    if [[ "$stale" -gt 0 ]]; then
+        say "sentinel-allowlist: $stale entr(ies) now declare a sentinel — delete them from $(basename "$allow_file")"
+        comm -13 <(printf '%s\n' "$undeclared_now") <(printf '%s\n' "$allowed") | sed 's/^/  burned down: /'
+    fi
+    if [[ "$offenders" -gt 0 ]]; then
+        err ""
+        err "$offenders layer(s) declare NO sentinel and are not on the burn-down allowlist:"
+        comm -23 <(printf '%s\n' "$undeclared_now") <(printf '%s\n' "$allowed") | sed 's/^/         /' >&2
+        err ""
+        err "Operator standing rule (2026-11-11): everything the manifest claims to keep"
+        err "on the soup gets a sentinel. Add to the layer's manifest entry:"
+        err "    sentinel: <symbol that dies if the behaviour is lost>"
+        err "    sentinel_path: <file that must contain it>"
+        err "The LAYER OWNER writes this, not the soup seat — a sentinel naming an"
+        err "incidental symbol passes while the behaviour dies, which is worse than none."
+        exit 1
+    fi
+    say "sentinel-allowlist: 0 undeclared layers outside the burn-down list ($(printf '%s\n' "$allowed" | grep -c . || true) still owed)"
+fi
 
 if [[ "$missing" -gt 0 ]]; then
     err "$missing layer(s) lost their behaviour despite being composed in."

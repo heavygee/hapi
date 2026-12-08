@@ -1,0 +1,102 @@
+# Layers permitted to carry NO sentinel — a BURN-DOWN list, not a config.
+#
+# The operator's standing rule (2026-11-11, recorded in hapi-sentinel-check.sh):
+# everything the manifest claims to keep on the soup gets a sentinel. On
+# 2026-12-08 only 8 of 81 layers honoured it, because nothing enforced
+# declaration — the rule was captured and never gated.
+#
+# hapi-sentinel-check.sh --require-declared now FAILS for any active layer
+# with no sentinel unless it is listed here. This file exists so the rule can
+# be enforced for NEW layers immediately without blocking the whole soup on a
+# 73-layer backfill. Every line is debt. Delete lines; never add them.
+#
+# WHY THE OWNER MUST WRITE THEIRS, not the soup seat: a sentinel naming an
+# incidental symbol passes while the behaviour dies, which converts
+# "uncovered" into "falsely assured" — strictly worse than nothing. Only the
+# layer owner knows which symbol is load-bearing.
+#
+# A layer with genuinely no assertable symbol (docs-only, config-only, a pure
+# revert) should say so explicitly in the manifest comment rather than live
+# here forever.
+#
+# Seeded 2026-12-08 from config/driver-manifest.yaml: 73 entries.
+# Evidence it matters, both found by humans not tooling on 2026-12-07/08:
+#   - web/src/routes/sessions/file.tsx lost workspacePath + fileSearch in a
+#     soup merge; file present, non-empty, contract exports intact, so
+#     base-completeness passed. Degraded silently since the #2211 merge.
+#   - recoverWindowAfterGapResume survived but was degraded to a cursor-only
+#     syncTail path; symbol present, types clean, all structural gates green.
+
+feat/mermaid-parse-failure-feedback
+soup/cursor-model-error-fcm-bridge
+fix/cursor-flat-picker-default-highlight
+feat/tier-b-reattach-orphan-runner-children
+feat/overseer-readonly-entity
+feat/overseer-contract-invisible
+feat/overseer-summary-emit
+feat/overseer-summary-fallback
+feat/overseer-summary-flavors-and-dates
+feat/overseer-llm-fallback
+feat/overseer-text-converse
+feat/overseer-open-loops
+feat/overseer-dispositions
+feat/overseer-replay-harness
+feat/contrib-state-channel-ingest
+fix/runner-handoff-test-skip
+fix/runner-agent-context
+feat/relative-time-upto-year
+feat/trace-graph
+feat/fue-app-shell-onboarding
+feat/session-header-project-path
+feat/composer-expand-enter-newline
+fix/cursor-mcp-overlay-isolation
+fix/cursor-spawn-auto-worktree
+fix/search-content-mcp-steer
+fix/cursor-thinking-flicker-1487
+driver/1931-spawn-machine-delta
+driver/1922-parent-stamp-delta
+driver/claude-mcp-spawn-model-effort
+driver/hapi-inline-revendor-0231
+driver/operator-hold-chip
+driver/doctor-provenance
+driver/invalid-argument-bridge-gate
+fix/session-group-symlink-paths
+driver/overseer-brain-active
+fix/archive-verify-runner-before-marking-gone
+driver/a2a-2251-strict-delta
+driver/blocked-list-ux
+fix/cursor-unexpected-stop-blocked-footer
+driver/search-peers
+driver/in-session-content-search
+driver/overseer-tool-models
+driver/search-target-free-scroll
+driver/search-dictation-letters
+driver/dir-auth-profiles
+driver/relative-time-absolute-tooltips
+driver/1607-project-group-menu
+driver/1996-consolidate-blocked-filter-wip
+fix/cursor-mcp-agent-spawn-cwd
+fix/doctor-cursor-mcp-path
+driver/211-unexpected-stop-notify
+driver/223-voice-mode-turn-shape
+driver/cursor-resource-exhausted-blocked
+driver/238-carry
+driver/247-deliberate-fleet-push
+driver/248-upgrade-release-notes
+driver/250-dark-variant-data-theme
+driver/251-auto-keepalive-apply
+driver/hub-upstream-seal-url
+driver/358-fleet-upgrade-policy-wiring
+driver/2015-session-scroll-into-view
+feat/archive-peer-2020
+driver/270-fleet-upgrade-idle-gate
+driver/270-skew-notes-contrast
+driver/284-platform-aware-offer
+driver/2038-machine-tag-reregister
+driver/fix-version-offer-query-test
+driver/292-fleet-default-auto
+feat/2062-webhook-timeout-settings
+driver/applied-changelog
+driver/fix-304-fleet-notes-required
+driver/fix-304-offer-notes-thin
+driver/claude-orphan-resurrect
