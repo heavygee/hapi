@@ -39,9 +39,10 @@ import {
 } from './fleetUpgradePolicy'
 
 describe('resolveHubListenPortForHealth', () => {
-    it('prefers HAPI_LISTEN_PORT over HAPI_PORT / 3006', () => {
+    it('matches loadServerSettings: HAPI_LISTEN_PORT > file > 3006 (ignores HAPI_PORT)', () => {
         expect(resolveHubListenPortForHealth({ HAPI_LISTEN_PORT: '4123', HAPI_PORT: '3006' })).toBe(4123)
-        expect(resolveHubListenPortForHealth({ HAPI_PORT: '4123' })).toBe(4123)
+        // HAPI_PORT alone must not win — hub listener never reads it
+        expect(resolveHubListenPortForHealth({ HAPI_PORT: '4123' })).toBe(3006)
         expect(resolveHubListenPortForHealth({})).toBe(3006)
     })
 
@@ -55,6 +56,11 @@ describe('resolveHubListenPortForHealth', () => {
                 HAPI_HOME: home,
                 HAPI_LISTEN_PORT: '4123',
             })).toBe(4123)
+            // HAPI_PORT must not override saved listenPort (Codex #360 P2)
+            expect(resolveHubListenPortForHealth({
+                HAPI_HOME: home,
+                HAPI_PORT: '3006',
+            })).toBe(4010)
         } finally {
             rmSync(home, { recursive: true, force: true })
         }
