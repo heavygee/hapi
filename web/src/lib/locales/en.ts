@@ -789,6 +789,8 @@ export default {
   'runner.skew.banner.whatsNew': "What's in this version",
   'runner.skew.banner.whatsNewTag': "What's in {tag}",
   'runner.skew.banner.whatsNewEmpty': 'No release notes published for this tip yet.',
+  // Tip identity missing ≠ "nothing published" (#335). Hub has no tip metadata.
+  'runner.skew.banner.whatsNewUnavailable': 'Release notes unavailable — this hub has no tip identity.',
   'runner.skew.banner.appliedTitle': 'We updated — here\'s what\'s new',
   'runner.skew.banner.appliedBody': 'This tip already applied. Nothing to approve — dismiss when you have read it.',
   'runner.skew.banner.appliedMinimized': 'Updated to {tag} — tap for what\'s new',

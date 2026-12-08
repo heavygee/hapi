@@ -15,6 +15,7 @@ import {
     resolveOfferPlatformArch,
 } from '../../upgrade/offerPlatform'
 import {
+    attachSoupTipKnowledge,
     ensureSoupCliArtifact,
     preferPublishedSoupTip,
     readPublishedSoupTip,
@@ -74,9 +75,10 @@ function resolveOfferFallback(platform: string, arch: string): HubUpgradeOffer {
         execPath: process.execPath,
     })
     // HAPI_UPGRADE_CHANNEL=off is a hard kill — do not re-arm via soup tip
-    // overlay (#360 P1).
+    // overlay (#360 P1). Knowledge (tag + notes) is a separate read that never
+    // changes channel or attaches an artifact (#335).
     if (fallback.channel === 'off') {
-        return fallback
+        return attachSoupTipKnowledge(fallback, readPublishedSoupTip())
     }
     // Overlay sealed/published tip whenever prefer-soup is on — pets may detect
     // as npm channel yet still serve hub-artifact tip + NOTES (#304 follow-up).
@@ -96,11 +98,17 @@ function resolveOfferFallback(platform: string, arch: string): HubUpgradeOffer {
 }
 
 function upgradeOfferResponse(offer: HubUpgradeOffer) {
-    const tip = preferPublishedSoupTip() ? readPublishedSoupTip() : null
+    // Prefer-soup still owns availablePlatforms inventory; knowledge attach runs
+    // even when prefer is off so channel=off / unsubscribed hosts still get
+    // tip identity + notes for the banner (#335).
+    const tip = readPublishedSoupTip()
+    const withKnowledge = attachSoupTipKnowledge(offer, tip)
     return {
-        offer,
+        offer: withKnowledge,
         policy: getFleetUpgradePolicy(),
-        ...(tip ? { availablePlatforms: listSoupAvailablePlatforms(tip) } : {}),
+        ...(preferPublishedSoupTip() && tip
+            ? { availablePlatforms: listSoupAvailablePlatforms(tip) }
+            : {}),
     }
 }
 

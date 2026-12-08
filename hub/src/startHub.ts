@@ -31,6 +31,7 @@ import { ServerChanChannel } from './serverchan/channel'
 import { findMonorepoRoot, defaultHubPackageRoot, resolveUpgradeOffer, setConfiguredUpgradeTargetVersion } from './upgrade/resolveUpgradeOffer'
 import { ensureCliArtifact, isTransientArtifactBuildFailure, resolveArtifactSourceFingerprint, retainArtifactOffer } from './upgrade/cliArtifact'
 import {
+    attachSoupTipKnowledge,
     ensureSoupCliArtifact,
     preferPublishedSoupTip,
     readPublishedSoupTip,
@@ -169,10 +170,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         ) {
             // Bust notes-less cache when tip NOTES appeared after the cache fill
             // (refill / manual drop / fleet-latest preference) — #304 follow-up.
+            // Knowledge path (#335) also refreshes channel=off offers that gained
+            // tip identity after cache fill.
             const cached = cachedUpgradeOffer.offer
-            if (!cached.releaseNotes?.trim() && preferPublishedSoupTip()) {
+            if (!cached.releaseNotes?.trim() || !cached.soupTag?.trim()) {
                 const tipNow = readPublishedSoupTip()
-                if (tipNow?.releaseNotes?.trim()) {
+                if (tipNow && (
+                    tipNow.releaseNotes?.trim()
+                    || (tipNow.tag && !cached.soupTag?.trim())
+                )) {
                     cachedUpgradeOffer = null
                 } else {
                     return cached
@@ -188,10 +194,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         })
         // Hard kill switch beats soup preference — runners only see the offer
         // channel, so overlaying hub-artifact here would re-arm auto installs
-        // despite HAPI_UPGRADE_CHANNEL=off (#360 P1).
+        // despite HAPI_UPGRADE_CHANNEL=off (#360 P1). Tip identity + notes are
+        // knowledge-only and must still reach the banner (#335).
         if (offer.channel === 'off') {
-            cachedUpgradeOffer = { at: now, platform, arch, offer }
-            return offer
+            const withKnowledge = attachSoupTipKnowledge(offer, readPublishedSoupTip())
+            cachedUpgradeOffer = { at: now, platform, arch, offer: withKnowledge }
+            return withKnowledge
         }
         // Estate soup tip wins over live-tree fingerprint: policy=auto must
         // not stomp a just-published hapi-soup-v* with hapi-0.<semver>-<fp>.
