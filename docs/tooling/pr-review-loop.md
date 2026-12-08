@@ -308,6 +308,78 @@ Unsolicited top-level comments on **someone else's** upstream PR are an **operat
 
 ---
 
+## Round control — read the verdict STAGE, not the headline
+
+Added 2026-12-08 after **23 Approach rejections across 29 verdicts in six days** on
+`tiann/hapi#2740` / `#2839`, in 23 of which the code was **never reviewed**. Full analysis:
+[`docs/plans/retros/2026-12-08-archive-peer-23-round-postmortem.md`](../plans/retros/2026-12-08-archive-peer-23-round-postmortem.md).
+
+Every upstream verdict reports three stages. **`⚠️ Needs changes` is not one situation** — the stage
+that failed decides the remedy, and getting this wrong is what burns rounds:
+
+| Verdict stage | Remedy | Expected rounds |
+|---|---|---|
+| `Code — Reviewed` + findings | **auto-fix** — concrete, file:line, converges | 1–2 |
+| `Approach — Needs changes` | **no auto-fix.** Redesign once against *every* prior objection, or re-scope | 1 |
+| `Code — Not reviewed` **twice running** | **stop and re-scope.** The reviewer refuses to look at the code; every further line is unreviewed | — |
+
+An auto-fix loop against an Approach rejection re-presents a variant of the same design and draws a
+variant of the same objection. Eleven rounds of `#2740` were exactly that.
+
+### Before building a guard or invariant (pre-round-0, costs minutes)
+
+1. **Enumerate the writers.** `git grep -lE "<the field>" -- hub/src cli/src | grep -v '\.test\.'`
+   More than one component → it is a **prerequisite PR**, not part of the feature. On `#2740` this
+   was 5 files across 3 components and would have produced the right plan on day one.
+2. **For any "prove X" requirement, read the signature of whatever must supply the proof.** If it
+   cannot carry the evidence, the requirement needs a **protocol change** — say so immediately
+   rather than designing around it. `stopRunnerSession(): Promise<'stopped'|'already_gone'|'still_alive'|'unknown'>`
+   returns a bare status and can never identify the generation it stopped; two mechanisms were
+   designed and rejected before anyone read that line.
+3. **A required-evidence parameter proves presence, not truth.** Mint evidence at the point of
+   observation (branded witness), never let the caller assemble the label.
+
+### On every tightening
+
+4. **Name the currently-working case it now refuses.** If you cannot, you have not finished
+   designing it. Tightening removed working behaviour twice on `#2740`, once leaving sessions
+   killed by a hub restart archived by **nothing**.
+5. **A failing golden/snapshot is a question, not a chore.** Only re-record when you can state the
+   behaviour change in **one sentence** and defend it. *"Sessions killed by a hub restart are no
+   longer archived"* fails instantly. Check the fixture-vs-production ratio on every red→green flip:
+   ```bash
+   git diff --name-only <red> <green> \
+     | awk '{ if ($0 ~ /corpus|golden|\.test\.|fixture|snapshot/) t++; else p++ }
+            END { print "test/fixture: " t+0 "  production: " p+0 }'
+   ```
+   Mostly-fixture-deletions with little production change is a **lowered bar, not a fix** — on
+   `#2839` one round went green via 1,940 golden deletions and 3 lines of harness code.
+6. **Name tests for the behaviour, not the function.** Both capability regressions were caught only
+   because a test was called *"keeps an unconfirmed resume fenced until archive proves Runner
+   termination"*. A vaguely named test gets edited away.
+
+### Directing another session
+
+7. **A correction that reverses an instruction must be steered, not queued.** If the target is idle
+   and cannot be steered, assume the prior instruction is already executing and plan the revert.
+   Two rounds were lost this way.
+8. **Test your prescription against the full list of prior rejections before issuing it.** Four
+   rounds came from watcher-seat prescriptions that reintroduced an earlier-rejected inference in a
+   narrower form.
+9. **Set a round limit up front and honour it.** Two consecutive Approach rejections after a
+   re-scope → **maintainer judgement, not another tip.** The seat set a limit at ~round 19 and
+   over-ran it once by authorising a "narrowing" that was really another design round.
+
+### Classifying findings (measurement traps)
+
+10. **Inline threads attach *after* the verdict body posts.** A thread count of zero taken at the
+    verdict's timestamp is not yet zero — wait ~45s, or match threads by the verdict's timestamp.
+    Freeze-vs-push turns entirely on this, and it has been misread in both directions.
+11. **Tip-matched pass + gate 3 genuinely clean + Minors body-only → FREEZE and report.** You are
+    Ready; another tip is pure downside. Open threads → fix and push.
+
+---
+
 ## What `cold-review-clean` means (and what it doesn't)
 
 The `cold-review-clean` label on a fork PR is the operator's explicit signal that the **fork-side bot pass is satisfactory** - either the bot found nothing actionable, or the operator explicitly accepts/defers what it did find. `hapi-pr-create` requires this signal (or `--skip-fork-stage`) before opening the upstream PR.
