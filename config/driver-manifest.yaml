@@ -1893,14 +1893,15 @@ layers:
     sentinel_path: cli/src/claude/coldResumeTranscript.ts
 
   # 2026-12-08 tiann/hapi#2846 - always offer OpenAI-compatible dictation in Settings.
-  # Thin tip on soup HEAD 2ce1721db: driver/dictation-openai-compatible-selectable @ 2eef6f4d8
+  # RE-THIN 2026-12-08: prior tip 2eef6f4d8 was SKIP'd (1320 files vs merge-base after tip rewrite).
+  # Thin tip on soup HEAD aba8d20f0: driver/dictation-openai-compatible-selectable @ 36c26b25b
   # (cherry-pick of feat/dictation-openai-compatible-selectable @ d1f9e1372).
   # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION 39==39.
   # Tip-unique: always-available generic / dictationOnboardProviders always appends openai-compatible
   # Worktree (PR): ~/coding/hapi/worktrees/dictation-openai-compat @ feat/dictation-openai-compatible-selectable
   # Worktree (soup): ~/coding/hapi/worktrees/dictation-openai-compat-soup
-  # Measure vs soup tip: 4 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
-  # Re-thin after dogfood bump.
+  # Measure: 4 files / 1 commit vs merge-base aba8d20f0 (2026-12-08) — gate metric, not tip three-dot.
+  # Re-thin after dogfood bump (thin-tip SHA shelf life = remats, not days).
   - branch: driver/dictation-openai-compatible-selectable
     sentinel: always-available generic
     sentinel_path: web/src/components/settings/transcriptionProviders.ts
