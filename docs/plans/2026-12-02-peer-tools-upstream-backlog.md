@@ -183,6 +183,17 @@ There is **no** `issue_comment` trigger. `codex-mention-response.yml` watches co
 
 **Fleet concurrency (same day):** PR-triggered + cron reviews share one group `codex-pr-review` (`cancel-in-progress: false`). Rapid tip-pushing queues many runs that mostly cancel and **starve reviews across every open PR**, including other contributors'. `workflow_dispatch` uses `codex-pr-review-pr-{N}` — least-contending option, not a queue-jump. Approach redesign → **one push**, then let Test-completion carry it; do not tip-churn the shared group.
 
+**Large check-surface infra noise (Meta 2026-12-08, #2741):** at ~216 files / ~18 checks, independent infra noise makes an all-green tip on a single run meaningfully below certainty - a property of the surface, not a content signal. Recent #2741 non-greens that taught nothing about code: `ios-simulator`/`mac-catalyst`/`package-tests` **cancelled** (capacity), `build` **failed** via 64× `MavenArtifactFetcher` → `HttpURLConnection` `IOException` (Robolectric jar fetch; main green ≠ branch causal), earlier `unit-cli` `opencodeRemoteLauncher` flake (same-SHA re-run green). Report infra non-greens as routine variance in status; do not escalate each as a fresh product problem.
+
+**Gate-2 vocabulary (who acts):**
+- `cancelled` → learned nothing (stopped externally). Re-run; never investigate.
+- `failure` with infra signature (dependency/Maven fetch, network, runner timeout) → learned nothing about the code. Re-run; never investigate.
+- `failure` with a test assertion → learned something. Investigate before anything else.
+
+All three block gate 2 identically: **"nothing is broken" ≠ ready to merge.**
+
+**Endgame re-run discipline:** fix findings → push → let CI settle → **one re-run of any non-green infra check on that final tip** → then classify and freeze. Do **not** re-run mid-sequence (greens collected before the next push are discarded).
+
 **Triage `⚠️ Needs changes` by stage, not headline (Meta 2026-12-08; `@codex` step dropped same day):** both Code-reviewed and Approach-rejected tips share the same emoji. Branch on the stage lines before waking a leaf:
 
 1. **`Code — Reviewed`** (Requirement/Approach Pass) → auto-fix is correct. Findings are concrete file:line defects; expect convergence in one or two rounds. Example: #2741 @ `569834544` cleared 1 Major + 2 Minor in a single tip → `bdb51eca5`.
