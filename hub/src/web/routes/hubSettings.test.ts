@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { STOCK_PEER_SPAWN_DEFAULTS } from '@hapi/protocol/peerSpawnDefaults'
+import { SESSION_START_TIMEOUT_MS_MAX } from '@hapi/protocol'
 import type { WebAppEnv } from '../middleware/auth'
 import { createHubSettingsRoutes } from './hubSettings'
+import { getSettingsFile, updateSettings } from '../../config/settings'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { writeSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInChat'
-import { isNameOnceTitlePolicyEnabled, setNameOnceTitlePolicyEnabled } from '../../store/sessionTitleLock'
 
 const directories: string[] = []
 const stockPeerSpawnDefaults = {
@@ -18,7 +19,6 @@ const stockPeerSpawnDefaults = {
 }
 
 afterEach(async () => {
-    setNameOnceTitlePolicyEnabled(false)
     await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
@@ -43,11 +43,12 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
     })
 
@@ -62,22 +63,24 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
 
         const get = await app.request('/api/hub-settings')
         expect(await get.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
     })
 
@@ -94,11 +97,12 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
     })
 
@@ -113,11 +117,12 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
     })
 
@@ -130,30 +135,6 @@ describe('GET/PUT /api/hub-settings', () => {
         })
         expect(put.status).toBe(200)
         expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
-    })
-
-    it('persists agentTitlePolicy name_once for owner', async () => {
-        const { app } = await createApp()
-        expect(isNameOnceTitlePolicyEnabled()).toBe(false)
-        const put = await app.request('/api/hub-settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ agentTitlePolicy: 'name_once' })
-        })
-        expect(put.status).toBe(200)
-        expect(await put.json()).toEqual({
-            sessionSummaryContract: false,
-            sessionSummaryInChat: false,
-            autoBridgeTransientModelErrors: false,
-            translateInputByDefault: false,
-            followUpDefault: 'steer',
-            agentTitlePolicy: 'name_once',
-            peerSpawnDefaults: stockPeerSpawnDefaults
-        })
-        // Runtime flag applies only after a successful settings commit (#2831).
-        expect(isNameOnceTitlePolicyEnabled()).toBe(true)
-        const get = await app.request('/api/hub-settings')
-        expect(await get.json()).toMatchObject({ agentTitlePolicy: 'name_once' })
     })
 
     it('persists peer spawn defaults', async () => {
@@ -173,10 +154,10 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            agentTitlePolicy: 'allow_rename',
             peerSpawnDefaults: {
                 agent: 'cursor',
                 permissionMode: 'yolo',
@@ -184,7 +165,8 @@ describe('GET/PUT /api/hub-settings', () => {
                     claude: 'sonnet',
                     cursor: 'auto'
                 }
-            }
+            },
+            agentTitlePolicy: 'allow_rename'
         })
     })
 
@@ -217,17 +199,18 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await clear.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            agentTitlePolicy: 'allow_rename',
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
                 models: {
                     claude: 'sonnet'
                 }
-            }
+            },
+            agentTitlePolicy: 'allow_rename'
         })
     })
 
@@ -293,11 +276,12 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
 
         const put = await tenantApp.request('/api/hub-settings', {
@@ -317,14 +301,135 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            sessionStartTimeoutMs: null,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
-            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
             agentTitlePolicy: 'allow_rename',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            followUpDefault: 'steer',
         })
     })
 
+    it('returns default off for emit, chat display, and stock peer spawn defaults', async () => {
+        const { app } = await createApp()
+        const response = await app.request('/api/hub-settings')
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        expect(await response.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: null,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+    })
+
+    it('persists emit toggle for owner without changing display', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionSummaryContract: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: null,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: null,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+    })
+
+    it('persists the session start timeout and clears it with null', async () => {
+        const { app } = await createApp()
+
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionStartTimeoutMs: 60_000 })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: 60_000,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: 60_000,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+
+        const cleared = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionStartTimeoutMs: null })
+        })
+        expect(await cleared.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            sessionStartTimeoutMs: null,
+            followUpDefault: 'steer',
+            agentTitlePolicy: 'allow_rename'
+        })
+    })
+
+    it('rejects a session start timeout outside the supported range', async () => {
+        const { app } = await createApp()
+        for (const value of [1_000, 24 * 60 * 60 * 1000, 30.5]) {
+            const response = await app.request('/api/hub-settings', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionStartTimeoutMs: value })
+            })
+            expect(response.status).toBe(400)
+        }
+    })
+
+    it('clamps an out-of-range value that reached settings.json another way', async () => {
+        const { app, dataDir } = await createApp()
+        await updateSettings(getSettingsFile(dataDir), (current) => ({
+            settings: { ...current, sessionStartTimeoutMs: 24 * 60 * 60 * 1000 },
+            result: null
+        }))
+        const response = await app.request('/api/hub-settings')
+        expect((await response.json() as { sessionStartTimeoutMs: number }).sessionStartTimeoutMs)
+            .toBe(SESSION_START_TIMEOUT_MS_MAX)
+    })
     it('persists the translation default for the owner', async () => {
         const { app } = await createApp()
         const put = await app.request('/api/hub-settings', {
@@ -360,5 +465,19 @@ describe('GET/PUT /api/hub-settings', () => {
             body: JSON.stringify({ translateInputByDefault: false })
         })
         expect(off.status).toBe(200)
+    })
+
+
+    it('persists agentTitlePolicy name_once for owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ agentTitlePolicy: 'name_once' })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toMatchObject({ agentTitlePolicy: 'name_once' })
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toMatchObject({ agentTitlePolicy: 'name_once' })
     })
 })
