@@ -263,6 +263,68 @@ describe('ensureSoupCliArtifact', () => {
             rmSync(dataDir, { recursive: true, force: true })
         }
     })
+
+    it('rejects metadata-only cache when mirror bytes diverge from advertised digest (#360 P2)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-ensure-stale-'))
+        const dataDir = mkdtempSync(join(tmpdir(), 'hapi-data-stale-'))
+        try {
+            const tag = 'hapi-soup-v2026.12.08-stale-mirror'
+            writeTipFixture(root, tag, 'stale000000001')
+            writeFileSync(join(root, 'latest-tag.txt'), `${tag}\n`)
+            const tip = readPublishedSoupTip(root)!
+            const found = findSoupBinary(tip, 'linux', 'x64')!
+            const meta = ensureSoupCliArtifact({
+                tip,
+                platform: 'linux',
+                arch: 'x64',
+                dataDir,
+            })
+
+            // Poison the mirror while leaving meta.sha256 matching the tip entry
+            // (the same-tag race Codex reproduced).
+            writeFileSync(meta.path, 'stale-mirror-bytes-not-matching-digest')
+            writeFileSync(`${meta.path}.json`, `${JSON.stringify({
+                ...meta,
+                sha256: found.entry.sha256,
+            }, null, 2)}\n`)
+
+            const repaired = ensureSoupCliArtifact({
+                tip,
+                platform: 'linux',
+                arch: 'x64',
+                dataDir,
+            })
+            expect(repaired.sha256).toBe(found.entry.sha256)
+            const onDisk = createHash('sha256').update(readFileSync(repaired.path)).digest('hex')
+            expect(onDisk).toBe(found.entry.sha256.toLowerCase())
+            expect(readFileSync(repaired.path, 'utf8')).toContain('soup-binary-')
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+            rmSync(dataDir, { recursive: true, force: true })
+        }
+    })
+
+    it('refuses to mirror tip bytes that disagree with the tip manifest digest (#360 P2)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-ensure-mismatch-'))
+        const dataDir = mkdtempSync(join(tmpdir(), 'hapi-data-mismatch-'))
+        try {
+            const tag = 'hapi-soup-v2026.12.08-digest-lie'
+            const tipDir = writeTipFixture(root, tag, 'lie00000000001')
+            writeFileSync(join(root, 'latest-tag.txt'), `${tag}\n`)
+            // Manifest still advertises the original digest; tip file was replaced.
+            writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), 'replaced-without-manifest-update')
+            const tip = readPublishedSoupTip(root)!
+            expect(() => ensureSoupCliArtifact({
+                tip,
+                platform: 'linux',
+                arch: 'x64',
+                dataDir,
+            })).toThrow(/digest mismatch/)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+            rmSync(dataDir, { recursive: true, force: true })
+        }
+    })
 })
 
 describe('release notes ride inside the manifest (#304 — Ian empty "what\'s new")', () => {
