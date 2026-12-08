@@ -9,7 +9,7 @@ import {
     VOICE_MAX_DURATION_MAX_SECONDS,
     VOICE_MAX_DURATION_MIN_SECONDS
 } from '@hapi/protocol/voice'
-import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, hasOpenAICompatibleCredentials, type DictationProviderPreset } from './transcriptionProviders'
+import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, type DictationProviderPreset } from './transcriptionProviders'
 
 type DictationProvider = DictationProviderPreset | 'deepgram' | 'openai-compatible'
 type AssistantProvider = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
@@ -83,10 +83,7 @@ export function TranscriptionProviderOnboard(props: {
 
     const providers: CloudProvider[] = props.mode === 'assistant'
         ? ASSISTANT_PROVIDERS
-        : dictationOnboardProviders(
-            status?.deepgram.configured ?? false,
-            hasOpenAICompatibleCredentials(status)
-        )
+        : dictationOnboardProviders(status?.deepgram.configured ?? false)
 
     useEffect(() => {
         setProvider(props.mode === 'assistant' ? ASSISTANT_PROVIDERS[0]! : DICTATION_PROVIDER_PRESETS[0]!)
