@@ -634,6 +634,13 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     session.armResumeGuard(
                         resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs)
                     );
+                    const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+                    await maybeReconstituteClaudeTranscriptBeforeLaunch({
+                        api: session.api,
+                        hapiSessionId: session.client.sessionId,
+                        agentSessionId: resumeSessionId,
+                        workingDirectory: session.path
+                    });
                     await claudeRemote({
                         sessionId: resumeSessionId,
                         path: session.path,
