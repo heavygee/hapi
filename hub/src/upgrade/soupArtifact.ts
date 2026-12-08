@@ -370,3 +370,32 @@ export function isSoupTipOffer(offer: HubUpgradeOffer): boolean {
     return generation === offer.targetVersion
         || generation.startsWith(`${offer.targetVersion}:`)
 }
+
+/**
+ * Knowledge path (#335): tip identity + release notes without apply capability.
+ *
+ * `soupTipToUpgradeOffer` always returns `channel: hub-artifact` and may attach
+ * an artifact URL — that re-arms installs under `HAPI_UPGRADE_CHANNEL=off`
+ * (#360 P1). Unsubscribed / channel-off hosts still need `soupTag` +
+ * `releaseNotes` for the skew banner. This helper fills those fields only and
+ * never touches `channel` or `artifact`.
+ */
+export function attachSoupTipKnowledge(
+    offer: HubUpgradeOffer,
+    tip: PublishedSoupTip | null | undefined,
+): HubUpgradeOffer {
+    if (!tip) {
+        return offer
+    }
+    const tipNotes = tip.releaseNotes ?? readSoupReleaseNotes(tip.root)
+    const releaseNotes = offer.releaseNotes?.trim()
+        ? offer.releaseNotes
+        : tipNotes?.trim()
+            ? tipNotes
+            : undefined
+    return {
+        ...offer,
+        soupTag: offer.soupTag?.trim() ? offer.soupTag : tip.tag,
+        ...(releaseNotes ? { releaseNotes } : {}),
+    }
+}
