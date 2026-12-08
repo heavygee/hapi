@@ -1388,6 +1388,17 @@ layers:
   # Hub+web → remat --build-web + hapi-restart-hub.
   - branch: driver/248-upgrade-release-notes
 
+  # heavygee/hapi#335 — unsubscribed knowledge path: tip identity + releaseNotes
+  # without re-arming HAPI_UPGRADE_CHANNEL=off apply (#360 P1). Feeds #248's
+  # existing banner sink. Thin tip @ fb143a768 on live soup e4fcde991.
+  # Worktree: ~/coding/hapi/worktrees/release-notes-knowledge-path
+  # Hub+web → remat --build-web --verify + hapi-restart-hub. SCHEMA 39==39.
+  # Sentinel names the producer; 3 hub consumers (startHub + upgrade routes)
+  # are the behaviour — deletion of the symbol OR those call sites breaks it.
+  - branch: driver/335-release-notes-knowledge-path
+    sentinel: attachSoupTipKnowledge
+    sentinel_path: hub/src/upgrade/soupArtifact.ts
+
   # heavygee/hapi#250 — bind Tailwind dark: to data-theme (dark|oled), not OS
   # prefers-color-scheme. Fixes Light appearance + dark OS (Quest) light-on-light
   # on skew-banner NOTES/body. Thin tip on soup 58302d79b: @ 05f26ce10.
@@ -1863,15 +1874,20 @@ layers:
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
-  # Thin tip on soup HEAD 5f6baf38b: driver/hub-backed-cold-resume @ a0bb07972
-  # (cherry-pick of feat/hub-backed-cold-resume @ 2409311c9; launcher hooks
+  # Thin tip on soup HEAD 5f6baf38b: driver/hub-backed-cold-resume @ 48d31d0fa
+  # (a0bb07972 + timeout/soft-fail + launcher-test stubs; cherry-picks of
+  # feat/hub-backed-cold-resume @ 2409311c9..116280398; launcher hooks still
   # unioned with soup resume-guard helpers). CLI/hub dogfood: remat
   # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
-  # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts
+  # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts /
+  # COLD_RESUME_LAUNCH_TIMEOUT_MS (8s soft-fail on launch path).
   # Worktree (PR): ~/coding/hapi/worktrees/cold-resume @ feat/hub-backed-cold-resume
   # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
-  # Measure vs soup tip: 9 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
+  # Measure vs soup tip: 15 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
   # Re-thin after dogfood bump.
+  # Was PULLED 2026-12-08 after remat82 hung on unbounded launch-path hub await;
+  # re-enabled after 8s timeout + catch/continue + stubs in the five launcher
+  # test files that exercise the path. Local verify: 78/78 on those suites.
   - branch: driver/hub-backed-cold-resume
     sentinel: ensureClaudeTranscriptFromHub
     sentinel_path: cli/src/claude/coldResumeTranscript.ts
