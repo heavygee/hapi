@@ -1379,12 +1379,33 @@ export function deleteArchivedSessions(
         })
         if (!allArchived) return null
 
+        // Match deleteSession(): audit tables retain rows but FK refs must
+        // clear first — otherwise one linked Overseer/inbox item aborts the
+        // whole group with FOREIGN KEY constraint failed (#360 P2).
+        for (const row of rows) {
+            const metadata = safeJsonParse(row.metadata) as Metadata | null
+            tombstoneDeletedSession(
+                db,
+                buildOverseerSessionIdentity({
+                    id: row.id,
+                    flavor: metadata?.flavor ?? 'claude',
+                    tag: row.tag,
+                    metadata
+                }),
+                Date.now()
+            )
+            detachSessionEvents(db, row.id)
+            detachSessionInboxItems(db, row.id)
+            removeMessageContentSearchForSession(db, row.id)
+        }
+
         const deletedRows = db.prepare(
             `DELETE FROM sessions WHERE namespace = ? AND id IN (${placeholders}) RETURNING id`
         ).all(namespace, ...uniqueIds) as Array<{ id: string }>
         if (deletedRows.length !== uniqueIds.length) {
             throw new Error('Failed to delete archived sessions')
         }
+        bumpSessionDeletionEpoch()
         return rows.map(toStoredSession)
     })()
 }

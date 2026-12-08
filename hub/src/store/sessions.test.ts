@@ -2430,6 +2430,58 @@ describe('replaceSessionTodos: watermark ratchet (PR #897 rewind race)', () => {
         expect(store.sessions.getSession(running.id)).not.toBeNull()
         store.close()
     })
+
+    it('detaches Overseer/inbox refs before bulk archived delete (#360 P2)', () => {
+        const store = makeStore()
+        const a = store.sessions.getOrCreateSession(
+            'atomic-audit-a',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived', flavor: 'claude' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-audit-a'
+        )
+        const b = store.sessions.getOrCreateSession(
+            'atomic-audit-b',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived', flavor: 'claude' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-audit-b'
+        )
+
+        const event = store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'worker',
+            sourceRef: 'test',
+            eventType: 'blocked',
+            attentionCandidate: 1,
+            summary: 'linked archived session',
+            relatedSessionId: a.id,
+            payloadJson: JSON.stringify({ sessionId: a.id }),
+            provenance: 'test',
+        })
+        expect(event).not.toBeNull()
+        store.inbox.promoteAttentionEvent(event!)
+        expect(store.inbox.list({ activeOnly: true }).some((item) => item.relatedSessionId === a.id)).toBe(true)
+
+        const deleted = store.sessions.deleteArchivedSessions([a.id, b.id], 'default')
+        expect(deleted?.map((session) => session.id).sort()).toEqual([a.id, b.id].sort())
+        expect(store.sessions.getSession(a.id)).toBeNull()
+        expect(store.sessions.getSession(b.id)).toBeNull()
+
+        const db = (store as unknown as { db: Database }).db
+        const retained = db.prepare(
+            'SELECT related_session_id FROM overseer_events WHERE id = ?'
+        ).get(event!.id) as { related_session_id: string | null }
+        expect(retained.related_session_id).toBeNull()
+        expect(store.inbox.list({}).every((item) => item.relatedSessionId !== a.id)).toBe(true)
+        store.close()
+    })
 })
 
 describe('setSessionLastNotify / clearSessionLastNotify (#1717)', () => {
