@@ -1874,20 +1874,21 @@ layers:
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
-  # Thin tip on soup HEAD 5f6baf38b: driver/hub-backed-cold-resume @ 48d31d0fa
-  # (a0bb07972 + timeout/soft-fail + launcher-test stubs; cherry-picks of
-  # feat/hub-backed-cold-resume @ 2409311c9..116280398; launcher hooks still
-  # unioned with soup resume-guard helpers). CLI/hub dogfood: remat
+  # Thin tip on soup HEAD aba8d20f0: driver/hub-backed-cold-resume @ 6d301c6b6
+  # (48d31d0fa + Codex P1 abort-on-timeout + reconstitution hardenings;
+  # cherry-picks of feat/hub-backed-cold-resume through 1051abc5a; launcher
+  # hooks still unioned with soup resume-guard helpers). CLI/hub dogfood: remat
   # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
   # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts /
-  # COLD_RESUME_LAUNCH_TIMEOUT_MS (8s soft-fail on launch path).
+  # COLD_RESUME_LAUNCH_TIMEOUT_MS (8s soft-fail + AbortSignal on launch path).
   # Worktree (PR): ~/coding/hapi/worktrees/cold-resume @ feat/hub-backed-cold-resume
   # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
   # Measure vs soup tip: 15 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
   # Re-thin after dogfood bump.
   # Was PULLED 2026-12-08 after remat82 hung on unbounded launch-path hub await;
-  # re-enabled after 8s timeout + catch/continue + stubs in the five launcher
-  # test files that exercise the path. Local verify: 78/78 on those suites.
+  # re-enabled after 8s timeout + catch/continue + stubs; tip advanced again
+  # after fork-stage Codex P1 (abort timed-out write). Layer already enabled —
+  # tip SHA only; Meta owns when to remat.
   - branch: driver/hub-backed-cold-resume
     sentinel: ensureClaudeTranscriptFromHub
     sentinel_path: cli/src/claude/coldResumeTranscript.ts
