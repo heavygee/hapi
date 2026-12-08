@@ -62,6 +62,14 @@ import {
 import { isTransientArtifactBuildFailure } from '../upgrade/cliArtifact'
 import { executeSessionRelay } from './sessionRelay'
 import { SessionReceiptService } from './sessionReceiptService'
+import {
+    resolvePeerSpawnConfig,
+    STOCK_PEER_SPAWN_DEFAULTS,
+    type PeerSpawnDefaults,
+    type ResolvedPeerSpawnDefaults
+} from '@hapi/protocol/peerSpawnDefaults'
+import { getLaunchPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { readPeerSpawnDefaults } from '../config/peerSpawnDefaults'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -1259,8 +1267,208 @@ export class SyncEngine {
                     },
                     { sessionId, message, namespace: relayNs }
                 )
-            }
+            },
+            spawnWorkerSession: async (args) => this.spawnOverseerWorkerSession(args)
         })
+    }
+
+    /**
+     * In-process spawn+deliver for Overseer `spawn_session` (same fail-closed
+     * remit contract as MCP spawn_peer). Uses hub peerSpawnDefaults; stock yolo
+     * when defaults omit permissionMode.
+     */
+    private async spawnOverseerWorkerSession(args: {
+        directory: string
+        message: string
+        name?: string
+        machine?: string
+        agent?: string
+        model?: string
+        permissionMode?: string
+        sessionType?: 'simple' | 'worktree'
+        namespace?: string
+    }): Promise<{
+        ok: boolean
+        sessionId?: string
+        sessionName?: string | null
+        flavor?: string | null
+        permissionMode?: string | null
+        error?: string
+    }> {
+        const ns = (args.namespace?.trim() || 'default')
+        const machineId = this.resolveOverseerSpawnMachineId(args.machine, ns)
+        if (!machineId) {
+            return {
+                ok: false,
+                error: args.machine?.trim()
+                    ? `no online machine matched machine=${args.machine.trim()}`
+                    : 'no online runner in this namespace'
+            }
+        }
+        const machine = this.getMachineByNamespace(machineId, ns) ?? this.getMachine(machineId)
+        if (!machine?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgentAvailability)) {
+            return { ok: false, error: 'runner_upgrade_required' }
+        }
+
+        let hubDefaults: PeerSpawnDefaults | ResolvedPeerSpawnDefaults | null = null
+        const dataDir = this.resolveSettingsDataDir()
+        if (dataDir) {
+            try {
+                hubDefaults = await readPeerSpawnDefaults(dataDir)
+            } catch (error) {
+                return {
+                    ok: false,
+                    error: error instanceof Error
+                        ? `hub_spawn_defaults_unavailable: ${error.message}`
+                        : 'hub_spawn_defaults_unavailable'
+                }
+            }
+        } else {
+            hubDefaults = STOCK_PEER_SPAWN_DEFAULTS
+        }
+
+        const agentOverride = args.agent && isKnownFlavor(args.agent) ? args.agent : undefined
+        const permissionOverride = args.permissionMode as PermissionMode | undefined
+        if (
+            permissionOverride !== undefined
+            && agentOverride
+            && !getLaunchPermissionModesForFlavor(agentOverride).includes(permissionOverride)
+        ) {
+            return {
+                ok: false,
+                error: `permission mode ${permissionOverride} is not supported by ${agentOverride}`
+            }
+        }
+
+        const resolved = resolvePeerSpawnConfig({
+            ...(agentOverride !== undefined ? { agent: agentOverride } : {}),
+            ...(permissionOverride !== undefined ? { permissionMode: permissionOverride } : {}),
+            ...(args.model !== undefined ? { model: args.model } : {})
+        }, hubDefaults)
+
+        const permissionModeForSpawn =
+            getLaunchPermissionModesForFlavor(resolved.agent).length === 0
+                ? undefined
+                : resolved.permissionMode
+
+        const modelForSpawn = args.model !== undefined
+            ? args.model
+            : agentOverride === undefined
+                ? resolved.model
+                : undefined
+
+        const spawnResult = await this.spawnSession(
+            machineId,
+            args.directory,
+            resolved.agent,
+            modelForSpawn,
+            undefined,
+            undefined,
+            args.sessionType,
+            undefined,
+            undefined,
+            resolved.effort,
+            permissionModeForSpawn,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            ns
+        )
+        if (spawnResult.type === 'error' || !spawnResult.sessionId) {
+            return {
+                ok: false,
+                error: spawnResult.type === 'error'
+                    ? spawnResult.message
+                    : 'spawn returned no sessionId'
+            }
+        }
+
+        const sessionId = spawnResult.sessionId
+        if (args.name?.trim()) {
+            try {
+                await this.renameSession(sessionId, args.name.trim(), true)
+            } catch {
+                // Rename failure must not undo a successful spawn+remit path.
+            }
+        }
+
+        const relay = await executeSessionRelay(
+            {
+                getSession: (id) => {
+                    const access = this.resolveSessionAccess(id, ns)
+                    return access.ok ? { active: access.session.active } : undefined
+                },
+                resumeSession: (id, relayNs) => this.resumeSession(id, relayNs, { allowFreshSpawn: false }),
+                sendMessage: (id, payload) => this.sendMessage(id, payload)
+            },
+            { sessionId, message: args.message, namespace: ns }
+        )
+        if (!relay.ok) {
+            return {
+                ok: false,
+                sessionId,
+                sessionName: args.name?.trim() || null,
+                flavor: resolved.agent,
+                permissionMode: permissionModeForSpawn ?? null,
+                error: relay.error ?? 'remit_delivery_failed'
+            }
+        }
+
+        const deliveredId = relay.sessionId ?? sessionId
+        if (!this.sessionHasUserMessage(deliveredId)) {
+            return {
+                ok: false,
+                sessionId: deliveredId,
+                sessionName: args.name?.trim() || null,
+                flavor: resolved.agent,
+                permissionMode: permissionModeForSpawn ?? null,
+                error: 'empty_session'
+            }
+        }
+
+        const session = this.resolveSessionAccess(deliveredId, ns)
+        const sessionName = session.ok
+            ? (session.session.metadata?.name ?? args.name?.trim() ?? null)
+            : (args.name?.trim() || null)
+
+        return {
+            ok: true,
+            sessionId: deliveredId,
+            sessionName,
+            flavor: resolved.agent,
+            permissionMode: permissionModeForSpawn ?? null
+        }
+    }
+
+    private resolveOverseerSpawnMachineId(selector: string | undefined, namespace: string): string | null {
+        const online = this.getOnlineMachinesByNamespace(namespace)
+        const raw = selector?.trim()
+        if (!raw) {
+            return online[0]?.id ?? null
+        }
+        const lower = raw.toLowerCase()
+        const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)
+        if (uuidLike) {
+            const byId = online.find((m) => m.id === raw)
+            return byId?.id ?? null
+        }
+        const matches = online.filter((m) => {
+            const host = (m.metadata?.host ?? '').toLowerCase()
+            const display = (m.metadata?.displayName ?? '').toLowerCase()
+            return host === lower || display === lower || m.id.toLowerCase() === lower
+        })
+        if (matches.length === 1) return matches[0]!.id
+        return null
+    }
+
+    private sessionHasUserMessage(sessionId: string): boolean {
+        const page = this.store.messages.getMessages(sessionId)
+        for (const msg of page) {
+            if (isUserInputMessage(msg.content)) return true
+        }
+        return false
     }
 
     getSystemEvents(options: ListSystemEventsOptions = {}): StoredSystemEvent[] {

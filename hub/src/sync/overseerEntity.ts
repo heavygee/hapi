@@ -1,12 +1,11 @@
 /**
  * Overseer entity — hub service (Step 3 / Stage 1 keystone).
  *
- * Implements the read-only tools the Overseer uses to reason about the fleet,
- * plus `convo_turn` writeback, plus the single substrate write: `record_disposition`
- * (the operator's explicit decision on an inbox item, freezing the R8 as-seen
- * snapshot). No dispatch, no mutation of worker state. Reads are against
- * events + inbox + sessions + messages; the one write funnels through the shared
- * `recordOperatorAction` store method (contracts §1 three-layer model).
+ * Implements the read tools the Overseer uses to reason about the fleet,
+ * plus `convo_turn` writeback, plus writes: `record_disposition`, `ping_session`,
+ * and `spawn_session` (superset-by-delegation). No Bash/Edit behind the brain —
+ * execution stays in the session model. Reads are against events + inbox +
+ * sessions + messages; disposition writes funnel through `recordOperatorAction`.
  */
 
 import {
@@ -47,6 +46,8 @@ import {
     type RecordDispositionArgs,
     type PingSessionArgs,
     type OverseerPingResult,
+    type SpawnSessionArgs,
+    type OverseerSpawnResult,
     type ListActiveWorkersArgs
 } from '@hapi/protocol'
 import { buildOverseerSessionIdentity } from '@hapi/protocol'
@@ -78,6 +79,28 @@ export type OverseerEntityDeps = {
         message: string
         namespace?: string
     }) => Promise<{ ok: boolean; resumed: boolean; sessionId?: string; error?: string }>
+    /**
+     * Stage 2 dispatch: spawn a worker + deliver remit (fail-closed if remit does not land).
+     * Injected from SyncEngine — never shell out to `hapi spawn-peer`.
+     */
+    spawnWorkerSession?: (args: {
+        directory: string
+        message: string
+        name?: string
+        machine?: string
+        agent?: string
+        model?: string
+        permissionMode?: string
+        sessionType?: 'simple' | 'worktree'
+        namespace?: string
+    }) => Promise<{
+        ok: boolean
+        sessionId?: string
+        sessionName?: string | null
+        flavor?: string | null
+        permissionMode?: string | null
+        error?: string
+    }>
     now?: () => number
     staleSilenceMs?: number
 }
@@ -113,6 +136,7 @@ export class OverseerEntity {
     private readonly getSessions: () => Session[]
     private readonly namespace: string
     private readonly relayToSession: OverseerEntityDeps['relayToSession']
+    private readonly spawnWorkerSession: OverseerEntityDeps['spawnWorkerSession']
     private readonly now: () => number
     private readonly staleSilenceMs: number
 
@@ -124,6 +148,7 @@ export class OverseerEntity {
         this.getSessions = deps.getSessions
         this.namespace = (deps.namespace?.trim() || 'default')
         this.relayToSession = deps.relayToSession
+        this.spawnWorkerSession = deps.spawnWorkerSession
         this.now = deps.now ?? (() => Date.now())
         this.staleSilenceMs = deps.staleSilenceMs ?? OVERSEER_STALE_SILENCE_MS
     }
@@ -684,6 +709,87 @@ export class OverseerEntity {
         }
     }
 
+    /**
+     * Stage 2 write — spawn a worker with a required remit (superset-by-delegation).
+     * Stamps optional evidenceContract into the remit, then calls the injected
+     * SyncEngine spawn+deliver primitive.
+     */
+    async spawnSession(args: SpawnSessionArgs): Promise<OverseerSpawnResult> {
+        const directory = args.directory.trim()
+        if (!directory) {
+            return {
+                ok: false,
+                sessionId: '',
+                sessionName: null,
+                flavor: null,
+                permissionMode: null,
+                tombstone: 'Spawn refused — directory is required.',
+                error: 'directory_required'
+            }
+        }
+        const remit = stampEvidenceContract(args.message, args.evidenceContract)
+        if (!this.spawnWorkerSession) {
+            return {
+                ok: false,
+                sessionId: '',
+                sessionName: null,
+                flavor: null,
+                permissionMode: null,
+                tombstone: 'Spawn not wired on this hub — nothing started.',
+                error: 'spawn_not_configured'
+            }
+        }
+
+        const result = await this.spawnWorkerSession({
+            directory,
+            message: remit,
+            name: args.name,
+            machine: args.machine,
+            agent: args.agent,
+            model: args.model,
+            permissionMode: args.permissionMode,
+            sessionType: args.sessionType,
+            namespace: this.namespace
+        })
+
+        if (!result.ok || !result.sessionId) {
+            return {
+                ok: false,
+                sessionId: result.sessionId ?? '',
+                sessionName: result.sessionName ?? null,
+                flavor: result.flavor ?? null,
+                permissionMode: result.permissionMode ?? null,
+                tombstone: result.error
+                    ? `Failed to spawn in ${directory}: ${result.error}`
+                    : `Failed to spawn in ${directory}.`,
+                error: result.error ?? 'spawn_failed'
+            }
+        }
+
+        const label = result.sessionName ?? args.name ?? result.sessionId.slice(0, 8)
+        const snippet = remit.length > 80 ? `${remit.slice(0, 77)}…` : remit
+        const modeNote = result.permissionMode ? ` mode=${result.permissionMode}` : ''
+        const tombstone = `Spawned ${label} (${result.sessionId.slice(0, 8)})${modeNote} in ${directory}: "${snippet}"`
+        try {
+            this.recordDispatchedRelay({
+                sessionId: result.sessionId,
+                message: remit,
+                resumed: false,
+                tombstone
+            })
+        } catch {
+            // Delivery already succeeded — audit failure must not flip ok.
+        }
+        return {
+            ok: true,
+            sessionId: result.sessionId,
+            sessionName: result.sessionName ?? args.name ?? null,
+            flavor: result.flavor ?? null,
+            permissionMode: result.permissionMode ?? null,
+            tombstone
+        }
+    }
+
     private recordDispatchedRelay(args: {
         sessionId: string
         message: string
@@ -1038,4 +1144,17 @@ export class OverseerEntity {
         if (record?.role === 'user') return 'operator'
         return 'unknown'
     }
+}
+
+/** Stamp optional evidence instructions into a spawn remit (receipts > claims). */
+export function stampEvidenceContract(message: string, evidenceContract?: string): string {
+    const contract = evidenceContract?.trim()
+    if (!contract) return message
+    return [
+        '[Overseer evidence contract]',
+        contract,
+        '',
+        '---',
+        message
+    ].join('\n')
 }

@@ -20,7 +20,7 @@ function buildApp(store: Store, namespace = 'default'): Hono<WebAppEnv> {
 }
 
 describe('overseer routes', () => {
-    it('GET /overseer/identity returns read-only identity + system prompt', async () => {
+    it('GET /overseer/identity returns Stage-2 identity + system prompt', async () => {
         const app = buildApp(new Store(':memory:'))
         const res = await app.request('/api/overseer/identity')
         expect(res.status).toBe(200)
@@ -28,8 +28,8 @@ describe('overseer routes', () => {
             identity: { canDispatch: boolean; tools: unknown[] }
             systemPrompt: string
         }
-        expect(body.identity.canDispatch).toBe(false)
-        expect(body.identity.tools.length).toBe(11)
+        expect(body.identity.canDispatch).toBe(true)
+        expect(body.identity.tools.length).toBe(12)
         expect(body.systemPrompt).toContain('Overseer')
     })
 
@@ -40,6 +40,16 @@ describe('overseer routes', () => {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ itemId: 1, action: 'done' })
+        })
+        expect(res.status).toBe(403)
+    })
+
+    it('POST /overseer/tools/spawn_session is gated off on the read-only HTTP surface (403)', async () => {
+        const app = buildApp(new Store(':memory:'))
+        const res = await app.request('/api/overseer/tools/spawn_session', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/x', message: 'hi' })
         })
         expect(res.status).toBe(403)
     })

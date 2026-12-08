@@ -22,13 +22,22 @@ describe('detectOperatorWriteTools', () => {
         expect([...detectOperatorWriteTools('mark #7 done')]).toContain('record_disposition')
     })
 
+    it('authorizes spawn for spawn/dispatch phrasing', () => {
+        expect([...detectOperatorWriteTools('spawn a verifier session in /tmp/x')]).toContain(
+            'spawn_session'
+        )
+        expect([...detectOperatorWriteTools('dispatch a peer to check the chown')]).toContain(
+            'spawn_session'
+        )
+    })
+
     it('does not authorize writes for read-only questions', () => {
         expect([...detectOperatorWriteTools('what needs my attention?')]).toEqual([])
     })
 })
 
 describe('resolveOverseerWriteAuthorization', () => {
-    it('explicit allowWrites unlocks both write tools', () => {
+    it('explicit allowWrites unlocks all write tools including spawn', () => {
         const auth = resolveOverseerWriteAuthorization({
             latestOperatorText: 'what is in the inbox?',
             allowWrites: true
@@ -37,6 +46,10 @@ describe('resolveOverseerWriteAuthorization', () => {
         expect(isWriteToolCallAuthorized('ping_session', {
             sessionId: 'abcdef12-0000-0000-0000-000000000001',
             message: 'hi'
+        }, auth).ok).toBe(true)
+        expect(isWriteToolCallAuthorized('spawn_session', {
+            directory: '/tmp/x',
+            message: 'verify the chown'
         }, auth).ok).toBe(true)
     })
 

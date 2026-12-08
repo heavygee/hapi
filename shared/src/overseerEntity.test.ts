@@ -23,29 +23,34 @@ describe('overseer entity protocol', () => {
         const catalogNames = OVERSEER_TOOL_CATALOG.map((t) => t.name).sort()
         expect(catalogNames).toEqual([...OVERSEER_TOOL_NAMES].sort())
         const writeTools = OVERSEER_TOOL_CATALOG.filter((t) => !t.readonly).map((t) => t.name).sort()
-        expect(writeTools).toEqual(['ping_session', 'record_disposition'])
+        expect(writeTools).toEqual(['ping_session', 'record_disposition', 'spawn_session'])
         expect(isOverseerWriteTool('record_disposition')).toBe(true)
         expect(isOverseerWriteTool('ping_session')).toBe(true)
+        expect(isOverseerWriteTool('spawn_session')).toBe(true)
         expect(isOverseerWriteTool('query_events')).toBe(false)
     })
 
-    it('exposes a cannot-dispatch identity that CAN disposition + relay (Stage 1.5)', () => {
+    it('exposes a can-dispatch identity that CAN disposition + relay + spawn (Stage 2)', () => {
         const identity = buildOverseerIdentity()
         expect(identity.id).toBe(OVERSEER_ENTITY_ID)
         expect(identity.kind).toBe(OVERSEER_SOURCE_KIND)
-        expect(identity.canDispatch).toBe(false)
+        expect(identity.canDispatch).toBe(true)
         expect(identity.canDisposition).toBe(true)
         expect(identity.canRelay).toBe(true)
+        expect(identity.spawnContract.yoloReachable).toBe(true)
+        expect(identity.spawnContract.stockPermissionMode).toBe('yolo')
         expect(identity.tools).toHaveLength(OVERSEER_TOOL_NAMES.length)
     })
 
-    it('system prompt frames chief-of-staff + read tools + disposition/relay write discipline', () => {
+    it('system prompt frames chief-of-staff + read tools + disposition/relay/spawn write discipline', () => {
         const prompt = buildOverseerSystemPrompt()
         expect(prompt).toContain('chief-of-staff')
         expect(prompt).toContain('Read-only tools')
         expect(prompt).toContain('record_disposition')
         expect(prompt).toContain('ping_session')
-        expect(prompt).toContain('CANNOT spawn')
+        expect(prompt).toContain('spawn_session')
+        expect(prompt).toContain('yolo is reachable')
+        expect(prompt).not.toContain('CANNOT spawn')
         expect(prompt).toContain('Show receipts')
     })
     describe('worker state derivation', () => {
