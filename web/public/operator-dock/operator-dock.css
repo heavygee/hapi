@@ -1,0 +1,859 @@
+/* Operator Dock — floating mic affordance. Scoped under .opdock* so it never
+   fights host layout (Quest panels, gallery grids, chat composer). */
+
+.opdock {
+  position: fixed;
+  /* #107: flush right (safe-area alone). #221: lift 2× hub diameter so host composer
+     Send/audio stay clear — flush bottom sat on top of hub UI composer controls. */
+  right: env(safe-area-inset-right, 0px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 112px); /* 2 × 56px hub */
+  /* #115: above markup overlay among our own surfaces. #254/#268: z-index cannot beat
+     host showModal() (top layer + inert). popover=manual gets us into the top layer;
+     when a :modal dialog is open we adopt chrome into it so hits escape inert. */
+  z-index: 2147483300;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none; /* only the button / open fan plate are interactive */
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* #254/#264: UA [popover] uses inset:0; margin:auto. A bare `inset: auto` on
+   `.opdock[popover]` is MORE specific than `.opdock { right; bottom }` and WIPED
+   the corner offsets → 0×0 FAB on production (Chromium + Firefox). Re-assert
+   placement + min box size on the same selector. */
+.opdock[popover],
+.opdock:popover-open {
+  position: fixed !important;
+  inset: auto !important;
+  top: auto !important;
+  left: auto !important;
+  right: env(safe-area-inset-right, 0px) !important;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 112px) !important;
+  margin: 0 !important;
+  border: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  background: transparent !important;
+  color: inherit !important;
+  /* Content-sized from the 56px hub — never UA stretch-to-zero. */
+  width: max-content !important;
+  height: max-content !important;
+  min-width: 56px !important;
+  min-height: 56px !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+.opdock-toast[popover],
+.opdock-toast:popover-open {
+  position: fixed !important;
+  inset: auto !important;
+  top: auto !important;
+  right: auto !important;
+  left: 50% !important;
+  bottom: 88px !important;
+  margin: 0 !important;
+  border: none !important;
+  width: max-content !important;
+  height: max-content !important;
+  max-width: 80vw !important;
+  max-height: none !important;
+  overflow: visible !important;
+}
+/* #534: sticky alert sits upper-center so Quest/VR does not miss a bottom toast. */
+.opdock-blocking-error[popover],
+.opdock-blocking-error:popover-open {
+  position: fixed !important;
+  inset: auto !important;
+  top: 18% !important;
+  right: auto !important;
+  left: 50% !important;
+  bottom: auto !important;
+  margin: 0 !important;
+  border: none !important;
+  width: min(92vw, 420px) !important;
+  height: max-content !important;
+  max-width: 92vw !important;
+  max-height: none !important;
+  overflow: visible !important;
+  transform: translate(-50%, 0) !important;
+}
+.opdock-overlay[popover],
+.opdock-overlay:popover-open {
+  position: fixed !important;
+  inset: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  padding: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  max-width: none !important;
+  max-height: none !important;
+  overflow: visible !important;
+  background: transparent !important;
+}
+.opdock-replies[popover],
+.opdock-replies:popover-open {
+  position: fixed !important;
+  inset: auto !important;
+  top: auto !important;
+  left: auto !important;
+  right: max(16px, env(safe-area-inset-right)) !important;
+  bottom: 84px !important;
+  margin: 0 !important;
+  width: min(380px, 88vw) !important;
+  max-height: 60vh !important;
+  height: auto !important;
+  overflow: hidden !important;
+}
+
+.opdock-btn {
+  /* #144: stay above open fan hit plate so H always toggles retract */
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: none;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #6b21a8; /* neutral operator-purple; not a integrating app brand colour */
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.12s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.opdock-btn:hover { transform: translateY(-1px); }
+.opdock-btn:active { transform: scale(0.94); }
+.opdock-btn--version-unseen::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px #6b21a8;
+  animation: opdock-dot-pulse 1.2s infinite;
+}
+
+/* #155: known-bad / missing gate — hide H + fan; secret sheet stays interactive */
+.opdock--gate-locked .opdock-btn {
+  display: none;
+}
+.opdock--gate-locked .opdock-cluster {
+  display: none;
+}
+
+.opdock--listening .opdock-btn {
+  background: #dc2626;
+  animation: opdock-pulse 1.2s infinite;
+}
+/* #527: busy = purple + spinner on the pressed control (FAB / Send / mic-as-send). */
+.opdock--busy .opdock-btn {
+  background: #4338ca;
+  position: relative;
+}
+.opdock--busy .opdock-btn::after,
+.opdock-send--busy::after,
+.opdock-sat--send.opdock-send--busy::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  animation: opdock-send-spin 0.75s linear infinite;
+  pointer-events: none;
+  z-index: 2;
+}
+.opdock-send.opdock-send--busy,
+.opdock-sat--send.opdock-send--busy {
+  position: relative;
+  pointer-events: none;
+  color: transparent !important;
+}
+.opdock-send.opdock-send--busy { background: #4338ca; }
+
+@keyframes opdock-pulse {
+  0%   { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55); }
+  70%  { box-shadow: 0 0 0 14px rgba(220, 38, 38, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+@keyframes opdock-send-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .opdock--busy .opdock-btn::after,
+  .opdock-send--busy::after,
+  .opdock-sat--send.opdock-send--busy::after {
+    animation-duration: 2.4s;
+  }
+}
+
+/* #134 / #166: absolute left of the hub. Must set min-width — shrink-to-fit +
+   word-break:break-word collapses to a one-glyph vertical pill on desktop.
+   #411: below hub + cluster so live STT cannot cover satellite hits. */
+.opdock-label {
+  pointer-events: none;
+  position: absolute;
+  right: 64px;
+  bottom: 8px;
+  z-index: 0;
+  box-sizing: border-box;
+  min-width: 196px;
+  width: max-content;
+  max-width: min(56vw, 280px);
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(17, 17, 17, 0.92);
+  color: #f5f5f5;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(220, 38, 38, 0.45);
+}
+
+.opdock-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 88px;
+  transform: translate(-50%, 12px);
+  z-index: 2147483400; /* above overlay so 403 toasts stay visible (#115) */
+  max-width: 80vw;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+  color: #fff;
+  background: #1f2937;
+  opacity: 0;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  pointer-events: none;
+}
+.opdock-toast--show { opacity: 1; transform: translate(-50%, 0); }
+.opdock-toast--ok  { background: #15803d; }
+.opdock-toast--err { background: #b91c1c; }
+
+/* #534: sticky connectivity failure — toasts auto-dismiss and are easy to miss in VR. */
+.opdock-blocking-error[popover],
+.opdock-blocking-error:popover-open {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+  inset: unset;
+}
+.opdock-blocking-error {
+  position: fixed;
+  left: 50%;
+  top: 18%;
+  transform: translate(-50%, 0);
+  z-index: 2147483500;
+  width: min(92vw, 420px);
+  max-width: 92vw;
+  padding: 16px 16px 12px;
+  border-radius: 12px;
+  font: 16px/1.45 ui-sans-serif, system-ui, sans-serif;
+  color: #fff;
+  background: #7f1d1d;
+  border: 2px solid #fecaca;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+.opdock-blocking-error__body {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  margin-bottom: 12px;
+}
+.opdock-blocking-error__dismiss {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  font: 600 15px/1.2 ui-sans-serif, system-ui, sans-serif;
+  color: #7f1d1d;
+  background: #fecaca;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* --- annotation overlay --------------------------------------------------------------- */
+/* #437: applied to html + body while markup/capture freezes host scroll. */
+.opdock-noscroll { overflow: hidden !important; }
+
+.opdock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483200;
+  /* #115: do not dim an already-dim Quest/HAPI view. Hub sits above this layer. */
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  touch-action: none;
+  pointer-events: none;
+}
+.opdock-toolbar {
+  pointer-events: auto;
+}
+.opdock-stage { position: absolute; inset: 0; pointer-events: none; }
+.opdock-shot {
+  /* fill (not cover): capture is viewport-sized (#430); cover center-crops full-page shots. */
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill;
+  pointer-events: none;
+}
+/* #271: full-viewport draw — Cancel/Send foot removed (mic=send, H=cancel). */
+.opdock-draw {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  pointer-events: auto;
+  z-index: 1;
+}
+
+.opdock-toolbar {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(17, 17, 20, 0.92);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  z-index: 2;
+}
+.opdock-swatch {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer; padding: 0;
+}
+.opdock-swatch--on { border-color: #fff; transform: scale(1.15); }
+
+/* #271: foot Cancel/Send removed from markup; .opdock-btn2 remains for sheets (Done, etc.).
+ * #411: interim is paint-only — never above the fan hit plate. */
+.opdock-interim {
+  min-height: 16px;
+  color: #a5b4fc;
+  font-size: 13px;
+  font-style: italic;
+  pointer-events: none;
+  z-index: 0;
+}
+.opdock-listening {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-radius: 999px;
+  background: #dc2626; color: #fff; font-size: 13px; font-weight: 600;
+  box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6);
+  animation: opdock-pulse 1.2s infinite;
+}
+.opdock-listening--warn {
+  background: #b45309;
+  animation: none;
+  box-shadow: none;
+}
+.opdock-btn2 {
+  border: none; cursor: pointer; font-size: 15px; font-weight: 600;
+  padding: 12px 22px; border-radius: 10px;
+  min-height: 48px;
+  min-width: 48px;
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Sheet secondary / primary (not markup foot — #271). */
+.opdock-secondary { background: rgba(255, 255, 255, 0.14); color: #e5e7eb; }
+.opdock-secondary:hover { background: rgba(255, 255, 255, 0.22); }
+/* #416: Change pin sits beside Pin as a link, not a fat sheet button. */
+.opdock-text-link {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 8px 4px;
+  min-height: 44px;
+  min-width: 44px;
+  color: #c4b5fd;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  border-radius: 6px;
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.opdock-text-link:hover { color: #ede9fe; }
+.opdock-send { background: #6b21a8; color: #fff; }
+.opdock-send:hover { background: #7c3aed; }
+.opdock-send:disabled { opacity: 0.45; cursor: not-allowed; }
+.opdock-sat--send {
+  background: #6b21a8;
+}
+.opdock-btn--cancel {
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.85), 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+/* --- read-back replies panel ---------------------------------------------------------- */
+.opdock-replies {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: 84px;
+  width: min(380px, 88vw);
+  max-height: 60vh;
+  z-index: 2147483100;
+  display: flex; flex-direction: column;
+  border-radius: 14px; overflow: hidden;
+  background: #0f1117; color: #e5e7eb;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.opdock-replies-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; background: #16181f; font-size: 13px; font-weight: 600;
+  cursor: pointer;
+}
+.opdock-replies-title { flex: 1; min-width: 0; }
+/* #353: life indicator while hub session.thinking — spinner only, no CoT dump */
+.opdock-replies-thinking {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(167, 139, 250, 0.35);
+  border-top-color: #a78bfa;
+  animation: opdock-replies-spin 0.8s linear infinite;
+}
+.opdock-replies-thinking[hidden] { display: none !important; }
+@keyframes opdock-replies-spin {
+  to { transform: rotate(360deg); }
+}
+.opdock-replies-unread {
+  display: inline-flex;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #a78bfa; /* HAPI unread attention dot (h-2 w-2) */
+  box-shadow: 0 0 0 2px #16181f;
+}
+.opdock-replies-unread[hidden] { display: none !important; }
+/* #498: Open in HAPI — icon only; aria-label carries the name (never a UUID). */
+.opdock-replies-open-hapi {
+  background: none; border: none; color: #a78bfa; font-size: 15px; line-height: 1;
+  cursor: pointer; padding: 2px 4px; flex-shrink: 0;
+}
+.opdock-replies-open-hapi:hover { color: #c4b5fd; }
+.opdock-replies-close { background: none; border: none; color: #9ca3af; font-size: 15px; cursor: pointer; }
+.opdock-replies-body { padding: 10px 12px; overflow-y: auto; font-size: 13px; line-height: 1.4; flex: 1; min-height: 0; }
+.opdock-replies-compose {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px 10px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #16181f;
+  pointer-events: auto;
+}
+.opdock-replies-compose textarea {
+  flex: 1;
+  min-height: 40px;
+  max-height: 96px;
+  resize: vertical;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #0f1117;
+  color: #e5e7eb;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  padding: 8px 10px;
+}
+.opdock-replies-compose textarea:focus { outline: 2px solid #7c3aed; outline-offset: 0; }
+.opdock-replies-compose .opdock-replies-mic {
+  flex-shrink: 0;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 8px 10px;
+  line-height: 0;
+}
+.opdock-replies-compose .opdock-replies-mic svg {
+  display: block;
+}
+.opdock-replies-compose .opdock-replies-mic--on {
+  background: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.45);
+}
+.opdock-replies-compose .opdock-send {
+  flex-shrink: 0;
+  min-width: 52px;
+  min-height: 40px;
+  padding: 8px 12px;
+}
+.opdock-replies--min {
+  /* #192: same column as H (centered like .opdock-sat), above vertical fan
+     (sessions sat ty=-108). Prior left-of-H offset covered host composer Send. */
+  right: calc(env(safe-area-inset-right, 0px) + 6px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6px + 44px + 108px + 8px);
+  width: 44px;
+  height: 44px;
+  max-height: none;
+  border-radius: 50%;
+  overflow: visible;
+}
+/* #264: popover !important placement must not freeze expanded replies geometry on --min. */
+.opdock-replies--min[popover],
+.opdock-replies--min:popover-open {
+  right: calc(env(safe-area-inset-right, 0px) + 6px) !important;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6px + 44px + 108px + 8px) !important;
+  width: 44px !important;
+  height: 44px !important;
+  max-height: none !important;
+  overflow: visible !important;
+}
+.opdock-replies--min .opdock-replies-body { display: none; }
+.opdock-replies--min .opdock-replies-compose { display: none; }
+.opdock-replies--min .opdock-replies-head {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+  background: #6b21a8;
+  color: #f5f5f5;
+}
+.opdock-replies--min .opdock-replies-title { flex: none; font-size: 18px; line-height: 1; }
+.opdock-replies--min .opdock-replies-open-hapi { display: none; }
+.opdock-replies--min .opdock-replies-close { display: none; }
+.opdock-replies--min .opdock-replies-unread {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  box-shadow: 0 0 0 2px #6b21a8;
+}
+.opdock-msg { margin-bottom: 10px; }
+.opdock-msg-role { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #9ca3af; margin-bottom: 2px; }
+.opdock-msg-text { white-space: pre-wrap; word-break: break-word; }
+.opdock-msg--agent .opdock-msg-text { background: rgba(124, 58, 237, 0.16); padding: 8px 10px; border-radius: 8px; }
+.opdock-msg--user .opdock-msg-text { color: #cbd5e1; }
+
+/* --- tool cluster (#105 / #107 click-toggle) ----------------------------------------- */
+.opdock-cluster {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 56px;
+  height: 56px;
+  pointer-events: none;
+  /* #411: above live STT chip; hub (#144, z-index 2) still wins the plate. */
+  z-index: 1;
+}
+.opdock-sat {
+  pointer-events: none;
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #4c1d95;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  transform: translate(0, 0) scale(0.4);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+  z-index: 1;
+}
+.opdock-sat svg { display: block; }
+.opdock-sat--version-unseen::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px #4c1d95;
+}
+/* #107: expanded footprint is a continuous hit plate (hub + tools + gaps). No hover-open.
+ * #112: positions from (R, count, arc) — JS sets --opdock-sat-tx/ty; CSS values below are
+ * fallback only (R=108, 90°→180°, tx=R cos θ, ty=-R sin θ). Do not hand-pile new sats. */
+.opdock--cluster-open .opdock-cluster {
+  width: 168px;
+  height: 168px;
+  pointer-events: auto;
+  background: rgba(15, 17, 23, 0.02);
+}
+.opdock--cluster-open .opdock-sat {
+  pointer-events: auto;
+  opacity: 1;
+  transform: translate(var(--opdock-sat-tx, 0px), var(--opdock-sat-ty, 0px)) scale(1);
+}
+.opdock--cluster-open .opdock-sat[data-tool="sessions"] { --opdock-sat-tx: 0px; --opdock-sat-ty: -108px; }
+.opdock--cluster-open .opdock-sat[data-tool="markup"] { --opdock-sat-tx: -54px; --opdock-sat-ty: -94px; }
+.opdock--cluster-open .opdock-sat[data-tool="mic"] { --opdock-sat-tx: -94px; --opdock-sat-ty: -54px; }
+.opdock--cluster-open .opdock-sat[data-tool="settings"] { --opdock-sat-tx: -108px; --opdock-sat-ty: 0px; }
+
+.opdock-sheet {
+  pointer-events: auto;
+  position: absolute;
+  right: 0;
+  bottom: 68px;
+  width: min(280px, 78vw);
+  max-height: min(50vh, 360px);
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #0f1117;
+  color: #e5e7eb;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 3;
+  font-size: 13px;
+}
+/* #233: hub URL + token need room — 280px clipped https://… to ttps://… */
+.opdock-sheet.opdock-secret-sheet {
+  width: min(420px, 92vw);
+  max-height: min(70vh, 480px);
+}
+.opdock-sheet h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #a78bfa;
+}
+/* #349: multi-page Settings — Routing / Credentials / Spawn / About (one topic at a time) */
+.opdock-settings-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 10px;
+}
+.opdock-settings-nav-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e5e7eb;
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.opdock-settings-nav-chip:hover {
+  background: rgba(124, 58, 237, 0.22);
+}
+.opdock-settings-nav-chip--active,
+.opdock-settings-nav-chip[aria-selected="true"] {
+  border-color: rgba(167, 139, 250, 0.65);
+  background: rgba(124, 58, 237, 0.35);
+  color: #f5f3ff;
+}
+.opdock-settings-section {
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+}
+.opdock-settings-section--hidden,
+.opdock-settings-section[hidden] {
+  display: none;
+}
+.opdock-sheet label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  cursor: pointer;
+}
+/* #492: Project Sessions type-to-filter — Quest-friendly hit target */
+.opdock-session-filter {
+  width: 100%;
+  box-sizing: border-box;
+  display: block;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(17, 17, 20, 0.9);
+  color: #f5f5f5;
+  font: 14px/1.4 ui-sans-serif, system-ui, sans-serif;
+  direction: ltr;
+  text-align: left;
+}
+.opdock-session-filter:focus {
+  outline: 2px solid #7c3aed;
+  outline-offset: 0;
+}
+.opdock-session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  margin: 4px 0;
+  cursor: pointer;
+}
+.opdock-session-row:hover { background: rgba(124, 58, 237, 0.18); }
+.opdock-session-row--on { outline: 1px solid #7c3aed; }
+.opdock-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.opdock-session-meta { font-size: 11px; color: #9ca3af; }
+.opdock-unread-dot {
+  width: 8px; height: 8px; border-radius: 999px; background: #a78bfa; flex-shrink: 0;
+}
+.opdock-unread-dot[hidden] { display: none !important; }
+.opdock-version-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ef4444;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.opdock-version-dot--pulse {
+  animation: opdock-dot-pulse 1.2s infinite;
+}
+.opdock-version-dot--about,
+.opdock-version-dot--changelog,
+.opdock-version-dot--settings-nav {
+  box-shadow: 0 0 0 2px rgba(15, 17, 23, 0.9);
+}
+.opdock-changelog {
+  margin-top: 8px;
+}
+.opdock-changelog-list {
+  margin: 6px 0 12px 16px;
+  padding: 0;
+}
+.opdock-changelog-list li {
+  margin: 4px 0;
+}
+.opdock-secret-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(17, 17, 20, 0.9);
+  color: #f5f5f5;
+  font: 14px/1.4 ui-sans-serif, system-ui, sans-serif;
+  direction: ltr;
+  text-align: left;
+}
+.opdock-secret-input[type="url"] {
+  font-size: 12px;
+}
+.opdock-secret-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+@keyframes opdock-dot-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65); }
+  70% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+/* #288 — report composer. Execute markup stays draw-only (#271); report needs typed input
+   because it has no mic at all. The foot sits below the draw surface, clear of the FAB. */
+.opdock-report-foot {
+  pointer-events: auto;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  /* Keep Cancel / File issue clear of the dock FAB in the bottom-right. */
+  padding-right: 96px;
+  background: linear-gradient(180deg, rgba(9, 10, 14, 0) 0%, rgba(9, 10, 14, 0.92) 28%);
+}
+.opdock-report-title,
+.opdock-report-notes {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(17, 17, 20, 0.94);
+  color: #f5f5f5;
+  padding: 10px 12px;
+  font: 14px/1.4 ui-sans-serif, system-ui, sans-serif;
+  pointer-events: auto;
+}
+.opdock-report-title { min-height: 44px; }
+.opdock-report-notes {
+  min-height: 72px;
+  max-height: 28vh;
+  resize: vertical;
+}
+.opdock-report-title:focus,
+.opdock-report-notes:focus { outline: 2px solid #a78bfa; outline-offset: 1px; }
+
+/* #286 — `hidden` sites ask before turning the affordance on for this browser. */
+.opdock-setup {
+  pointer-events: auto;
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  width: min(420px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-radius: 12px;
+  background: #0f1117;
+  color: #e5e7eb;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  font: 14px/1.45 ui-sans-serif, system-ui, sans-serif;
+}
+.opdock-setup h3 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #a78bfa;
+}
+

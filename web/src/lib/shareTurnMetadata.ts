@@ -7,6 +7,8 @@ export type ShareTurnMetadataItem = {
     key: ShareTurnMetadataKey
     text: string
     flavor?: string | null
+    /** Absolute datetime for relative `lastActive` (and similar) hover labels. */
+    title?: string | null
 }
 
 export function getShareTurnReasoningLabel(
@@ -21,8 +23,8 @@ export function getShareTurnReasoningLabel(
 
 const SESSION_HEADER_METADATA_ORDER: ReadonlyArray<ShareTurnMetadataKey> = [
     'agent',
-    'project',
     'machine',
+    'project',
     'lastActive',
     'model',
     'reasoning',

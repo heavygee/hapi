@@ -3,7 +3,7 @@ import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
-import { githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
+import { getGitHubIssueUrlForRepo, githubIssueIdentityKey, githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
 export const CodexCollaborationModeSchema = z.enum(CODEX_COLLABORATION_MODES)
@@ -71,7 +71,62 @@ export const WorktreeMetadataSchema = z.object({
 
 export type WorktreeMetadata = z.infer<typeof WorktreeMetadataSchema>
 
-/** owner/name — GitHub-style repo slug (no leading slash, exactly one slash). */
+export const CodexTokenUsageSchema = z.object({
+    inputTokens: z.number(),
+    cachedInputTokens: z.number(),
+    outputTokens: z.number(),
+    reasoningOutputTokens: z.number(),
+    totalTokens: z.number()
+})
+
+export type CodexTokenUsage = z.infer<typeof CodexTokenUsageSchema>
+
+export const CodexUsageRateLimitSchema = z.object({
+    usedPercent: z.number(),
+    windowMinutes: z.number(),
+    resetAt: z.number().optional()
+})
+
+export type CodexUsageRateLimit = z.infer<typeof CodexUsageRateLimitSchema>
+
+// Credit-based plans (e.g. Codex Pro on `limit_id: premium`) bill from a
+// balance instead of a 5h/weekly rolling window. When the subscription
+// is also exhausted the codex transcript shows primary=null + secondary=null
+// + credits.has_credits=false; the indicator needs to surface that
+// distinctly from a fresh-account "no rate-limit data yet" state.
+export const CodexUsageCreditsSchema = z.object({
+    hasCredits: z.boolean().optional(),
+    unlimited: z.boolean().optional(),
+    balance: z.string().optional()
+})
+
+export type CodexUsageCredits = z.infer<typeof CodexUsageCreditsSchema>
+
+export const CodexUsageSchema = z.object({
+    contextWindow: z.object({
+        usedTokens: z.number(),
+        limitTokens: z.number(),
+        percent: z.number(),
+        updatedAt: z.number()
+    }).optional(),
+    rateLimits: z.object({
+        fiveHour: CodexUsageRateLimitSchema.optional(),
+        weekly: CodexUsageRateLimitSchema.optional()
+    }).optional().default({}),
+    credits: CodexUsageCreditsSchema.optional(),
+    // Codex surfaces 'primary' / 'secondary' / 'credits' as the canonical
+    // names. Carry through as-is so the UI can render the exact phrase
+    // (e.g. 'You have exceeded your weekly limit', or 'You have run out
+    // of credits') without re-deriving from the boolean state.
+    rateLimitReachedType: z.string().optional(),
+    planType: z.string().optional(),
+    limitId: z.string().optional(),
+    totalTokenUsage: CodexTokenUsageSchema.optional(),
+    lastTokenUsage: CodexTokenUsageSchema.optional()
+})
+
+export type CodexUsage = z.infer<typeof CodexUsageSchema>
+
 export const GithubRepoSlugSchema = z.string()
     .max(140, 'owner/name is too long')
     .regex(
@@ -79,22 +134,43 @@ export const GithubRepoSlugSchema = z.string()
         'expected owner/name'
     )
 
-/**
- * Structured link from a HAPI session to an external contribution surface.
- * v1: GitHub pull requests only. Do not parse session titles for this identity.
- * tiann/hapi#1160 / #1163.
- *
- * Optional forge snapshot fields are GitHub-shaped facts only. Babysit / Meta
- * vocabulary lives in estate display config (`pr-chip-display.json`), not here.
- */
+export const GithubPrStatusSchema = z.enum([
+    'clean',
+    'pending',
+    'needs_work',
+    'needs_operator',
+    'pre_pr',
+    'merged',
+    'complete',
+    'unknown'
+])
+export type GithubPrStatus = z.infer<typeof GithubPrStatusSchema>
+
+// `status` was a hardcoded GithubPrStatusSchema enum — this fork's own
+// chip-emoji vocabulary (clean/pending/needs_work/...), not a universal
+// concept every project embedding this schema shares (operator decision,
+// hapi#238 schema reconciliation: a project with its own PR-workflow
+// vocabulary must be able to write its own status values without the wire
+// schema rejecting the whole ref, and by extension the whole metadata
+// object, over a status string it doesn't recognize). Loosened to a plain
+// string; GithubPrStatusSchema/GithubPrStatus stay exported for this
+// project's own UI code to use as a *display* convenience (falling back
+// gracefully for an unrecognized value), not as the wire-level validator.
+// `.passthrough()` added for the same reason the fork's own chip tooling
+// already writes fields beyond this list (estateCode, openState, checks,
+// merge, ...) that a plain z.object() would otherwise silently strip on
+// every parse — passthrough preserves them, matching GithubIssueExternalRefSchema's
+// own passthrough-style tolerance below. URL match now accepts any host,
+// not just github.com — a GHE-hosted project's PRs are exactly as valid a
+// "connection" as a github.com one (the board feature itself already
+// supports GHE hosts for issues; PRs are no more HAPI-specific).
+const PR_URL_RE = /^https?:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/i
 
 /** PR open/closed/merged/draft as reported by GitHub (cached). */
 export const GithubPrOpenStateSchema = z.enum(['open', 'closed', 'merged', 'draft'])
-export type GithubPrOpenState = z.infer<typeof GithubPrOpenStateSchema>
 
 /** CI / status-check rollup (cached). */
 export const GithubPrChecksSchema = z.enum(['pass', 'fail', 'pending', 'none', 'unknown'])
-export type GithubPrChecks = z.infer<typeof GithubPrChecksSchema>
 
 /**
  * Merge readiness subset of GitHub `mergeStateStatus` (cached).
@@ -109,7 +185,6 @@ export const GithubPrMergeSchema = z.enum([
     'draft',
     'unknown'
 ])
-export type GithubPrMerge = z.infer<typeof GithubPrMergeSchema>
 
 export const GithubPrExternalRefSchema = z.object({
     kind: z.literal('github_pr'),
@@ -117,16 +192,65 @@ export const GithubPrExternalRefSchema = z.object({
     number: z.number().int().positive(),
     url: z.string().url(),
     role: z.enum(['primary', 'secondary']),
-    // Optional provenance. Absent source reads as trusted ('user') for pre-#1162 refs.
     source: z.enum(['agent', 'user', 'inferred']).optional(),
     linkedAt: z.number().int().positive().optional(),
-    // Optional cached forge snapshot. Not live GitHub; browser never queries.
-    openState: GithubPrOpenStateSchema.optional(),
-    checks: GithubPrChecksSchema.optional(),
-    merge: GithubPrMergeSchema.optional(),
+    status: z.string().optional(),
     statusCheckedAt: z.number().int().positive().optional(),
+    statusAction: z.string().max(400).optional(),
+    // openState / checks / merge are deliberately NOT typed here. Upstream
+    // declares enums for them, but hapi#238 (operator decision) requires the
+    // fork's Meta tooling values to survive a metadata round-trip, and
+    // hapi-meta-daily.sh writes `checks: 'passing'` where upstream's enum has
+    // 'pass'. Typing them would silently drop real estate data; .passthrough()
+    // carries them instead.
     // Opaque estate classifier code; only pr-chip-display estateCodes interpret it.
     estateCode: z.string().min(1).max(64).optional()
+}).passthrough().superRefine((ref, ctx) => {
+    const match = PR_URL_RE.exec(ref.url)
+    const matchesRepoAndNumber = match !== null
+        && match[2]!.toLowerCase() === ref.repo.toLowerCase()
+        && Number(match[3]) === ref.number
+    // PR_URL_RE alone is too permissive, which the absorb audit caught: it is
+    // `^https?:` and its host group is `[A-Za-z0-9.-]+`, so a github_pr ref
+    // validated clean with `http://` (plaintext) and with ANY host —
+    // `https://gitlab.com/owner/repo/pull/42` was accepted as a GitHub PR.
+    // Upstream parses instead and requires https + isValidGitHubHost. Adding
+    // those two checks costs the fork nothing it wanted: the comment above
+    // PR_URL_RE keeps GHE hosts deliberately valid, and isValidGitHubHost
+    // already allows them (acme.ghe.com -> true) while rejecting gitlab.com and
+    // a bare ghe.com. Repo/number/path matching stays with the anchored regex,
+    // which already rejects traversal like /pull/42/../../evil.
+    const hostOk = match !== null
+        && ref.url.toLowerCase().startsWith('https://')
+        && isValidGitHubHost(match[1]!.replace(/:\d+$/, ''))
+    if (!matchesRepoAndNumber || !hostOk) {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'expected a GitHub pull request URL matching repo and number'
+        })
+    }
+})
+
+export type GithubPrExternalRef = z.infer<typeof GithubPrExternalRefSchema>
+
+/**
+ * A plain GitHub issue link (hapi#235/#238) — a session attached to an issue
+ * it's working, not a pull request. Distinct kind (not a looser github_pr)
+ * so chip rendering and identity never confuse the two even when they share
+ * owner/repo#N against the same host.
+ */
+export const GithubIssueExternalRefSchema = z.object({
+    kind: z.literal('github_issue'),
+    repo: GithubRepoSlugSchema,
+    number: z.number().int().positive(),
+    url: z.string().url(),
+    // Required (unlike github_pr's optional linkedAt): every live writer
+    // (sessionCache.linkIssue, applyLinkIssue) always sets it, and
+    // getLinkedGithubIssue (web/src/lib/externalRefs.ts) relies on it being
+    // present to pick the most-recently-linked issue after a merge appends
+    // refs out of link order.
+    linkedAt: z.number().int().positive()
 }).superRefine((ref, ctx) => {
     let parsed: URL
     try {
@@ -135,30 +259,52 @@ export const GithubPrExternalRefSchema = z.object({
         ctx.addIssue({
             code: 'custom',
             path: ['url'],
-            message: 'expected GitHub PR URL matching repo and number'
+            message: 'expected GitHub issue URL matching repo and number'
         })
         return
     }
-    const pathOk = parsed.pathname === `/${ref.repo}/pull/${ref.number}`
-        || parsed.pathname === `/${ref.repo}/pull/${ref.number}/`
-    if (parsed.protocol !== 'https:' || !isValidGitHubHost(parsed.hostname) || !pathOk) {
+    const pathOk = parsed.pathname === `/${ref.repo}/issues/${ref.number}`
+        || parsed.pathname === `/${ref.repo}/issues/${ref.number}/`
+    // Userinfo (`https://github.com@evil.example/...`) parses fine via `new
+    // URL()` — `evil.example` is the real host, `github.com` is just a
+    // discarded username component — but renders in IssueRefChip as a
+    // trustworthy-looking link to a host it doesn't actually point at. No
+    // host allowlist backstops this for issues (see below), so check this
+    // explicitly rather than relying on an allowlist rejecting the real host.
+    if (parsed.username || parsed.password) {
         ctx.addIssue({
             code: 'custom',
             path: ['url'],
-            message: 'expected GitHub PR URL matching repo and number'
+            message: 'expected GitHub issue URL matching repo and number'
+        })
+        return
+    }
+    // No isValidGitHubHost allowlist check here, unlike GithubPrExternalRefSchema
+    // (operator decision, hapi#238): a GHE board's host is already validated by
+    // the board-add host allowlist (getAllowedBoardHosts) before any item from
+    // it reaches this path, and the result is only ever stored as display data,
+    // never used to shell out `gh` against the host — no SSRF-class exposure to
+    // gate here the way the PR link-by-URL flow needs to.
+    if (parsed.protocol !== 'https:' || !pathOk) {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'expected GitHub issue URL matching repo and number'
         })
     }
 })
 
-export type GithubPrExternalRef = z.infer<typeof GithubPrExternalRefSchema>
+export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
 
-/** Expand with more kinds via discriminatedUnion when needed. */
-export const ExternalRefSchema = GithubPrExternalRefSchema
+export const ExternalRefSchema = z.discriminatedUnion('kind', [
+    GithubIssueExternalRefSchema,
+    GithubPrExternalRefSchema
+])
 export type ExternalRef = z.infer<typeof ExternalRefSchema>
 
 export const MAX_EXTERNAL_REFS = 32
 
-/** Array boundary: at most one github_pr with role primary; bounded count. */
+/** Array boundary: at most one github_pr with role primary; bounded count; no duplicate identity (PR or issue). */
 export const ExternalRefsSchema = z.array(ExternalRefSchema)
     .max(MAX_EXTERNAL_REFS, `at most ${MAX_EXTERNAL_REFS} external refs are allowed`)
     .superRefine((refs, ctx) => {
@@ -170,7 +316,9 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
     }
     const identities = new Set<string>()
     refs.forEach((ref, index) => {
-        const key = githubPrIdentityKey(ref.repo, ref.number, ref.url)
+        const key = ref.kind === 'github_pr'
+            ? githubPrIdentityKey(ref.repo, ref.number, ref.url)
+            : githubIssueIdentityKey(ref.repo, ref.number, ref.url)
         if (identities.has(key)) {
             ctx.addIssue({
                 code: 'custom',
@@ -183,17 +331,289 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
 })
 export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
+/**
+ * Parses an `unknown` value (raw, possibly attacker- or bug-controlled
+ * metadata) into a validated `ExternalRef[]`, silently dropping any element
+ * that doesn't parse — never throwing, never returning a malformed element
+ * (Codex review, hapi#238). Every call site that reads `metadata.externalRefs`
+ * off a stored or incoming session row before passing it to identity-
+ * comparing helpers (which assume every element is a valid, kind-tagged ref)
+ * must go through this rather than an unchecked
+ * `Array.isArray(...) ? (value as ExternalRef[]) : []` cast — a cast confirms
+ * the value is *an* array, never that its elements are valid refs, and a
+ * single malformed one (legacy row, out-of-band writer, generic
+ * `update-metadata` socket path with `z.unknown()` metadata) can crash a
+ * caller that assumes `.kind`/`.repo`/`.number` are present. This only
+ * enforces per-element shape — the array-level constraints above (max count,
+ * one primary PR, no duplicate identity) still apply to the cleaned result
+ * via `ExternalRefsSchema` at the normal parse call sites.
+ */
+export function toValidExternalRefs(value: unknown): ExternalRef[] {
+    if (!Array.isArray(value)) return []
+    return value.flatMap(item => {
+        const result = ExternalRefSchema.safeParse(item)
+        return result.success ? [result.data] : []
+    })
+}
+
+/**
+ * Accepts the full GitHub issue URL (any host — GHE boards are a real
+ * board-feature use case, e.g. a view-scoped `lhs.ghe.com` board) and the
+ * `owner/repo#N` shorthand, with an optional `host:` prefix for a non-
+ * github.com issue (`owner/repo#N` alone still defaults to github.com) —
+ * `hapi link-issue <url|[host:]owner/repo#N>`, hapi#235/#238. Before the
+ * `host:` prefix existed, shorthand had no way to express a GHE issue at
+ * all and always resolved to github.com regardless, risking a confidently-
+ * wrong link for anyone guessing at syntax for a GHE item (design-consult
+ * review).
+ *
+ * GHE support was deliberately scoped out of the first cut of this function
+ * ("the issue link is for the operator's own quick reference, not a board
+ * read that already had to handle multiple hosts") — wrong once board items
+ * started feeding their own `item.url` through the same auto-link-on-spawn
+ * gate (`router.tsx`'s `handleSpawnFromBoardItem`): every item from a
+ * GHE-hosted board silently failed to parse, so the gate never even
+ * attempted the link call, with no error surfaced anywhere (operator report,
+ * 2026-10-13, Lockhouse board on `lhs.ghe.com`). Unlike the board-add host
+ * allowlist (`getAllowedBoardHosts`), no allowlist is needed here: the
+ * result is only ever stored as display data in `metadata.externalRefs`,
+ * never used to shell out `gh` against the host, so there's no SSRF-class
+ * exposure to gate.
+ *
+ * Lives in `shared/` (not hub-only) so both the hub REST route and the MCP
+ * tool's socket-based write path (which never touches that route) validate
+ * identically instead of maintaining two copies of the same regex.
+ */
+function finishIssueMatch(host: string, repo: string, numberRaw: string): { url: string; repo: string; number: number } | null {
+    const number = Number(numberRaw)
+    if (!Number.isFinite(number) || number <= 0) return null
+    return { url: getGitHubIssueUrlForRepo(repo, number, host), repo, number }
+}
+
+// GitHub owner/org and repo names are only ever letters, digits, hyphens,
+// underscores, and periods — never URL delimiters. The previous
+// `[^/\s#]+` character class excluded only `/`, whitespace, and `#`, so an
+// input like `owner/repo?tab=x#12` matched with "repo?tab=x" captured as the
+// repo component, producing the malformed
+// `https://github.com/owner/repo?tab=x/issues/12` (the browser treats
+// everything after `?` as a query string, pointing the resulting chip at the
+// repo instead of the issue, and this same string later fails to re-parse
+// for linked-session matching). Restricting to GitHub's actual allowed
+// character set rejects that input outright instead of silently mis-parsing
+// it (Codex review).
+const GH_NAME_SEGMENT = '[A-Za-z0-9_.-]+'
+// Shared by both the full-URL and shorthand matchers below (Codex review,
+// third pass on this file: hardening only the shorthand's host capture and
+// leaving the full-URL one on the old loose `[^/]+` class left the exact
+// same delimiter-injection gap open on the other input form). Restricted to
+// actual hostname characters plus an optional `:port` suffix — not a loose
+// "anything but a path/fragment delimiter" class: that wider class also
+// accepted `?`/`=` (`https://github.com?tab=x/owner/repo/issues/12` /
+// `github.com?tab=x:owner/repo#12` both produce a URL a browser resolves to
+// a bare `https://github.com/` with everything else reduced to a
+// meaningless query string) and `@` (`.../github.com@evil.example/...`,
+// where `github.com` is a *userinfo* component and `evil.example` is the
+// actual host a reader could be deceived into trusting) — display-only data
+// or not, a chip whose link doesn't go where its text implies is still a
+// real trust/correctness bug. `[A-Za-z0-9.-]+` matches real hostname
+// characters only; `(?::\d+)?` optionally captures a numeric port, still
+// supporting a port-qualified GHE host without reopening the
+// delimiter-injection gap.
+const URL_HOST_SEGMENT = '[A-Za-z0-9.-]+(?::\\d+)?'
+const ISSUE_URL_RE = new RegExp(`^(?:https?:\\/\\/)?(${URL_HOST_SEGMENT})\\/(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})\\/issues\\/(\\d+)\\/?(?:[/?#].*)?$`, 'i')
+// Optional `host:` prefix (design-consult review, hapi#238): the shorthand
+// originally had no way to express a GHE host at all, always resolving to
+// github.com regardless — a session guessing at syntax for a GHE item could
+// end up with a confidently-wrong link.
+const ISSUE_SHORTHAND_RE = new RegExp(`^(?:(${URL_HOST_SEGMENT}):)?(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})#(\\d+)$`)
+
+/** Parse a GitHub/GHE issue URL or `[host:]owner/repo#N` shorthand. */
+export function parseIssueUrl(input: string): { url: string; repo: string; number: number } | null {
+    const trimmed = input.trim()
+
+    const urlMatch = ISSUE_URL_RE.exec(trimmed)
+    if (urlMatch) {
+        const [, host, repo, numberRaw] = urlMatch
+        return finishIssueMatch(host!.toLowerCase(), repo!, numberRaw!)
+    }
+
+    const shorthandMatch = ISSUE_SHORTHAND_RE.exec(trimmed)
+    if (shorthandMatch) {
+        const [, host, repo, numberRaw] = shorthandMatch
+        return finishIssueMatch((host ?? 'github.com').toLowerCase(), repo!, numberRaw!)
+    }
+
+    return null
+}
+
+/**
+ * Generic kind-aware identity/merge helpers for mixed issue+PR ref arrays —
+ * distinct from GithubPrExternalRefSchema-only identity (githubPrIdentityKey)
+ * since a session can carry both an issue and a PR ref, and a per-field
+ * reconcile (reconcileExternalRefs below) needs to compare arbitrary
+ * ExternalRef elements regardless of kind.
+ */
+function externalRefIdentityKey(ref: ExternalRef): string {
+    return ref.kind === 'github_pr'
+        ? githubPrIdentityKey(ref.repo, ref.number, ref.url)
+        : githubIssueIdentityKey(ref.repo, ref.number, ref.url)
+}
+
+function sameExternalRefIdentity(a: ExternalRef, b: ExternalRef): boolean {
+    return externalRefIdentityKey(a) === externalRefIdentityKey(b)
+}
+
+/**
+ * Upserts by kind+host+case-insensitive-repo+number. Shared by the hub's
+ * direct write path (`sessionCache.linkIssue`) and the CLI/MCP socket write
+ * path (`applyLinkIssue`) so both agree on what counts as a duplicate.
+ */
+export function upsertExternalRef(existing: ExternalRef[], ref: ExternalRef): ExternalRef[] {
+    const withoutMatch = existing.filter(candidate => !sameExternalRefIdentity(candidate, ref))
+    return [...withoutMatch, ref]
+}
+
+/**
+ * Unions two ref arrays by the same host+kind+repo+number identity,
+ * preferring `base`'s entry on a collision — used when merging a resumed
+ * session's metadata into its replacement (hapi#238 Codex review:
+ * mergeSessionMetadata carried over name/summary/worktree/path/host but not
+ * externalRefs, silently dropping issue/PR links — and the fork's own PR
+ * tooling discovers sessions from `github_pr` chips, not titles — whenever
+ * the source session was deleted post-merge). `base` is the surviving/new
+ * session's refs; anything `incoming`-only (the about-to-be-deleted old
+ * session's) is appended.
+ */
+export function mergeExternalRefs(base: ExternalRef[], incoming: ExternalRef[]): ExternalRef[] {
+    let result = base
+    for (const ref of incoming) {
+        if (!result.some(existing => sameExternalRefIdentity(existing, ref))) {
+            result = [...result, ref]
+        }
+    }
+    return result
+}
+
+// Ordered, not combined into one number: `linkedAt` is the primary clock (an
+// actual re-link always bumps it and must win regardless of any other
+// field), `statusCheckedAt` is a secondary tiebreaker for the common case
+// where neither side's `linkedAt` changed at all. `hapi-meta-daily.sh`'s
+// `md_refs_apply_status` (the fork's own out-of-band PR-chip tooling)
+// refreshes `status`/`statusCheckedAt` on every check WITHOUT touching
+// `linkedAt` — comparing `linkedAt` alone made every such refresh a "tie",
+// which this file's own earlier fix defaulted to resolving in favor of
+// `prior` (safe for the scenario it was built for: a stale `next` write
+// shouldn't roll back a fresher out-of-band update already applied to
+// `prior`) but wrong the other way around — a genuinely newer `next` update
+// arriving through the normal write path, with `linkedAt` unchanged because
+// it's a status-only refresh, got discarded too (Codex review, hapi#238,
+// third finding on this path).
+function refFreshnessKey(ref: ExternalRef): readonly [number, number] {
+    const record = ref as unknown as Record<string, unknown>
+    const linkedAt = typeof record.linkedAt === 'number' ? record.linkedAt : -Infinity
+    const statusCheckedAt = typeof record.statusCheckedAt === 'number' ? record.statusCheckedAt : -Infinity
+    return [linkedAt, statusCheckedAt]
+}
+
+function isFresherRef(candidate: readonly [number, number], current: readonly [number, number]): boolean {
+    if (candidate[0] !== current[0]) return candidate[0] > current[0]
+    return candidate[1] > current[1]
+}
+
+/**
+ * Field-level reconciliation for a ref identity present on both sides —
+ * distinct from `mergeExternalRefs`' identity-only union, where "prefer
+ * base unconditionally" is intentional (the surviving session's own current
+ * state should win over a soon-to-be-deleted duplicate's). Built instead for
+ * `hub/src/store/sessions.ts`'s sparse-write carry-forward, where `next` can
+ * be built from a stale local cache that doesn't know about a field-level
+ * update (e.g. a `github_pr` chip's `status`/`statusCheckedAt`) already
+ * applied directly to `prior` by the fork's own out-of-band tooling
+ * (`hapi-meta-daily.sh`). Naively preferring either side unconditionally on
+ * every collision either discards that out-of-band update (always prefer
+ * next) or discards a legitimate same-write upsert like `hapi link-issue`
+ * re-linking the same issue with a bumped `linkedAt` (always prefer prior).
+ *
+ * Reconciles per-identity by `refFreshnessKey` (`linkedAt` then
+ * `statusCheckedAt`) — the side with the fresher key wins; a genuine tie
+ * (neither signal differs, or neither side has either field at all) keeps
+ * `prior`'s entry, the already-persisted, presumed-authoritative state.
+ */
+export function reconcileExternalRefs(prior: ExternalRef[], next: ExternalRef[]): ExternalRef[] {
+    const result = [...prior]
+    for (const nextRef of next) {
+        const idx = result.findIndex(existing => sameExternalRefIdentity(existing, nextRef))
+        if (idx === -1) {
+            result.push(nextRef)
+            continue
+        }
+        if (isFresherRef(refFreshnessKey(nextRef), refFreshnessKey(result[idx]!))) {
+            result[idx] = nextRef
+        }
+    }
+    return result
+}
+
+/**
+ * Keeps only the `cap` freshest entries (same linkedAt/statusCheckedAt key
+ * `reconcileExternalRefs` uses for per-identity ties) — for a caller that
+ * has already committed to completing a write when a union exceeds the cap
+ * (hub/src/sync/sessionCache.ts: a deleting session merge whose other side
+ * effects already moved, so rejecting the write outright is no longer safe
+ * — review finding, tiann/hapi#2147, follow-up). Rejecting the whole union
+ * at that point would silently lose whichever entry just landed, almost
+ * always the freshest one in the set; trimming the stalest entries instead
+ * keeps exactly the one most recently acknowledged.
+ */
+export function trimExternalRefsToCap(refs: ExternalRef[], cap: number): ExternalRef[] {
+    if (refs.length <= cap) return refs
+    return [...refs]
+        .sort((a, b) => {
+            const aKey = refFreshnessKey(a)
+            const bKey = refFreshnessKey(b)
+            if (aKey[0] !== bKey[0]) return bKey[0] - aKey[0]
+            return bKey[1] - aKey[1]
+        })
+        .slice(0, cap)
+}
+
+/**
+ * Field-level merge for a generic metadata write (`hub/src/store/sessions.ts`'s
+ * mergeContributionFields) — distinct from `reconcileExternalRefs`' union,
+ * where prior-only identities survive. Here `next` is the base: an explicit
+ * write that legitimately replaces its own ref set must win outright for any
+ * identity it omits (same "explicit keys always win" invariant every other
+ * carry-forward tier in that file honors), not have an unrelated prior ref
+ * silently resurrected alongside it. Only for an identity `next` actually
+ * mentions does `prior`'s freshness get a say — guarding against a stale
+ * write (built from a cache snapshot that predates an out-of-band Meta
+ * status-script update) rolling back that fresher field-level change.
+ */
+export function mergeContributionRefs(prior: ExternalRef[], next: ExternalRef[]): ExternalRef[] {
+    return next.map(nextRef => {
+        const priorMatch = prior.find(existing => sameExternalRefIdentity(existing, nextRef))
+        if (priorMatch && isFresherRef(refFreshnessKey(priorMatch), refFreshnessKey(nextRef))) {
+            return priorMatch
+        }
+        return nextRef
+    })
+}
+
 export const MetadataSchema = z.object({
     path: z.string(),
     host: z.string(),
+    hostStartMarker: z.string().optional(),
     version: z.string().optional(),
     name: z.string().optional(),
-    titleLocked: z.boolean().optional(),
     os: z.string().optional(),
     // Set when the title was chosen via the hapi change_title MCP tool. ACP
     // native session-title sync must not overwrite it, including after
     // launcher recreation or session resume.
     acpManualTitle: z.boolean().optional(),
+    /** #2072: a user-set title the agent may not overwrite. */
+    titleLocked: z.boolean().optional(),
+    /** #372: why the padlock is set — user toggle vs name_once policy auto-lock. */
+    titleLockSource: z.enum(['user', 'name_once']).optional(),
     summary: MetadataSummarySchema.optional(),
     // Hub-owned marker: the automatic first-turn title fallback has been
     // attempted for this session. It prevents silent retries after failures.
@@ -252,6 +672,12 @@ export const MetadataSchema = z.object({
     agyProtocol: z.literal('acp').optional(),
     cursorSessionId: z.string().optional(),
     cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
+    /**
+     * Hub-authored nonce/timestamp. When it changes, a live Cursor ACP launcher
+     * refreshes CURSOR_API_KEY from ~/.hapi/cursor.env and relaunches ACP in
+     * place (same hub id + session/load) — credential twin of #1909 Auto relaunch.
+     */
+    cursorCredentialRefreshAt: z.string().optional(),
     // Drives the web `CursorMigrationBanner`:
     //   'in_progress' = legacy-to-ACP transplant currently running; banner shows spinner + "Upgrading..."
     //   'ambiguous'   = migrator refused to transplant (ambiguous source drawer OR size mismatch);
@@ -306,10 +732,6 @@ export const MetadataSchema = z.object({
     happyToolsDir: z.string().optional(),
     startedFromRunner: z.boolean().optional(),
     hostPid: z.number().optional(),
-    // Start marker of the reporting CLI process (cli getProcessStartMarker):
-    // lets the runner refuse to adopt a late webhook whose PID has since been
-    // reused by another process.
-    hostStartMarker: z.string().optional(),
     hapiMcpUrl: z.string().url().optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
     // 'running' | 'idle' | 'archived' (see shared/src/sessionLifecycle.ts).
@@ -323,13 +745,17 @@ export const MetadataSchema = z.object({
     idleReconcileExempt: z.boolean().optional(),
     // Externally blocked work distinct from turn-scoped `thinking` (#2020):
     // waiting on CI, a vendor, or a peer reply. Hub-visible so keepalive-idle
-    // reconcile (and any future destroy-state callers) cannot treat the row as
-    // an idle ghost between polls. Set/clear via MCP `session_waiting` or
-    // CLI update-metadata (`ApiSession.setWaiting` / `clearWaiting`).
+    // reconcile cannot treat the row as an idle ghost between polls.
     waiting: z.object({
         since: z.number(),
         reason: z.string().optional(),
     }).nullable().optional(),
+    // Set when a voice relay is bound to this session (operator voice agent,
+    // Overseer, etc). Agent-facing instructions switch to short, answer-first,
+    // one-packet-at-a-time replies instead of screen-shaped structure. Not
+    // inherited by spawned/pinged peers — only the session actually bound to
+    // voice needs its own output shaped this way.
+    voiceMode: z.boolean().optional(),
     archivedBy: z.string().optional(),
     archiveReason: z.string().optional(),
     // Set only after a completed fresh-session clear. The source row remains
@@ -422,14 +848,6 @@ export const MetadataSchema = z.object({
     }).optional(),
     // Set when native rewind succeeded but HAPI truncate/hydrate failed.
     conversationHistoryDiverged: z.boolean().optional(),
-    // Durable cold-fork reservation: retries reuse the same native/Hub child.
-    codexArchivedFork: z.object({
-        operationId: z.string().uuid(), childSessionId: z.string().uuid(),
-        boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
-        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
-    }).optional(),
-    // A timed-out resume can still activate later; retain until native ready or proven stopped.
-    codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
     // Cached Pi model list — written by CLI, read by web (inactive session fallback).
     // Minimal shape: each entry must have modelId; other fields (provider, name, etc.) pass through.
@@ -439,8 +857,26 @@ export const MetadataSchema = z.object({
     // the provider so web can resolve the exact model when two providers
     // share a modelId.
     piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
-    // Structured session↔contribution links (e.g. GitHub PRs). tiann/hapi#1160.
-    externalRefs: ExternalRefsSchema.optional(),
+    // Structured session↔contribution links (e.g. GitHub PRs/issues). tiann/hapi#1160.
+    //
+    // Preprocessed through toValidExternalRefs rather than validated as a
+    // plain ExternalRefsSchema.optional() (Codex review, hapi#238): a bare
+    // array schema fails the entire MetadataSchema.safeParse over a single
+    // malformed element, nulling out `session.metadata` wholesale (title,
+    // flavor, path, host, resume tokens) at every downstream parse call
+    // site — not just dropping the one bad ref.
+    externalRefs: z.preprocess(
+        value => (value === undefined ? undefined : toValidExternalRefs(value)),
+        ExternalRefsSchema.optional()
+    ),
+    codexUsage: CodexUsageSchema.optional(),
+    codexArchivedFork: z.object({
+        operationId: z.string().uuid(), childSessionId: z.string().uuid(),
+        boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
+        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
+    }).optional(),
+    // A timed-out resume can still activate later; retain until native ready or proven stopped.
+    codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     lastModelError: z.object({
         /** Stable identity for this error event (not wall-clock order). */
         eventId: z.string().min(1),
@@ -466,7 +902,7 @@ export const MetadataSchema = z.object({
         acknowledgedAt: z.number().optional(),
         /** Hub-owned: successful push/FCM/Telegram delivery watermark. */
         notifiedAt: z.number().optional()
-    }).optional()
+    }).optional(),
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>
@@ -572,6 +1008,19 @@ export const TeamStateSchema = z.object({
 
 export type TeamState = z.infer<typeof TeamStateSchema>
 
+/** Last `AGENT_NOTIFY_SUMMARY` footer the agent emitted (see `notifyAttention`). */
+export const SessionNotifySignalSchema = z.object({
+    status: z.string(),
+    at: z.number(),
+    note: z.string().nullable().default(null)
+})
+
+/** Operator's manual unblock acknowledgement (#1717). */
+export const SessionBlockedAckSchema = z.object({
+    at: z.number(),
+    reason: z.string()
+})
+
 export const ThreadGoalStatusSchema = z.enum([
     'active',
     'paused',
@@ -636,9 +1085,9 @@ export const BackgroundTaskSchema = z.object({
 export type BackgroundTask = z.infer<typeof BackgroundTaskSchema>
 
 export const SessionSchema = z.object({
+    lastUserMessageAt: z.number().optional(),
     contentRevision: z.number().int().nonnegative().safe().optional(),
     readState: SessionReadStateSchema.optional(),
-    lastUserMessageAt: z.number().optional(),
     hasConversationContent: z.boolean().optional(),
     id: z.string(),
     namespace: z.string(),
@@ -665,13 +1114,19 @@ export const SessionSchema = z.object({
     // `thinking` flag misses.
     derivedToolWork: z.boolean().optional(),
     todos: TodosSchema.optional(),
+    todosUpdatedAt: z.number().optional(),
     teamState: TeamStateSchema.optional(),
     // Watermarks for structured SSE patches (PR #897). Dual EventSource
     // connections can deliver todos/teamState out of order; caches reject
     // stale patches with version <= these fields. Optional so older
     // full-session payloads and hand-built Session literals stay valid.
-    todosUpdatedAt: z.number().optional(),
     teamStateUpdatedAt: z.number().optional(),
+    /** Last agent notify footer. Drives the session list's blocked chrome;
+     *  nullish on hubs that have not seen a footer for this session yet. */
+    lastNotify: SessionNotifySignalSchema.nullish(),
+    /** Operator dismissed blocked chrome up to this point; newer blockers still
+     *  count. See `SessionBlockedAck`. */
+    blockedAck: SessionBlockedAckSchema.nullish(),
     model: z.string().nullable().optional().default(null),
     modelReasoningEffort: z.string().nullable().optional().default(null),
     effort: z.string().nullable().optional().default(null),
@@ -724,13 +1179,14 @@ export const AttachedJobSchema = z.object({
     remaining: z.number().nonnegative().optional(),
     unit: z.string().min(1).max(64).optional(),
     detail: z.string().max(500).optional(),
+    /** Opt-in terminal wake (#1489). */
+    wakeOnTerminal: z.boolean().optional(),
     /** Opaque run generation — supervisors CAS against this on PATCH. */
     runId: z.string().min(1).max(64).optional(),
     /**
      * Opt-in (tiann/hapi#1489): when the job hits completed/failed, hub resumes
      * the owning session and posts a wake prompt. Default off.
      */
-    wakeOnTerminal: z.boolean().optional(),
     /** Optional prescription text appended to the hub wake message. */
     wakePrompt: z.string().max(2000).optional(),
     /** In list / primary projections, the newest heartbeat across running jobs. */
@@ -844,6 +1300,7 @@ export const SessionPatchSchema = z.object({
     scratchlistUpdatedAt: z.number().optional(),
     // tiann/hapi#1404 — session-attached long-running jobs. Unlike
     // scratchlist (watermark → refetch), the list row needs the progress
+    // payload inline, so patches carry the primary running job (or null
     // payload inline. Versioned like todos so dual-SSE reorder is safe.
     attachedJob: VersionedAttachedJobPatchSchema.optional()
 }).strict()
@@ -882,21 +1339,30 @@ export const MachineMetadataSchema = z.object({
     platform: z.string(),
     happyCliVersion: z.string(),
     displayName: z.string().optional(),
+    /** process.arch when the runner last registered (x64, arm64, …). */
+    arch: z.string().optional(),
     homeDir: z.string().optional(),
     happyHomeDir: z.string().optional(),
     happyLibDir: z.string().optional(),
     workspaceRoots: z.array(z.string()).optional(),
     /** Machine-scoped RPC capability ids this runner registers (see runnerCapabilities). */
     capabilities: z.array(z.string()).optional(),
-    /** CLI binary/package mtime when this runner process started. */
-    startedCliMtimeMs: z.number().optional(),
-    /** Current on-disk CLI binary/package mtime (may differ after upgrade). */
-    installedCliMtimeMs: z.number().optional(),
+    /** True when this runner process started with HAPI_DISABLE_VERSION_HANDOFF=1. */
+    versionHandoffDisabled: z.boolean().optional(),
     /**
      * Runner is under systemd/pm2 (HAPI_RUNNER_SUPERVISED=1). Banner Restart
      * may stop-runner; unsupervised detached runners must not use that path.
      */
     supervisedRestart: z.boolean().optional(),
+    /** CLI binary/package mtime when this runner process started. */
+    startedCliMtimeMs: z.number().optional(),
+    /** Current on-disk CLI binary/package mtime (may differ after upgrade). */
+    installedCliMtimeMs: z.number().optional(),
+    /**
+     * Hub-artifact build generation this runner last applied (source fingerprint).
+     * Used to detect same-semver soup rebuilds that still need fleet upgrade.
+     */
+    cliArtifactGeneration: z.string().optional(),
 })
 
 export type MachineMetadata = z.infer<typeof MachineMetadataSchema>
@@ -1088,6 +1554,13 @@ export const CancelMessageResponseSchema = z.discriminatedUnion('status', [
 
 export type CancelMessageResponse = z.infer<typeof CancelMessageResponseSchema>
 
+export const DeleteArchivedSessionsRequestSchema = z.object({
+    sessionIds: z.array(z.string().min(1)).min(1),
+    requireAllArchived: z.literal(true)
+})
+
+export type DeleteArchivedSessionsRequest = z.infer<typeof DeleteArchivedSessionsRequestSchema>
+
 export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
     z.object({ status: z.literal('steered'), localId: z.string() }),
     z.object({ status: z.literal('invoked'), message: DecryptedMessageSchema }),
@@ -1095,3 +1568,7 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+export type GithubPrOpenState = z.infer<typeof GithubPrOpenStateSchema>
+export type GithubPrChecks = z.infer<typeof GithubPrChecksSchema>
+export type GithubPrMerge = z.infer<typeof GithubPrMergeSchema>

@@ -1,13 +1,13 @@
 import type { Session } from '../sync/syncEngine'
-import type { ModelErrorNotification, ModelErrorSendOutcome, NotificationChannel } from '../notifications/notificationTypes'
+import type { ModelErrorNotification, ModelErrorSendOutcome, NotificationChannel, TaskNotification } from '../notifications/notificationTypes'
 import type { NotificationSendContext } from '../notifications/notificationSendContext'
-import { NATIVE_CONTRACT_VERSION, NativeNotificationComposer, type ComposedNativeNotification } from '../notifications/nativeNotificationComposer'
 import { formatModelErrorBody, formatModelErrorTitle } from '../notifications/modelErrorCopy'
 import { getAgentName, getSessionName } from '../notifications/sessionInfo'
+import { NATIVE_CONTRACT_VERSION, NativeNotificationComposer, type ComposedNativeNotification } from '../notifications/nativeNotificationComposer'
 import type { Store } from '../store'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
-import type { FcmSendPayload, AndroidPushSender } from './fcmService'
+import type { FcmSendPayload, FcmSendResult, AndroidPushSender } from './fcmService'
 
 export class FcmNotificationChannel implements NotificationChannel {
     private readonly composer: NativeNotificationComposer
@@ -17,6 +17,9 @@ export class FcmNotificationChannel implements NotificationChannel {
         private readonly sseManager: SSEManager,
         private readonly visibilityTracker: VisibilityTracker,
         private readonly store?: Store,
+        // Upstream multi-hub disambiguation (#hubId in the push payload). Grafted
+        // onto the fork's flat payload shape rather than taking upstream's whole
+        // data-envelope, which needs upstream's buildModelErrorPayload signature.
         private readonly hubId?: string
     ) {
         this.composer = new NativeNotificationComposer(store)
@@ -38,6 +41,14 @@ export class FcmNotificationChannel implements NotificationChannel {
         await this.deliver(session, this.toFcmPayload(this.composer.composeReady(session)), ctx)
     }
 
+    async sendTaskNotification(session: Session, notification: TaskNotification, ctx?: NotificationSendContext): Promise<void> {
+        if (!session.active) {
+            return
+        }
+
+        await this.deliver(session, this.toFcmPayload(this.composer.composeTask(session, notification)), ctx)
+    }
+
     async sendModelError(
         session: Session,
         notification: ModelErrorNotification,
@@ -51,25 +62,24 @@ export class FcmNotificationChannel implements NotificationChannel {
         const sessionName = getSessionName(session)
         const title = formatModelErrorTitle(notification.kind)
         const body = formatModelErrorBody(notification, { agentName, sessionName })
-        const tag = `model-error-${session.id}-${notification.eventId}`
+        const path = `/sessions/${session.id}`
 
-        const result = await this.deliver(session, {
+        const payload = this.buildModelErrorPayload({
             title,
             body,
-            tag,
-            data: {
-                type: 'model-error',
-                sessionId: session.id,
-                sessionName,
-                url: `/sessions/${session.id}`,
-                title,
-                body,
-                contractVersion: NATIVE_CONTRACT_VERSION,
-                severity: 'error',
-                tag,
-                ...(this.hubId ? { hubId: this.hubId } : {})
-            }
-        }, ctx)
+            // eventId, not atTs. notificationTypes documents eventId as the
+            // notify/ack identity and atTs as "display / telemetry only (not
+            // monotonic identity)", so an atTs tag collapses two distinct
+            // errors that share a timestamp into one tray entry.
+            tag: `model-error-${session.id}-${notification.eventId}`,
+            type: 'model-error',
+            sessionId: session.id,
+            sessionName,
+            url: path,
+            severity: 'error',
+        })
+
+        const result = await this.deliver(session, payload, ctx)
         if ((result?.sent ?? 0) > 0) {
             return 'delivered'
         }
@@ -95,13 +105,49 @@ export class FcmNotificationChannel implements NotificationChannel {
                 body: composed.body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: composed.severity,
-                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {}),
-                ...(this.hubId ? { hubId: this.hubId } : {})
+                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {})
             }
         }
     }
 
-    private async deliver(session: Session, payload: FcmSendPayload, ctx?: NotificationSendContext) {
+    private buildModelErrorPayload(input: {
+        title: string
+        body: string
+        tag?: string
+        type: string
+        sessionId: string
+        sessionName: string
+        url: string
+        requestId?: string
+        severity?: 'info' | 'success' | 'warning' | 'error'
+    }): FcmSendPayload {
+        return {
+            title: input.title,
+            body: input.body,
+            tag: input.tag,
+            data: {
+                type: input.type,
+                sessionId: input.sessionId,
+                sessionName: input.sessionName,
+                url: input.url,
+                requestId: input.requestId,
+                title: input.title,
+                body: input.body,
+                contractVersion: NATIVE_CONTRACT_VERSION,
+                severity: input.severity,
+                // fcmService prefers payload.tag but falls back to
+                // payload.data.tag (fcmService.ts:192-193); upstream's
+                // model-error payload set both, so keep the data copy here.
+                tag: input.tag,
+            },
+        }
+    }
+
+    // Returns the send result: sendModelError reads `sent`/`failed` from it to
+    // pick its ModelErrorSendOutcome. The merge paired upstream's body (which
+    // returns the result) with the older `Promise<void>` annotation, so the
+    // caller's `result?.sent` narrowed to `never`.
+    private async deliver(session: Session, payload: FcmSendPayload, ctx?: NotificationSendContext): Promise<FcmSendResult> {
         // Native companion is the canonical surface: always fire FCM when the
         // hub asks us to. The previous SSE-toast shortcut here meant that
         // when the operator had the PWA open in foreground, the watch got

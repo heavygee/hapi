@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { compress } from 'hono/compress'
 import { z } from 'zod'
 import {
+    CliPeerDeliverRequestSchema,
     CreateOrLoadMachineRequestSchema,
     CreateOrLoadSessionRequestSchema,
     ClearOpencodeSessionCallbackRequestSchema,
@@ -11,16 +12,21 @@ import {
     UpsertExternalRefRequestSchema,
     upsertGithubPrIntoExternalRefs
 } from '@hapi/protocol'
+import { resolvePeerMetaFromSourceSession } from './messages'
+import { readGithubPrAwareness } from './features'
 import { getConfiguration, type ConfigSource } from '../../configuration'
+import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import { readAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
+import { readAgentTitlePolicy } from '../../config/agentTitlePolicy'
 import { readSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../sync/waitingMetadataPolicy'
-import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import { constantTimeEquals } from '../../utils/crypto'
+import { verifyRunnerProof } from '../../utils/runnerProof'
 import { parseAccessToken } from '../../utils/accessToken'
 import { acceptsGzip } from '../sseCompression'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
+import { MachineTagConflictError } from '../../store/machines'
 import { SessionIdentityConflictError, SessionNotAdoptableError } from '../../store/sessions'
 
 const bearerSchema = z.string().regex(/^Bearer\s+(.+)$/i)
@@ -88,6 +94,21 @@ export function createCliRoutes(
 ): Hono<CliEnv> {
     const app = new Hono<CliEnv>()
 
+    const gzipCompress = compress({ encoding: 'gzip' })
+    app.use('*', async (c, next) => {
+        if (acceptsGzip(c.req.header('Accept-Encoding'))) {
+            await gzipCompress(c, next)
+        } else {
+            await next()
+        }
+        const vary = c.res.headers.get('Vary')
+        if (!vary) {
+            c.res.headers.set('Vary', 'Accept-Encoding')
+        } else if (!vary.split(',').some((token) => token.trim().toLowerCase() === 'accept-encoding')) {
+            c.res.headers.set('Vary', `${vary}, Accept-Encoding`)
+        }
+    })
+
     app.use('*', async (c, next) => {
         c.header('X-Hapi-Protocol-Version', String(PROTOCOL_VERSION))
 
@@ -112,19 +133,21 @@ export function createCliRoutes(
         return await next()
     })
 
-    const gzipCompress = compress({ encoding: 'gzip' })
-    app.use('*', async (c, next) => {
-        if (acceptsGzip(c.req.header('Accept-Encoding'))) {
-            await gzipCompress(c, next)
-        } else {
-            await next()
-        }
-        const vary = c.res.headers.get('Vary')
-        if (!vary) {
-            c.res.headers.set('Vary', 'Accept-Encoding')
-        } else if (!vary.split(',').some((token) => token.trim().toLowerCase() === 'accept-encoding')) {
-            c.res.headers.set('Vary', `${vary}, Accept-Encoding`)
-        }
+    // Read-only feature flags for the CLI. The CLI resolves this as
+    // `${apiUrl}/cli/features` (apiUrl defaults to the hub root, no /api
+    // prefix) to decide whether MCP `link_pr` may be enabled, and
+    // fetchGithubPrAwarenessEnabled fails closed on any non-2xx. Until
+    // 2026-11-12 this route did not exist: the features router was mounted
+    // under /api only, so every CLI probe 404'd, the gate resolved false
+    // forever, and `link_pr` stayed disabled on every session even with
+    // githubPrAwareness enabled in settings. Nothing logged it, because
+    // failing closed is the designed behaviour for an unreachable hub.
+    //
+    // GET only, and deliberately not a second mount of createFeaturesRoutes():
+    // that router also serves PATCH, which belongs behind the web JWT, not the
+    // CLI token.
+    app.get('/features', (c) => {
+        return c.json({ githubPrAwareness: readGithubPrAwareness() })
     })
 
     app.post('/sessions', async (c) => {
@@ -145,12 +168,21 @@ export function createCliRoutes(
             if (existingMachine && existingMachine.namespace !== namespace) {
                 return c.json({ error: 'Machine access denied' }, 403)
             }
-            engine.getOrCreateMachine(
-                machineInput.id,
-                machineInput.metadata,
-                machineInput.runnerState ?? null,
-                namespace
-            )
+            try {
+                engine.getOrCreateMachine(
+                    machineInput.id,
+                    machineInput.metadata,
+                    machineInput.runnerState ?? null,
+                    namespace,
+                    machineInput.tag,
+                    machineInput.runnerProof
+                )
+            } catch (error) {
+                if (error instanceof MachineTagConflictError) {
+                    return c.json({ error: error.message }, 409)
+                }
+                throw error
+            }
         }
 
         try {
@@ -197,6 +229,8 @@ export function createCliRoutes(
                 ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
                 : false
             return c.json({ session, sessionSummaryContract, autoBridgeTransientModelErrors })
+            const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
+            return c.json({ session, sessionSummaryContract, agentTitlePolicy })
         } catch (error) {
             if (error instanceof SessionIdentityConflictError) {
                 return c.json({ error: error.message }, 409)
@@ -400,11 +434,133 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         const autoBridgeTransientModelErrors = namespace === 'default'
             ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
             : false
+        const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
         return c.json({
             session: resolved.session,
             sessionSummaryContract,
-            autoBridgeTransientModelErrors
+            autoBridgeTransientModelErrors,
+            agentTitlePolicy
         })
+    })
+
+    app.get('/sessions/:id/external-refs', (c) => {
+        if (!getConfiguration().githubPrAwareness) {
+            return c.json({
+                error: 'GitHub PR awareness is disabled',
+                code: 'github_pr_awareness_disabled'
+            }, 403)
+        }
+
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const resolved = resolveSessionForNamespace(engine, sessionId, namespace)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+        return c.json({ externalRefs: resolved.session.metadata?.externalRefs ?? [] })
+    })
+
+    app.put('/sessions/:id/external-refs', async (c) => {
+        if (!getConfiguration().githubPrAwareness) {
+            return c.json({
+                error: 'GitHub PR awareness is disabled',
+                code: 'github_pr_awareness_disabled'
+            }, 403)
+        }
+
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const resolved = resolveSessionForNamespace(engine, sessionId, namespace)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+
+        const parsed = SetExternalRefsRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: externalRefs is required' }, 400)
+        }
+
+        try {
+            await engine.setSessionExternalRefs(resolved.sessionId, parsed.data.externalRefs)
+            return c.json({ ok: true, externalRefs: parsed.data.externalRefs })
+        } catch (error) {
+            const mapped = mapExternalRefRouteError(error, 'Failed to update external refs')
+            return c.json({ error: mapped.message }, mapped.status)
+        }
+    })
+
+    app.post('/sessions/:id/external-refs/upsert', async (c) => {
+        if (!getConfiguration().githubPrAwareness) {
+            return c.json({
+                error: 'GitHub PR awareness is disabled',
+                code: 'github_pr_awareness_disabled'
+            }, 403)
+        }
+
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const resolved = resolveSessionForNamespace(engine, sessionId, namespace)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+
+        const parsed = UpsertExternalRefRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: ref is required' }, 400)
+        }
+
+        const ref = parsed.data.ref
+        try {
+            const externalRefs = await engine.mutateSessionExternalRefs(resolved.sessionId, (current) =>
+                upsertGithubPrIntoExternalRefs(current, ref)
+            )
+            return c.json({ ok: true, externalRefs })
+        } catch (error) {
+            const mapped = mapExternalRefRouteError(error, 'Failed to upsert external ref')
+            return c.json({ error: mapped.message }, mapped.status)
+        }
+    })
+
+    app.post('/sessions/:id/external-refs/remove-primary', async (c) => {
+        if (!getConfiguration().githubPrAwareness) {
+            return c.json({
+                error: 'GitHub PR awareness is disabled',
+                code: 'github_pr_awareness_disabled'
+            }, 403)
+        }
+
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const resolved = resolveSessionForNamespace(engine, sessionId, namespace)
+        if (!resolved.ok) {
+            return c.json({ error: resolved.error }, resolved.status)
+        }
+
+        try {
+            const externalRefs = await engine.mutateSessionExternalRefs(resolved.sessionId, (current) =>
+                current.filter((candidate) => candidate.kind !== 'github_pr' || candidate.role !== 'primary')
+            )
+            return c.json({ ok: true, externalRefs })
+        } catch (error) {
+            const mapped = mapExternalRefRouteError(error, 'Failed to remove primary external ref')
+            return c.json({ error: mapped.message }, mapped.status)
+        }
     })
 
     app.get('/sessions/:id/messages', (c) => {
@@ -437,14 +593,48 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         return c.json({ messages })
     })
 
-    app.get('/features', (c) => {
-        const configuration = readConfiguration()
-        return c.json({
-            githubPrAwareness: {
-                enabled: configuration.githubPrAwareness,
-                source: configuration.sources.githubPrAwareness
-            }
+    /**
+     * Soft peer nametag delivery (#1203). Path `:id` is the claimed source for
+     * chip / From: UX under shared CLI_API_TOKEN trust (same as other
+     * `/cli/sessions/:id/*` routes). Not a crypto identity proof.
+     */
+    app.post('/sessions/:id/peer-messages', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sourceSessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const source = resolveSessionForNamespace(engine, sourceSessionId, namespace)
+        if (!source.ok) {
+            return c.json({ error: source.error }, source.status)
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = CliPeerDeliverRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const target = resolveSessionForNamespace(engine, parsed.data.targetSessionId, namespace)
+        if (!target.ok) {
+            return c.json({ error: target.error }, target.status)
+        }
+        if (!target.session.active) {
+            return c.json({ error: 'Session is not active' }, 409)
+        }
+
+        const peer = resolvePeerMetaFromSourceSession(engine, namespace, source.sessionId)
+        // Do not forward deliveryMode: peer-messages + /steer confirmation
+        // (CLI ping_peer) expect a normal queue row. Pi native-steers body
+        // deliveryMode=steer on emit and breaks that ACK path (#1203).
+        await engine.sendMessage(target.sessionId, {
+            text: parsed.data.text,
+            localId: parsed.data.localId,
+            sentFrom: 'peer',
+            peer,
         })
+        return c.json({ ok: true })
     })
 
     app.get('/sessions/:id/external-refs', async (c) => {
@@ -539,6 +729,9 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         }
 
         const ref = parsed.data.ref
+        if (ref.kind !== 'github_pr') {
+            return c.json({ error: 'Invalid body: ref must be a github_pr reference' }, 400)
+        }
         try {
             const externalRefs = await engine.mutateSessionExternalRefs(resolved.sessionId, (current) =>
                 upsertGithubPrIntoExternalRefs(current, ref)
@@ -636,8 +829,23 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         if (existing && existing.namespace !== namespace) {
             return c.json({ error: 'Machine access denied' }, 403)
         }
-        const machine = engine.getOrCreateMachine(parsed.data.id, parsed.data.metadata, parsed.data.runnerState ?? null, namespace)
-        return c.json({ machine })
+        try {
+            const machine = engine.getOrCreateMachine(
+                parsed.data.id,
+                parsed.data.metadata,
+                parsed.data.runnerState ?? null,
+                namespace,
+                parsed.data.tag,
+                parsed.data.runnerProof
+            )
+            return c.json({ machine })
+        } catch (error) {
+            // Enrollment conflicts are client-correctable; never bare 500 (#2038 / #287).
+            if (error instanceof MachineTagConflictError) {
+                return c.json({ error: error.message }, 409)
+            }
+            throw error
+        }
     })
 
     app.get('/machines/:id', (c) => {
@@ -652,6 +860,106 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
             return c.json({ error: resolved.error }, resolved.status)
         }
         return c.json({ machine: resolved.machine })
+    })
+
+    // Read-only. GET /machines/:id does not return the stored tag, and a
+    // proof-less POST can create or refresh a row (#288).
+    app.post('/machines/:id/check-tag', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const machineId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const json = await c.req.json().catch(() => null)
+        const tag = json && typeof json === 'object' && typeof json.tag === 'string'
+            ? json.tag.trim()
+            : ''
+        if (!tag) {
+            return c.json({ error: 'tag is required' }, 400)
+        }
+        const material = engine.getMachineAuthMaterial(machineId)
+        if (!material) {
+            return c.json({ error: 'Machine not found' }, 404)
+        }
+        if (material.namespace !== namespace) {
+            return c.json({ error: 'Machine access denied' }, 403)
+        }
+        if (!material.tag) {
+            return c.json({ error: 'Legacy machine must be re-enrolled with a new machine id' }, 409)
+        }
+        if (!constantTimeEquals(material.tag, tag)) {
+            return c.json({ error: 'Machine tag mismatch' }, 409)
+        }
+        return c.json({ ok: true })
+    })
+
+    // Destination tag + runner proof authorize the move. Proof-less source
+    // migration is only for missing/legacy/unbound rows. A live tagged source
+    // needs its own tag+proof so one runner cannot pull another machine's
+    // sessions (#288).
+    app.post('/machines/:id/migrate-sessions', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const toMachineId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const json = await c.req.json().catch(() => null)
+        const fromMachineId = json && typeof json === 'object' && typeof json.fromMachineId === 'string'
+            ? json.fromMachineId.trim()
+            : ''
+        const tag = json && typeof json === 'object' && typeof json.machineTag === 'string'
+            ? json.machineTag.trim()
+            : ''
+        const runnerProof = json && typeof json === 'object' && typeof json.runnerProof === 'string'
+            ? json.runnerProof.trim()
+            : ''
+        const sourceTag = json && typeof json === 'object' && typeof json.sourceMachineTag === 'string'
+            ? json.sourceMachineTag.trim()
+            : ''
+        const sourceRunnerProof = json && typeof json === 'object' && typeof json.sourceRunnerProof === 'string'
+            ? json.sourceRunnerProof.trim()
+            : ''
+        if (!fromMachineId || !tag || !runnerProof) {
+            return c.json({ error: 'fromMachineId, machineTag, and runnerProof are required' }, 400)
+        }
+        if (fromMachineId === toMachineId) {
+            return c.json({ migrated: 0 })
+        }
+        const material = engine.getMachineAuthMaterial(toMachineId)
+        if (!material) {
+            return c.json({ error: 'Machine not found' }, 404)
+        }
+        if (material.namespace !== namespace) {
+            return c.json({ error: 'Machine access denied' }, 403)
+        }
+        if (!material.tag || !constantTimeEquals(material.tag, tag)) {
+            return c.json({ error: 'Machine tag mismatch' }, 409)
+        }
+        if (!verifyRunnerProof(runnerProof, material.runnerProofHash)) {
+            return c.json({ error: 'Runner proof mismatch' }, 403)
+        }
+        const source = engine.getMachineAuthMaterial(fromMachineId)
+        if (source) {
+            if (source.namespace !== namespace) {
+                return c.json({ error: 'Machine access denied' }, 403)
+            }
+            const sourceBound = Boolean(source.tag && source.runnerProofHash)
+            if (sourceBound) {
+                if (
+                    !sourceTag
+                    || !sourceRunnerProof
+                    || !source.tag
+                    || !constantTimeEquals(source.tag, sourceTag)
+                    || !verifyRunnerProof(sourceRunnerProof, source.runnerProofHash)
+                ) {
+                    return c.json({ error: 'Source machine continuity not proven' }, 403)
+                }
+            }
+        }
+        const migrated = engine.migrateSessionsMachineId(fromMachineId, toMachineId, namespace)
+        return c.json({ migrated })
     })
 
     return app

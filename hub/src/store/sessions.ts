@@ -2,12 +2,17 @@ import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
-import { preserveSessionTitle } from './sessionTitleLock'
+import { MAX_EXTERNAL_REFS, reconcileExternalRefs, toValidExternalRefs, type ExternalRef } from '@hapi/protocol/schemas'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
+import { buildOverseerSessionIdentity, preserveGithubPrStatusCache } from '@hapi/protocol'
+import type { Metadata } from '@hapi/protocol/types'
+import { detachSessionEvents, tombstoneDeletedSession } from './events'
+import { detachSessionInboxItems } from './inboxItems'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
+import { preserveSessionTitle } from './sessionTitleLock'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
     return db.inTransaction ? operation() : db.transaction(operation)()
@@ -44,14 +49,36 @@ function runInTransaction<T>(db: Database, operation: () => T): T {
 //     write-once-keep semantics. Mirror of pickExistingSessionMetadata
 //     in cli/src/agent/sessionFactory.ts.
 //
-//   - CONTRIBUTION_FIELDS: structured session↔PR links (externalRefs).
+//   - CONTRIBUTION_FIELDS: structured session↔PR/issue links (externalRefs).
 //     Sparse resume/bootstrap writes must not wipe a prior primary PR
-//     association. tiann/hapi#1160 / PR #1161.
+//     association. tiann/hapi#1160 / PR #1161. A write reaching this generic
+//     merge path with its own nonempty externalRefs is virtually always a
+//     CLI metadata sync spreading a (possibly stale) local cache snapshot,
+//     not a deliberate "replace with exactly this" call — those go through
+//     the dedicated external-refs routes/sessionCache methods instead, which
+//     never reach this function. So a present-but-incomplete next array is
+//     reconciled (unioned by identity, freshest field-level state per
+//     identity) rather than treated as the new complete truth, matching the
+//     same reasoning `mergeSessionMetadataForSessionMerge` in
+//     hub/src/sync/sessionCache.ts applies (hapi#238).
 //
 //   - ALERT_STATE_FIELDS: durable operator-facing alert state that must
 //     survive sparse metadata writes (e.g. archive). Without this,
 //     lastModelError (banner / amber dot / ack) vanishes when a write
 //     omits it — the user never dismissed the error.
+//
+//   - externalRefs: issue/PR links written via `hapi link-issue`/the MCP
+//     `link_issue` tool (hub/src/sync/sessionCache.ts linkIssue). Those
+//     writes go through this same updateSessionMetadata/mergeSessionMetadata
+//     path, so a CLI's own routine metadata write — built from a sparse or
+//     stale local cache that predates the link — would otherwise silently
+//     wipe it, the same failure mode PARSE_IDENTITY_FIELDS exists to guard
+//     against (Codex review, hapi#238). Merged, not just carried-forward-if-
+//     missing like the tiers above: a sparse `next.externalRefs` can be a
+//     present-but-incomplete array rather than strictly `undefined`, so
+//     reconcileExternalRefs unions both sides instead of only covering the
+//     all-or-nothing case (explicit [] still clears). PR status cache on
+//     those refs is then preserved via preserveExternalRefsStatusCache (soup).
 //
 // `cursorSessionProtocol` is paired with `cursorSessionId`: protocol is
 // tied to a specific chat id, so a write that explicitly sets a new
@@ -84,6 +111,7 @@ const SIMPLE_RESUME_TOKENS = [
     'agySessionId'
 ] as const
 
+const ALERT_STATE_FIELDS = ['lastModelError'] as const
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
 const HUB_OWNED_METADATA_FIELDS = [
@@ -99,7 +127,6 @@ const HUB_OWNED_METADATA_FIELDS = [
 ] as const
 
 const CONTRIBUTION_FIELDS = ['externalRefs'] as const
-const ALERT_STATE_FIELDS = ['lastModelError'] as const
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -134,6 +161,87 @@ function carryForwardIfMissing(
     return result
 }
 
+// Named CONTRIBUTION_FIELDS (matching scripts/tooling/verify-
+// externalrefs-preserve.mjs's incident-driven check for this exact field +
+// name). Omitted-key sparse writes use carryForwardIfMissing; present-but-
+// incomplete arrays union via reconcileExternalRefs (Codex review, hapi#238).
+// Explicit `[]` clears win (do not resurrect prior refs); a nonempty-but-
+// fully-malformed write preserves prior instead of wiping it. The one
+// invariant a union must not violate: ExternalRefsSchema allows at most one
+// primary github_pr, so if combining would produce two, next's own primary
+// wins and prior's is dropped rather than left to fail downstream validation.
+function mergeContributionFields(
+    prior: Record<string, unknown>,
+    next: Record<string, unknown>,
+    merged: Record<string, unknown> | null,
+    options?: { replaceExternalRefs?: boolean }
+): Record<string, unknown> | null {
+    merged = carryForwardIfMissing(prior, next, merged, CONTRIBUTION_FIELDS)
+    // Omitted key — carryForwardIfMissing above already handled it.
+    if (next.externalRefs === undefined) {
+        return merged
+    }
+
+    // Dedicated mutation callers (mutateSessionExternalRefs: link_issue,
+    // link_pr, remove-primary, ...) already read the session's current refs
+    // fresh and apply a pure transform inside the metadata-version retry
+    // loop — the array they pass here IS the full intended result, not a
+    // possibly-sparse snapshot. Routing it through the union-with-prior
+    // logic below would silently resurrect whatever it just removed (review
+    // finding: removing a primary PR while an issue ref is also attached
+    // restored the PR, since the issue-only result looked exactly like a
+    // sparse/stale write missing the PR it didn't know about).
+    if (options?.replaceExternalRefs) {
+        merged = merged ?? { ...next }
+        merged.externalRefs = toValidExternalRefs(next.externalRefs)
+        return merged
+    }
+
+    const priorRefs = toValidExternalRefs(prior.externalRefs)
+    // An explicit, genuinely empty `next.externalRefs: []` is a deliberate
+    // unlink-to-empty, not a sparse/stale write merely missing some refs it
+    // didn't know about yet — checked against the raw input, before
+    // sanitization, so it can't be confused with the all-elements-rejected
+    // case below.
+    const isDeliberateClear = Array.isArray(next.externalRefs) && next.externalRefs.length === 0
+    const nextRefs = toValidExternalRefs(next.externalRefs)
+
+    merged = merged ?? { ...next }
+    if (isDeliberateClear) {
+        merged.externalRefs = []
+        return merged
+    }
+    if (nextRefs.length === 0) {
+        // Something nonempty was sent (or next.externalRefs wasn't even an
+        // array), but nothing in it survived validation. Treating this the
+        // same as a deliberate clear would unlink every valid ref over one
+        // malformed element or a wholly garbage payload. Preserve what's
+        // already persisted instead.
+        merged.externalRefs = priorRefs
+        return merged
+    }
+    let combined = reconcileExternalRefs(priorRefs, nextRefs)
+    const primaries = combined.filter(ref => ref.kind === 'github_pr' && ref.role === 'primary')
+    if (primaries.length > 1) {
+        const nextPrimary = nextRefs.find(ref => ref.kind === 'github_pr' && ref.role === 'primary')
+        combined = combined.filter(ref => !(ref.kind === 'github_pr' && ref.role === 'primary') || ref === nextPrimary)
+    }
+    // Two independently-valid writers can each sit near MAX_EXTERNAL_REFS;
+    // their union has no upper bound of its own and ExternalRefsSchema does
+    // (review finding). Persisting an over-limit array doesn't just reject
+    // the extra refs — it fails MetadataSchema validation on the *next*
+    // read, nulling out the whole metadata object (name, path, flavor,
+    // resume ids, every ref), not just externalRefs. Falling back to
+    // priorRefs — the same "can't trust this union" response the
+    // all-malformed branch above already uses — preserves everything
+    // already safely persisted.
+    if (combined.length > MAX_EXTERNAL_REFS) {
+        combined = priorRefs
+    }
+    merged.externalRefs = combined
+    return merged
+}
+
 function preserveCursorProtocolPair(
     prior: Record<string, unknown>,
     next: Record<string, unknown>,
@@ -154,6 +262,27 @@ function preserveCursorProtocolPair(
         return result
     }
     return merged
+}
+
+function preserveExternalRefsStatusCache(
+    prior: Record<string, unknown>,
+    next: Record<string, unknown>,
+    merged: Record<string, unknown> | null
+): Record<string, unknown> | null {
+    if (!Object.prototype.hasOwnProperty.call(next, 'externalRefs')) {
+        return merged
+    }
+    if (!Array.isArray(next.externalRefs) || !Array.isArray(prior.externalRefs)) {
+        return merged
+    }
+
+    const base = merged ?? { ...next }
+    const incoming = (base.externalRefs ?? next.externalRefs) as ExternalRef[]
+    base.externalRefs = preserveGithubPrStatusCache(
+        prior.externalRefs as ExternalRef[],
+        incoming
+    )
+    return base
 }
 
 function preserveForkSummary(
@@ -236,7 +365,10 @@ function preserveModelErrorHubFields(
     return result
 }
 
-export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
+// Hub-owned metadata that must survive sparse CLI metadata replacements.
+// `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
+
+export function mergeSessionMetadata(prior: unknown, next: unknown, options?: { replaceExternalRefs?: boolean }): unknown {
     if (!isPlainObject(prior) || !isPlainObject(next)) {
         return next
     }
@@ -244,7 +376,7 @@ export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
     merged = carryForwardIfMissing(prior, next, merged, PARSE_IDENTITY_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, ROUTING_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, SIMPLE_RESUME_TOKENS)
-    merged = carryForwardIfMissing(prior, next, merged, CONTRIBUTION_FIELDS)
+    merged = mergeContributionFields(prior, next, merged, options)
     merged = carryForwardIfMissing(prior, next, merged, ALERT_STATE_FIELDS)
     merged = carryForwardIfMissing(prior, next, merged, HUB_OWNED_METADATA_FIELDS)
     merged = preserveForkSummary(prior, next, merged)
@@ -255,6 +387,8 @@ export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
         && prior.conversationBranch.state === 'started') {
         merged = { ...(merged ?? next), conversationBranch: prior.conversationBranch }
     }
+    merged = mergeContributionFields(prior, next, merged, options)
+    merged = preserveExternalRefsStatusCache(prior, next, merged)
     merged = preserveCursorProtocolPair(prior, next, merged)
     merged = preserveModelErrorHubFields(prior, next, merged)
     return merged ?? next
@@ -286,6 +420,11 @@ type DbSessionRow = {
     todos_updated_at: number | null
     team_state: string | null
     team_state_updated_at: number | null
+    last_notify_status: string | null
+    last_notify_at: number | null
+    last_notify_note: string | null
+    blocked_ack_at: number | null
+    blocked_ack_reason: string | null
     active: number
     active_at: number | null
     seq: number
@@ -299,6 +438,10 @@ function toStoredSession(row: DbSessionRow): StoredSession {
         machineId: row.machine_id,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        // The column, its writer (sessionUserActivity.ts), the StoredSession
+        // field and every reader were all present; only this mapper line was
+        // missing, so lastUserMessageAt read as undefined everywhere and the
+        // session order key silently fell back.
         lastUserMessageAt: row.last_user_message_at ?? undefined,
         contentRevision: row.content_revision,
         readState: { readRevision: row.read_revision, version: row.read_state_version, manualUnread: row.manual_unread === 1 },
@@ -316,6 +459,11 @@ function toStoredSession(row: DbSessionRow): StoredSession {
         todosUpdatedAt: row.todos_updated_at,
         teamState: safeJsonParse(row.team_state),
         teamStateUpdatedAt: row.team_state_updated_at,
+        lastNotifyStatus: row.last_notify_status,
+        lastNotifyAt: row.last_notify_at,
+        lastNotifyNote: row.last_notify_note,
+        blockedAckAt: row.blocked_ack_at,
+        blockedAckReason: row.blocked_ack_reason,
         active: row.active === 1,
         activeAt: row.active_at,
         seq: row.seq
@@ -333,7 +481,7 @@ export function getOrCreateSession(
     modelReasoningEffort?: string,
     requestedId?: string
 ): StoredSession {
-    const existing = prepareCached(db,
+    const existing = prepareCached(db, 
         'SELECT * FROM sessions WHERE tag = ? AND namespace = ? ORDER BY created_at DESC LIMIT 1'
     ).get(tag, namespace) as DbSessionRow | undefined
 
@@ -357,6 +505,9 @@ export function getOrCreateSession(
         }
     }
 
+    // A brand-new row has no prior title owner, so a `titleLocked: true` in the
+    // bootstrap metadata is forged: nothing granted it. Pass prior=null and the
+    // lock is dropped unless a real rename sets it later.
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
     const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
 
@@ -498,6 +649,11 @@ export function adoptPreallocatedSession(
         }
 
         const now = Date.now()
+        // Adoption MERGES onto the stub's metadata instead of replacing it. A
+        // preallocated machine-spawn row can already carry hub-side state that
+        // the adopting CLI knows nothing about — externalRefs linked while the
+        // stub was waiting, a title lock — and a wholesale JSON.stringify of the
+        // CLI's own metadata silently dropped all of it.
         const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
         const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
         const stubTag = machineSpawnPreallocTag(id)
@@ -550,6 +706,7 @@ export function updateSessionMetadata(
     options?: {
         touchUpdatedAt?: boolean
         allowUnarchive?: boolean
+        replaceExternalRefs?: boolean
         allowTitleUpdate?: boolean
         /** Keep machine-spawn stub tag so adoptPreallocatedSession can still bind. */
         preservePreallocation?: boolean
@@ -569,11 +726,18 @@ export function updateSessionMetadata(
             }
 
             const prior = existing.metadata
+            // #2072 title lock: only a user title save may change the lock, and a
+            // locked title survives agent metadata writes. Enforced against the
+            // raw persisted row, not the merged result.
             const sourceTitle = options?.inheritTitleLockFrom
                 ? getSessionByNamespace(db, options.inheritTitleLockFrom, namespace)?.metadata : null
             const titleOwner = isPlainObject(prior) && prior.titleLocked === true ? prior
                 : isPlainObject(sourceTitle) && sourceTitle.titleLocked === true ? sourceTitle : prior
-            let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), options)
+            let merged = preserveSessionTitle(
+                titleOwner,
+                mergeSessionMetadata(prior, metadata, { replaceExternalRefs: options?.replaceExternalRefs }),
+                options
+            )
 
             // #1911 M1: unauthorized un-archive of hub-archived rows.
             // Return success + merge-preserved archive fields — NOT version-mismatch
@@ -620,6 +784,8 @@ export function updateSessionMetadata(
             // that is refuse-in-place, not live adopt (#1911 M1).
             if (
                 result.result === 'success'
+                // Hub-authored writes (a rename/title lock, a PR attach) must not
+                // release the stub tag — adoptPreallocatedSession still needs it.
                 && !options?.allowTitleUpdate
                 && !options?.preservePreallocation
                 && isMachineSpawnPreallocatedStub(existing)
@@ -660,8 +826,6 @@ export function updateSessionAgentState(
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
     const normalized = agentState ?? null
-    const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
-        .get(id, namespace) as { agent_state: string | null } | undefined
 
     return updateVersionedField({
         db,
@@ -674,26 +838,101 @@ export function updateSessionAgentState(
         value: normalized,
         encode: (value) => (value === null ? null : JSON.stringify(value)),
         decode: safeJsonParse,
-        setClauses: [
-            'updated_at = CASE WHEN @touch_updated_at = 1 THEN @updated_at ELSE updated_at END',
-            'seq = seq + 1'
-        ],
-        params: {
-            updated_at: now,
-            touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
-        }
+        setClauses: ['updated_at = @updated_at', 'seq = seq + 1'],
+        params: { updated_at: now }
     })
 }
 
-// Routine agent-state snapshots (usage, controlledByUser, request
-// completion) are not session activity; only a new permission request is.
-function hasNewAgentStateRequest(prior: unknown, next: unknown): boolean {
-    const nextRequests = isPlainObject(next) ? next.requests : undefined
-    if (!isPlainObject(nextRequests)) {
+/**
+ * Persist the last `AGENT_NOTIFY_SUMMARY` footer for a session (#1717).
+ *
+ * Monotonic on `last_notify_at` so a replayed or out-of-order older message
+ * cannot resurrect a stale `blocked` over a newer `done`.
+ *
+ * Deliberately does NOT touch `updated_at`: the message that carried the
+ * footer already advanced the session clock, and moving it again here would
+ * re-sort the session list and re-trigger the unread watermark for a write
+ * that carries no new conversation.
+ */
+export function setSessionLastNotify(
+    db: Database,
+    id: string,
+    signal: { status: string; at: number; note: string | null },
+    namespace: string
+): boolean {
+    try {
+        const result = db.prepare(`
+            UPDATE sessions
+            SET last_notify_status = @status,
+                last_notify_at = @at,
+                last_notify_note = @note,
+                seq = seq + 1
+            WHERE id = @id
+              AND namespace = @namespace
+              AND (last_notify_at IS NULL OR last_notify_at <= @at)
+        `).run({
+            id,
+            status: signal.status,
+            at: signal.at,
+            note: signal.note,
+            namespace
+        })
+        return result.changes === 1
+    } catch {
         return false
     }
-    const priorRequests = isPlainObject(prior) && isPlainObject(prior.requests) ? prior.requests : {}
-    return Object.keys(nextRequests).some((requestId) => !Object.hasOwn(priorRequests, requestId))
+}
+
+/**
+ * Record the operator's manual "this is not blocked" acknowledgement (#1717).
+ *
+ * Monotonic on `blocked_ack_at`: a replayed older ack must not un-dismiss a
+ * newer one. Leaves `updated_at` alone for the same reason the notify writes
+ * do — dismissing chrome is not conversation and must not re-sort the list.
+ */
+export function setSessionBlockedAck(
+    db: Database,
+    id: string,
+    ack: { at: number; reason: string },
+    namespace: string
+): boolean {
+    try {
+        const result = db.prepare(`
+            UPDATE sessions
+            SET blocked_ack_at = @at,
+                blocked_ack_reason = @reason,
+                seq = seq + 1
+            WHERE id = @id
+              AND namespace = @namespace
+              AND (blocked_ack_at IS NULL OR blocked_ack_at <= @at)
+        `).run({ id, at: ack.at, reason: ack.reason, namespace })
+        return result.changes === 1
+    } catch {
+        return false
+    }
+}
+
+/**
+ * Drop the stored notify footer — the agent started a new turn, so its last
+ * self-report no longer describes the present. No-op (returns false) when
+ * nothing was stored, so callers can guard cheap.
+ */
+export function clearSessionLastNotify(db: Database, id: string, namespace: string): boolean {
+    try {
+        const result = db.prepare(`
+            UPDATE sessions
+            SET last_notify_status = NULL,
+                last_notify_at = NULL,
+                last_notify_note = NULL,
+                seq = seq + 1
+            WHERE id = @id
+              AND namespace = @namespace
+              AND last_notify_status IS NOT NULL
+        `).run({ id, namespace })
+        return result.changes === 1
+    } catch {
+        return false
+    }
 }
 
 export function setSessionTodos(
@@ -1015,13 +1254,45 @@ export function touchSessionUpdatedAt(
     }
 }
 
+// 中文注释：transcript 导入新建会话时，会话出生时间是 Date.now()（今天），而真实最后活动在历史里。
+// touchSessionUpdatedAt 是“只前进不后退”的活跃刷新，保护在线会话不被陈旧事件拉回过去，因此无法把
+// 导入会话的 updated_at 调回历史。这里提供一个仅供导入路径使用的无条件 setter，把刚建好的导入会话
+// 的 updated_at 设成真实最后活动时间，避免历史会话在列表里被排成“今天刚活跃”。
+export function setImportedSessionActivity(
+    db: Database,
+    id: string,
+    updatedAt: number,
+    namespace: string
+): boolean {
+    if (!Number.isFinite(updatedAt)) {
+        return false
+    }
+    try {
+        const result = db.prepare(`
+            UPDATE sessions
+            SET updated_at = @updated_at,
+                seq = seq + 1
+            WHERE id = @id
+              AND namespace = @namespace
+        `).run({
+            id,
+            namespace,
+            updated_at: updatedAt
+        })
+
+        return result.changes === 1
+    } catch {
+        return false
+    }
+}
+
 export function getSession(db: Database, id: string): StoredSession | null {
     const row = prepareCached(db, 'SELECT * FROM sessions WHERE id = ?').get(id) as DbSessionRow | undefined
     return row ? toStoredSession(row) : null
 }
 
 export function getSessionByNamespace(db: Database, id: string, namespace: string): StoredSession | null {
-    const row = prepareCached(db,
+    const row = prepareCached(db, 
         'SELECT * FROM sessions WHERE id = ? AND namespace = ?'
     ).get(id, namespace) as DbSessionRow | undefined
     return row ? toStoredSession(row) : null
@@ -1033,7 +1304,7 @@ export function getSessions(db: Database): StoredSession[] {
 }
 
 export function getSessionsByNamespace(db: Database, namespace: string): StoredSession[] {
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         'SELECT * FROM sessions WHERE namespace = ? ORDER BY updated_at DESC'
     ).all(namespace) as DbSessionRow[]
     return rows.map(toStoredSession)
@@ -1044,16 +1315,34 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
     // meter for idle (active=false) outliving work. Callers must transfer/clear first.
     // Also drop FTS rows before the session DELETE (#1598).
     return runInTransaction(db, () => {
-        const existing = prepareCached(db,
-            'SELECT 1 FROM sessions WHERE id = ? AND namespace = ?'
-        ).get(id, namespace)
-        if (!existing) return false
+        const row = getSessionByNamespace(db, id, namespace)
+        if (!row) {
+            return false
+        }
+
+        // Upstream guard: never delete a session that still has a running
+        // attached job. Checked BEFORE the tombstone below, so a refused
+        // delete does not leave an overseer tombstone for a live session.
         const blocked = prepareCached(db, `
             SELECT 1 FROM session_jobs
             WHERE session_id = ? AND status = 'running'
             LIMIT 1
         `).get(id)
         if (blocked) return false
+
+        const metadata = row.metadata as Metadata | null
+        tombstoneDeletedSession(
+            db,
+            buildOverseerSessionIdentity({
+                id: row.id,
+                flavor: metadata?.flavor ?? 'claude',
+                tag: row.tag,
+                metadata
+            }),
+            Date.now()
+        )
+        detachSessionEvents(db, id)
+        detachSessionInboxItems(db, id)
         removeMessageContentSearchForSession(db, id)
         const result = prepareCached(db,
             'DELETE FROM sessions WHERE id = ? AND namespace = ?'
@@ -1067,3 +1356,63 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
         return result.changes > 0
     })
 }
+
+/** Delete a group only after validating every member in one transaction. */
+export function deleteArchivedSessions(
+    db: Database,
+    ids: string[],
+    namespace: string
+): StoredSession[] | null {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return []
+
+    return db.transaction(() => {
+        const placeholders = uniqueIds.map(() => '?').join(', ')
+        const rows = db.prepare(
+            `SELECT * FROM sessions WHERE namespace = ? AND id IN (${placeholders})`
+        ).all(namespace, ...uniqueIds) as DbSessionRow[]
+        const allArchived = rows.length === uniqueIds.length && rows.every((row) => {
+            const metadata = safeJsonParse(row.metadata)
+            return row.active === 0
+                && isPlainObject(metadata)
+                && metadata.lifecycleState === 'archived'
+        })
+        if (!allArchived) return null
+
+        // Match deleteSession(): audit tables retain rows but FK refs must
+        // clear first — otherwise one linked Overseer/inbox item aborts the
+        // whole group with FOREIGN KEY constraint failed (#360 P2).
+        for (const row of rows) {
+            const metadata = safeJsonParse(row.metadata) as Metadata | null
+            tombstoneDeletedSession(
+                db,
+                buildOverseerSessionIdentity({
+                    id: row.id,
+                    flavor: metadata?.flavor ?? 'claude',
+                    tag: row.tag,
+                    metadata
+                }),
+                Date.now()
+            )
+            detachSessionEvents(db, row.id)
+            detachSessionInboxItems(db, row.id)
+            removeMessageContentSearchForSession(db, row.id)
+        }
+
+        const deletedRows = db.prepare(
+            `DELETE FROM sessions WHERE namespace = ? AND id IN (${placeholders}) RETURNING id`
+        ).all(namespace, ...uniqueIds) as Array<{ id: string }>
+        if (deletedRows.length !== uniqueIds.length) {
+            throw new Error('Failed to delete archived sessions')
+        }
+        bumpSessionDeletionEpoch()
+        return rows.map(toStoredSession)
+    })()
+}
+
+// ---------------------------------------------------------------------------
+// Fork-only definitions carried across the upstream absorb.
+// Appended rather than interleaved so the diff against upstream stays
+// readable and the next absorb can see exactly what is fork-local.
+// ---------------------------------------------------------------------------
+

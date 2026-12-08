@@ -54,6 +54,8 @@ import app.hapi.companion.feature.chat.QueuedRowUi
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * Queued (uninvoked) sends stacked above the composer — the Compose twin of
@@ -168,9 +170,7 @@ private fun QueuedRow(
                     Text(
                         text = stringResource(
                             R.string.chat_queued_scheduled,
-                            // Web `formatScheduledTime`: "Oct 25, 2:30 PM", the
-                            // year only when it differs from the current one.
-                            ScheduleSend.formatScheduledTime(scheduledAt),
+                            DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(scheduledAt)),
                         ),
                         style = HapiTypography.caption,
                         color = secondary,

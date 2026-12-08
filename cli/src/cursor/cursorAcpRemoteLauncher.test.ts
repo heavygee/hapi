@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
     supportsLoadSession: true,
     loadSessionCalled: false,
     newSessionCalled: false,
+    newSessionConfig: null as { cwd?: string; mcpServers?: unknown } | null,
     newSessionAttempts: 0,
     promptCalls: 0,
     prompts: [] as unknown[][],
@@ -77,6 +78,14 @@ const harness = vi.hoisted(() => ({
     rejectPromptOnCancel: null as Error | null,
     disconnectError: null as Error | null,
     overlayCleanup: null as ReturnType<typeof vi.fn> | null,
+    overlayInstallError: null as Error | null,
+    overlayInstall: null as {
+        cwd: string;
+        serverId: string;
+        overlaySessionId?: string;
+        mcpConfigDir?: string;
+        userMcpConfigDir?: string;
+    } | null,
     notifyRuleInstallCalls: [] as Array<{ cwd: string; project?: string | null; agentId?: string | null }>,
     notifyRuleCleanup: null as ReturnType<typeof vi.fn> | null,
     agentActivityListener: null as ((thinking: boolean, source?: string) => void) | null,
@@ -185,9 +194,10 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 if (harness.loadSessionError) throw harness.loadSessionError;
                 return 'loaded-acp-session';
             }),
-            newSession: vi.fn(async () => {
+            newSession: vi.fn(async (config: { cwd?: string; mcpServers?: unknown }) => {
                 harness.newSessionAttempts += 1;
                 harness.newSessionCalled = true;
+                harness.newSessionConfig = config;
                 if (harness.newSessionError && harness.newSessionAttempts === 1) {
                     harness.stderrErrorHandler?.({
                         type: 'model_not_found',
@@ -383,8 +393,29 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
 }));
 
 vi.mock('./utils/cursorMcpOverlay', () => ({
+    CURSOR_HAPI_MCP_SERVER_ID: 'hapi',
     cursorHapiMcpServerId: (sessionId: string) => `hapi-${sessionId}`,
-    installCursorMcpOverlay: () => {
+    resolveCursorMcpConfigDir: () => '/tmp/fake-user-cursor',
+    installCursorMcpOverlay: (
+        cwd: string,
+        _bridge: unknown,
+        options: {
+            serverId: string;
+            overlaySessionId?: string;
+            mcpConfigDir?: string;
+            userMcpConfigDir?: string;
+        },
+    ) => {
+        if (harness.overlayInstallError) {
+            throw harness.overlayInstallError;
+        }
+        harness.overlayInstall = {
+            cwd,
+            serverId: options.serverId,
+            overlaySessionId: options.overlaySessionId,
+            mcpConfigDir: options.mcpConfigDir,
+            userMcpConfigDir: options.userMcpConfigDir,
+        };
         harness.overlayCleanup = vi.fn();
         return { cleanup: harness.overlayCleanup };
     },
@@ -670,6 +701,9 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.rejectPromptOnCancel = null;
         harness.disconnectError = null;
         harness.overlayCleanup = null;
+        harness.overlayInstall = null;
+        harness.newSessionConfig = null;
+        harness.overlayInstallError = null;
         harness.notifyRuleInstallCalls = [];
         harness.notifyRuleCleanup = null;
         harness.agentActivityListener = null;
@@ -2739,9 +2773,15 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[0]).toEqual([{ type: 'text', text: 'finish the task' }]);
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         // Successful auto-continue must not stamp Blocked / "not retried" give-up.
-        // A prior absorb grafted an ACP-rejection assertion here whose summary
-        // ("invalid session") this fixture never produces — promptErrors has
-        // one RetriableError and Continue succeeds. Restored the fork tail.
+        //
+        // ADJUDICATED (absorb 9a4822484): the merge grafted upstream's assertions
+        // onto this fork comment, leaving the test demanding a Blocked footer whose
+        // summary is "ACP backend rejected the request: invalid session" — a string
+        // this fixture never produces (its only error is RetriableError [canceled],
+        // and promptErrors has ONE entry, so the Continue attempt SUCCEEDS).
+        // Upstream's assertion belongs to an ACP-rejection test, not here. Restored
+        // the fork's tail, which matches both the fixture and the comment: a turn
+        // that recovered must not be stamped Blocked.
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
             message: expect.stringContaining('not retried')
@@ -2794,9 +2834,12 @@ describe('cursorAcpRemoteLauncher', () => {
                 /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"Cursor Agent failed after 3 retries\."\}/
             )
         }));
-        // Do not follow with `.not.toHaveBeenCalledWith(... /"status":"blocked"/)`:
-        // that regex is a strict superset of the positive assertion above and
-        // makes the test unsatisfiable (upstream copy at f288d8511).
+        // Upstream's copy of this test at f288d8511 follows the assertion above
+        // with `.not.toHaveBeenCalledWith(... /"status":"blocked"/)`, whose regex
+        // is a strict SUPERSET of the one it just required — no implementation
+        // can satisfy both, so the test is unsatisfiable rather than failing
+        // against our behaviour. The fork's copy of the same test does not carry
+        // it. Dropped here; worth reporting upstream.
     });
 
     it('stamps Blocked when auto-continue after tool activity also fails', async () => {
@@ -3006,8 +3049,18 @@ describe('cursorAcpRemoteLauncher', () => {
         // Cold-review Major 2026-11-19: this branch calls recordModelError but
         // never surfaced a chat error or stamped the blocked footer at all —
         // unlike every other path that ends the turn without recovering.
+        //
+        // ADJUDICATED (absorb 9a4822484): upstream drives this with
+        // `RetriableError: [resource_exhausted]`, which is NOT terminal in this
+        // tree — cursorAutoRetry.ts deliberately classifies that form as Cursor
+        // capacity and retries it, keeping only `T: [resource_exhausted]` (hard
+        // quota) terminal. The subject here is the settled-text path, not the
+        // wire form, so the input is restated to the form that is terminal under
+        // our classifier. The fork's own contract stays pinned by 'retries inline
+        // RetriableError resource_exhausted (capacity) …' below. Do not revert
+        // the input without also reverting that classifier decision.
         harness.promptMessages = [
-            { type: 'text', text: 'Error: RetriableError: [resource_exhausted] quota hit' }
+            { type: 'text', text: 'Error: T: [resource_exhausted] quota hit' }
         ];
         const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
         const client = makeClient() as unknown as ApiSessionClient & {
@@ -3035,7 +3088,7 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.promptCalls).toBe(1);
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
@@ -3049,7 +3102,7 @@ describe('cursorAcpRemoteLauncher', () => {
         // the chat error / blocked summary must not just echo it back.
         harness.promptMessages = [{
             type: 'text',
-            text: 'All done, wrapping up the task.\nError: RetriableError: [resource_exhausted] quota hit'
+            text: 'All done, wrapping up the task.\nError: T: [resource_exhausted] quota hit'
         }];
         const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
         const client = makeClient() as unknown as ApiSessionClient & {
@@ -3076,7 +3129,7 @@ describe('cursorAcpRemoteLauncher', () => {
 
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
@@ -3149,7 +3202,7 @@ describe('cursorAcpRemoteLauncher', () => {
             status: 'completed'
         }], [{
             type: 'text',
-            text: 'Error: RetriableError: [resource_exhausted] quota hit'
+            text: 'Error: T: [resource_exhausted] quota hit'
         }]];
         harness.promptErrors = [
             new Error('Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL')
@@ -3183,7 +3236,7 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
-            message: 'Error: RetriableError: [resource_exhausted] quota hit'
+            message: 'Error: T: [resource_exhausted] quota hit'
         }));
         expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
@@ -3310,6 +3363,22 @@ describe('cursorAcpRemoteLauncher', () => {
 
         await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow('disconnect failed');
         expect(harness.overlayCleanup).toHaveBeenCalled();
+        expect(harness.overlayInstall).toEqual({
+            cwd: '/tmp/project',
+            serverId: 'hapi',
+            overlaySessionId: 'test-session-id',
+            mcpConfigDir: '/tmp/project/.cursor',
+            userMcpConfigDir: '/tmp/fake-user-cursor',
+        });
+        expect(harness.newSessionConfig).toEqual({
+            cwd: '/tmp/project',
+            mcpServers: [{
+                name: 'hapi',
+                command: 'hapi',
+                args: ['mcp', '--url', 'http://127.0.0.1:1/'],
+                env: [],
+            }],
+        });
     });
 
     it('installs the notify-rule overlay when emit status summaries is on', async () => {
@@ -7877,5 +7946,202 @@ describe('cursorAcpRemoteLauncher', () => {
             return Boolean(updater({}).lastModelError);
         });
         expect(wroteLastModelError).toBe(false);
+    });
+
+    it('retries inline RetriableError resource_exhausted (capacity) instead of leaving a dead idle turn', async () => {
+        // Korean App Builder regression: capacity wire was classified for the
+        // amber banner but not in ACP retry allow-list → ready with no Blocked.
+        harness.promptMessages = [
+            { type: 'text', text: 'Error: RetriableError: [resource_exhausted] Error' }
+        ];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const client = makeClient() as unknown as ApiSessionClient & {
+            sendClaudeSessionMessage: ReturnType<typeof vi.fn>;
+            sendAgentMessage: ReturnType<typeof vi.fn>;
+        };
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('finish the task', { permissionMode: 'default' });
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.promptCalls).toBe(2);
+        expect(client.sendClaudeSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+            subtype: 'api_error',
+            retryAttempt: 1
+        }));
+        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringContaining('Error: RetriableError: [resource_exhausted]')
+        }));
+    });
+
+    it('stamps Blocked when inline Error: T: resource_exhausted (hard quota) ends the turn', async () => {
+        harness.promptMessages = [
+            { type: 'text', text: 'Error: T: [resource_exhausted] Error' }
+        ];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const client = makeClient() as unknown as ApiSessionClient & {
+            sendAgentMessage: ReturnType<typeof vi.fn>;
+        };
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('finish the task', { permissionMode: 'default' });
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.promptCalls).toBe(1);
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringMatching(
+                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*resource_exhausted.*\}/
+            )
+        }));
+    });
+
+    it('stamps Blocked after RetriableError resource_exhausted retries are exhausted', async () => {
+        const capacity = {
+            type: 'text' as const,
+            text: 'Error: RetriableError: [resource_exhausted] Error'
+        };
+        harness.promptMessages = [capacity, capacity, capacity, capacity];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const client = makeClient() as unknown as ApiSessionClient & {
+            sendAgentMessage: ReturnType<typeof vi.fn>;
+        };
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('finish the task', { permissionMode: 'default' });
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.promptCalls).toBe(4);
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringMatching(
+                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*\}/
+            )
+        }));
+    });
+
+    it('stamps Blocked on an immediate non-retryable prompt error', async () => {
+        harness.promptErrors = [new Error('ACP backend rejected the request: invalid session')];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const client = makeClient() as unknown as ApiSessionClient & {
+            sendAgentMessage: ReturnType<typeof vi.fn>;
+        };
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('finish the task', { permissionMode: 'default' });
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.promptCalls).toBe(1);
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'error',
+            message: expect.stringContaining('invalid session')
+        }));
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringMatching(
+                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"ACP backend rejected the request: invalid session".*\}/
+            )
+        }));
+    });
+
+    it('hard-fails same-cwd second live mailbox collision instead of leaving foreign hapi callable (#1856)', async () => {
+        harness.overlayInstallError = new Error(
+            'Cannot install a second live HAPI MCP mailbox in this workspace (held by session other).',
+        );
+        const session = makeSession(null);
+
+        await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow(
+            /HAPI MCP mailbox collision:.*second live HAPI MCP mailbox/,
+        );
+        // Must not have started an ACP session that would merge the foreign project mailbox.
+        expect(harness.newSessionConfig).toBeNull();
+    });
+
+    it('hard-fails runner sessions on non-collision overlay install failure', async () => {
+        harness.overlayInstallError = new Error(
+            'Project MCP server "hapi" already exists (refusing to overwrite a non-HAPI entry)',
+        );
+        const session = makeSession(null);
+
+        await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow(
+            /HAPI MCP overlay required for runner-spawned Cursor sessions/,
+        );
+        expect(harness.newSessionConfig).toBeNull();
+    });
+
+    it('surfaces non-collision overlay install failure as a status message for non-runner sessions', async () => {
+        const { MessageBuffer } = await import('@/ui/ink/messageBuffer');
+        const addSpy = vi.spyOn(MessageBuffer.prototype, 'addMessage');
+        harness.overlayInstallError = new Error(
+            'Project MCP server "hapi" already exists (refusing to overwrite a non-HAPI entry)',
+        );
+        const session = makeSession(null);
+        Object.assign(session, { startedBy: 'user' });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(addSpy).toHaveBeenCalledWith(
+            expect.stringContaining('HAPI MCP overlay unavailable'),
+            'status',
+        );
+        expect(harness.newSessionConfig?.mcpServers).toEqual([]);
+        addSpy.mockRestore();
     });
 });

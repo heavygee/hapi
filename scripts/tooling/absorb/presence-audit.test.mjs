@@ -7,7 +7,7 @@
  * how a tool talks you into re-adding code the fork removed on purpose — it is
  * the exact bug the first version of this check had.
  */
-import { auditOne, auditTrees, identifiers } from './presence-audit.mjs'
+import { auditOne, auditTrees, identifiers, suppressAllowlisted } from './presence-audit.mjs'
 
 let pass = 0, fail = 0
 const ok = () => pass++
@@ -305,6 +305,49 @@ const S = (...xs) => new Set(xs)
     const got = identifiers("const endpointUrl = 'https://x' // droppedWord")
     eqArr(got.has('droppedWord'), false, 'the real line comment is still stripped')
     eqArr(got.has('endpointUrl'), true, 'and the code before it is kept')
+}
+
+
+// suppressAllowlisted: an adjudicated deletion is not a loss, but is still reported
+{
+    const r = auditTrees({
+        base: new Set(['keep.ts']),
+        fork: new Set(['keep.ts', 'onpurpose.ts', 'realloss.ts']),
+        theirs: new Set(['keep.ts']),
+        resolved: new Set(['keep.ts']),
+    })
+    eqArr(r.definite.slice().sort(), ['onpurpose.ts', 'realloss.ts'], 'both absent additions start as definite losses')
+    const hit = suppressAllowlisted(r, new Set(['onpurpose.ts']))
+    eqArr(hit, ['onpurpose.ts'], 'the allowlisted path is RETURNED so the caller can print it')
+    eqArr(r.definite, ['realloss.ts'], 'allowlisted path drops out of definite losses; the real one stays')
+    eqArr(r.classes.forkAdded, ['realloss.ts'], 'and drops out of its class listing too')
+}
+
+// suppressAllowlisted: an empty or missing allowlist suppresses nothing
+{
+    const mk = () => auditTrees({
+        base: new Set(), fork: new Set(['a.ts']), theirs: new Set(), resolved: new Set(),
+    })
+    const r1 = mk()
+    eqArr(suppressAllowlisted(r1, new Set()), [], 'empty allowlist returns no hits')
+    eqArr(r1.definite, ['a.ts'], 'empty allowlist leaves the loss intact')
+    const r2 = mk()
+    eqArr(suppressAllowlisted(r2, null), [], 'absent allowlist returns no hits')
+    eqArr(r2.definite, ['a.ts'], 'absent allowlist leaves the loss intact')
+}
+
+// suppressAllowlisted: allowlisting either half clears an orphaned-test pair
+{
+    const r = auditTrees({
+        base: new Set(),
+        fork: new Set(['impl.ts', 'impl.test.ts']),
+        theirs: new Set(),
+        resolved: new Set(['impl.ts']),
+    })
+    const hadOrphan = r.orphanTests.length === 1
+    ;(hadOrphan ? ok : bad)('an impl that ships with its test gone is an orphaned test')
+    suppressAllowlisted(r, new Set(['impl.test.ts']))
+    eqArr(r.orphanTests, [], 'allowlisting the test clears the orphan finding')
 }
 
 console.log(`presence-audit: ${pass} passed, ${fail} failed`)

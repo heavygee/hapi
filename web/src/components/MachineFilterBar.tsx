@@ -1,40 +1,18 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId } from 'react'
 import type { CSSProperties } from 'react'
-import { formatMachineHealthInline, type MachineHealthPresentation } from '@/lib/machineHealth'
+import type { MachineHealthPresentation } from '@/lib/machineHealth'
 import { MachineHealthTooltipBody } from '@/components/MachineHealthIndicator'
 import { HoverTooltip } from '@/components/HoverTooltip'
-import { CheckIcon } from '@/components/icons'
+import { CheckIcon, FilterIcon } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
+import { chipBaseClass, chipIdleClass, chipSelectedClass } from '@/components/filterChipStyles'
 
 export type MachineFilterItem = {
     id: string
     label: string
     sessionCount: number
     healthPresentation: MachineHealthPresentation | null
-}
-
-const chipBaseClass = 'flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors'
-const chipSelectedClass = 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)] font-medium'
-const chipIdleClass = 'border-[var(--app-border)] text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
-
-function FilterIcon(props: { className?: string }) {
-    return (
-        <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={props.className}
-        >
-            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
-        </svg>
-    )
 }
 
 function MachineFilterChip(props: {
@@ -87,7 +65,7 @@ function MachineFilterChip(props: {
             side="bottom"
             align="start"
             className={cn('shrink-0 rounded-full border transition-colors', selected ? chipSelectedClass : chipIdleClass)}
-            tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[19rem] max-md:hidden"
+            tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[16rem] max-md:hidden"
         >
             <MachineHealthTooltipBody presentation={machine.healthPresentation!} />
         </HoverTooltip>
@@ -134,7 +112,6 @@ export function MachineFilterBar(props: {
 // health metrics are inline so touch layouts need no hover, and pointer
 // users get the same capacity popup as the filter chips.
 export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
-    const { t } = useTranslation()
     const tooltipId = useId()
     const hasHealth = Boolean(props.machine.healthPresentation?.metrics.length)
 
@@ -147,7 +124,9 @@ export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
             <span className="shrink-0 tabular-nums text-[var(--app-hint)]">({props.machine.sessionCount})</span>
             {hasHealth ? (
                 <span className="min-w-0 truncate tabular-nums text-[var(--app-hint)]">
-                    {formatMachineHealthInline(props.machine.healthPresentation!, t('machine.health.diskInline'))}
+                    {props.machine.healthPresentation!.metrics
+                        .map((metric) => `${metric.shortLabel} ${metric.percent}%`)
+                        .join(' · ')}
                 </span>
             ) : null}
         </span>
@@ -163,7 +142,7 @@ export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
                     target={content}
                     side="bottom"
                     align="start"
-                    tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[19rem] max-md:hidden"
+                    tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[16rem] max-md:hidden"
                 >
                     <MachineHealthTooltipBody presentation={props.machine.healthPresentation!} />
                 </HoverTooltip>
@@ -179,7 +158,6 @@ export function MachineFilterMenuRow(props: {
     healthPresentation: MachineHealthPresentation | null
     onSelect: () => void
 }) {
-    const { t } = useTranslation()
     const hasHealth = props.healthPresentation && props.healthPresentation.metrics.length > 0
     return (
         <button
@@ -199,7 +177,7 @@ export function MachineFilterMenuRow(props: {
                 </span>
                 {hasHealth ? (
                     <span className="mt-0.5 block truncate text-xs tabular-nums text-[var(--app-hint)]">
-                        {formatMachineHealthInline(props.healthPresentation!, t('machine.health.diskInline'))}
+                        {props.healthPresentation!.metrics.map((metric) => `${metric.shortLabel} ${metric.percent}%`).join(' · ')}
                     </span>
                 ) : null}
             </span>
@@ -260,147 +238,3 @@ export function machineFilterMenuAlignsStart(
     return spaceOpeningRight >= spaceOpeningLeft
 }
 
-// Mobile (below md) counterpart of MachineFilterBar: collapses the machine
-// filter into a single header icon button with a dropdown, so the chip row
-// does not consume vertical space on small screens. A blue dot mirrors the
-// search/date picker's active-filter indicator; health metrics render inline
-// because hover tooltips are unavailable on touch devices.
-export function MachineFilterMenu(props: {
-    machines: MachineFilterItem[]
-    totalCount: number
-    value: string | null
-    onChange: (id: string | null) => void
-}) {
-    const { t } = useTranslation()
-    const [open, setOpen] = useState(false)
-    const triggerRef = useRef<HTMLButtonElement>(null)
-    const wrapperRef = useRef<HTMLDivElement>(null)
-    const menuRef = useRef<HTMLDivElement>(null)
-    const [anchor, setAnchor] = useState<MachineFilterMenuAnchor | null>(null)
-
-    const close = useCallback(() => {
-        setOpen(false)
-        triggerRef.current?.focus()
-    }, [])
-
-    const select = (id: string | null) => {
-        props.onChange(id)
-        close()
-    }
-
-    useLayoutEffect(() => {
-        if (!open) {
-            setAnchor(null)
-            return
-        }
-        const updateAnchor = () => {
-            const rect = wrapperRef.current?.getBoundingClientRect()
-            if (!rect) return
-            setAnchor({ left: rect.left, right: rect.right, bottom: rect.bottom })
-        }
-        updateAnchor()
-        window.addEventListener('resize', updateAnchor)
-        return () => window.removeEventListener('resize', updateAnchor)
-    }, [open])
-
-    const alignStart = anchor
-        ? machineFilterMenuAlignsStart(anchor, window.innerWidth)
-        : false
-
-    // Focus the selected (or first) row on open; Escape closes and Arrow keys
-    // move between rows, matching SessionActionMenu's keyboard behavior.
-    useEffect(() => {
-        if (!open) return
-
-        const frame = window.requestAnimationFrame(() => {
-            const selected = menuRef.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
-            const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitemradio"]')
-            ;(selected ?? first)?.focus()
-        })
-
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.preventDefault()
-                close()
-                return
-            }
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-            const items = Array.from(
-                menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? []
-            )
-            if (items.length === 0) return
-            event.preventDefault()
-            const delta = event.key === 'ArrowDown' ? 1 : -1
-            const currentIndex = items.indexOf(document.activeElement as HTMLElement)
-            const nextIndex = currentIndex === -1
-                ? (delta === 1 ? 0 : items.length - 1)
-                : (currentIndex + delta + items.length) % items.length
-            items[nextIndex]?.focus()
-        }
-
-        document.addEventListener('keydown', handleKeyDown)
-        return () => {
-            window.cancelAnimationFrame(frame)
-            document.removeEventListener('keydown', handleKeyDown)
-        }
-    }, [open, close])
-
-    return (
-        <div ref={wrapperRef} className="relative shrink-0 md:hidden">
-            <button
-                ref={triggerRef}
-                type="button"
-                onClick={() => setOpen(value => !value)}
-                aria-label={t('sessions.machineFilter.label')}
-                title={t('sessions.machineFilter.label')}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                className="relative flex rounded-full p-1.5 text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
-            >
-                <FilterIcon className="h-5 w-5" />
-                {props.value !== null ? (
-                    <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--app-link)]" />
-                ) : null}
-            </button>
-            {open ? (
-                <>
-                    <button
-                        type="button"
-                        aria-label={t('button.close')}
-                        tabIndex={-1}
-                        className="fixed inset-0 z-20 cursor-default"
-                        onClick={close}
-                    />
-                    <div
-                        ref={menuRef}
-                        role="menu"
-                        aria-label={t('sessions.machineFilter.label')}
-                        style={anchor ? getMachineFilterMenuClampStyle(anchor) : undefined}
-                        className={cn(
-                            'absolute top-full z-30 mt-1 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-xl',
-                            alignStart ? 'left-0' : 'right-0'
-                        )}
-                    >
-                        <MachineFilterMenuRow
-                            label={t('sessions.machineFilter.all')}
-                            count={props.totalCount}
-                            selected={props.value === null}
-                            healthPresentation={null}
-                            onSelect={() => select(null)}
-                        />
-                        {props.machines.map((machine) => (
-                            <MachineFilterMenuRow
-                                key={machine.id}
-                                label={machine.label}
-                                count={machine.sessionCount}
-                                selected={props.value === machine.id}
-                                healthPresentation={machine.healthPresentation}
-                                onSelect={() => select(machine.id)}
-                            />
-                        ))}
-                    </div>
-                </>
-            ) : null}
-        </div>
-    )
-}

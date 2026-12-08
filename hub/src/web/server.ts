@@ -13,7 +13,7 @@ import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
-import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { createAuthMiddleware, jwtPayloadSchema, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import {
@@ -32,25 +32,37 @@ import { createMachinesRoutes } from './routes/machines'
 import { createStorageRoutes } from './routes/storage'
 import { createUsageRoutes } from './routes/usage'
 import { createActivityRoutes } from './routes/activity'
+import { createUpgradeRoutes, createUpgradeCliRoutes } from './routes/upgrade'
 import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
+import { createClaudeDesktopRoutes } from './routes/claudeDesktop'
+import { createCursorImportRoutes } from './routes/cursorImport'
+import { createPiSessionRoutes } from './routes/piSessions'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
 import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE } from './routes/localSessions/sources'
 import { createCursorLocalSessionRoutes } from './routes/cursorLocalSessions'
 import { createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
+import { createSystemEventsRoutes } from './routes/systemEvents'
+import { createInboxItemsRoutes } from './routes/inboxItems'
+import { createOverseerRoutes } from './routes/overseer'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createWorkGraphRoutes } from './routes/workGraph'
+import { createHapiInlineRoutes } from './hapi-inline/routes'
+import { loadHapiInlineConfig } from './hapi-inline/config'
+import { createDoctorRoutes } from './routes/doctor'
+import { createKitchenStatusRoutes } from './routes/kitchenStatus'
+import { createSessionPinsRoutes } from './routes/sessionPins'
+import { createBoardRoutes } from './routes/todoBoard'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import type { Server as BunServer, ServerWebSocket } from 'bun'
 import { applyDefaultWsCompression } from './wsCompression'
 import { acceptsGzip } from './sseCompression'
-import type { Server as SocketEngine } from '@socket.io/bun-engine'
+import type { Server as SocketEngine, WebSocketData } from '@socket.io/bun-engine'
 import { jwtVerify } from 'jose'
-import type { WebSocketData } from '@socket.io/bun-engine'
 import { loadEmbeddedAssetMap, type EmbeddedWebAsset } from './embeddedAssets'
 import { isBunCompiled } from '../utils/bunCompiled'
 import type { Store } from '../store'
@@ -58,6 +70,10 @@ import type { Store } from '../store'
 // Normalise upstream close codes before forwarding to the browser client.
 // Codes 1005/1006/1015 are reserved and cannot be sent in a close frame;
 // abnormal upstream drops commonly produce 1006, which would throw on clientWs.close().
+function isSpaPassthroughPath(path: string): boolean {
+    return path.startsWith('/api') || path.startsWith('/cli') || path.startsWith('/hapi')
+}
+
 function toClientCloseCode(code: number): number {
     return code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 && code !== 1015
         ? code
@@ -242,6 +258,28 @@ function withVaryAcceptEncoding(response: Response): Response {
     }
 }
 
+/**
+ * Gate for the voice WebSocket proxies — signature + expiry alone aren't
+ * enough (bot review, tiann/hapi#2147, follow-up): ANY token signed with
+ * this same secret and HS256 passes that, including ones never meant to
+ * grant API access at all, like the board-item recovery token returned
+ * directly in a web API JSON response body on every partial create-card
+ * failure — far more casually exposed than a real session credential.
+ * Requiring the real web-session claim shape (`uid`/`ns`) here is the
+ * same proof `createAuthMiddleware` already requires for every other API
+ * route; a passkey-session token (`typ`/`cid`/`ns`, no `uid`) or a board
+ * recovery token (`typ`/`boardId`/`repo`/`url`/`assignees`, no `uid`)
+ * both fail it the same way a forged token would.
+ */
+export async function isValidWebSessionJwt(token: string, jwtSecret: Uint8Array): Promise<boolean> {
+    try {
+        const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
+        return jwtPayloadSchema.safeParse(verified.payload).success
+    } catch {
+        return false
+    }
+}
+
 export function getStaticCacheHeaders(requestPath: string, options?: { spaFallback?: boolean }): Record<string, string> {
     if (!options?.spaFallback && requestPath === '/sw.js') {
         return {
@@ -333,6 +371,7 @@ export function createWebApp(options: {
     const corsOriginOption = corsOrigins.includes('*') ? '*' : corsOrigins
     const corsMiddleware = cors({
         origin: corsOriginOption,
+        // PUT: fleet upgrade policy route (this PR).
         allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
         // last-event-id: browsers attach it to EventSource reconnects for
         // SSE replay; allow it in case a browser preflights the request.
@@ -341,6 +380,12 @@ export function createWebApp(options: {
     app.use('/health', corsMiddleware)
     app.use('/api/*', corsMiddleware)
     app.use('/cli/*', corsMiddleware)
+    app.use('/hapi/*', cors({
+        origin: corsOriginOption,
+        allowMethods: ['GET', 'POST', 'OPTIONS'],
+        allowHeaders: ['content-type', 'x-hapi-inline-secret', 'x-operator-mic-secret']
+    }))
+    app.route('/hapi', createHapiInlineRoutes({ config: loadHapiInlineConfig() }))
 
     // Gzip JSON API and Web static asset responses (HTML, JS, CSS, SVG, TTF,
     // manifest). /cli/* stays uncompressed and /api/events uses sync-flushed
@@ -382,6 +427,7 @@ export function createWebApp(options: {
     }))
 
     app.route('/cli', createCliRoutes(options.getSyncEngine))
+    app.route('/cli', createUpgradeCliRoutes())
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -407,6 +453,8 @@ export function createWebApp(options: {
     app.route('/api', createStorageRoutes(configuration.dbPath))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir, options.getSyncEngine))
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
+    app.route('/api', createUpgradeRoutes(options.getSyncEngine))
+    app.route('/api', createKitchenStatusRoutes())
     app.route('/api', createActivityRoutes(options.store))
     app.route('/api', createGitRoutes(options.getSyncEngine))
     // 中文注释：这里提供两类 Codex 辅助能力：扫描本地 transcript 以导入到 Hapi，以及按需重启 Codex Desktop 客户端。
@@ -432,8 +480,16 @@ export function createWebApp(options: {
     app.route('/api', createPushRoutes(options.store, options.vapidPublicKey))
     app.route('/api', createDevicesRoutes(options.store, options.hubId))
     app.route('/api', createVoiceRoutes({ dataDir: configuration.dataDir }))
+    // Soup: Session Log / inbox / overseer (overseer-readonly-entity). Lost on
+    // tip-forward #1392 absorb — same class as features remount (heal 99).
+    app.route('/api', createSystemEventsRoutes(options.getSyncEngine))
+    app.route('/api', createInboxItemsRoutes(options.getSyncEngine))
+    app.route('/api', createOverseerRoutes(options.getSyncEngine))
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))
+    app.route('/api', createDoctorRoutes(options.getSyncEngine))
+    app.route('/api', createSessionPinsRoutes(options.getSyncEngine))
+    app.route('/api', createBoardRoutes(configuration.dataDir, options.jwtSecret))
 
     // Skip static serving in relay mode, show helpful message on root
     if (options.relayMode) {
@@ -673,9 +729,7 @@ export async function startWebServer(options: {
                 if (!token) {
                     return new Response('Missing authorization token', { status: 401 })
                 }
-                try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
-                } catch {
+                if (!await isValidWebSessionJwt(token, options.jwtSecret)) {
                     return new Response('Invalid token', { status: 401 })
                 }
             }

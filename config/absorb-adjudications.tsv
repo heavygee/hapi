@@ -1,0 +1,53 @@
+# Adjudicated identifier supersessions for `hapi-sentinel-check.sh --auto`.
+#
+# Format: <layer branch>  TAB  <identifier>  TAB  <reason>
+#
+# WHAT BELONGS HERE: an identifier a layer added that is legitimately absent
+# from the composed tree because the OTHER side renamed or relocated the thing
+# carrying it. The behaviour survives; only the name does not.
+#
+# WHAT DOES NOT BELONG HERE: an identifier that is absent because its content
+# was dropped. There is no "accepted loss" tier. The first absorb was promoted
+# green while missing 209 of 293 upstream-added files, because every lost
+# implementation had its test emptied in the same pass — nothing was suppressed
+# on purpose, and it still read clean. An entry added to quiet a finding you
+# have not traced to a rename or a move reproduces that outcome deliberately.
+#
+# Every entry is PRINTED on each run (as `adjudged`), and an entry that matches
+# nothing is reported STALE and fails the gate. Adding a line is not free.
+#
+# Each reason must name the evidence: the upstream commit that moved it, or the
+# surviving symbol that replaced it.
+
+
+
+driver/doctor-provenance	restart_unsupported	upstream's error code for the supervisedRestart guard in restartMachineRunner. The FORK wins this competing edit with a superset: it keeps that guard AND adds a second (cliBinaryUpdatedOnDisk), so it names the code restart_unavailable to cover both. All four declared codes are produced, and hub/src/sync/runnerEnsure.test.ts expects restart_unavailable — no dead arm.
+
+
+
+# 2026-11-24: six entries removed after the --auto sweep reported them STALE
+# (unconsumed — the sentinel never needed the excuse). Each absence was verified
+# by hand first rather than trusting the report:
+#   GithubPrChipDisplay       now PRESENT again (3 files incl. SessionHeader.tsx,
+#                             SessionList.tsx) — the loss it excused is undone.
+#   forkTranscript (x2)       hub/src/sync/forkTranscript.ts is gone and
+#                             forkBoundary.ts exports resolveForkBoundary —
+#                             upstream's #2421 move, ledger B13. Correct absence.
+#   KNOWN_GITHUB_PR_STATUSES  the hand-rolled list and its coercer are superseded
+#   toKnownGithubPrStatus     by GithubPrStatusSchema / GithubPrStatus and
+#   knownStatus               githubPrStatusFromEmoji in shared/src, which are
+#                             present. Correct absence, ledger A7.
+# restart_unsupported stays: it was CONSUMED this run, not stale.
+
+driver/1922-parent-stamp-delta	GrokPermissionMode	Replaced by the generic flavor-registry form. The fork declared `export type GrokPermissionMode` in shared/src/modes.ts; this tree and origin/main both express the same thing as `PermissionModeOf<typeof Flavors.grok>` — web/src/components/NewSession/index.tsx matches upstream line for line (9 setGrokPermissionMode sites each). PermissionModeOf is declared in shared/src/flavors.ts.
+driver/1922-parent-stamp-delta	LEGACY_YOLO_BRIDGE_AGENTS	Replaced by shared getYoloToggleMigrationMode (declared in shared/src/flavors.ts): 0 refs in the fork parent 360c9d58d, 5 in BOTH origin/main and this tree. The fork mapped a saved YOLO toggle to a permission mode via LEGACY_YOLO_BRIDGE_AGENTS.includes(agent); upstream moved that decision into the flavor registry.
+driver/1922-parent-stamp-delta	legacyYoloBridgeMode	The local in web/src/components/NewSession/preferences.ts that consumed LEGACY_YOLO_BRIDGE_AGENTS (fork lines 222-229). Same replacement: shared getYoloToggleMigrationMode. Behaviour survives, the local does not.
+driver/1922-parent-stamp-delta	codexFamilyPermissionAgents	The fork's web/src/lib/codexFamilyPermissionAgents.ts was relocated into the shared flavor registry. Counted across the WHOLE tree (not just web): this tree 2, origin/main 2, fork 6 — we match current upstream exactly, which keeps only the native android/ios copies. Surviving web-side query is usesSharedPermissionModeState in shared/src/flavors.ts.
+driver/1922-parent-stamp-delta	usesCodexFamilyPermissionModes	Same relocation as codexFamilyPermissionAgents: this tree 2, origin/main 2 (android + ios), fork 3. The web-side capability query it provided is usesSharedPermissionModeState in shared/src/flavors.ts.
+driver/operator-hold-chip	GithubPrChipDisplay	Renamed AND relocated, with the carrying function surviving. The fork declared `export type GithubPrChipDisplay` in web/src/components/SessionPrChip.tsx:23, returned by resolveGithubPrChipDisplay there. This tree and origin/main both moved that function into shared (shared/src/externalRefs.ts:347 here, :198 upstream) where it returns ResolvedPrChipDisplay, declared in shared/src/prChipDisplay.ts:67. This tree has 7 GithubPrChipDisplay-family refs to the fork's 4.
+driver/doctor-provenance	forkTranscript	Upstream #2421 (commit e57df1822) DELETED hub/src/sync/forkTranscript.ts and moved the function into shared/src/forkBoundary.ts — upstream's own message calls it "the same function with identical behavior" (ledger B13). Surviving symbol resolveForkBoundary: 16 source refs here. forkTranscript: 0 in this tree's source and 0 in origin/main. hub/src/sync/forkTranscript.test.ts is allowlisted in config/soup-base-completeness-allow.txt for the same reason.
+driver/overseer-brain-active	forkTranscript	Same absence, same cause as the driver/doctor-provenance row: upstream #2421 moved forkTranscript into shared/src/forkBoundary.ts (resolveForkBoundary, 16 refs here). Two layers each claim the identifier, so each needs its own line.
+driver/238-github-pr-schema-reconcile	KNOWN_GITHUB_PR_STATUSES	The fork's hand-rolled status list is superseded by the schema-derived pair in shared/src: GithubPrStatusSchema (6 source refs) and GithubPrStatus (10). Ledger A7. The list itself: 0 refs in this tree's source.
+driver/238-github-pr-schema-reconcile	toKnownGithubPrStatus	The coercer for the hand-rolled list above. Superseded by GithubPrStatusSchema parsing plus githubPrStatusFromEmoji (2 source refs) in shared/src. Ledger A7. 0 refs here.
+driver/238-github-pr-schema-reconcile	knownStatus	The local that held toKnownGithubPrStatus's result. Same supersession (GithubPrStatusSchema / GithubPrStatus); 0 refs here. Ledger A7.
+driver/1607-project-group-menu	menuRect	A TEST-LOCAL const, not production code: the fork's FileActionMenu.test.tsx:115 and SessionActionMenu.test.tsx:100/131 built a rect object and fed it to a getBoundingClientRect mock. Both test files are PRESENT in this tree and still cover menu positioning, but mock geometry with offsetHeight/offsetWidth spies instead (SessionActionMenu.test.tsx:144,161-162), so the rect local has no successor name. Coverage survives; the local does not. 0 refs in origin/main either.

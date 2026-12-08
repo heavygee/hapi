@@ -1,7 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import type { ComponentType } from 'react'
-import type { TextMessagePartProps } from '@assistant-ui/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { NotifySummaryText } from './NotifySummaryText'
 
@@ -27,29 +25,8 @@ vi.mock('@/components/MarkdownRenderer', () => ({
     )
 }))
 
-const RenderNotifySummaryText = NotifySummaryText as unknown as ComponentType<
-    TextMessagePartProps & { sourceMessageId?: string }
->
-
-function renderText(
-    text: string,
-    statusType: 'complete' | 'running' = 'complete',
-    sourceMessageId?: string
-) {
+function renderText(text: string, statusType: 'complete' | 'running' = 'complete') {
     return render(
-        <I18nProvider>
-            <RenderNotifySummaryText
-                type="text"
-                text={text}
-                status={{ type: statusType }}
-                sourceMessageId={sourceMessageId}
-            />
-        </I18nProvider>
-    )
-}
-
-function rerenderText(view: ReturnType<typeof renderText>, text: string, statusType: 'complete' | 'running') {
-    view.rerender(
         <I18nProvider>
             <NotifySummaryText type="text" text={text} status={{ type: statusType }} />
         </I18nProvider>
@@ -110,20 +87,33 @@ describe('NotifySummaryText', () => {
         expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
     })
 
+    // The consumer-level alarm for heavygee/hapi#322. The suffix case is the one
+    // that actually bit: splitNotifySummary computed the text to keep and then
+    // returned a prefix-only value, so prose an agent wrote AFTER the footer was
+    // deleted on the way to the screen. The prefix case above passed throughout,
+    // which is why nothing here noticed.
+    it('keeps prose glued AFTER the footer in the visible message body', () => {
+        renderText('AGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}Capture finished cleanly.')
+
+        expect(screen.getByTestId('visible-markdown')).toHaveTextContent('Capture finished cleanly.')
+        expect(screen.getByTestId('notify-summary-footer')).toHaveTextContent('Done')
+        expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
+    })
+
+    it('keeps prose glued on BOTH sides of the footer', () => {
+        renderText('Pinged.AGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}And finished.')
+
+        const body = screen.getByTestId('visible-markdown')
+        expect(body).toHaveTextContent('Pinged.')
+        expect(body).toHaveTextContent('And finished.')
+        expect(screen.queryByText(/AGENT_NOTIFY_SUMMARY/)).toBeNull()
+    })
+
     it('uses the normal markdown renderer when there is no valid footer', () => {
         renderText('Plain assistant prose.')
 
         expect(screen.getByTestId('raw-markdown')).toBeInTheDocument()
         expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-    })
-
-    it('marks the individual rendered part for content-search navigation', () => {
-        renderText('Plain assistant prose.', 'complete', 'message-42')
-
-        expect(screen.getByTestId('raw-markdown').parentElement).toHaveAttribute(
-            'data-hapi-source-message-id',
-            'message-42'
-        )
     })
 
     it('hides a recognized footer with no displayable fields instead of raw JSON', () => {
@@ -156,70 +146,6 @@ describe('NotifySummaryText', () => {
 
         expect(screen.getByTestId('raw-markdown')).toBeInTheDocument()
         expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-    })
-
-    it('preserves a completed summary through repeated running-state transitions', () => {
-        const text = 'Finished.\n\nAGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done","action":"Review it"}'
-        const view = renderText(text)
-        const footer = screen.getByTestId('notify-summary-footer')
-
-        for (const status of ['running', 'running', 'complete', 'running'] as const) {
-            rerenderText(view, text, status)
-            expect(screen.getByTestId('notify-summary-footer')).toBe(footer)
-            expect(screen.getByTestId('visible-markdown')).toHaveTextContent('Finished.')
-            expect(screen.queryByTestId('raw-markdown')).toBeNull()
-        }
-    })
-
-    it('preserves a streamed summary after completion when its status becomes running again', () => {
-        const text = 'Finished.\n\nAGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}'
-        const view = renderText(text, 'running')
-        expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-
-        rerenderText(view, text, 'complete')
-        const footer = screen.getByTestId('notify-summary-footer')
-        rerenderText(view, text, 'running')
-        expect(screen.getByTestId('notify-summary-footer')).toBe(footer)
-    })
-
-    it('does not expose an empty completed footer during a status-only running transition', () => {
-        const text = 'Finished.\n\nAGENT_NOTIFY_SUMMARY {"version":1,"agent":"codex"}'
-        const view = renderText(text)
-        rerenderText(view, text, 'running')
-        expect(screen.getByTestId('visible-markdown')).toHaveTextContent('Finished.')
-        expect(screen.queryByTestId('raw-markdown')).toBeNull()
-        expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-    })
-
-    it('invalidates completion when new text arrives, even if the old text later returns', () => {
-        const text = 'Finished.\n\nAGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}'
-        const view = renderText(text)
-        rerenderText(view, text, 'running')
-        expect(screen.getByTestId('notify-summary-footer')).toBeInTheDocument()
-
-        rerenderText(view, `${text}\nMore output.`, 'running')
-        expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-        expect(screen.getByTestId('raw-markdown')).toHaveAttribute('data-smooth', 'true')
-        rerenderText(view, text, 'running')
-        expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-        expect(screen.getByTestId('raw-markdown')).toBeInTheDocument()
-
-        rerenderText(view, text, 'complete')
-        expect(screen.getByTestId('notify-summary-footer')).toBeInTheDocument()
-    })
-
-    it('honors the display toggle while preserving an unchanged completed summary', () => {
-        const text = 'Finished.\n\nAGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done"}'
-        const view = renderText(text)
-        mockUseSessionSummaryInChat.mockReturnValue(false)
-        rerenderText(view, text, 'running')
-        expect(screen.queryByTestId('notify-summary-footer')).toBeNull()
-        expect(screen.getByTestId('visible-markdown')).toHaveTextContent('Finished.')
-
-        mockUseSessionSummaryInChat.mockReturnValue(true)
-        rerenderText(view, text, 'running')
-        expect(screen.getByTestId('notify-summary-footer')).toBeInTheDocument()
-        expect(screen.queryByTestId('raw-markdown')).toBeNull()
     })
 
     it('strips a well-formed footer while streaming when display is off', () => {

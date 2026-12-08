@@ -25,6 +25,7 @@ export type {
     UploadChunkResponse,
     UploadErrorCode,
     CodexModelsResponse,
+    ClaudeModelSummary,
     CodexModelSummary,
     CommandResponse,
     CursorModelsResponse,
@@ -51,8 +52,6 @@ export type {
     MachineListDirectoryResponse,
     MachinePathsExistsResponse,
     AuthResponse,
-    ClaudeModelSummary,
-    ClaudeModelsResponse,
     MachinesResponse,
     MessageContextResponse,
     MessagesResponse,
@@ -73,15 +72,41 @@ export type {
     SessionsResponse,
     SessionContentSearchResponse,
     SpawnResponse,
+    AssignableUsersResponse,
+    BoardAssignableUser,
+    BoardItem,
+    BoardItemComment,
+    BoardItemCommentsResponse,
+    BoardItemsResponse,
+    BoardSummary,
+    BoardsResponse,
+    CreateBoardItemRequest,
+    CreateBoardItemResponse,
+    GetIssueTemplatesResponse,
     UploadFileResponse,
     UsageMachineQuotasEntry,
     UsageQuotasResponse
 } from '@hapi/protocol/apiTypes'
 
 export type {
+    IssueFormAnswer,
+    IssueFormCheckboxesField,
+    IssueFormCheckboxOption,
+    IssueFormDropdownField,
+    IssueFormField,
+    IssueFormInputField,
+    IssueFormMarkdownField,
+    IssueFormTextareaField,
+    IssueTemplate,
+    IssueTemplateBase,
+    LegacyIssueTemplate,
+    StructuredIssueTemplate,
+    UnsupportedIssueTemplate
+} from '@hapi/protocol/issueTemplates'
+
+export type {
     AgentState,
     AttachmentMetadata,
-    BackgroundTask,
     CodexCollaborationMode,
     ExternalRef,
     GithubPrChecks,
@@ -89,6 +114,7 @@ export type {
     GithubPrMerge,
     GithubPrOpenState,
     CopilotAgentMode,
+    GithubPrStatus,
     Metadata,
     PermissionMode,
     Machine,
@@ -183,6 +209,7 @@ export type FileSearchResponse = {
     success: boolean
     files?: FileSearchItem[]
     error?: string
+    /** Set when the match was on the path rather than file contents. */
     pathSearch?: boolean
 }
 
@@ -264,6 +291,7 @@ export type CodexLocalSessionSummary = {
     source?: string | null
     threadSource?: string | null
     forkedFromId?: string | null
+    machineId?: string
 }
 
 export type CodexLocalSessionsResponse = {
@@ -326,16 +354,25 @@ export type ClaudeLocalSessionSummary = {
     file: string
     modifiedAt: number
     messageCount?: number
+    originator?: string | null
+    cliVersion?: string | null
+    /** Set once the local session has been imported into a hub session. */
     hapiSessionId?: string
+    machineId?: string
 }
 
 export type ClaudeLocalSessionsResponse = {
     success: true
     sessions: ClaudeLocalSessionSummary[]
-    machineId: string
+    machineId?: string
 } | {
     success: false
     error: string
+    // Empty on failure, which is what the producer actually returns
+    // (hub routes/claudeDesktop.ts:485) and what the generic
+    // LocalSessionListResponse requires — NewSession adapts this response to
+    // that contract. The fork typed it as ClaudeLocalSessionSummary[], both
+    // inaccurate and incompatible with the shared import adapter.
     sessions: []
     machineId?: string
 }
@@ -479,6 +516,106 @@ export type CodexMergeDuplicateSessionsResponse = {
     success: true
     merged: CodexDuplicateSessionGroup[]
     mergedCount: number
+} | {
+    success: false
+    error: string
+}
+
+export type ClaudeImportScriptResponse = {
+    success: boolean
+    message?: string
+    cwd?: string
+    error?: string
+    // 中文注释：多选导入时返回实际处理完成的 Claude 会话数量，用于前端提示本次导入条数。
+    syncedCount?: number
+    // 中文注释：这里存放本次导入对应的 Claude session ID 列表，方便日志和排查 direct import 结果。
+    sessionIds?: string[]
+}
+
+export type ClaudeImportSyncRequest = {
+    // 中文注释：前端弹窗直接提交 Claude session ID，后端会按这些 transcript 直接导入到 Hapi。
+    sessionIds: string[]
+    cwd?: string | null
+    machineId?: string | null
+}
+
+export type ClaudeStatusResponse = {
+    success: true
+    claudeProjectsAvailable: boolean
+}
+
+export type AgentImportFlavor = 'codex' | 'cursor' | 'claude'
+
+export type CursorImportSourceFormat = 'legacy' | 'acp'
+
+export type CursorImportRefusalReason =
+    | 'verify_load_failed'
+    | 'missing_on_disk_store'
+    | 'target_already_exists'
+    | 'already_imported'
+    | 'agent_binary_not_found'
+    | 'verify_timeout'
+    | 'corrupted_store'
+    | 'ambiguous_legacy_store'
+    | 'internal_error'
+
+export type CursorImportableSessionSummary = {
+    id: string
+    title: string
+    firstUserMessage?: string | null
+    workspacePath?: string | null
+    storeDbPath: string
+    sourceFormat: CursorImportSourceFormat
+    modifiedAt: number
+    sizeBytes: number
+    alreadyImportedHapiSessionId?: string | null
+    machineId?: string | null
+}
+
+export type CursorImportableSessionsResponse = {
+    success: true
+    sessions: CursorImportableSessionSummary[]
+    machineId?: string
+} | {
+    success: false
+    error: string
+    sessions?: CursorImportableSessionSummary[]
+    machineId?: string
+}
+
+export type CursorImportRowOutcome =
+    | {
+        ok: true
+        uuid: string
+        hapiSessionId: string
+        sourceFormat: CursorImportSourceFormat
+        durationMs: number
+    }
+    | {
+        ok: false
+        uuid: string
+        reason: CursorImportRefusalReason
+        message: string
+        durationMs: number
+    }
+
+export type CursorImportSelection = {
+    uuid: string
+    workspacePath?: string | null
+    machineId?: string | null
+}
+
+export type CursorImportRequest = {
+    selections?: CursorImportSelection[]
+    uuids?: string[]
+    workspacePath?: string | null
+    machineId?: string | null
+}
+
+export type CursorImportResponse = {
+    success: true
+    results: CursorImportRowOutcome[]
+    importedCount: number
 } | {
     success: false
     error: string

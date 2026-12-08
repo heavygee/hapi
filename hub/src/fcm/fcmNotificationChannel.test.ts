@@ -552,8 +552,46 @@ describe('FcmNotificationChannel', () => {
         expect(sent[0].data.severity).toBe('warning')
     })
 
+    it('sets severity=success on completed task notifications', async () => {
+        const sent: FcmSendPayload[] = []
+        const channel = new FcmNotificationChannel(
+            { sendToNamespace: async (_n: string, p: FcmSendPayload) => { sent.push(p) } } as never,
+            { sendToast: async () => 0 } as never,
+            { hasVisibleConnection: () => false } as never
+        )
+        await channel.sendTaskNotification(createSession(), { status: 'completed', summary: 'Tests passed' })
+        expect(sent[0].data.severity).toBe('success')
+    })
 
+    it('sets severity=error on failed task notifications', async () => {
+        const sent: FcmSendPayload[] = []
+        const channel = new FcmNotificationChannel(
+            { sendToNamespace: async (_n: string, p: FcmSendPayload) => { sent.push(p) } } as never,
+            { sendToast: async () => 0 } as never,
+            { hasVisibleConnection: () => false } as never
+        )
+        // The hub's failure detection catches 'failed' / 'error' / 'killed' / 'aborted'.
+        for (const status of ['failed', 'error', 'killed', 'aborted']) {
+            sent.length = 0
+            await channel.sendTaskNotification(createSession(), { status, summary: 'oh no' })
+            expect(sent[0].data.severity).toBe('error')
+        }
+    })
 
+    it('sendTaskNotification caps long task summaries for FCM data limits', async () => {
+        const sent: FcmSendPayload[] = []
+        const channel = new FcmNotificationChannel(
+            { sendToNamespace: async (_n: string, p: FcmSendPayload) => { sent.push(p) } } as never,
+            { sendToast: async () => 0 } as never,
+            { hasVisibleConnection: () => false } as never
+        )
+        await channel.sendTaskNotification(createSession(), {
+            status: 'completed',
+            summary: 'T'.repeat(500)
+        })
+        expect(sent[0].body).toContain('...')
+        expect(sent[0].body.length).toBeLessThan(350)
+    })
 
     it('sendModelError fires FCM with severity=error even when PWA is foreground', async () => {
         const sent: FcmSendPayload[] = []
@@ -576,11 +614,11 @@ describe('FcmNotificationChannel', () => {
         )
 
         await channel.sendModelError(createSession(), {
-            eventId: 'evt-1710000000000',
             kind: 'quota_exhausted',
             transient: false,
             rawSnippet: 'You have hit your usage limit',
             priorAssistantClaimsDone: true,
+            eventId: 'evt-1710000000000',
             atTs: 1710000000000
         })
 
@@ -588,6 +626,9 @@ describe('FcmNotificationChannel', () => {
         expect(toasts).toHaveLength(0)
         expect(sent[0].data.type).toBe('model-error')
         expect(sent[0].data.severity).toBe('error')
+        // Tag keyed on eventId, not atTs — see the note on the tag in
+        // sendModelError. Both copies are set: fcmService prefers the
+        // envelope tag and falls back to data.tag.
         expect(sent[0].tag).toBe('model-error-session-ready-evt-1710000000000')
         expect(sent[0].data.tag).toBe('model-error-session-ready-evt-1710000000000')
         expect(sent[0].title).toBe('Quota exhausted')
@@ -595,6 +636,13 @@ describe('FcmNotificationChannel', () => {
         expect(sent[0].body).toContain('Demo')
     })
 
+    // Was 'distinct tags per atTs'. The absorb left this file asserting the
+    // fork's atTs-keyed tag while the tree ran upstream's eventId-keyed one,
+    // and it still passed only because the fork's payload build ran first and
+    // returned early (see the next test). atTs is documented in
+    // notificationTypes as display/telemetry only and is not monotonic, so
+    // two errors sharing a timestamp collapsed into one tray entry; eventId
+    // is the notify/ack identity. Restated on upstream's behaviour.
     it('sendModelError uses distinct tags per eventId so errors do not collapse', async () => {
         const sent: FcmSendPayload[] = []
         const channel = new FcmNotificationChannel(
@@ -610,8 +658,9 @@ describe('FcmNotificationChannel', () => {
             priorAssistantClaimsDone: false
         }
 
-        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-1', atTs: 1 })
-        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-2', atTs: 2 })
+        // Same atTs on purpose: only eventId distinguishes these two.
+        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-1', atTs: 5 })
+        await channel.sendModelError(createSession(), { ...base, eventId: 'evt-2', atTs: 5 })
 
         expect(sent[0].tag).toBe('model-error-session-ready-evt-1')
         expect(sent[1].tag).toBe('model-error-session-ready-evt-2')
@@ -619,47 +668,33 @@ describe('FcmNotificationChannel', () => {
         expect(sent[1].data.severity).toBe('error')
     })
 
-    it('sendModelError sets nativeGate.sent when FCM delivers', async () => {
-        const gate = { sent: false }
-        const channel = new FcmNotificationChannel(
-            {
-                sendToNamespace: async () => ({ sent: 1, failed: 0, invalidTokens: [] })
-            } as never,
-            { sendToast: async () => 0 } as never,
-            { hasVisibleConnection: () => false } as never
-        )
+    // The alarm that was missing. sendModelError's return value is how
+    // NotificationHub decides whether to keep or roll back the per-session
+    // model-error watermark. The absorb glued the fork's payload build and an
+    // unconditional `return 'delivered'` in front of upstream's outcome
+    // logic, leaving lines 76-101 unreachable: a ping that reached nobody
+    // reported success, the watermark was kept, and it was never retried.
+    // Nothing failed, because no test in either parent read the return value.
+    it('reports the real delivery outcome rather than always claiming delivered', async () => {
+        const outcomeFor = async (result: { sent: number; failed: number }) => {
+            const channel = new FcmNotificationChannel(
+                { sendToNamespace: async () => ({ ...result, invalidTokens: [] }) } as never,
+                { sendToast: async () => 0 } as never,
+                { hasVisibleConnection: () => false } as never
+            )
+            return await channel.sendModelError(createSession(), {
+                kind: 'rate_limited',
+                transient: true,
+                rawSnippet: 'slow down',
+                priorAssistantClaimsDone: false,
+                eventId: 'evt-outcome',
+                atTs: 1
+            })
+        }
 
-        await channel.sendModelError(createSession(), {
-            eventId: 'evt-9',
-            kind: 'quota_exhausted',
-            transient: false,
-            rawSnippet: 'limit',
-            priorAssistantClaimsDone: false,
-            atTs: 9
-        }, { nativeGate: gate })
-
-        expect(gate.sent).toBe(true)
-    })
-
-    it('sendModelError leaves nativeGate.sent false when FCM sends zero', async () => {
-        const gate = { sent: false }
-        const channel = new FcmNotificationChannel(
-            {
-                sendToNamespace: async () => ({ sent: 0, failed: 1, invalidTokens: [] })
-            } as never,
-            { sendToast: async () => 0 } as never,
-            { hasVisibleConnection: () => false } as never
-        )
-
-        await channel.sendModelError(createSession(), {
-            eventId: 'evt-9',
-            kind: 'quota_exhausted',
-            transient: false,
-            rawSnippet: 'limit',
-            priorAssistantClaimsDone: false,
-            atTs: 9
-        }, { nativeGate: gate })
-
-        expect(gate.sent).toBe(false)
+        expect(await outcomeFor({ sent: 1, failed: 0 })).toBe('delivered')
+        // No devices registered for this namespace is not a hard failure.
+        expect(await outcomeFor({ sent: 0, failed: 0 })).toBe('unavailable')
+        expect(await outcomeFor({ sent: 0, failed: 3 })).toBe('failed')
     })
 })

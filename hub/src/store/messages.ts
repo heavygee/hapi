@@ -1,6 +1,8 @@
 import type { Database } from 'bun:sqlite'
-import { prepareCached } from './statementCache'
+// last_user_message_at: this writer existed with no callers at all, so the
+// column stayed NULL and the session order key silently fell back everywhere.
 import { recordUserMessage } from './sessionUserActivity'
+import { prepareCached } from './statementCache'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -59,7 +61,7 @@ export function addImportedMessage(
     localId: string,
     createdAt: number
 ): { message: StoredMessage; inserted: boolean } {
-    const existing = prepareCached(db,
+    const existing = prepareCached(db, 
         'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
     ).get(sessionId, localId) as DbMessageRow | undefined
     if (existing) {
@@ -73,7 +75,7 @@ export function addImportedMessage(
     const stampedAt = Number.isFinite(createdAt) ? Math.min(createdAt, now) : now
     return db.transaction(() => {
         const previousHead = getNewestMessagePosition(db, sessionId)
-        const msgSeqRow = prepareCached(db,
+        const msgSeqRow = prepareCached(db, 
             'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
         ).get(sessionId) as { nextSeq: number }
         const id = randomUUID()
@@ -101,14 +103,15 @@ export function addImportedMessage(
             createdAt: stampedAt,
             invokedAt: stampedAt
         })
-        recordUserMessage(db, sessionId, content, stampedAt)
         if (previousHead && stampedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        recordUserMessage(db, sessionId, content, stampedAt)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
         invalidateLiveTail(db, sessionId)
         return { message: toStoredMessage(row), inserted: true }
     })()
 }
+
 function toStoredMessage(row: DbMessageRow): StoredMessage {
     return {
         id: row.id,
@@ -156,7 +159,7 @@ export function addMessage(
     }
 
     if (localId) {
-        const existing = prepareCached(db,
+        const existing = prepareCached(db, 
             'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
         ).get(sessionId, localId) as DbMessageRow | undefined
         if (existing) {
@@ -164,7 +167,7 @@ export function addMessage(
         }
     }
 
-    const msgSeqRow = prepareCached(db,
+    const msgSeqRow = prepareCached(db, 
         'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
     ).get(sessionId) as { nextSeq: number }
     const msgSeq = msgSeqRow.nextSeq
@@ -208,12 +211,13 @@ export function addMessage(
             invokedAt
         })
 
-        if (hasUnreadMessageContent(content)) {
+        if (hasUnreadMessageContent(canonicalContent)) {
             prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
             prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
         }
-        recordUserMessage(db, sessionId, content, stampedAt)
+
         const positionAt = invokedAt ?? stampedAt
+        recordUserMessage(db, sessionId, content, stampedAt)
         if (previousHead && positionAt < previousHead.at) bumpMessageEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
@@ -720,7 +724,7 @@ export function copyMessageToSession(
 
         let localId = message.localId
         if (localId) {
-            const collision = prepareCached(db,
+            const collision = prepareCached(db, 
                 'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
             ).get(sessionId, localId) as { 1: number } | undefined
             if (collision) {
@@ -764,19 +768,21 @@ export function copyMessageToSession(
             invokedAt: invokedAt ?? null
         })
 
-        const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
+        const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) {
             throw new Error('Failed to copy message into target session')
         }
 
+        recordUserMessage(db, sessionId, message.content, createdAt)
+
         // Copies preserve the source display timestamp, so a new high-seq row can
         // still land behind a Web client's cached composite tail cursor. Mark the
         // target history as structurally changed so incremental readers reset.
-        recordUserMessage(db, sessionId, message.content, createdAt)
         bumpMessageEpoch(db, sessionId)
         return toStoredMessage(row)
     })
 }
+
 /**
  * Batch-hydrate a fork child: one transaction, contiguous seq allocation,
  * single epoch bump. Avoids O(n) max-seq lookups and epoch writes.
@@ -797,7 +803,7 @@ export function copyMessagesToSession(
                 @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `)
-        const collisionCheck = prepareCached(db,
+        const collisionCheck = prepareCached(db, 
             'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
         )
 
@@ -850,7 +856,7 @@ export function getMessages(
 ): StoredMessage[] {
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, limit)) : 200
 
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
@@ -861,7 +867,7 @@ export function getAllMessages(
     db: Database,
     sessionId: string
 ): StoredMessage[] {
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC'
     ).all(sessionId) as DbMessageRow[]
 
@@ -873,7 +879,7 @@ export function getMessagesAfterSeq(
     sessionId: string,
     afterSeq: number
 ): StoredMessage[] {
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC'
     ).all(sessionId, afterSeq) as DbMessageRow[]
 
@@ -886,7 +892,7 @@ export function getMessageSeqById(
     sessionId: string,
     messageId: string
 ): number | null {
-    const row = prepareCached(db,
+    const row = prepareCached(db, 
         'SELECT seq FROM messages WHERE id = ? AND session_id = ?'
     ).get(messageId, sessionId) as { seq: number } | undefined
     return row ? row.seq : null
@@ -910,7 +916,7 @@ export function getFirstMessages(
 ): StoredMessage[] {
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, limit)) : 50
 
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
@@ -1069,7 +1075,7 @@ export function deleteLiveTextSnapshots(
     if (staleIds.length === 0) return 0
 
     const placeholders = staleIds.map(() => '?').join(', ')
-    const result = prepareCached(db,
+    const result = prepareCached(db, 
         `DELETE FROM messages WHERE session_id = ? AND id IN (${placeholders})`
     ).run(sessionId, ...staleIds)
     return Number(result.changes)
@@ -1145,6 +1151,17 @@ export function getMessagesByPosition(
     return rows.reverse().map(toStoredMessage)
 }
 
+export function getMessageByIdForSession(
+    db: Database,
+    sessionId: string,
+    messageId: string
+): StoredMessage | null {
+    const row = db.prepare(
+        'SELECT * FROM messages WHERE id = ? AND session_id = ? LIMIT 1'
+    ).get(messageId, sessionId) as DbMessageRow | undefined
+    return row ? toStoredMessage(row) : null
+}
+
 /** Return messages strictly after a display-position cursor in ascending order.
  *  `until`, when supplied, is an inclusive fixed snapshot head so a catch-up
  *  loop does not chase messages appended while it is running. */
@@ -1196,7 +1213,7 @@ export function getNewestMessagePosition(db: Database, sessionId: string): Messa
 }
 
 export function getMessageEpoch(db: Database, sessionId: string): number {
-    const row = prepareCached(db,
+    const row = prepareCached(db, 
         'SELECT epoch FROM message_epochs WHERE session_id = ?'
     ).get(sessionId) as { epoch: number } | undefined
     return row?.epoch ?? 0
@@ -1221,7 +1238,7 @@ export function getUninvokedLocalMessages(
     options?: { deliverableOnly?: boolean }
 ): StoredMessage[] {
     const deliverableClause = options?.deliverableOnly ? " AND delivery_state = 'queued'" : ''
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         `SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NULL AND local_id IS NOT NULL${deliverableClause} ORDER BY seq ASC`
     ).all(sessionId) as DbMessageRow[]
     return rows.map(toStoredMessage)
@@ -1268,7 +1285,7 @@ export function getMatureScheduledMessages(
     db: Database,
     beforeTime: number
 ): StoredMessage[] {
-    const rows = prepareCached(db,
+    const rows = prepareCached(db, 
         "SELECT * FROM messages WHERE scheduled_at IS NOT NULL AND scheduled_at <= ? AND invoked_at IS NULL AND delivery_state = 'queued' ORDER BY scheduled_at ASC"
     ).all(beforeTime) as DbMessageRow[]
     return rows.map(toStoredMessage)
@@ -1329,7 +1346,7 @@ export function getImmediateQueuedLocalMessages(
  * tiann/hapi#872.
  */
 export function countMessages(db: Database, sessionId: string): number {
-    const row = prepareCached(db,
+    const row = prepareCached(db, 
         'SELECT COUNT(*) AS count FROM messages WHERE session_id = ?'
     ).get(sessionId) as { count: number } | undefined
     return row?.count ?? 0
@@ -1415,7 +1432,7 @@ export function minFutureScheduledAtBySessionIds(
 }
 
 export function getMaxSeq(db: Database, sessionId: string): number {
-    const row = prepareCached(db,
+    const row = prepareCached(db, 
         'SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM messages WHERE session_id = ?'
     ).get(sessionId) as { maxSeq: number } | undefined
     return row?.maxSeq ?? 0
@@ -1589,6 +1606,7 @@ export function deleteQueuedMessageById(
         return false
     })()
 }
+
 /** Mark messages as invoked at the given server timestamp.
  *  Only updates rows whose local_id is in localIds.
  *  First-write-wins: rows with a non-NULL invoked_at are not updated.  A duplicate
@@ -1603,7 +1621,7 @@ export function markMessagesInvoked(
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
         const placeholders = localIds.map(() => '?').join(', ')
-        const changes = prepareCached(db,
+        const changes = prepareCached(db, 
             `UPDATE messages
              SET invoked_at = ?, delivery_state = 'queued'
              WHERE session_id = ?
@@ -1611,7 +1629,7 @@ export function markMessagesInvoked(
                AND invoked_at IS NULL`
         ).run(invokedAt, sessionId, ...localIds).changes
         if (changes > 0) {
-            const rows = prepareCached(db, `
+            const rows = db.prepare(`
                 SELECT id, session_id, content, created_at, seq, invoked_at
                 FROM messages
                 WHERE session_id = ? AND local_id IN (${placeholders}) AND invoked_at IS NOT NULL
@@ -1630,6 +1648,7 @@ export function markMessagesInvoked(
         return changes
     })
 }
+
 /** Move an uninvoked steer through its durable delivery states. */
 export function setMessagesDeliveryState(
     db: Database,
@@ -1644,7 +1663,7 @@ export function setMessagesDeliveryState(
         : state === 'dispatching'
             ? "'queued', 'indeterminate'"
             : "'queued', 'dispatching'"
-    return prepareCached(db,
+    return prepareCached(db, 
         `UPDATE messages
          SET delivery_state = ?
          WHERE session_id = ?
@@ -1654,7 +1673,11 @@ export function setMessagesDeliveryState(
     ).run(state, sessionId, ...localIds).changes
 }
 
-/** Release confirmation-only state when the owning OpenCode worker ends or is replaced. */
+/**
+ * Fence every row still dispatching on this session: the worker that owned
+ * their confirmation has been replaced, so the hub can no longer claim they
+ * were delivered. Returns the local ids it moved, for the SSE fan-out.
+ */
 export function markDispatchingMessagesIndeterminate(db: Database, sessionId: string): string[] {
     const rows = prepareCached(db, `
         UPDATE messages SET delivery_state = 'indeterminate'
@@ -1693,7 +1716,7 @@ export function markUninvokedImmediateMessages(
         `).all(sessionId) as Array<{ local_id: string }>
         if (rows.length === 0) return []
 
-        prepareCached(db, `
+        db.prepare(`
             UPDATE messages
             SET invoked_at = ?
             WHERE session_id = ?
@@ -1702,7 +1725,7 @@ export function markUninvokedImmediateMessages(
               AND invoked_at IS NULL
               AND delivery_state = 'queued'
         `).run(invokedAt, sessionId)
-        const invokedRows = prepareCached(db, `
+        const invokedRows = db.prepare(`
             SELECT id, session_id, content, created_at, seq, invoked_at
             FROM messages
             WHERE session_id = ? AND local_id IS NOT NULL AND scheduled_at IS NULL AND invoked_at = ?
@@ -1720,6 +1743,7 @@ export function markUninvokedImmediateMessages(
         return rows.map((row) => row.local_id)
     })
 }
+
 /**
  * Reassign only uninvoked scheduled rows when an archived OpenCode session
  * is replaced by /clear. The transaction preserves ids/localIds so the normal
@@ -1824,7 +1848,7 @@ export function mergeSessionMessages(
         db.exec('BEGIN')
 
         if (newMaxSeq > 0 && oldMaxSeq > 0) {
-            prepareCached(db,
+            prepareCached(db, 
                 'UPDATE messages SET seq = seq + ? WHERE session_id = ?'
             ).run(oldMaxSeq, toSessionId)
         }
@@ -1844,7 +1868,7 @@ export function mergeSessionMessages(
             // (markMessagesInvoked matches by local_id), so leaving invoked_at
             // NULL would strand the row in the queued floating bar forever.
             // Use COALESCE so an already-invoked row keeps its server timestamp.
-            prepareCached(db,
+            prepareCached(db, 
                 `UPDATE messages
                  SET local_id = NULL,
                      invoked_at = COALESCE(invoked_at, created_at)
@@ -1852,7 +1876,7 @@ export function mergeSessionMessages(
             ).run(fromSessionId, ...localIds)
         }
 
-        // Revisions belong to a session, unlike stable message IDs. Translate
+                // Revisions belong to a session, unlike stable message IDs. Translate
         // only unread source outputs above the destination head; already-read
         // history is a baseline and must not light up the destination.
         const source = prepareCached(db, 'SELECT content_revision, read_revision, manual_unread FROM sessions WHERE id = ?')
@@ -1867,22 +1891,32 @@ export function mergeSessionMessages(
             manual_unread = MAX(manual_unread, ?),
             read_state_version = read_state_version + CASE WHEN manual_unread < ? THEN 1 ELSE 0 END WHERE id = ?`)
             .run(additional, source.manual_unread, source.manual_unread, toSessionId)
-        const result = prepareCached(db,
+        // This fork moves the whole session in ONE statement, so there is no
+        // per-row hook like upstream's loop to feed recordUserMessage. Read the
+        // candidates first and replay them after the move: last_user_message_at
+        // only advances for genuine human input, which is a content decision
+        // (isUserInputMessage) that SQL cannot make. Bounded to rows newer than
+        // the target's current mark, since recordUserMessage ignores the rest.
+        const userActivityCandidates = prepareCached(db, `
+            SELECT m.content, m.created_at FROM messages m
+            WHERE m.session_id = ?
+              AND m.created_at > COALESCE((SELECT last_user_message_at FROM sessions WHERE id = ?), 0)
+        `).all(fromSessionId, toSessionId) as Array<{ content: string | Uint8Array; created_at: number }>
+const result = prepareCached(db, 
             'UPDATE messages SET session_id = ? WHERE session_id = ?'
         ).run(toSessionId, fromSessionId)
+        for (const candidate of userActivityCandidates) {
+            recordUserMessage(db, toSessionId, decodeMessageContent(candidate.content), candidate.created_at)
+        }
         // History moves can keep the source session alive. Retire its old
         // unread state as well, so a second merge cannot count it again.
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, manual_unread = 0,
             read_state_version = read_state_version + 1 WHERE id = ?
             AND (read_revision < content_revision OR manual_unread = 1)`).run(fromSessionId)
 
+
         if (result.changes > 0) {
             rebuildMessageContentSearchForSessions(db, [fromSessionId, toSessionId], true)
-            prepareCached(db, `
-                UPDATE sessions SET last_user_message_at = MAX(COALESCE(last_user_message_at, 0),
-                    (SELECT last_user_message_at FROM sessions WHERE id = ?))
-                WHERE id = ? AND (SELECT last_user_message_at FROM sessions WHERE id = ?) IS NOT NULL
-            `).run(fromSessionId, toSessionId, fromSessionId)
             bumpMessageEpoch(db, fromSessionId)
             bumpMessageEpoch(db, toSessionId)
         }
@@ -1978,7 +2012,7 @@ export function truncateMessagesFromLocalId(
         let inserted = 0
         for (const message of replacement) {
             const now = Date.now()
-            const msgSeqRow = prepareCached(db,
+            const msgSeqRow = prepareCached(db, 
                 'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
             ).get(sessionId) as { nextSeq: number }
             const id = randomUUID()
@@ -2018,4 +2052,13 @@ export function truncateMessagesFromLocalId(
         const epoch = bumpMessageEpoch(db, sessionId)
         return { deleted: deleted.changes, inserted, epoch }
     })()
+}
+
+/** Defensive ALTER for soup tips that reached user_version 28 before delivery_state landed. */
+export function ensureMessageDeliveryStateColumn(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (cols.length === 0) return
+    if (!cols.some((col) => col.name === 'delivery_state')) {
+        db.exec("ALTER TABLE messages ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
+    }
 }

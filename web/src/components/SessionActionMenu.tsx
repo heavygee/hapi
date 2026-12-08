@@ -2,10 +2,10 @@ import { useCallback, useId, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from '@/lib/use-translation'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { buildSessionReferenceText } from '@/lib/sessionReference'
+import { buildSessionWindowPath } from '@/lib/sessionNavigation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import { ArchiveIcon, CheckIcon, CopyIcon, ForkIcon } from '@/components/icons'
-import { buildSessionWindowPath } from '@/lib/sessionNavigation'
 import { getSessionManualUnreadAt, sessionNeedsReadAction, markListedSessionSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import type { SessionSummary } from '@/types/api'
 
@@ -76,6 +76,9 @@ type SessionActionMenuProps = {
     sessionGlobalPinned?: boolean
     onSetPinMode?: (mode: 'none' | 'project' | 'global') => void
     onExport?: () => void
+    onMarkUnread?: () => void
+    /** #1717: present only when the session currently reads as blocked. */
+    onMarkUnblocked?: () => void
     readTarget?: ReadTarget
     /** Present only when the hub has a translation provider configured. */
     onToggleTranslateInput?: () => void
@@ -157,6 +160,7 @@ function PinIcon(props: { className?: string; filled?: boolean }) {
         </svg>
     )
 }
+
 
 function DownloadIcon(props: { className?: string }) {
     return (
@@ -281,6 +285,8 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         sessionGlobalPinned = false,
         onSetPinMode,
         onExport,
+        onMarkUnread,
+        onMarkUnblocked,
         readTarget,
         onToggleTranslateInput,
         translateInputEnabled = false,
@@ -352,9 +358,9 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onToggleTranslateInput?.()
     }
 
-    const handleForkSession = () => {
+    const handleMarkUnblocked = () => {
         onClose()
-        onForkSession?.()
+        onMarkUnblocked?.()
     }
 
     const handleSyncCodex = () => {
@@ -376,6 +382,11 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
 
     // The left text inset includes the icon and gap; mirror it on the right so
     // the text-to-border distance is symmetric without counting the icon twice.
+    const handleForkSession = () => {
+        onClose()
+        onForkSession?.()
+    }
+
     const baseItemClassName =
         'flex w-full items-center gap-3 rounded-md py-2 pl-3 pr-[42px] text-left text-base transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]'
 
@@ -473,6 +484,29 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                     </>
                 ) : null}
 
+                {onMarkUnblocked ? (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="session-action-mark-unblocked"
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleMarkUnblocked}
+                    >
+                        <span
+                            aria-hidden="true"
+                            className="inline-flex h-[18px] w-[18px] items-center justify-center text-[var(--app-badge-warning-text)]"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                                <path d="M4 21V4h13l-2 4 2 4H4" />
+                            </svg>
+                        </span>
+                        {t('session.action.markUnblocked')}
+                    </button>
+                ) : null}
+
+                {/* Upstream addition the fork line never had: open the session in
+                    its own window. `split:flex` keeps it to wide layouts, and
+                    Telegram's in-app browser has no second window to open. */}
                 {!isTelegram ? (
                     <a
                         href={buildSessionWindowPath(sessionId)}
@@ -580,7 +614,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         className={`${baseItemClassName} text-red-500 hover:bg-red-500/10`}
                         onClick={handleArchive}
                     >
-                        <ArchiveIcon className="h-[18px] w-[18px] text-red-500" />
+                        <ArchiveIcon className="text-red-500" />
                         {t('session.action.archive')}
                     </button>
                 ) : null}

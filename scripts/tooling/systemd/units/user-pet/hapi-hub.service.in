@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=simple
 Environment=HAPI_HOME=@HAPI_HOME@
 Environment=PATH=@HAPI_PATH@
+Environment=HAPI_HUB_BIN=@HAPI_BIN@
+Environment=HAPI_LAYER_B_SYSTEMCTL=user
 ExecStart=@HAPI_BIN@ hub
 Restart=always
 RestartSec=5

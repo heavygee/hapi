@@ -48,6 +48,8 @@ export const RPC_METHODS = {
     ListSkills: 'listSkills',
     ListCodexModels: 'listCodexModels',
     ListPiModelsForMachine: 'listPiModelsForMachine',
+    ListClaudeSessions: 'listClaudeSessions',
+    ListCursorImportableSessions: 'listCursorImportableSessions',
     ListCodexSessions: 'listCodexSessions',
     ListLocalSessions: 'listLocalSessions',
     /** Cursor-only: ACP verify + legacy→ACP transplant before creating a HAPI row. */
@@ -86,7 +88,8 @@ export const RPC_METHODS = {
     UsageQuery: 'usage-query',
     ClearConversation: 'clear-conversation',
     ImplementCodexPlan: 'implement-codex-plan',
-    BridgeModelError: 'bridge-model-error'
+    BridgeModelError: 'bridge-model-error',
+RunnerSelfUpgrade: 'runner-self-upgrade',
 } as const
 
 export const RPC_TARGET_MISSING_ERROR_CODE = 'rpc_target_missing' as const

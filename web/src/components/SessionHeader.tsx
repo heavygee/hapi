@@ -1,11 +1,10 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -15,14 +14,19 @@ import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
 import { formatReopenError } from '@/lib/reopenError'
-import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
+import {
+    formatReasoningLabel,
+    getReasoningEffortForFlavor,
+    shouldShowReasoningStatusLabel,
+} from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
+import { IssueRefChip } from '@/components/IssueRefChip'
+import { getLinkedGithubIssue, type BoardItemMatch } from '@/lib/externalRefs'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
 import { getSessionTitle } from '@/lib/sessionTitle'
-import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
 import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
@@ -40,7 +44,12 @@ import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
+import { resolveSessionProjectLabel } from '@/lib/sessionProjectLabel'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
+import { disableAllFue, useFue } from '@/lib/use-fue'
+import { FueCallout, FueDot } from '@/components/Fue'
+import { SessionInChatSearch } from '@/components/SessionInChatSearch'
+import { markSessionUnread } from '@/lib/sessionLastSeen'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -126,14 +135,8 @@ function ConciseViewIcon(props: { className?: string }) {
     )
 }
 
-function headerToggleClass(active: boolean): string {
-    return `flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-        active
-            ? 'bg-[var(--app-button)] text-[var(--app-button-text)] hover:opacity-90'
-            : 'text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]'
-    }`
-}
 
+/** Scroll/log glyph — distinct from Outline's TOC list. */
 function TerminalIcon(props: { className?: string }) {
     return (
         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className}>
@@ -141,6 +144,59 @@ function TerminalIcon(props: { className?: string }) {
             <line x1="12" y1="19" x2="20" y2="19" />
         </svg>
     )
+}
+
+function SessionLogIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+        >
+            <path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" />
+            <path d="M10 7h4" />
+            <path d="M10 11h4" />
+            <path d="M10 15h2" />
+        </svg>
+    )
+}
+
+function FlowIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+        >
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+        </svg>
+    )
+}
+
+function headerToggleClass(active: boolean): string {
+    return `flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+        active
+            ? 'bg-[var(--app-button)] text-[var(--app-button-text)] hover:opacity-90'
+            : 'text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]'
+    }`
 }
 
 function MoreVerticalIcon(props: { className?: string }) {
@@ -159,6 +215,7 @@ function MoreVerticalIcon(props: { className?: string }) {
         </svg>
     )
 }
+
 
 function ModelChangingStatus() {
     const { t } = useTranslation()
@@ -182,6 +239,11 @@ export function SessionHeader(props: {
     conciseViewActive?: boolean
     onToggleTerminal?: () => void
     terminalActive?: boolean
+    onToggleSessionLog?: () => void
+    sessionLogActive?: boolean
+    onToggleFlow?: () => void
+    flowActive?: boolean
+    onSearchMessage?: (messageId: string, query: string) => void
     api: ApiClient | null
     titleSuggestionAvailable?: boolean
     canReopen?: boolean
@@ -189,15 +251,27 @@ export function SessionHeader(props: {
     reopenHint?: string
     onSessionDeleted?: () => void
     onSessionReopened?: (newSessionId: string) => void | Promise<void>
+    /** The board item (if any) this session's linked GitHub issue is tracked on. */
+    linkedIssueBoardMatch?: BoardItemMatch | null
+    onOpenBoardItem?: (match: BoardItemMatch) => void
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
     const { addToast } = useToast()
     const { session, api, onSessionDeleted, onSessionReopened } = props
+    // Just-in-time FUE: the outline icon has no text label until hover, and
+    // "jump to a message" isn't guessable from a table-of-contents glyph
+    // alone. Same useFue + FueDot + FueCallout wiring as the composer FUEs
+    // (see use-fue.ts) — toggling outline is a local boolean flip, so
+    // there's no unmount-on-click risk to guard against here.
+    const outlineFue = useFue('session-outline-toggle')
+    const outlineButtonRef = useRef<HTMLButtonElement>(null)
     const title = useMemo(() => getSessionTitle(session), [session])
-    const projectPath = getSessionProjectPath(session.metadata)
-    const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
     const worktreeBranch = session.metadata?.worktree?.branch?.trim() || null
+    const projectLabel = useMemo(
+        () => resolveSessionProjectLabel(session.metadata ?? {}),
+        [session.metadata]
+    )
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const modelLabel = getSessionModelLabel(session)
     const isModelChanging = useIsMutating({
@@ -240,10 +314,10 @@ export function SessionHeader(props: {
     )
     const ageAbsolute = ageLabel ? formatAbsoluteDateTime(lastActiveAt) : null
     const mobileSecondary = selectMobileSessionHeaderSecondary({
-        project: headerMetadata.project && projectLabel !== null,
         model: headerMetadata.model && modelLabel !== null,
         reasoning: headerMetadata.reasoning && reasoningLabel !== null,
         machine: headerMetadata.machine && machineLabel !== null,
+        project: headerMetadata.project && projectLabel !== null,
         lastActive: ageLabel !== null,
         updatedAt: updatedAtLabel !== null,
         createdAt: createdAtLabel !== null,
@@ -251,6 +325,7 @@ export function SessionHeader(props: {
         fastMode: headerMetadata.fastMode && showFastBadge,
     })
     const showMobileMetadata = (headerMetadata.agent && agentLabel !== null) || mobileSecondary !== null
+    const linkedIssue = getLinkedGithubIssue(session.metadata)
 
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -267,6 +342,9 @@ export function SessionHeader(props: {
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
     const primaryPrRef = getPrimaryGithubPrRef(session.metadata?.externalRefs)
+    // The chip's detail carries a relative "checked N ago", so it has to re-run
+    // on the minute even when nothing about the session changed. Without this
+    // tick the header chip freezes at whatever age it first rendered with.
     const prClockTick = useMinuteTick(githubPrAwarenessEnabled && Boolean(primaryPrRef))
     const linkedPr = useMemo(() => {
         if (!githubPrAwarenessEnabled || !primaryPrRef) return null
@@ -282,13 +360,11 @@ export function SessionHeader(props: {
         }
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
-    const { archiveSession, reopenSession, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
+    const { archiveSession, reopenSession, renameSession, setExternalRefs, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending } = useSessionActions(
         api,
         session.id,
         session.metadata?.flavor ?? null
     )
-    const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
-    const isPending = isActionPending || isArchiving
     const [reopenError, setReopenError] = useState<string | null>(null)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
@@ -381,6 +457,7 @@ export function SessionHeader(props: {
         }
     }
 
+
     const handleSyncPi = async () => {
         if (!api || !piSessionId || session.active || isSyncingPi) return
 
@@ -467,8 +544,16 @@ export function SessionHeader(props: {
 
                     {/* Session info - two lines: title and path */}
                     <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">
-                            {title}
+                        <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate font-semibold">{title}</span>
+                            {linkedIssue ? (
+                                <IssueRefChip
+                                    ref={linkedIssue}
+                                    className="h-5"
+                                    boardMatch={props.linkedIssueBoardMatch}
+                                    onOpenBoardItem={props.onOpenBoardItem}
+                                />
+                            ) : null}
                         </div>
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">
@@ -478,10 +563,10 @@ export function SessionHeader(props: {
                                         {agentLabel}
                                     </span>
                                 ) : null}
-                                {mobileSecondary === 'project' && projectLabel ? <span className="truncate" title={projectPath ?? undefined}>{headerMetadata.showLabels ? `${t('session.item.project')}: ` : ''}{projectLabel}</span> : null}
                                 {mobileSecondary === 'model' && modelLabel ? <span className="inline-flex truncate items-center gap-1.5">{headerMetadata.showLabels ? `${t(modelLabel.key)}: ` : ''}{modelLabel.value}{isModelChanging ? <ModelChangingStatus /> : null}</span> : null}
                                 {mobileSecondary === 'reasoning' && reasoningLabel ? <span className="truncate">{reasoningLabel}</span> : null}
                                 {mobileSecondary === 'machine' && machineLabel ? <span className="truncate">{headerMetadata.showLabels ? `${t('session.item.machine')}: ` : ''}{machineLabel}</span> : null}
+                                {mobileSecondary === 'project' && projectLabel ? <span className="truncate">{headerMetadata.showLabels ? `${t('session.item.path')}: ` : ''}{projectLabel}</span> : null}
                                 {mobileSecondary === 'lastActive' && ageLabel ? <span className="truncate" title={ageAbsolute ?? undefined}>{ageLabel}</span> : null}
                                 {mobileSecondary === 'updatedAt' && updatedAtLabel ? <span className="truncate">{headerMetadata.showLabels ? `${t('session.header.updatedAt')}: ` : ''}{updatedAtLabel}</span> : null}
                                 {mobileSecondary === 'createdAt' && createdAtLabel ? <span className="truncate">{headerMetadata.showLabels ? `${t('session.header.createdAt')}: ` : ''}{createdAtLabel}</span> : null}
@@ -496,14 +581,14 @@ export function SessionHeader(props: {
                                     {agentLabel}
                                 </span>
                             ) : null}
-                            {headerMetadata.project && projectLabel ? (
-                                <span data-testid="session-header-project" className="max-w-[12rem] truncate" title={projectPath ?? undefined}>
-                                    {headerMetadata.showLabels ? `${t('session.item.project')}: ` : ''}{projectLabel}
-                                </span>
-                            ) : null}
                             {headerMetadata.machine && machineLabel ? (
                                 <span data-testid="session-header-machine" className="max-w-[12rem] truncate" title={machineLabel}>
                                     {headerMetadata.showLabels ? `${t('session.item.machine')}: ` : ''}{machineLabel}
+                                </span>
+                            ) : null}
+                            {headerMetadata.project && projectLabel ? (
+                                <span data-testid="session-header-project" className="max-w-[14rem] truncate" title={projectLabel}>
+                                    {headerMetadata.showLabels ? `${t('session.item.path')}: ` : ''}{projectLabel}
                                 </span>
                             ) : null}
                             {ageLabel ? (
@@ -530,7 +615,7 @@ export function SessionHeader(props: {
                             {createdAtLabel ? <span>{headerMetadata.showLabels ? `${t('session.header.createdAt')}: ` : ''}{createdAtLabel}</span> : null}
                             {updatedAtLabel ? <span>{headerMetadata.showLabels ? `${t('session.header.updatedAt')}: ` : ''}{updatedAtLabel}</span> : null}
                             {headerMetadata.worktree && worktreeBranch ? (
-                                <span>{headerMetadata.showLabels ? `${t('session.item.worktree')}: ` : ''}{worktreeBranch}</span>
+                                <span data-testid="session-header-worktree">{headerMetadata.showLabels ? `${t('session.item.worktree')}: ` : ''}{worktreeBranch}</span>
                             ) : null}
                         </div>
                     </div>
@@ -548,6 +633,14 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
+                    {api && props.onSearchMessage ? (
+                        <SessionInChatSearch
+                            api={api}
+                            sessionId={session.id}
+                            onSelectMatch={props.onSearchMessage}
+                        />
+                    ) : null}
+
                     {props.onToggleConciseView ? (
                         <button
                             type="button"
@@ -563,15 +656,37 @@ export function SessionHeader(props: {
 
                     {props.onToggleOutline ? (
                         <button
+                            ref={outlineButtonRef}
                             type="button"
-                            onClick={props.onToggleOutline}
-                            className={headerToggleClass(props.outlineActive ?? false)}
+                            onClick={() => {
+                                outlineFue.engage()
+                                props.onToggleOutline?.()
+                            }}
+                            className={`relative ${headerToggleClass(props.outlineActive ?? false)}`}
                             title={props.outlineActive ? t('session.outline.close') : t('session.outline.open')}
                             aria-label={props.outlineActive ? t('session.outline.close') : t('session.outline.open')}
                             aria-pressed={props.outlineActive ?? false}
                         >
                             <OutlineIcon />
+                            {outlineFue.status !== 'acknowledged' ? (
+                                <FueDot
+                                    pulsing={outlineFue.status === 'unseen'}
+                                    ariaLabel={t('fue.newFeatureDot')}
+                                />
+                            ) : null}
                         </button>
+                    ) : null}
+                    {outlineFue.status === 'engaging' ? (
+                        <FueCallout
+                            title={t('sessionOutline.fueTitle')}
+                            body={t('sessionOutline.fueBody')}
+                            onDismiss={outlineFue.dismiss}
+                            dismissLabel={t('fue.gotIt')}
+                            closeAriaLabel={t('fue.closeAriaLabel')}
+                            anchorRef={outlineButtonRef}
+                            onSecondaryAction={disableAllFue}
+                            secondaryActionLabel={t('fue.dontShowAgain')}
+                        />
                     ) : null}
 
                     {props.onToggleTerminal ? (
@@ -587,7 +702,31 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    <NativeAppPromoButton className="hidden split:block" />
+                    {props.onToggleSessionLog ? (
+                        <button
+                            type="button"
+                            onClick={props.onToggleSessionLog}
+                            className={headerToggleClass(props.sessionLogActive ?? false)}
+                            title={props.sessionLogActive ? t('session.log.close') : t('session.log.open')}
+                            aria-label={props.sessionLogActive ? t('session.log.close') : t('session.log.open')}
+                            aria-pressed={props.sessionLogActive ?? false}
+                        >
+                            <SessionLogIcon />
+                        </button>
+                    ) : null}
+
+                    {props.onToggleFlow ? (
+                        <button
+                            type="button"
+                            onClick={props.onToggleFlow}
+                            className={headerToggleClass(props.flowActive ?? false)}
+                            title={props.flowActive ? t('session.flow.close') : t('session.flow.open')}
+                            aria-label={props.flowActive ? t('session.flow.close') : t('session.flow.open')}
+                            aria-pressed={props.flowActive ?? false}
+                        >
+                            <FlowIcon />
+                        </button>
+                    ) : null}
 
                     <button
                         type="button"
@@ -612,7 +751,7 @@ export function SessionHeader(props: {
                 sessionTitle={title}
                 sessionActive={session.active}
                 canArchive={session.active || isLiveLifecycleState(session.metadata?.lifecycleState)}
-                sessionPinned={Boolean(session.pinned)}
+                sessionPinned={Boolean(session.pinned) && !Boolean(session.globalPinned)}
                 sessionGlobalPinned={Boolean(session.globalPinned)}
                 onRename={() => setRenameOpen(true)}
                 onLinkPr={githubPrAwarenessEnabled ? () => setLinkPrOpen(true) : undefined}

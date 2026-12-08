@@ -31,6 +31,10 @@ import {
     formatSessionMentionTooltip,
     type SessionMentionTooltipModel,
 } from '@/lib/sessionReference'
+import {
+    SESSION_MENTION_CHIP_CLASSNAME,
+    formatSessionMentionChipLabel,
+} from '@/lib/sessionMentionChip'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
 import type { SessionSummary } from '@/types/api'
 
@@ -97,15 +101,8 @@ function createMentionSpan(
     span.dataset.sessionId = id
     span.dataset.sessionTitle = title
     span.dataset.composerMention = 'session'
-    span.className =
-        'mx-0.5 inline-flex max-w-[16rem] items-baseline rounded-md bg-[var(--app-subtle-bg)] px-1.5 py-0.5 align-baseline text-[0.95em] font-medium text-[var(--app-link)]'
-    const label = document.createElement('span')
-    label.textContent = `@${title || id.slice(0, 8)}`
-    // Truncation lives on the inner label so the pill's own baseline stays a
-    // text baseline (an overflow≠visible inline-block would align by its
-    // bottom edge instead).
-    label.className = 'min-w-0 truncate'
-    span.appendChild(label)
+    span.className = SESSION_MENTION_CHIP_CLASSNAME
+    span.textContent = formatSessionMentionChipLabel(title, id)
     const tip = resolveTooltip?.(id, title)?.model
         ?? formatSessionMentionTooltip(null, title, id)
     span.setAttribute('aria-label', tip.ariaLabel)
@@ -1242,6 +1239,14 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                                 session={mentionTooltip.session}
                                 showDetailedStatus
                                 nestedTooltips={false}
+                                // This tooltip is `pointer-events-none` (display-only,
+                                // not an interactive surface) — the issue chip is a
+                                // real <a>, which stays keyboard-focusable even inside
+                                // a pointer-events-none container, landing an
+                                // unreachable-by-mouse link in the tab order inside a
+                                // transient role="tooltip" (invalid ARIA tooltip
+                                // semantics: no focusable content) — Codex review.
+                                showIssueChip={false}
                             />
                         ) : (
                             <>

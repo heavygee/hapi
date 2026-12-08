@@ -7,12 +7,16 @@ import { reconcileAttachmentOrder } from '@/lib/attachmentOrder'
 const previewUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII='
 const model: ChatModelAdapter = { async *run() {} }
 const attachmentAdapter: AttachmentAdapter = {
+    // Harness stub only. Upstream widened this to accept text/plain when it
+    // added the it.each cases below that attach a .txt; the merge kept the
+    // fork's narrower line with upstream's tests, so they failed inside the
+    // assistant-ui runtime ('File type text/plain is not accepted') before
+    // reaching any assertion. The production adapter accepts '*' either way.
     accept: 'image/*,text/plain',
     async add({ file }) {
         return {
-            id: file.name, name: file.name, type: file.type.startsWith('image/') ? 'image' : 'file', contentType: file.type, file,
-            status: { type: 'requires-action', reason: 'composer-send' },
-            ...(file.type.startsWith('image/') ? { previewUrl } : {}),
+            id: file.name, name: file.name, type: 'image', contentType: file.type, file,
+            status: { type: 'requires-action', reason: 'composer-send' }, previewUrl,
         }
     },
     async remove() {},

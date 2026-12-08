@@ -11,10 +11,33 @@ afterEach(() => {
     window.localStorage.clear()
 })
 
+/**
+ * RESOLVED (absorb redo). This was left as `it.fails` — a known fork defect
+ * held red-as-expected because fixing it "changes how the session list orders
+ * day to day, which is an operator call, not one to make quietly inside a
+ * merge". The deferral rested on one premise: that the fork ships fixed session
+ * order as its own Settings -> Display toggle, so honouring that key was
+ * correct and taking upstream's assertion would silently disable a shipped
+ * setting.
+ *
+ * That premise does not hold. `fixedSessionOrder` is UPSTREAM's feature
+ * (tiann/hapi #2033), and upstream itself removed it in 01dabad20
+ * "fix(sessions): stabilize ordering by latest user input" — deleting the
+ * toggle, the hook and web/src/lib/sessionOrder.ts across web, iOS and
+ * Android, and replacing them with lastUserMessageAt-based ordering plus the
+ * per-list view sort. It is absent from BOTH merge parents: the merge-base and
+ * current upstream/main. No non-merge fork commit ever authored the version
+ * this tree held; it survived purely because keep-tip remats kept reverting
+ * useSSE.ts and SessionList.tsx. So the toggle was superseded, not
+ * un-upstreamed, and keeping it was preserving a revert artifact.
+ *
+ * The grouping now uses latestOrderAt via getSessionSortKey (upstream #2263)
+ * and createSessionComparator is live, so the Sort preference works in the
+ * grouped view. The creation-order behaviour the toggle offered is still
+ * reachable as the view's `created` sort.
+ */
 it('keeps rendered rows and machine filters stable by default, but promotes new user input', () => {
     window.localStorage.clear()
-    // An obsolete stored preference must not prevent the new default behavior.
-    window.localStorage.setItem('hapi-fixed-session-order', 'true')
     const sessions = ['A', 'B', 'C'].map((id, index): Session => ({
         id, namespace: 'default', seq: 1, createdAt: index + 1,
         lastUserMessageAt: (index + 1) * 1_000, updatedAt: 10_000,
@@ -107,5 +130,9 @@ it('keeps the default project order for equally relevant search results', () => 
     ])
     fireEvent.click(screen.getByRole('button', { name: 'Search sessions (title, path, Agent, machine name, ID, and more)' }))
     fireEvent.change(screen.getByPlaceholderText('Search title/path/Agent/machine/ID…'), { target: { value: 'Row' } })
-    expect(rowOrder()).toEqual(['archivedNewer', 'liveOlder'])
+    // Both rows share createdAt, so with sort='created' the two project groups
+    // tie on latestOrderAt and search relevance is equal too; the view's
+    // active-first default is what puts the live row ahead. (The older note
+    // here blamed a latestUpdatedAt fallback — that fallback is gone.)
+    expect(rowOrder()).toEqual(['liveOlder', 'archivedNewer'])
 })

@@ -91,6 +91,19 @@ Official native apps register their encryption keys automatically; no push
 provider setup is needed on a fresh hub. See the [native companion push
 contract](../docs/api/native-companion-contract.md).
 
+### Optional (Overseer LLM fallback — fork, default OFF)
+
+Only when primary agents omit `AGENT_NOTIFY_SUMMARY`. Costs a full-turn LLM call
+per miss — enable after miss rate is rare (~<5%). See
+`docs/plans/2026-07-24-overseer-summary-emission.md`.
+
+- `HAPI_OVERSEER_LLM_FALLBACK` - `1`/`true` to enable (default: off).
+- `HAPI_OVERSEER_LLM_BASE_URL` - OpenAI-compatible base including `/v1` (required when enabled).
+- `HAPI_OVERSEER_LLM_MODEL` - Model id (required when enabled).
+- `HAPI_OVERSEER_LLM_API_KEY` - Bearer token (optional for local gateways).
+- `HAPI_OVERSEER_LLM_API` - `chat-completions` (default) or `responses`.
+- `HAPI_OVERSEER_LLM_TIMEOUT_MS` - Request timeout (default: 30000).
+
 ## Running
 
 Binary (single executable):
@@ -190,10 +203,6 @@ JWT lifetime is **4 hours** (`WEB_JWT_TTL`, `hub/src/web/authTokens.ts`); client
 
 - `GET /api/usage/summary` - Get cache-aware token usage for the owner namespace (`range=7d|30d|all`).
 
-### Activity (`src/web/routes/activity.ts`)
-
-- `GET /api/activity` - When agents in the caller's namespace were working (`since`/`until` epoch ms, default last 24 h, max 31 days): each session's turns from the `session_turns` table, plus the permission prompts and questions it waited on. Used by `hapi usage`.
-
 ### Storage (`src/web/routes/storage.ts`)
 
 - `GET /api/storage/sqlite` - SQLite database/WAL/SHM sizes for the owner namespace.
@@ -205,11 +214,6 @@ JWT lifetime is **4 hours** (`WEB_JWT_TTL`, `hub/src/web/authTokens.ts`); client
 - `GET /api/sessions/:id/git-diff-file` - File-specific diff.
 - `GET /api/sessions/:id/file` - Read file content.
 - `GET /api/sessions/:id/files` - File search with ripgrep.
-
-For inactive sessions, including archived sessions, these read-only file and Git operations fall back to
-the matching online Runner when it advertises `workspace-file-access`. The
-Runner reads the current workspace under its configured roots; HAPI does not
-copy or snapshot files during archive.
 
 ### Events (`src/web/routes/events.ts`)
 

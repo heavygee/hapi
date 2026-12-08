@@ -97,3 +97,5 @@ it('upgrades a genuine v26 schema without read-state or search table shortcuts',
         } finally { migrated.close() }
     } finally { Bun.gc(true); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
 })
+
+

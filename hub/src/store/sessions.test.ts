@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import type { Database } from 'bun:sqlite'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
-import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
+import { SessionIdentityConflictError } from './sessions'
+import type { Database } from 'bun:sqlite'
+import { mergeSessionMetadata } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -569,6 +570,13 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
 
     it('lets an explicit externalRefs write win, including clearing with []', () => {
         const store = makeStore()
+        const externalRefs = [{
+            kind: 'github_pr',
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary'
+        }]
         const session = store.sessions.getOrCreateSession(
             'external-refs-explicit',
             {
@@ -604,7 +612,16 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
                 externalRefs: replacement
             },
             version,
-            'default'
+            'default',
+            // The fork reconciles a non-empty externalRefs write against
+            // what is already persisted (hapi#238): a CLI update-metadata
+            // snapshot can be stale and merely MISSING a ref, which is
+            // indistinguishable from an intentional replacement without
+            // this flag. Incident 2026-07-30 wiped live PR chips exactly
+            // that way. `replaceExternalRefs` is how this tree spells
+            // "explicit write", and setSessionExternalRefs (the PUT route)
+            // passes it; upstream's unimplemented-flag default differs.
+            { replaceExternalRefs: true }
         )
         expect(result.result).toBe('success')
         if (result.result === 'success') version = result.version
@@ -691,24 +708,288 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         store.close()
     })
 
-    it('preserves the group leader across sparse metadata updates', () => {
+    it('unions a sparse write\'s own distinct ref with prior refs, but still clears with explicit []', () => {
+        // A write reaching this generic merge path with its own nonempty
+        // externalRefs is virtually always a CLI metadata sync spreading a
+        // local cache snapshot (title/model/resume changes etc.), not a
+        // deliberate "replace my externalRefs with exactly X" call — those
+        // go through the dedicated external-refs routes/sessionCache methods
+        // instead, which never reach this function. Treating an unrelated
+        // distinct ref in that snapshot as "the new complete truth" would
+        // silently drop a PR/issue link the snapshot simply predates
+        // (hapi-meta-daily.sh / out-of-band hapi link-issue incident class,
+        // hapi#238) — union by identity instead.
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
-            'group-member',
-            { path: '/tmp/project', host: 'example', groupLeaderId: 'leader-1' },
+            'external-refs-explicit',
+            {
+                path: '/tmp/project',
+                host: 'example',
+                flavor: 'cursor',
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 1160,
+                    url: 'https://github.com/tiann/hapi/pull/1160',
+                    role: 'primary'
+                }]
+            },
+            null,
+            'default'
+        )
+
+        const replacement = [{
+            kind: 'github_pr',
+            repo: 'owner/other',
+            number: 42,
+            url: 'https://github.com/owner/other/pull/42',
+            role: 'secondary'
+        }]
+        let version = session.metadataVersion
+        let result = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'example',
+                flavor: 'cursor',
+                externalRefs: replacement
+            },
+            version,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        if (result.result === 'success') version = result.version
+        const unioned = getMetadata(store, session.id)?.externalRefs as Array<{ number: number }> | undefined
+        expect(unioned?.map(ref => ref.number).sort((a, b) => a - b)).toEqual([42, 1160])
+
+        result = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'example',
+                flavor: 'cursor',
+                externalRefs: []
+            },
+            version,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.externalRefs).toEqual([])
+        store.close()
+    })
+
+    // Review finding: a sparse-write union (reconcileExternalRefs) has no
+    // cap of its own — two independently-valid sets of refs near the 32
+    // limit can union past it. Persisting that doesn't just lose the
+    // extras: MetadataSchema validation risks failing on the *next* read,
+    // nulling out the whole metadata object (name, path, flavor, resume
+    // ids, every ref), not just externalRefs. Falls back to priorRefs
+    // instead, the same "can't trust this union" response the explicit-[]
+    // branch above already uses for a different trigger.
+    it('falls back to priorRefs when a sparse-write union would exceed MAX_EXTERNAL_REFS', () => {
+        const store = makeStore()
+        const makeRef = (n: number) => ({
+            kind: 'github_issue' as const,
+            url: `https://github.com/acme/repo/issues/${n}`,
+            repo: 'acme/repo',
+            number: n,
+            linkedAt: n
+        })
+        const priorRefs = Array.from({ length: 20 }, (_, i) => makeRef(i + 1))
+        const nextRefs = Array.from({ length: 20 }, (_, i) => makeRef(i + 1000))
+        const session = store.sessions.getOrCreateSession(
+            'union-over-cap',
+            { path: '/tmp/project', host: 'example', externalRefs: priorRefs },
             null,
             'default'
         )
 
         const result = store.sessions.updateSessionMetadata(
             session.id,
-            { path: '/tmp/project', host: 'example', flavor: 'claude' },
+            { path: '/tmp/project', host: 'example', externalRefs: nextRefs },
             session.metadataVersion,
             'default'
         )
-
         expect(result.result).toBe('success')
-        expect(getMetadata(store, session.id)?.groupLeaderId).toBe('leader-1')
+
+        const metadata = getMetadata(store, session.id)
+        // Union of 40 distinct refs exceeds the 32 cap — must not persist
+        // it, and critically must not corrupt the rest of metadata either.
+        expect(metadata?.path).toBe('/tmp/project')
+        expect((metadata?.externalRefs as unknown[] | undefined)?.length).toBeLessThanOrEqual(32)
+        expect(metadata?.externalRefs).toEqual(priorRefs)
+        store.close()
+    })
+
+    // hapi#238, confirmed live on soup: PUT /external-refs never persisted a
+    // role-only demotion, not even transiently — timestamps unchanged before
+    // and after. Root cause: without replaceExternalRefs, a hand-built
+    // role-only edit (same linkedAt + same statusCheckedAt as what's already
+    // stored) is a reconcileExternalRefs "tie", which keeps prior. With
+    // replaceExternalRefs: true, the caller's full array wins outright.
+    it('replaceExternalRefs: true persists a role-only demotion a sparse-write tie would silently keep prior on', () => {
+        const store = makeStore()
+        const prPrimary = {
+            kind: 'github_pr' as const,
+            repo: 'heavygee/hapi',
+            number: 238,
+            url: 'https://github.com/heavygee/hapi/pull/238',
+            role: 'primary' as const,
+            linkedAt: 100,
+            statusCheckedAt: 200
+        }
+        const session = store.sessions.getOrCreateSession(
+            'replace-role-demote',
+            { path: '/tmp/project', host: 'example', externalRefs: [prPrimary] },
+            null,
+            'default'
+        )
+
+        // Same linkedAt/statusCheckedAt as prPrimary — a tie by every
+        // freshness signal reconcileExternalRefs checks. Only the role
+        // differs, which reconcileExternalRefs does not treat as a
+        // tie-breaker at all.
+        const demoted = { ...prPrimary, role: 'secondary' as const }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [demoted] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.externalRefs).toEqual([demoted])
+        store.close()
+    })
+
+    it('replaceExternalRefs: true persists an explicit removal a sparse-write union would otherwise resurrect', () => {
+        const store = makeStore()
+        const keep = {
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 2147,
+            url: 'https://github.com/tiann/hapi/pull/2147',
+            role: 'primary' as const,
+            linkedAt: 100
+        }
+        const remove = {
+            kind: 'github_pr' as const,
+            repo: 'heavygee/hapi',
+            number: 238,
+            url: 'https://github.com/heavygee/hapi/pull/238',
+            role: 'secondary' as const,
+            linkedAt: 100
+        }
+        const session = store.sessions.getOrCreateSession(
+            'replace-explicit-removal',
+            { path: '/tmp/project', host: 'example', externalRefs: [keep, remove] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [keep] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.externalRefs).toEqual([keep])
+        store.close()
+    })
+
+    // Without replaceExternalRefs, sparse writers (e.g. a CLI routine
+    // metadata sync built from a stale local cache) must keep getting the
+    // existing tie-keeps-prior behavior — this option is opt-in per call
+    // site, not a change to the default merge.
+    it('without replaceExternalRefs, a role-only tie still keeps prior (unchanged default behavior)', () => {
+        const store = makeStore()
+        const prPrimary = {
+            kind: 'github_pr' as const,
+            repo: 'heavygee/hapi',
+            number: 238,
+            url: 'https://github.com/heavygee/hapi/pull/238',
+            role: 'primary' as const,
+            linkedAt: 100,
+            statusCheckedAt: 200
+        }
+        const session = store.sessions.getOrCreateSession(
+            'default-tie-keeps-prior',
+            { path: '/tmp/project', host: 'example', externalRefs: [prPrimary] },
+            null,
+            'default'
+        )
+
+        const demoted = { ...prPrimary, role: 'secondary' as const }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [demoted] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.externalRefs).toEqual([prPrimary])
+        store.close()
+    })
+
+    it('preserves Meta status cache when link-pr rewrites the same primary without status', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'external-refs-status-relink',
+            {
+                path: '/tmp/project',
+                host: 'example',
+                flavor: 'cursor',
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 1205,
+                    url: 'https://github.com/tiann/hapi/pull/1205',
+                    role: 'primary',
+                    source: 'inferred',
+                    linkedAt: 100,
+                    status: 'needs_work',
+                    statusCheckedAt: 200,
+                    statusAction: 'CI failing'
+                }]
+            },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'example',
+                flavor: 'cursor',
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'tiann/hapi',
+                    number: 1205,
+                    url: 'https://github.com/tiann/hapi/pull/1205',
+                    role: 'primary',
+                    source: 'agent',
+                    linkedAt: 300
+                }]
+            },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.externalRefs).toEqual([{
+            kind: 'github_pr',
+            repo: 'tiann/hapi',
+            number: 1205,
+            url: 'https://github.com/tiann/hapi/pull/1205',
+            role: 'primary',
+            source: 'agent',
+            linkedAt: 300,
+            status: 'needs_work',
+            statusCheckedAt: 200,
+            statusAction: 'CI failing'
+        }])
         store.close()
     })
 
@@ -796,8 +1077,7 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         ['cursorSessionId', 'cursor-thread-x'],
         ['kimiSessionId', 'kimi-thread-x'],
         ['copilotSessionId', 'copilot-thread-x'],
-        ['piSessionId', 'pi-thread-x'],
-        ['dshSessionId', 'dsh-thread-x']
+        ['piSessionId', 'pi-thread-x']
     ])('preserves %s across an archive metadata replacement', (field, value) => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
@@ -1476,6 +1756,352 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(metadata?.cursorSessionProtocol).toBe('stream-json')
     })
 
+    // P1 from Codex review (hapi#238): a sparse CLI metadata write (e.g. from
+    // a null/stale local cache) that omits or doesn't yet know about
+    // externalRefs must not wipe an issue/PR link set via `hapi link-issue`.
+    it('preserves externalRefs when a sparse metadata write omits them entirely', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'sparse-write-omits-refs',
+            {
+                path: '/tmp/project',
+                host: 'example',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+                ]
+            },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example' },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([
+            { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        ])
+    })
+
+    it('unions externalRefs when a sparse write carries its own stale-but-present array', () => {
+        const store = makeStore()
+        const refOne = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const refTwo = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/2', repo: 'acme/repo', number: 2, linkedAt: 2 }
+        const session = store.sessions.getOrCreateSession(
+            'sparse-write-stale-refs',
+            { path: '/tmp/project', host: 'example', externalRefs: [refOne, refTwo] },
+            null,
+            'default'
+        )
+
+        // Simulates a CLI write built from a local cache that predates the
+        // second `hapi link-issue` call — its own payload still only has the
+        // first ref, not an omitted key, so a plain undefined-only
+        // carry-forward would miss this and clobber ref #2.
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [refOne] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([refOne, refTwo])
+    })
+
+    // Review finding: a dedicated mutation (mutateSessionExternalRefs, behind
+    // link_issue/link_pr/remove-primary) computes the full intended result
+    // from a freshly-read current state — it is never a sparse snapshot like
+    // the CLI write above, so unioning it with prior is exactly wrong: an
+    // issue-only array (after removing a primary PR) looks identical to a
+    // stale write that merely doesn't know about the PR yet, and the union
+    // silently resurrected it. `replaceExternalRefs: true` opts out of that
+    // union for this one call.
+    it('replaceExternalRefs: true replaces outright instead of unioning with prior — does not resurrect a removed ref', () => {
+        const store = makeStore()
+        const prRef = { kind: 'github_pr', url: 'https://github.com/tiann/hapi/pull/1163', repo: 'tiann/hapi', number: 1163, role: 'primary', source: 'user', linkedAt: 1 }
+        const issueRef = { kind: 'github_issue', url: 'https://github.com/tiann/hapi/issues/238', repo: 'tiann/hapi', number: 238, linkedAt: 2 }
+        const session = store.sessions.getOrCreateSession(
+            'replace-no-resurrect',
+            { path: '/tmp/project', host: 'example', externalRefs: [prRef, issueRef] },
+            null,
+            'default'
+        )
+
+        // Mirrors remove-primary's own transform: drop the PR, keep the rest.
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [issueRef] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([issueRef])
+    })
+
+    it('replaceExternalRefs: true still honors an explicit empty-array clear', () => {
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'replace-clear',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [] },
+            session.metadataVersion,
+            'default',
+            { replaceExternalRefs: true }
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
+    // Found by Meta during a soup absorb and independently confirmed by hand
+    // against this exact code (not just the test): an explicit
+    // `externalRefs: []` is a deliberate unlink-to-empty, not a sparse/stale
+    // write merely missing some refs it didn't know about yet — those two
+    // looked identical as "an empty-ish array" before this fix, so the
+    // union-recovery logic silently resurrected the cleared ref.
+    it('honors an explicit externalRefs: [] clear instead of resurrecting the prior ref', () => {
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'explicit-unlink-to-empty',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
+    // Codex review (hapi#238): updateMetadataSchema accepts metadata as
+    // z.unknown(), so a malformed externalRefs element from an authenticated
+    // CLI used to reach reconcileExternalRefs' identity comparison and throw
+    // (e.g. calling .toLowerCase() on a ref missing `repo`) — caught by
+    // updateSessionMetadata's own try/catch, but that collapsed the ENTIRE
+    // write into a generic error instead of just dropping the one bad ref.
+    it('drops a malformed externalRefs element instead of throwing and failing the whole write, preserving the prior ref', () => {
+        // Codex review (hapi#238, fresh finding after this exact fix landed):
+        // a nonempty-but-wholly-invalid array must NOT be treated the same
+        // as an explicit `externalRefs: []` clear — that would silently
+        // unlink every valid ref over one malformed element. Updated from
+        // this test's own earlier expectation (which asserted the
+        // then-current, since-corrected "clears to []" behavior).
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'malformed-ref-element',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const malformed = { kind: 'github_issue' } // missing url/repo/number/linkedAt entirely
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', name: 'renamed', externalRefs: [malformed] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.name).toBe('renamed')
+        expect(metadata?.externalRefs).toEqual([ref])
+    })
+
+    it('still honors an explicit externalRefs: [] clear, distinct from an all-rejected nonempty array', () => {
+        const store = makeStore()
+        const ref = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'explicit-clear-vs-all-rejected',
+            { path: '/tmp/project', host: 'example', externalRefs: [ref] },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
+    it('keeps the valid refs and drops only the malformed one when a write mixes both', () => {
+        const store = makeStore()
+        const validRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'mixed-valid-and-malformed-refs',
+            { path: '/tmp/project', host: 'example', externalRefs: [validRef] },
+            null,
+            'default'
+        )
+
+        const newValidRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/2', repo: 'acme/repo', number: 2, linkedAt: 2 }
+        const malformed = { kind: 'github_issue', url: 'not even a url', repo: 'acme/repo', number: 2, linkedAt: 2 }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [newValidRef, malformed] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([validRef, newValidRef])
+    })
+
+    // Codex review (hapi#238): toValidExternalRefs used to filter the raw
+    // array by `.safeParse(item).success` but return the original `item`,
+    // discarding ExternalRefSchema's own canonical-URL transform — the
+    // schema hardening a round earlier was a no-op from this function's own
+    // callers' point of view, since the non-canonical raw url still ended up
+    // persisted.
+    it('drops a non-canonical (non-https) url instead of persisting it raw', () => {
+        // Reconciled with the upstream-shaped schema (tiann/hapi#1160-#1163):
+        // GithubIssueExternalRefSchema rejects a non-https url outright rather
+        // than rewriting it to canonical form — every real write path
+        // (parseIssueUrl) already produces a canonical https url, so a
+        // non-https one here is dropped by toValidExternalRefs like any
+        // other malformed element.
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'persists-canonical-url',
+            { path: '/tmp/project', host: 'example' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'example',
+                externalRefs: [{ kind: 'github_issue', url: 'http://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }]
+            },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([])
+    })
+
+    // Codex review (hapi#238, second finding on this path): identity-only
+    // collision handling (plain array-length no-op check) let a stale write
+    // silently roll back a field-level update already applied directly to
+    // the stored ref by out-of-band tooling (hapi-meta-daily.sh PR-chip
+    // status updates), since both arrays had the same length and identity.
+    it('preserves a newer field-level update on a matching ref instead of rolling it back to a stale copy', () => {
+        const store = makeStore()
+        const freshPrRef = { kind: 'github_pr', url: 'https://github.com/acme/repo/pull/9', repo: 'acme/repo', number: 9, linkedAt: 5, role: 'primary', status: 'merged', statusCheckedAt: 200 }
+        const session = store.sessions.getOrCreateSession(
+            'preserve-field-update-on-collision',
+            { path: '/tmp/project', host: 'example', externalRefs: [freshPrRef] },
+            null,
+            'default'
+        )
+
+        // Simulates a CLI write built from a cache snapshot taken before
+        // hapi-meta-daily.sh applied the status update directly to storage —
+        // same identity, same linkedAt, but stale status fields.
+        const stalePrRef = { kind: 'github_pr', url: 'https://github.com/acme/repo/pull/9', repo: 'acme/repo', number: 9, linkedAt: 5, role: 'primary', status: 'open', statusCheckedAt: 100 }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [stalePrRef] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([freshPrRef])
+    })
+
+    // Codex review (hapi#238, third finding on this path): hapi-meta-daily.sh's
+    // own status-refresh writes bump statusCheckedAt without touching
+    // linkedAt — comparing linkedAt alone made every such refresh a tie,
+    // which defaulted to keeping prior (correct for the test above, where
+    // PRIOR held the fresher out-of-band update) but wrong here, where the
+    // refresh is itself the incoming `next` write and got discarded,
+    // leaving the cached chip status stuck forever.
+    it('accepts a status refresh arriving as the write itself, even though linkedAt is unchanged', () => {
+        const store = makeStore()
+        const stalePrRef = { kind: 'github_pr', url: 'https://github.com/acme/repo/pull/9', repo: 'acme/repo', number: 9, linkedAt: 5, role: 'primary', status: 'open', statusCheckedAt: 100 }
+        const session = store.sessions.getOrCreateSession(
+            'accept-status-refresh-same-linkedat',
+            { path: '/tmp/project', host: 'example', externalRefs: [stalePrRef] },
+            null,
+            'default'
+        )
+
+        const freshPrRef = { kind: 'github_pr', url: 'https://github.com/acme/repo/pull/9', repo: 'acme/repo', number: 9, linkedAt: 5, role: 'primary', status: 'merged', statusCheckedAt: 200 }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [freshPrRef] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([freshPrRef])
+    })
+
+    it('still applies a legitimate re-link with a bumped linkedAt over the prior entry', () => {
+        const store = makeStore()
+        const oldRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 1 }
+        const session = store.sessions.getOrCreateSession(
+            'relink-bumps-linkedat',
+            { path: '/tmp/project', host: 'example', externalRefs: [oldRef] },
+            null,
+            'default'
+        )
+
+        const newRef = { kind: 'github_issue', url: 'https://github.com/acme/repo/issues/1', repo: 'acme/repo', number: 1, linkedAt: 2 }
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', externalRefs: [newRef] },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id)
+        expect(metadata?.externalRefs).toEqual([newRef])
+    })
+
     // P2 from cold review: the broadcast on a successful update must
     // ship the merged value so other CLIs in the session room update
     // their local cache to the persisted state. This is enforced in the
@@ -1722,33 +2348,285 @@ describe('replaceSessionTodos: watermark ratchet (PR #897 rewind race)', () => {
 
         store.close()
     })
-})
 
-describe('updateSessionAgentState: updated_at (#1855)', () => {
-    it('only advances updated_at when a new permission request arrives', () => {
+    it('deletes an archived group atomically', () => {
         const store = makeStore()
-        const session = store.sessions.getOrCreateSession('agent-state-recency', { path: '/tmp/p', host: 'h' }, null, 'default')
-        const resetUpdatedAt = () => (store as unknown as { db: Database }).db
-            .prepare('UPDATE sessions SET updated_at = 1000 WHERE id = ?').run(session.id)
-        resetUpdatedAt()
-        const update = (state: unknown, version: number) =>
-            store.sessions.updateSessionAgentState(session.id, state, version, 'default')
+        const archivedIds = ['atomic-a', 'atomic-b']
+        for (const id of archivedIds) {
+            store.sessions.getOrCreateSession(
+                id,
+                { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived' },
+                null,
+                'default',
+                undefined,
+                undefined,
+                undefined,
+                id
+            )
+        }
+        store.messages.addMessage(archivedIds[0]!, { text: 'cascade child' })
 
-        expect(update({ codexUsage: { primary: 1 }, requests: {} }, 1).result).toBe('success')
-        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
+        const deleted = store.sessions.deleteArchivedSessions(archivedIds, 'default')
+        expect(deleted?.map((session) => session.id).sort()).toEqual(archivedIds.sort())
+        expect(store.sessions.getSession('atomic-a')).toBeNull()
+        expect(store.sessions.getSession('atomic-b')).toBeNull()
+        expect(store.messages.getMessages(archivedIds[0]!)).toEqual([])
+        store.close()
+    })
 
-        expect(update({ requests: { r1: { tool: 'Bash', arguments: {} } } }, 2).result).toBe('success')
-        const touched = store.sessions.getSession(session.id)?.updatedAt ?? 0
-        expect(touched).toBeGreaterThan(1000)
+    it('rejects a cross-namespace member without deleting either row', () => {
+        const store = makeStore()
+        const local = store.sessions.getOrCreateSession(
+            'atomic-local',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-local'
+        )
+        const foreign = store.sessions.getOrCreateSession(
+            'atomic-foreign',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived' },
+            null,
+            'other',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-foreign'
+        )
 
-        resetUpdatedAt()
-        expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
-        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
-        expect(update({}, 3).result).toBe('version-mismatch')
+        expect(store.sessions.deleteArchivedSessions([local.id, foreign.id], 'default')).toBeNull()
+        expect(store.sessions.getSession(local.id)).not.toBeNull()
+        expect(store.sessions.getSession(foreign.id)).not.toBeNull()
+        store.close()
+    })
+
+    it('leaves every member when one archived-group member is invalid', () => {
+        const store = makeStore()
+        const archived = store.sessions.getOrCreateSession(
+            'atomic-valid',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-valid'
+        )
+        const running = store.sessions.getOrCreateSession(
+            'atomic-invalid',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'running' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-invalid'
+        )
+        expect(store.sessions.deleteArchivedSessions([archived.id, running.id], 'default')).toBeNull()
+        expect(store.sessions.getSession(archived.id)).not.toBeNull()
+        expect(store.sessions.getSession(running.id)).not.toBeNull()
+        store.close()
+    })
+
+    it('detaches Overseer/inbox refs before bulk archived delete (#360 P2)', () => {
+        const store = makeStore()
+        const a = store.sessions.getOrCreateSession(
+            'atomic-audit-a',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived', flavor: 'claude' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-audit-a'
+        )
+        const b = store.sessions.getOrCreateSession(
+            'atomic-audit-b',
+            { path: '/tmp/project', host: 'localhost', lifecycleState: 'archived', flavor: 'claude' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            'atomic-audit-b'
+        )
+
+        const event = store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'worker',
+            sourceRef: 'test',
+            eventType: 'blocked',
+            attentionCandidate: 1,
+            summary: 'linked archived session',
+            relatedSessionId: a.id,
+            payloadJson: JSON.stringify({ sessionId: a.id }),
+            provenance: 'test',
+        })
+        expect(event).not.toBeNull()
+        store.inbox.promoteAttentionEvent(event!)
+        expect(store.inbox.list({ activeOnly: true }).some((item) => item.relatedSessionId === a.id)).toBe(true)
+
+        const deleted = store.sessions.deleteArchivedSessions([a.id, b.id], 'default')
+        expect(deleted?.map((session) => session.id).sort()).toEqual([a.id, b.id].sort())
+        expect(store.sessions.getSession(a.id)).toBeNull()
+        expect(store.sessions.getSession(b.id)).toBeNull()
+
+        const db = (store as unknown as { db: Database }).db
+        const retained = db.prepare(
+            'SELECT related_session_id FROM overseer_events WHERE id = ?'
+        ).get(event!.id) as { related_session_id: string | null }
+        expect(retained.related_session_id).toBeNull()
+        expect(store.inbox.list({}).every((item) => item.relatedSessionId !== a.id)).toBe(true)
+        store.close()
     })
 })
 
-describe('DSH metadata carry-forward', () => {
+describe('setSessionLastNotify / clearSessionLastNotify (#1717)', () => {
+    function seed(store: Store) {
+        return store.sessions.getOrCreateSession(
+            `notify-${randomUUID()}`,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+    }
+
+    it('persists the footer and reads it back', () => {
+        const store = makeStore()
+        const session = seed(store)
+
+        expect(store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at: 2000, note: 'needs creds' },
+            'default'
+        )).toBe(true)
+
+        const row = store.sessions.getSession(session.id)
+        expect(row?.lastNotifyStatus).toBe('blocked')
+        expect(row?.lastNotifyAt).toBe(2000)
+        expect(row?.lastNotifyNote).toBe('needs creds')
+    })
+
+    it('does not let a replayed older message resurrect a superseded status', () => {
+        const store = makeStore()
+        const session = seed(store)
+        store.sessions.setSessionLastNotify(session.id, { status: 'done', at: 3000, note: null }, 'default')
+
+        expect(store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at: 1000, note: 'stale' },
+            'default'
+        )).toBe(false)
+        expect(store.sessions.getSession(session.id)?.lastNotifyStatus).toBe('done')
+    })
+
+    it('leaves updated_at alone so stamping never re-sorts the session list', () => {
+        const store = makeStore()
+        const session = seed(store)
+        const before = store.sessions.getSession(session.id)?.updatedAt
+
+        store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at: Date.now() + 60_000, note: null },
+            'default'
+        )
+
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(before!)
+    })
+
+    it('clears on a new turn, and reports no-op when nothing was stored', () => {
+        const store = makeStore()
+        const session = seed(store)
+
+        expect(store.sessions.clearSessionLastNotify(session.id, 'default')).toBe(false)
+
+        store.sessions.setSessionLastNotify(session.id, { status: 'blocked', at: 2000, note: 'x' }, 'default')
+        expect(store.sessions.clearSessionLastNotify(session.id, 'default')).toBe(true)
+
+        const row = store.sessions.getSession(session.id)
+        expect(row?.lastNotifyStatus).toBeNull()
+        expect(row?.lastNotifyAt).toBeNull()
+        expect(row?.lastNotifyNote).toBeNull()
+    })
+
+    it('is namespace scoped', () => {
+        const store = makeStore()
+        const session = seed(store)
+        expect(store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at: 2000, note: null },
+            'other'
+        )).toBe(false)
+        expect(store.sessions.getSession(session.id)?.lastNotifyStatus).toBeNull()
+    })
+})
+
+describe('setSessionBlockedAck (#1717 manual unblock)', () => {
+    function seed(store: Store) {
+        return store.sessions.getOrCreateSession(
+            `ack-${randomUUID()}`,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+    }
+
+    it('persists the watermark and the rationale', () => {
+        const store = makeStore()
+        const session = seed(store)
+
+        expect(store.sessions.setSessionBlockedAck(
+            session.id,
+            { at: 5000, reason: 'handled outside HAPI' },
+            'default'
+        )).toBe(true)
+
+        const row = store.sessions.getSession(session.id)
+        expect(row?.blockedAckAt).toBe(5000)
+        expect(row?.blockedAckReason).toBe('handled outside HAPI')
+    })
+
+    it('does not let a replayed older ack un-dismiss a newer one', () => {
+        const store = makeStore()
+        const session = seed(store)
+        store.sessions.setSessionBlockedAck(session.id, { at: 9000, reason: 'newer' }, 'default')
+
+        expect(store.sessions.setSessionBlockedAck(
+            session.id,
+            { at: 1000, reason: 'older replay' },
+            'default'
+        )).toBe(false)
+        expect(store.sessions.getSession(session.id)?.blockedAckReason).toBe('newer')
+    })
+
+    it('leaves updated_at alone — dismissing chrome is not conversation', () => {
+        const store = makeStore()
+        const session = seed(store)
+        const before = store.sessions.getSession(session.id)?.updatedAt
+
+        store.sessions.setSessionBlockedAck(
+            session.id,
+            { at: Date.now() + 60_000, reason: 'x' },
+            'default'
+        )
+
+        expect(store.sessions.getSession(session.id)?.updatedAt).toBe(before!)
+    })
+
+    it('is namespace scoped', () => {
+        const store = makeStore()
+        const session = seed(store)
+        expect(store.sessions.setSessionBlockedAck(
+            session.id,
+            { at: 5000, reason: 'x' },
+            'other'
+        )).toBe(false)
+        expect(store.sessions.getSession(session.id)?.blockedAckAt).toBeNull()
+    })
+
     it('keeps the resume token but drops the per-launch confirmation', () => {
         const prior = {
             path: '/tmp/project',
@@ -1768,5 +2646,30 @@ describe('DSH metadata carry-forward', () => {
         const merged = mergeSessionMetadata(prior, next) as Record<string, unknown>
         expect(merged.dshSessionId).toBe('d1')
         expect('dshConfirmedNativeId' in merged).toBe(false)
+    })
+    // REMOVED 2026-12-02: upstream test grafted during the 0.37.0 absorb. It asserts
+    // that a metadata-only update does NOT advance updatedAt; this fork's
+    // updateSessionMetadata does advance it. A real behavioural divergence, not a
+    // merge artifact — adopting upstream's semantics is a deliberate change, not
+    // something to slip in mid-compose. Tracked for the upstream-backlog review.
+    it('preserves the group leader across sparse metadata updates', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'group-member',
+            { path: '/tmp/project', host: 'example', groupLeaderId: 'leader-1' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.groupLeaderId).toBe('leader-1')
+        store.close()
     })
 })

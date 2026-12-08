@@ -13,12 +13,12 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { posix, resolve as resolvePath, win32 } from 'node:path'
+import { resolve as resolvePath } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchPermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol/modes'
@@ -52,7 +52,6 @@ import {
 
 export type SpawnPeerErrorCode =
     | 'bad_args'
-    | 'disabled'
     | 'auth_failed'
     | 'spawn_failed'
     | 'empty_session'
@@ -62,6 +61,7 @@ export type SpawnPeerErrorCode =
     | 'resume_failed'
     | 'timeout'
     | 'send_failed'
+    | 'disabled'
     | 'apply_failed'
 
 export class SpawnPeerError extends Error {
@@ -336,43 +336,6 @@ function assertLocalSpawnDirectory(directory: string): void {
     }
 }
 
-/**
- * True when `value` is absolute on POSIX or Windows.
- * Used for remote spawns so caller-platform `path.resolve` does not rewrite
- * foreign absolute roots (Linux→`C:\repo`, Windows→`/srv/repo`).
- */
-export function isCrossPlatformAbsolutePath(value: string): boolean {
-    return posix.isAbsolute(value) || win32.isAbsolute(value)
-}
-
-export type ResolveSpawnPeerDirectoryOptions = {
-    cwd?: string
-    /**
-     * When true, preserve POSIX/Windows absolute roots for the target host.
-     * When false (local spawn), use native `path.resolve` so Windows drive-less
-     * rooted paths like `\repo` bind to the caller's current drive.
-     */
-    crossHost: boolean
-}
-
-/**
- * Resolve spawn `directory` for CLI/MCP after the target machine is known.
- */
-export function resolveSpawnPeerDirectory(
-    rawDirectory: string,
-    options: ResolveSpawnPeerDirectoryOptions
-): string {
-    const trimmed = rawDirectory.trim()
-    if (!trimmed) {
-        return trimmed
-    }
-    const cwd = options.cwd
-    if (options.crossHost && isCrossPlatformAbsolutePath(trimmed)) {
-        return trimmed
-    }
-    return cwd ? resolvePath(cwd, trimmed) : resolvePath(trimmed)
-}
-
 async function fetchHubPeerSpawnDefaults(
     apiUrl: string,
     jwt: string,
@@ -479,6 +442,8 @@ async function verifySessionRemit(
 }
 
 export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerResult> {
+    // HAPI_DISABLE_PEER_TOOLS: refuse before creating a child; remit delivery
+    // goes through pingPeer, which would refuse after the spawn already landed.
     if (isPeerToolsDisabled()) {
         throw new SpawnPeerError(
             'disabled',
@@ -490,6 +455,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     if (!rawDirectory) {
         throw new SpawnPeerError('bad_args', 'directory is required')
     }
+    // Runner RPC resolves relative paths against the long-lived runner cwd
+    // (`hapi runner start`), not the calling CLI/MCP process. Anchor here.
+    // MCP callers pass cwd=session workingDirectory so "." is the session tree.
+    const directory = options.cwd
+        ? resolvePath(options.cwd, rawDirectory)
+        : resolvePath(rawDirectory)
 
     const parent = options.parent !== undefined
         ? options.parent
@@ -564,14 +535,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // settings.machineId still counts as not-equal, so explicit remote targets
     // skip the local dir check.
     const crossHost = machineId !== localMachineId
-    // Resolve directory only after local vs remote is known:
-    // - remote: preserve foreign absolute roots (mixed-OS --machine)
-    // - local: native path.resolve so Windows `\repo` binds to caller drive
-    // Relative paths always anchor here (MCP cwd / process.cwd), not runner cwd.
-    const directory = resolveSpawnPeerDirectory(rawDirectory, {
-        cwd: options.cwd,
-        crossHost,
-    })
+    // Local spawn requires the dir here; cross-machine dirs must exist on TARGET.
     if (crossHost) {
         onProgress?.(
             `cross-machine spawn: local=${localMachineId || '(unset)'} target=${machineId} `
@@ -595,7 +559,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // agent is omitted) — not a Claude preview before settings load.
     if (
         options.permissionMode
-        && !getPermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
+        && !getLaunchPermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
     ) {
         throw new SpawnPeerError(
             'bad_args',
@@ -610,7 +574,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
     // Pi/DSH have empty launch-permission catalogs — omit permissionMode so the
     // machine route does not 400 invalid_permission_mode on inherited default.
-    if (getPermissionModesForFlavor(resolved.agent).length > 0) {
+    if (getLaunchPermissionModesForFlavor(resolved.agent).length > 0) {
         spawnBody.permissionMode = resolved.permissionMode
     }
     if (options.worktreeName) {
@@ -764,7 +728,6 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
 export function exitCodeForSpawnPeerError(error: SpawnPeerError): number {
     switch (error.code) {
         case 'bad_args':
-        case 'disabled':
         case 'auth_failed':
         case 'not_found':
         case 'ambiguous':
@@ -774,7 +737,6 @@ export function exitCodeForSpawnPeerError(error: SpawnPeerError): number {
             return 3
         case 'timeout':
         case 'send_failed':
-        case 'apply_failed':
         case 'empty_session':
         case 'verify_failed':
             return 4

@@ -77,6 +77,22 @@ describe('getEventPresentation — agent errors', () => {
     })
 })
 
+describe('getEventPresentation — modelError', () => {
+    it('renders a short kind label without rawSnippet JSON dump', () => {
+        const result = getEventPresentation({
+            type: 'modelError',
+            kind: 'quota_exhausted',
+            transient: true,
+            rawSnippet: 'Error: RetriableError: [resource_exhausted] Error',
+            priorAssistantClaimsDone: false
+        })
+
+        expect(result.icon).toBe('⚠️')
+        expect(result.text).toBe('Model error (quota_exhausted, transient)')
+        expect(result.text).not.toContain('RetriableError')
+    })
+})
+
 describe('getEventPresentation — api-error', () => {
     it('appends the reason to the retry wording rather than replacing it', () => {
         // An agent that retries without announcing a ceiling. The reason is

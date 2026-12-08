@@ -1,6 +1,6 @@
+import type { BranchConversationRequest, BranchConversationResponse, AgyModelsResponse, ClaudeModelsResponse, AgentAvailabilityResponse, AgentQuotasResponse, CodexModelsResponse, CursorMigrateOutcome, CursorMigrateToAcpRequest, CursorChatStoreStatus, CursorModelsResponse, DeleteUploadResponse, DshModelsResponse, FileReadResponse, GitCommandResponse, GrokModelsResponse, KimiModelsResponse, CopilotModelsResponse, GrokReasoningEffortResponse, CopilotReasoningEffortResponse, KimiReasoningEffortResponse, ListDirectoryResponse, MachineListDirectoryResponse, MachinePathsExistsResponse, OpencodeModelsResponse, OpencodeModelVariantsResponse, OpencodeReasoningEffortResponse, PiModelsResponse, QueuedStateResponse, ReopenSessionResponse, SqliteStorageUsageResponse, HubSettingsResponse, KitchenStatusResponse, UpdateHubSettingsRequest, UsageQuotasResponse, UsageSummaryResponse, UploadFileResponse } from '@hapi/protocol/apiTypes'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
-import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -20,13 +20,19 @@ import type {
     ForkBoundary,
     ForkPreviewResponse,
     CodexCollaborationMode,
+    ClaudeLocalSessionsResponse,
+    ClaudeImportScriptResponse,
+    ClaudeImportSyncRequest,
+    ClaudeStatusResponse,
+    CursorImportableSessionsResponse,
+    CursorImportRequest,
+    CursorImportResponse,
     CopilotAgentMode,
     FileSearchResponse,
     MachinesResponse,
     MessageContextResponse,
     MessagesResponse,
     ClaudeImportSessionsResponse,
-    ClaudeLocalSessionsResponse,
     CursorImportSessionsResponse,
     CursorLocalSessionsResponse,
     OpencodeImportSessionsResponse,
@@ -40,6 +46,13 @@ import type {
     SlashCommandsResponse,
     SkillsResponse,
     SpawnResponse,
+    AssignableUsersResponse,
+    BoardItemCommentsResponse,
+    BoardItemsResponse,
+    BoardsResponse,
+    CreateBoardItemRequest,
+    CreateBoardItemResponse,
+    GetIssueTemplatesResponse,
     VisibilityPayload,
     HapiSessionExportResponse,
     HubHealthResponse,
@@ -50,49 +63,20 @@ import type {
     SessionsResponse,
     SessionContentSearchResponse
 } from '@/types/api'
-import type {
-    AgyModelsResponse,
-    AgentAvailabilityResponse,
-    AgentQuotasResponse,
-    CodexModelsResponse,
-    CursorMigrateOutcome,
-    CursorMigrateToAcpRequest,
-    CursorChatStoreStatus,
-    CursorModelsResponse,
-    DeleteUploadResponse,
-    DshModelsResponse,
-    FileReadResponse,
-    GitCommandResponse,
-    GrokModelsResponse,
-    KimiModelsResponse,
-    CopilotModelsResponse,
-    GrokReasoningEffortResponse,
-    CopilotReasoningEffortResponse,
-    KimiReasoningEffortResponse,
-    ListDirectoryResponse,
-    MachineListDirectoryResponse,
-    MachinePathsExistsResponse,
-    OpencodeModelsResponse,
-    OpencodeModelVariantsResponse,
-    OpencodeReasoningEffortResponse,
-    PiModelsResponse,
-    ClaudeModelsResponse,
-    QueuedStateResponse,
-    ReopenSessionResponse,
-    SqliteStorageUsageResponse,
-    HubSettingsResponse,
-    UpdateHubSettingsRequest,
-    UsageQuotasResponse,
-    UsageSummaryResponse,
-    UploadFileResponse
-} from '@hapi/protocol/apiTypes'
 import { fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
-import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
-import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
+import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode, PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
 
 import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
+import type { FleetUpgradePolicy, HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+
+export type UpgradeInfoResponse = {
+    offer: HubUpgradeOffer
+    policy: FleetUpgradePolicy
+    /** Soup tip platforms the hub can serve (Node tokens: win32, not windows). */
+    availablePlatforms?: Array<{ platform: string; arch: string }>
+}
 
 export type RetryIndeterminateMessageResponse =
     | { status: 'retried' | 'already-queued' | 'retry-unavailable'; localId: string | null }
@@ -151,9 +135,100 @@ export interface TranscriptionCredentialsUpdate {
     elevenLabsMaxDurationSeconds?: number | null
 }
 
-// Keep scoped content-search bodies comfortably below the Hub's 256 KiB
-// request limit. The remaining space covers the query, limit, and JSON body
-// framing; callers still get one merged result set for large visible scopes.
+type ApiClientOptions = {
+    baseUrl?: string
+    getToken?: () => string | null
+    onUnauthorized?: () => Promise<string | null>
+}
+
+type ErrorPayload = {
+    error?: unknown
+    code?: unknown
+}
+
+function parseErrorCode(bodyText: string): string | undefined {
+    try {
+        const parsed = JSON.parse(bodyText) as ErrorPayload
+        if (typeof parsed.code === 'string') return parsed.code
+        if (typeof parsed.error === 'string') return parsed.error
+        return undefined
+    } catch {
+        return undefined
+    }
+}
+
+function parseErrorDisplay(bodyText: string): string | undefined {
+    try {
+        const parsed = JSON.parse(bodyText) as ErrorPayload
+        if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) return parsed.error
+        return undefined
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * A reverse proxy in front of the hub (Cloudflare Tunnel is a documented
+ * deployment) can answer a failed request with its own branded HTML error page
+ * instead of the hub's JSON envelope — a 524 in particular yields a full
+ * `<!DOCTYPE html>` document. Interpolating that into an Error message is how a
+ * multi-KB page ends up rendered as a one-line status in the UI.
+ *
+ * Only HTML earns the placeholder. A short non-JSON body is kept: #2422
+ * documents the edge substituting `text/plain` `error code: 502`, which is the
+ * only information the caller has, so blanking it would destroy the signal that
+ * issue exists to recover. Everything else is length-capped.
+ *
+ * Callers must keep passing the *raw* body to `ApiError`'s `body` argument —
+ * `apiErrorMessage()` parses it to recover the hub's own message.
+ */
+function sanitizeErrorBodyForMessage(
+    bodyText: string,
+    contentType?: string | null,
+    maxLen = 300
+): string {
+    if (!bodyText) return ''
+    const trimmed = bodyText.trim()
+    const htmlByHeader = (contentType ?? '').toLowerCase().includes('text/html')
+    // Body prefix is the fallback signal: a sufficiently broken proxy can
+    // mislabel Content-Type, and some omit it entirely.
+    const htmlByBody = /^<!doctype html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)
+    if (htmlByHeader || htmlByBody) {
+        return `[non-JSON HTML error page, ${trimmed.length} chars]`
+    }
+    return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen)}…` : trimmed
+}
+
+/**
+ * User-facing message for a failed API call: unwrap the hub's human error
+ * string instead of leaking the raw `HTTP <status>: <body>` envelope.
+ */
+export function apiErrorMessage(error: unknown, fallback: string): string {
+    if (!(error instanceof ApiError)) {
+        return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback
+    }
+    return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
+}
+
+export class ApiError extends Error {
+    status: number
+    code?: string
+    body?: string
+
+    constructor(message: string, status: number, code?: string, body?: string) {
+        super(message)
+        this.name = 'ApiError'
+        this.status = status
+        this.code = code
+        this.body = body
+    }
+}
+
+// Chunk the visible-session scope so one oversized POST body cannot be rejected
+// outright. The hub refuses a scope it cannot serialize ("sessionIds too large",
+// 400) — this is the client half: split, fire in parallel, merge back into one
+// result set. Absent here, a large visible scope got that 400 and the search
+// silently returned nothing.
 const CONTENT_SEARCH_SCOPE_CHUNK_BYTES = 192 * 1024
 
 function chunkContentSearchSessionIds(sessionIds: readonly string[]): string[][] {
@@ -203,70 +278,12 @@ function mergeContentSearchResponses(
     }
 }
 
-type ApiClientOptions = {
-    baseUrl?: string
-    getToken?: () => string | null
-    onUnauthorized?: () => Promise<string | null>
-}
-
-type ErrorPayload = {
-    error?: unknown
-    code?: unknown
-}
-
-function parseErrorCode(bodyText: string): string | undefined {
-    try {
-        const parsed = JSON.parse(bodyText) as ErrorPayload
-        if (typeof parsed.code === 'string') return parsed.code
-        if (typeof parsed.error === 'string') return parsed.error
-        return undefined
-    } catch {
-        return undefined
-    }
-}
-
-function parseErrorDisplay(bodyText: string): string | undefined {
-    try {
-        const parsed = JSON.parse(bodyText) as ErrorPayload
-        if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) return parsed.error
-        return undefined
-    } catch {
-        return undefined
-    }
-}
-
-/**
- * User-facing message for a failed API call: unwrap the hub's human error
- * string instead of leaking the raw `HTTP <status>: <body>` envelope.
- */
-export function apiErrorMessage(error: unknown, fallback: string): string {
-    if (!(error instanceof ApiError)) {
-        return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback
-    }
-    return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
-}
-
-export class ApiError extends Error {
-    status: number
-    code?: string
-    body?: string
-
-    constructor(message: string, status: number, code?: string, body?: string) {
-        super(message)
-        this.name = 'ApiError'
-        this.status = status
-        this.code = code
-        this.body = body
-    }
-}
-
 export class ApiClient {
     readonly hubClock = new HubClock()
     private token: string
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
     private readonly onUnauthorized: (() => Promise<string | null>) | null
-    private followUpDefaultSupport: Promise<boolean> | null = null
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -326,7 +343,7 @@ export class ApiClient {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
+                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -359,7 +376,7 @@ export class ApiClient {
                 throw error
             }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -376,7 +393,7 @@ export class ApiClient {
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
-            const detail = text ? `: ${text}` : ''
+            const detail = text ? `: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}` : ''
             throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
         }
         return await res.json() as T
@@ -411,7 +428,7 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -628,6 +645,41 @@ export class ApiClient {
         })
     }
 
+    async syncClaudeSession(payload?: ClaudeImportSyncRequest): Promise<ClaudeImportScriptResponse> {
+        // 中文注释：提交本地 transcript 对应的 Claude session ID 列表，后端按这些会话直接导入到 Hapi。
+        return await this.request<ClaudeImportScriptResponse>('/api/claude/sync-session', {
+            method: 'POST',
+            ...(payload ? { body: JSON.stringify(payload) } : {})
+        })
+    }
+
+
+    async getClaudeStatus(): Promise<ClaudeStatusResponse> {
+        return await this.request<ClaudeStatusResponse>('/api/claude/status')
+    }
+
+    async getCursorImportableSessions(machineId?: string | null): Promise<CursorImportableSessionsResponse> {
+        const params = new URLSearchParams()
+        if (machineId?.trim()) params.set('machineId', machineId.trim())
+        const query = params.size ? `?${params.toString()}` : ''
+        return await this.request<CursorImportableSessionsResponse>(`/api/cursor/importable-sessions${query}`)
+    }
+
+    /**
+     * The bulk selections path (`/api/cursor/import`), distinct from
+     * `importCursorSessions` below, which is the session-picker path
+     * (`/api/cursor/import-sessions`, by session id). Both routes exist in the
+     * hub and both have live callers, so the layer merge collided on the NAME
+     * only — this one is renamed because it has one caller to the picker's three,
+     * and the picker's name matches its route.
+     */
+    async importCursorSelections(payload: CursorImportRequest): Promise<CursorImportResponse> {
+        return await this.request<CursorImportResponse>('/api/cursor/import', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
     async unsubscribePushNotifications(payload: PushUnsubscribePayload): Promise<void> {
         await this.request('/api/push/subscribe', {
             method: 'DELETE',
@@ -667,6 +719,7 @@ export class ApiClient {
             untilSeq?: number | null
             untilAt?: number | null
             epoch?: number | null
+            aroundId?: string | null
             limit?: number
         }
     ): Promise<MessagesResponse> {
@@ -691,6 +744,9 @@ export class ApiClient {
         }
         if (options.epoch !== undefined && options.epoch !== null) {
             params.set('epoch', `${options.epoch}`)
+        }
+        if (options.aroundId) {
+            params.set('aroundId', options.aroundId)
         }
         if (options.limit !== undefined && options.limit !== null) {
             params.set('limit', `${options.limit}`)
@@ -735,6 +791,9 @@ export class ApiClient {
             params.set('limit', `${limit}`)
         }
         const qs = params.toString()
+        // The signal is the point: file search runs per keystroke, so without
+        // it a superseded query stays in flight and can resolve AFTER a newer
+        // one and overwrite its results.
         return await this.request<FileSearchResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/files${qs ? `?${qs}` : ''}`, { signal })
     }
 
@@ -770,6 +829,10 @@ export class ApiClient {
     async readSessionFile(sessionId: string, path: string, maxBytes?: number): Promise<FileReadResponse> {
         const params = new URLSearchParams()
         params.set('path', path)
+        // Client half of the hub's bounded read (maxBytes / boundedFileReadSchema
+        // on GET /sessions/:id/file, restored in hub routes/git.ts). The hub
+        // accepted the bound and nothing ever sent it, so an inlined markdown
+        // image could pull an unbounded file back through the RPC.
         if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes))
         return await this.request<FileReadResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`)
     }
@@ -880,10 +943,6 @@ export class ApiClient {
         scheduledAt?: number | null,
         deliveryMode?: MessageDeliveryMode,
     ): Promise<void> {
-        // No explicit mode: the hub applies its follow-up default. Hubs that do
-        // not advertise one reject `default`, so ask those to queue instead.
-        const resolvedDeliveryMode = deliveryMode
-            ?? (await this.hubSupportsFollowUpDefault() ? 'default' : 'queue')
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
             body: JSON.stringify({
@@ -891,7 +950,7 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                deliveryMode: resolvedDeliveryMode,
+                deliveryMode: deliveryMode ?? undefined,
             })
         })
     }
@@ -1042,8 +1101,11 @@ export class ApiClient {
 
         if (!res.ok) {
             const detail = body?.error ?? text
+            // Sanitize inline, NOT at the `detail` assignment: `detail` is also
+            // the `body` argument below, and `apiErrorMessage()` parses that to
+            // recover the hub's own message.
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${detail}`,
+                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(detail, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1125,7 +1187,9 @@ export class ApiClient {
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
             return parsed
         }
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${text}`)
+        // Plain `Error`, not `ApiError`: `apiErrorMessage()` falls back to
+        // `.message` for non-`ApiError`, so a call-site fix cannot reach this one.
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
@@ -1149,14 +1213,10 @@ export class ApiClient {
         })
     }
 
-    async setModel(
-        sessionId: string,
-        model: { provider: string; modelId: string } | string | null,
-        options?: { effort: string | null }
-    ): Promise<void> {
+    async setModel(sessionId: string, model: { provider: string; modelId: string } | string | null): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
             method: 'POST',
-            body: JSON.stringify(options ? { model, effort: options.effort } : { model })
+            body: JSON.stringify({ model })
         })
     }
 
@@ -1217,6 +1277,99 @@ export class ApiClient {
         return await this.request<MachinesResponse>('/api/machines')
     }
 
+    async getBoards(): Promise<BoardsResponse> {
+        return await this.request<BoardsResponse>('/api/todo-boards')
+    }
+
+    async getBoardItems(boardId: string): Promise<BoardItemsResponse> {
+        return await this.request<BoardItemsResponse>(`/api/todo-boards/${encodeURIComponent(boardId)}/items`)
+    }
+
+    async addBoard(url: string): Promise<BoardsResponse> {
+        return await this.request<BoardsResponse>('/api/todo-boards', {
+            method: 'POST',
+            body: JSON.stringify({ url })
+        })
+    }
+
+    async removeBoard(boardId: string): Promise<BoardsResponse> {
+        return await this.request<BoardsResponse>(`/api/todo-boards/${encodeURIComponent(boardId)}`, {
+            method: 'DELETE'
+        })
+    }
+
+    async closeBoardItem(boardId: string, url: string, comment?: string): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/close`, {
+            method: 'POST',
+            body: JSON.stringify({ url, comment })
+        })
+    }
+
+    async reopenBoardItem(boardId: string, url: string, comment?: string): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/reopen`, {
+            method: 'POST',
+            body: JSON.stringify({ url, comment })
+        })
+    }
+
+    async commentOnBoardItem(boardId: string, url: string, body: string): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/comment`, {
+            method: 'POST',
+            body: JSON.stringify({ url, body })
+        })
+    }
+
+    async setBoardItemStatus(boardId: string, url: string, status: string | null, confirmCloses?: boolean): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/status`, {
+            method: 'POST',
+            body: JSON.stringify({ url, status, confirmCloses })
+        })
+    }
+
+    async editBoardItem(boardId: string, url: string, fields: { title?: string; body?: string }): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ url, ...fields })
+        })
+    }
+
+    async getBoardItemAssignableUsers(boardId: string, url: string, search?: string): Promise<AssignableUsersResponse> {
+        const query = new URLSearchParams({ url })
+        if (search) query.set('search', search)
+        return await this.request<AssignableUsersResponse>(
+            `/api/todo-boards/${encodeURIComponent(boardId)}/items/assignable-users?${query.toString()}`
+        )
+    }
+
+    async getBoardItemComments(boardId: string, url: string): Promise<BoardItemCommentsResponse> {
+        const query = new URLSearchParams({ url })
+        return await this.request<BoardItemCommentsResponse>(
+            `/api/todo-boards/${encodeURIComponent(boardId)}/items/comments?${query.toString()}`
+        )
+    }
+
+    async setBoardItemAssignees(boardId: string, url: string, addLogins: string[], removeLogins: string[]): Promise<void> {
+        await this.request(`/api/todo-boards/${encodeURIComponent(boardId)}/items/assignees`, {
+            method: 'POST',
+            body: JSON.stringify({ url, addLogins, removeLogins })
+        })
+    }
+
+    /** Always a live fetch — never cached hub-side beyond this one response (hapi#238). */
+    async getIssueTemplates(boardId: string, repo: string): Promise<GetIssueTemplatesResponse> {
+        const query = new URLSearchParams({ repo })
+        return await this.request<GetIssueTemplatesResponse>(
+            `/api/todo-boards/${encodeURIComponent(boardId)}/issue-templates?${query.toString()}`
+        )
+    }
+
+    async createBoardItem(boardId: string, payload: CreateBoardItemRequest): Promise<CreateBoardItemResponse> {
+        return await this.request<CreateBoardItemResponse>(`/api/todo-boards/${encodeURIComponent(boardId)}/items`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
     /** Pass an empty string to clear the custom name and fall back to the hostname. */
     async renameMachine(machineId: string, displayName: string): Promise<void> {
         await this.request(`/api/machines/${encodeURIComponent(machineId)}`, {
@@ -1225,30 +1378,23 @@ export class ApiClient {
         })
     }
 
+
+    async setSessionExternalRefs(
+        sessionId: string,
+        externalRefs: import('@/types/api').ExternalRef[]
+    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs`, {
+            method: 'PUT',
+            body: JSON.stringify({ externalRefs })
+        })
+    }
+
     async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {
         return await this.request<SqliteStorageUsageResponse>('/api/storage/sqlite')
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {
-        const settings = await this.request<HubSettingsResponse>('/api/hub-settings')
-        this.followUpDefaultSupport = Promise.resolve(settings.followUpDefault !== undefined)
-        return settings
-    }
-
-    /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
-    private hubSupportsFollowUpDefault(): Promise<boolean> {
-        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
-        const probe: Promise<boolean> = this.getHubSettings()
-            .then((settings) => settings.followUpDefault !== undefined)
-            .catch(() => {
-                // Another settings read may have succeeded meanwhile; use it.
-                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
-                // Queue this send; ask again on the next one.
-                this.followUpDefaultSupport = null
-                return false
-            })
-        this.followUpDefaultSupport = probe
-        return probe
+        return await this.request<HubSettingsResponse>('/api/hub-settings')
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {
@@ -1269,6 +1415,10 @@ export class ApiClient {
         return await this.request<UsageSummaryResponse>(`/api/usage/summary?${params.toString()}`)
     }
 
+    async getKitchenStatus(): Promise<KitchenStatusResponse> {
+        return await this.request<KitchenStatusResponse>('/api/kitchen-status')
+    }
+
     async getUsageQuotas(refresh?: boolean): Promise<UsageQuotasResponse> {
         return await this.request<UsageQuotasResponse>(`/api/usage/quotas${refresh ? '?refresh=1' : ''}`)
     }
@@ -1283,6 +1433,24 @@ export class ApiClient {
         return await this.request<{ message: string }>(
             `/api/machines/${encodeURIComponent(machineId)}/restart-runner`,
             { method: 'POST', body: '{}' }
+        )
+    }
+
+    async upgradeMachineRunner(machineId: string): Promise<{ message: string; response?: unknown }> {
+        return await this.request<{ message: string; response?: unknown }>(
+            `/api/machines/${encodeURIComponent(machineId)}/upgrade-runner`,
+            { method: 'POST', body: '{}' }
+        )
+    }
+
+    async getUpgradeInfo(): Promise<UpgradeInfoResponse> {
+        return await this.request<UpgradeInfoResponse>('/api/upgrade/offer')
+    }
+
+    async setFleetUpgradePolicy(policy: FleetUpgradePolicy): Promise<{ policy: FleetUpgradePolicy }> {
+        return await this.request<{ policy: FleetUpgradePolicy }>(
+            '/api/upgrade/policy',
+            { method: 'PUT', body: JSON.stringify({ policy }) }
         )
     }
 
@@ -1366,6 +1534,9 @@ export class ApiClient {
         )
     }
 
+    // Two consumers in this tree called this and there was no producer:
+    // BranchConversationDialog.tsx would have thrown "not a function" at
+    // runtime. Base and upstream both have it; the fork never did.
     async getMachineClaudeModels(machineId: string): Promise<ClaudeModelsResponse> {
         return await this.request<ClaudeModelsResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/claude-models`
@@ -1552,15 +1723,6 @@ export class ApiClient {
         })
     }
 
-    async setSessionExternalRefs(
-        sessionId: string,
-        externalRefs: import('@/types/api').ExternalRef[]
-    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
-        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs`, {
-            method: 'PUT',
-            body: JSON.stringify({ externalRefs })
-        })
-    }
 
     async upsertSessionExternalRef(
         sessionId: string,
@@ -1594,10 +1756,34 @@ export class ApiClient {
         })
     }
 
+    async linkIssue(sessionId: string, url: string): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/link-issue`, {
+            method: 'PATCH',
+            body: JSON.stringify({ url })
+        })
+    }
+
     async setSessionPinMode(sessionId: string, mode: 'none' | 'project' | 'global'): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/pin`, {
             method: 'PUT',
             body: JSON.stringify({ mode })
+        })
+    }
+
+    /** #1717: manually mark a blocked session as not blocked, with a rationale. */
+    async acknowledgeSessionBlocked(sessionId: string, reason: string): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
+            method: 'PUT',
+            body: JSON.stringify({ reason })
+        })
+    }
+
+    async deleteSession(sessionId: string, options?: { requireArchived?: boolean }): Promise<void> {
+        const params = new URLSearchParams()
+        if (options?.requireArchived) params.set('requireArchived', '1')
+        const suffix = params.size > 0 ? `?${params}` : ''
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}${suffix}`, {
+            method: 'DELETE'
         })
     }
 
@@ -1607,9 +1793,10 @@ export class ApiClient {
         })
     }
 
-    async deleteSession(sessionId: string): Promise<void> {
-        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-            method: 'DELETE'
+    async deleteArchivedSessions(options: { sessionIds: string[]; requireAllArchived: true }): Promise<void> {
+        await this.request('/api/sessions/delete-archived', {
+            method: 'POST',
+            body: JSON.stringify(options)
         })
     }
 
@@ -1840,5 +2027,122 @@ export class ApiClient {
             method: 'POST',
             body: JSON.stringify({})
         })
+    }
+
+    async fetchSystemEvents(params: {
+        limit?: number
+        beforeId?: number
+        sessionId?: string
+        attentionCandidate?: 0 | 1
+        eventType?: string
+    } = {}): Promise<{ total: number; events: unknown[] }> {
+        const query = new URLSearchParams()
+        if (params.limit !== undefined) query.set('limit', String(params.limit))
+        if (params.beforeId !== undefined) query.set('beforeId', String(params.beforeId))
+        if (params.sessionId) query.set('sessionId', params.sessionId)
+        if (params.attentionCandidate !== undefined) query.set('attentionCandidate', String(params.attentionCandidate))
+        if (params.eventType) query.set('eventType', params.eventType)
+        const suffix = query.toString()
+        return await this.request(`/api/system-events${suffix ? `?${suffix}` : ''}`)
+    }
+
+    async fetchInboxItems(params: {
+        limit?: number
+        activeOnly?: boolean
+        sessionId?: string
+    } = {}): Promise<{ total: number; items: unknown[] }> {
+        const query = new URLSearchParams()
+        if (params.limit !== undefined) query.set('limit', String(params.limit))
+        if (params.activeOnly) query.set('activeOnly', '1')
+        if (params.sessionId) query.set('sessionId', params.sessionId)
+        const suffix = query.toString()
+        return await this.request(`/api/inbox-items${suffix ? `?${suffix}` : ''}`)
+    }
+
+    async recordInboxOperatorAction(
+        inboxItemId: number,
+        action: import('@hapi/protocol').InboxOperatorAction,
+        feedback?: string | null,
+        snoozedUntil?: number | null
+    ): Promise<{ item: unknown }> {
+        return await this.request(`/api/inbox-items/${inboxItemId}/actions`, {
+            method: 'POST',
+            body: JSON.stringify({
+                action,
+                feedback: feedback ?? undefined,
+                snoozedUntil: snoozedUntil ?? undefined
+            })
+        })
+    }
+
+    async overseerConverse(
+        messages: import('@hapi/protocol').OverseerConverseMessage[],
+        opts: { relatedSessionId?: string | null; model?: string; profile?: string } = {}
+    ): Promise<import('@hapi/protocol').OverseerConverseResponse> {
+        return await this.request('/api/overseer/converse', {
+            method: 'POST',
+            body: JSON.stringify({
+                messages,
+                relatedSessionId: opts.relatedSessionId ?? undefined,
+                model: opts.model?.trim() || undefined,
+                profile: opts.profile || undefined
+            })
+        })
+    }
+
+    /** Hub-owned recent Overseer turns for talk-to / voice hydrate after reload. */
+    async fetchOverseerConverseRecent(
+        limit = 20
+    ): Promise<{ turns: import('@hapi/protocol').OverseerRecentConvoTurn[] }> {
+        const q = new URLSearchParams({ limit: String(limit) })
+        return await this.request(`/api/overseer/converse/recent?${q}`)
+    }
+
+    async fetchOverseerBrains(): Promise<{
+        profiles: import('@hapi/protocol').OverseerBrainProfileInfo[]
+        active: { profile: string; model: string | null } | null
+    }> {
+        return await this.request('/api/overseer/brains')
+    }
+
+    async fetchOverseerBrainModels(
+        profileId: string
+    ): Promise<{ profile: string; defaultModel: string | null; models: string[]; error?: string; reachable?: boolean }> {
+        return await this.request(`/api/overseer/brains/${encodeURIComponent(profileId)}/models`)
+    }
+
+    /** Persist the active brain (profile + optional model) — survives restart, no env bounce. */
+    async setOverseerActiveBrain(
+        profile: string,
+        model: string | null
+    ): Promise<{ active: { profile: string; model: string | null } }> {
+        return await this.request('/api/overseer/brain/active', {
+            method: 'PUT',
+            body: JSON.stringify({ profile, model })
+        })
+    }
+
+    async fetchOverseerIdentity(): Promise<{
+        identity: import('@hapi/protocol').OverseerIdentity
+        systemPrompt: string
+    }> {
+        return await this.request('/api/overseer/identity')
+    }
+
+    async pinSessionMessage(
+        sessionId: string,
+        input: { messageId: string; summary: string; targetMessageId?: string }
+    ): Promise<{ event: unknown }> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/pins`, {
+            method: 'POST',
+            body: JSON.stringify(input)
+        })
+    }
+
+    async unpinSessionMessage(sessionId: string, messageId: string): Promise<{ ok: boolean }> {
+        return await this.request(
+            `/api/sessions/${encodeURIComponent(sessionId)}/pins/${encodeURIComponent(messageId)}`,
+            { method: 'DELETE' }
+        )
     }
 }

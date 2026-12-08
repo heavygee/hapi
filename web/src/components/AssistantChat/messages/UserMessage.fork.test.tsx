@@ -7,6 +7,7 @@ import {
     ThreadPrimitive,
     unstable_useThreadMessageIds,
 } from '@assistant-ui/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { reduceChatBlocks } from '@/chat/reducer'
 import { reconcileChatBlocks } from '@/chat/reconcile'
@@ -171,13 +172,15 @@ function Harness({
 // must render on every user message that has a point — not only on the
 // last one. Mirrors e2e/opencode-fork-buttons.spec.ts, which covers the
 // same contract in a real browser.
+const forkTestQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
 describe('UserMessage historical fork affordance', () => {
     it('renders a Fork button on every user message that has a history point', async () => {
         const boundaryProbe: { id: string | null } = { id: null }
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={boundaryProbe} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         const userCards = await screen.findAllByText(/Fixture user message \d/)
         expect(userCards).toHaveLength(3)
@@ -191,9 +194,9 @@ describe('UserMessage historical fork affordance', () => {
     it('keeps current-only behavior on the latest completed boundary', async () => {
         const boundaryProbe: { id: string | null } = { id: null }
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={boundaryProbe} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await screen.findAllByText(/Fixture user message \d/)
         expect(boundaryProbe.id).toMatch(/^agent-text:/)
@@ -216,9 +219,9 @@ describe('UserMessage historical fork affordance', () => {
     ])('hides Fork and Rewind on both user and assistant cards during %s', async (_label, overrides) => {
         const boundaryProbe: { id: string | null } = { id: null }
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={boundaryProbe} metadataOverrides={overrides} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await screen.findAllByText(/Fixture user message \d/)
         expect(document.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(0)
@@ -237,9 +240,9 @@ describe('UserMessage historical fork affordance', () => {
     ])('hides Branch on both user and assistant cards during %s', async (_label, overrides) => {
         const boundaryProbe: { id: string | null } = { id: null }
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={boundaryProbe} metadataOverrides={overrides} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await screen.findAllByText(/Fixture user message \d/)
         expect(screen.queryByRole('button', { name: 'Branch with options' })).toBeNull()
@@ -248,9 +251,9 @@ describe('UserMessage historical fork affordance', () => {
     it('keeps Branch enabled on the latest user and assistant cards when history is unblocked', async () => {
         const boundaryProbe: { id: string | null } = { id: null }
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={boundaryProbe} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         const user = await screen.findByText('Fixture user message 3')
         const assistant = await screen.findByText('Fixture assistant reply 3')

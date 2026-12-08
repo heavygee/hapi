@@ -3,6 +3,7 @@ import {
     buildSessionWindowPath,
     getSessionListSelectionNavigation,
     isSessionSidebarHidden,
+    PRESERVE_SESSION_SIDEBAR_SCROLL,
     shouldShowSessionSidebar,
 } from './sessionNavigation'
 
@@ -41,5 +42,9 @@ describe('session separate-window navigation', () => {
         expect(shouldShowSessionSidebar('/sessions', { sidebar: 'hidden' })).toBe(true)
         expect(shouldShowSessionSidebar('/sessions/session-1', {})).toBe(true)
         expect(shouldShowSessionSidebar('/sessions/session-1', { sidebar: 'hidden' })).toBe(false)
+    })
+
+    it('skips router-wide scroll restoration for internal session navigation', () => {
+        expect(PRESERVE_SESSION_SIDEBAR_SCROLL).toEqual({ resetScroll: false })
     })
 })

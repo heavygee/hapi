@@ -7,25 +7,41 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, BLOCKED_NOTIFY_STALE_MS, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, type LocalResumeTarget, type ResumableSession, type SessionEndReason, buildOverseerSessionIdentity, deriveSeverity, mergeEventPayloadWithSession, operatorPinIdempotencyKey, type InboxOperatorAction, hasActiveSteeringTurn } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
+    MACHINE_CAPABILITIES,
 } from '@hapi/protocol/runnerCapabilities'
-import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
+import {
+    inferMachineArch,
+    machineTrailsUpgradeOffer,
+    type FleetUpgradePolicy,
+    type HubUpgradeOffer,
+    type RunnerSelfUpgradeResponse,
+} from '@hapi/protocol/upgradeChannel'
+import type { CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, ImplementCodexPlanResult, CopilotReasoningEffortResponse, KimiReasoningEffortResponse, AbortChunkedUploadResponse, InitChunkedUploadRequest, InitChunkedUploadResponse, UploadChunkResponse, BranchConversationRequest, BranchConversationResponse, OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
+import type { ExternalRef, AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent, BackgroundTask } from '@hapi/protocol/types'
+import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope, extractAssistantPlainText } from '@hapi/protocol/messages'
+import type { Server } from 'socket.io'
+import { randomUUID, createHash } from 'node:crypto'
+import { getEffectiveFleetUpgradePolicy } from '../upgrade/fleetUpgradePolicy'
+import { runFleetUpgradeScheduleTick } from '../upgrade/fleetUpgradeOrchestrator'
+import {
+    FLEET_UPGRADE_DRAIN_REFUSED_CODE,
+    clearFleetUpgradeDrain,
+    fleetUpgradeDrainRefuseMessage,
+    isFleetUpgradeDrainArmed,
+} from '../upgrade/fleetUpgradeDrain'
+import { touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
+import { tickHubLocalLayerBSchedule } from '../upgrade/hubLayerBRuntime'
+import type { Store, SettingsStore, CancelQueuedMessageResult, ListSystemEventsOptions, StoredSystemEvent, InsertSystemEventInput } from '../store'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
-import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { upsertExternalRef, type SteerQueuedMessageResponse, MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
-import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
-import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
-import type { Server } from 'socket.io'
-import { createHash, randomUUID } from 'node:crypto'
-import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
-import type { Store, CancelQueuedMessageResult } from '../store'
 import type { StoredMessage } from '../store/types'
 import type {
     MessageContentSearchMatch,
@@ -39,10 +55,12 @@ import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../curso
 import { toAttachedJob } from '../store/sessionJobs'
 import {
     buildJobTerminalWakePrompt,
-    buildJobWakeLocalId,
     isTerminalJobStatus,
     waitUntilSessionActive,
+    buildJobWakeLocalId,
 } from './sessionJobWake'
+import { isTransientArtifactBuildFailure } from '../upgrade/cliArtifact'
+import { executeSessionRelay } from './sessionRelay'
 import { SessionReceiptService } from './sessionReceiptService'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
@@ -50,53 +68,35 @@ import { EventPublisher, type SyncEventListener } from './eventPublisher'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
+import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
-import {
-    RpcGateway,
-    RpcTargetMissingError,
-    RunnerStopRpcError,
-    type FileSearchOptions,
-    type RpcCodexModel,
-    type RpcCommandResponse,
-    type RpcDeleteUploadResponse,
-    type RpcGeneratedImageResponse,
-    type RpcListDirectoryResponse,
-    type RpcStatFilesResponse,
-    type RpcListAgyModelsResponse,
-    type RpcListPiModelsResponse,
-    type RpcListClaudeModelsResponse,
-    type RpcListCodexModelsResponse,
-    type RpcListPiSessionsResponse,
-    type RpcListOpencodeSessionsResponse,
-    type RpcArchiveCodexSessionResponse,
-    type RpcListCursorModelsResponse,
-    type RpcListOpencodeModelsResponse,
-    type RpcListOpencodeModelVariantsResponse,
-    type RpcListGrokModelsResponse,
-    type RpcListDshModelsResponse,
-    type RpcListCopilotModelsResponse,
-    type RpcListKimiModelsResponse,
-    type RpcListGrokReasoningEffortOptionsResponse,
-    type RpcListOpencodeReasoningEffortOptionsResponse,
-    type RpcCursorModel,
-    type RpcCursorChatStoreStatus,
-    type RpcOpencodeModel,
-    type RpcPathExistsResponse,
-    type RpcReadFileResponse,
-    type RpcUploadFileResponse
-} from './rpcGateway'
+import { RpcGateway, RpcTargetMissingError, RunnerStopRpcError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcListOpencodeSessionsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
+import { OverseerEventRecorder, toSessionSnapshot } from './overseerEventRecorder'
+import { createOverseerLlmFallbackClient } from './overseerLlmFallback'
+import { loadOverseerLlmFallbackConfig, redactOverseerLlmBaseUrlForLog } from './overseerLlmFallbackConfig'
+import { OverseerEntity } from './overseerEntity'
+import type { ListInboxItemsOptions, StoredInboxItem } from '../store/inboxItems'
+import { armResumePeerMint, clearResumePeerMint } from '../web/pendingResumePeerMint'
+import { buildProvenanceDiagnostics } from './provenanceDiagnostics'
+import type { ProvenanceDiagnostics } from '@hapi/protocol/provenanceDiagnostics'
+import {
+    defaultProvenanceMessageScanOptions,
+    type ProvenanceMessageScanOptions,
+} from '@hapi/protocol/provenanceMessageAudit'
+import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage } from './workGraphNotifyIngest'
+
+/** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
+const NOTIFY_BACKFILL_MAX_SESSIONS = 200
+const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { ingestNotifySummaryFromMessage } from './workGraphNotifyIngest'
-import { MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
-import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
 import {
     readAutoBridgeTransientModelErrorsEnabled,
@@ -122,7 +122,6 @@ export type {
     RpcListPiModelsResponse,
     RpcListClaudeModelsResponse,
     RpcListCodexModelsResponse,
-    RpcListPiSessionsResponse,
     RpcListCursorModelsResponse,
     RpcListOpencodeModelsResponse,
     RpcListOpencodeModelVariantsResponse,
@@ -164,6 +163,17 @@ export type LocalResumePrepareResult =
 export type LocalHandoffResult =
     | { type: 'success' }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'already_local' | 'handoff_failed' | 'control_mode_not_applicable' }
+
+/** Archive refused: CLI is still connected (or runner says still alive) but session RPC is missing. */
+export class SessionArchiveUncontrollableError extends Error {
+    readonly sessionId: string
+
+    constructor(sessionId: string) {
+        super('Session is connected but not controllable. Reopen or restart the CLI on that machine.')
+        this.name = 'SessionArchiveUncontrollableError'
+        this.sessionId = sessionId
+    }
+}
 
 export type ClearOpencodeSessionResult =
     | { type: 'success'; sessionId: string }
@@ -226,6 +236,17 @@ function extractClaudeUserMessageTextFromAgentOutput(content: unknown): string |
     return extractUserMessageText(message.content)
 }
 
+export type SyncEngineOptions = {
+    /**
+     * Resolve the current hub upgrade offer (channel + version + optional artifact).
+     * Optional platform/arch select a matching soup tip / compile target — do not
+     * assume hub `process.platform` (heavygee/hapi#284).
+     */
+    getUpgradeOffer?: (platform?: string, arch?: string) => HubUpgradeOffer
+    /** Ensure hub-artifact bytes exist; returns offer with sha256 filled. */
+    prepareArtifactOffer?: (offer: HubUpgradeOffer, platform: string, arch: string) => Promise<HubUpgradeOffer>
+    }
+
 /** What the receipt service watches in a session; snapshotted before an in-place patch. */
 type WatchedState = { thinking: boolean; active: boolean }
 
@@ -256,13 +277,23 @@ export class SyncEngine {
     private readonly titleSuggestionService: TitleSuggestionService
     private readonly inputTranslationService: InputTranslationService
     private readonly automaticTitleSuggestionService: AutomaticTitleSuggestionService
-    /** Completed turns whose final chat message may still be in transit. */
+    /** Sessions whose turn already reported completion, so one turn fires once. */
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
+    private readonly overseerEvents: OverseerEventRecorder
+    private readonly overseerByNamespace: Map<string, OverseerEntity>
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
+    // Tails for in-flight resume/reopen so concurrent callers SHARE one startup
+    // instead of each starting its own. Without these the second caller saw the
+    // codexResumePending fence the first had just written, read it as a stale
+    // pending resume, and tried to reconcile it — stopping the very startup it
+    // was supposed to join. isPtySession() existed here but was called from
+    // nowhere, which is what gave the omission away.
+    private readonly resumeTails = new Map<string, Promise<ResumeSessionResult>>()
+    private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly ptyResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
     private readonly ptyResumeQuarantinedIds = new Set<string>()
@@ -276,9 +307,6 @@ export class SyncEngine {
     private readonly scratchlistUploadTails = new Map<string, Promise<unknown>>()
     /** Coalesce duplicate clear requests so retries cannot spawn two fresh sessions. */
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
-    /** Coalesce concurrent resume/reopen requests so parallel callers share in-flight startup. */
-    private readonly resumeTails = new Map<string, Promise<ResumeSessionResult>>()
-    private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
     private readonly followUpSteerChains = new Map<string, Promise<void>>()
@@ -292,6 +320,23 @@ export class SyncEngine {
     /** Base delay for wake retries; tests may lower this. */
     private jobWakeRetryBaseMs = 1_000
     private static readonly JOB_WAKE_RETRY_MAX_ATTEMPTS = 8
+    /**
+     * Coalesce concurrent banner Upgrade / push calls for the same machine so
+     * the runner's "already in progress" reply is not toasted as upgrade_failed.
+     */
+    private readonly fleetUpgradeInFlight = new Map<
+        string,
+        Promise<
+            | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
+            | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
+        >
+    >()
+    /** Per-machine wall-clock cooldown for successful / hard-fail auto attempts. */
+    private readonly fleetUpgradeAttemptAt = new Map<string, number>()
+    private lastAutoUpgradeOfferKey: string | null = null
+    private static readonly FLEET_UPGRADE_COOLDOWN_MS = 15 * 60_000
+    private readonly getUpgradeOffer: ((platform?: string, arch?: string) => HubUpgradeOffer) | null
+    private readonly prepareArtifactOffer: SyncEngineOptions['prepareArtifactOffer']
     /**
      * Single-flight + last-good caches for session enumerations. The backing
      * RPCs can queue for tens of seconds behind a busy engine (mid-turn or
@@ -363,7 +408,10 @@ export class SyncEngine {
         private readonly io: Server,
         rpcRegistry: RpcRegistry,
         sseManager: SSEManager,
+        options?: SyncEngineOptions,
     ) {
+        this.getUpgradeOffer = options?.getUpgradeOffer ?? null
+        this.prepareArtifactOffer = options?.prepareArtifactOffer
         this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
             // mergeSessionData is the single choke point that deletes rows for
@@ -391,7 +439,7 @@ export class SyncEngine {
                 this.sessionCache.refreshConversationContent(event.sessionId)
             }
         })
-        this.machineCache = new MachineCache(store, this.eventPublisher)
+        this.machineCache = new MachineCache(store, this.eventPublisher, rpcRegistry)
         this.inputTranslationService = createInputTranslationService()
         this.messageService = new MessageService(
             store,
@@ -407,11 +455,37 @@ export class SyncEngine {
             }
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
+        // The service, its own test, and every metadata field it writes were
+        // present; nothing constructed it, so no session was ever auto-titled.
         this.automaticTitleSuggestionService = new AutomaticTitleSuggestionService(
             this.sessionCache,
             this.titleSuggestionService
         )
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        const llmFallbackConfig = loadOverseerLlmFallbackConfig()
+        const llmFallback = llmFallbackConfig.enabled
+            ? createOverseerLlmFallbackClient(llmFallbackConfig)
+            : null
+        if (llmFallbackConfig.enabled) {
+            console.log(
+                `[overseer] LLM summary fallback ENABLED (api=${llmFallbackConfig.api}, model=${llmFallbackConfig.model}, base=${redactOverseerLlmBaseUrlForLog(llmFallbackConfig.baseUrl)})`
+            )
+        } else if (llmFallbackConfig.reasonDisabled !== 'flag_off') {
+            console.warn(`[overseer] LLM summary fallback disabled (${llmFallbackConfig.reasonDisabled})`)
+        }
+        this.overseerEvents = new OverseerEventRecorder(store.events, store.inbox, {
+            llmFallback,
+            onAsyncSystemEvent: (sessionId) => {
+                this.eventPublisher.emit({ type: 'session-updated', sessionId })
+            }
+        })
+        this.overseerByNamespace = new Map()
+        // Default namespace entity — most tests call getOverseer() with no arg.
+        this.overseerByNamespace.set('default', this.createOverseerForNamespace('default'))
+        // Close turns left open across hub restart before reloading sessions —
+        // otherwise a mid-turn crash leaves an open DB row that never closes
+        // (thinking resets to false; no transition fires recordTurn). Soup
+        // tip-forward dropped this call present on fork main (#360 P2).
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
@@ -537,6 +611,84 @@ export class SyncEngine {
 
     getSessions(): Session[] {
         return this.sessionCache.getSessions()
+    }
+
+    /**
+     * Operator manually marks a session unblocked (#1717).
+     *
+     * Two effects, deliberately: it dismisses the chrome, AND it writes a
+     * work-graph event. Replying to an agent leaves the rationale in the
+     * transcript for anyone (or the overseer) to read later; dismissing
+     * silently would leave a state change with no "why", which is exactly the
+     * gap the reason prompt exists to close.
+     */
+    acknowledgeSessionBlocked(sessionId: string, reason: string): { at: number; reason: string } | null {
+        const session = this.getSession(sessionId)
+        if (!session) return null
+
+        const priorNotify = session.lastNotify ?? null
+        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason)
+        if (!ack) return null
+
+        try {
+            this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
+                sessionId,
+                ownerUserId: this.hubOwnerUserId,
+                reason,
+                acknowledgedAt: ack.at,
+                priorNotify: priorNotify
+            }), { ts: ack.at })
+        } catch (error) {
+            // Best-effort ledger capture — never fail the operator's dismissal
+            // because the event log rejected the row.
+            console.error('[work-graph] operator_unblock capture failed', error)
+        }
+
+        return ack
+    }
+
+    /**
+     * One-shot startup backfill for the blocked session-list chrome (#1717).
+     *
+     * `lastNotify` is normally stamped as messages arrive, so a hub upgraded
+     * mid-flight would show nothing until every agent speaks again. Rather than
+     * rescan every session's history (600+ sessions x 200 messages), only look
+     * at sessions that moved inside the staleness window the UI actually
+     * renders loudly — anything older would be drawn muted anyway.
+     *
+     * Sessions with no footer in their last few messages are rescanned on each
+     * restart. That is accepted: the candidate set is already bounded by both
+     * the 24h window and `NOTIFY_BACKFILL_MAX_SESSIONS`, and a "we looked and
+     * found nothing" marker would be more state than the scan costs.
+     */
+    backfillRecentNotifySignals(options: { now?: number; maxSessions?: number } = {}): number {
+        const now = options.now ?? Date.now()
+        const maxSessions = options.maxSessions ?? NOTIFY_BACKFILL_MAX_SESSIONS
+        const candidates = this.sessionCache.getSessions()
+            .filter((session) => !session.lastNotify
+                && now - session.updatedAt <= BLOCKED_NOTIFY_STALE_MS)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, maxSessions)
+
+        let stamped = 0
+        for (const session of candidates) {
+            const messages = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN)
+            // Newest first: the most recent footer is the session's current
+            // self-report, and older ones have already been superseded.
+            for (let index = messages.length - 1; index >= 0; index -= 1) {
+                const message = messages[index]!
+                // Stop at the newest operator prompt. Anything older was already
+                // answered, and clear-on-new-turn deliberately erased it — a
+                // restart must not resurrect a blocker the operator dealt with.
+                if (isOperatorReplyMessage(message.content)) break
+                const signal = extractSessionNotifySignal(message.content, message.createdAt)
+                if (!signal) continue
+                this.sessionCache.setSessionLastNotify(session.id, signal)
+                stamped += 1
+                break
+            }
+        }
+        return stamped
     }
 
     private resolveOnlineMachineForSession(
@@ -796,6 +948,27 @@ export class SyncEngine {
         return this.machineCache.getOnlineMachinesByNamespace(namespace)
     }
 
+    getProvenanceDiagnostics(
+        namespace: string,
+        options?: { messageScan?: ProvenanceMessageScanOptions | false }
+    ): ProvenanceDiagnostics {
+        const scanOptions = options?.messageScan === false
+            ? null
+            : (options?.messageScan ?? defaultProvenanceMessageScanOptions())
+        const messageAudit = scanOptions
+            ? this.store.scanUnverifiedPeerMessages(namespace, scanOptions)
+            : null
+
+        return buildProvenanceDiagnostics({
+            sessions: this.getSessionsByNamespace(namespace),
+            machines: this.getOnlineMachinesByNamespace(namespace),
+            getStoredMachine: (machineId) => this.store.machines.getMachineByNamespace(machineId, namespace),
+            hasLiveRpcHandler: (method) => this.rpcGateway.hasLiveHandler(method),
+            unverifiedPeerMessages: messageAudit?.rows,
+            messageScan: messageAudit?.meta ?? null,
+        })
+    }
+
     async renameMachine(machineId: string, displayName: string): Promise<void> {
         return this.machineCache.renameMachine(machineId, displayName)
     }
@@ -808,8 +981,12 @@ export class SyncEngine {
             after?: { at: number; seq: number } | null
             until?: { at: number; seq: number } | null
             epoch?: number | null
+            aroundId?: string | null
         }
-    ): MessagesResponse {
+    ): MessagesResponse | null {
+        if (options.aroundId) {
+            return this.messageService.getMessagesAround(sessionId, options.aroundId, { limit: options.limit })
+        }
         return this.messageService.getMessagesPage(sessionId, options)
     }
 
@@ -900,6 +1077,11 @@ export class SyncEngine {
             // Connect publishes machine-update-state (active=1 in SQLite) before the
             // first heartbeat. Requeue here so wake recovery is not skipped when
             // handleMachineAlive later sees wasActive already true.
+            //
+            // wasActive MUST be sampled before the refresh. The absorb left a
+            // second refreshMachine() above this read, so the machine was always
+            // already active by the time wasActive was taken and the transition
+            // never fired.
             const wasActive = this.machineCache.getMachine(event.machineId)?.active === true
             const refreshed = this.machineCache.refreshMachine(event.machineId)
             const nowActive = refreshed?.active === true
@@ -908,6 +1090,9 @@ export class SyncEngine {
                 // And receipts that were waiting for a session on it.
                 this.receiptService?.retryPending()
             }
+            void this.maybeFleetUpgradeMachine(event.machineId, { source: 'machine-updated' }).catch((error) => {
+                console.warn('[fleet-upgrade] offer resolution failed', error)
+            })
             return
         }
 
@@ -924,6 +1109,19 @@ export class SyncEngine {
                 this.sessionCache.refreshSession(event.sessionId)
             }
             this.sessionCache.syncReadState(event.sessionId)
+            const session = this.getSession(event.sessionId)
+            if (session && 'message' in event && event.message) {
+                const storedSession = this.store.sessions.getSession(event.sessionId)
+                this.overseerEvents.onAgentMessage(
+                    toSessionSnapshot(session, storedSession?.tag ?? null),
+                    event.message.id,
+                    event.message.content,
+                    event.message.createdAt,
+                    { thinking: session.thinking }
+                ).catch((error) => {
+                    console.error('[overseer] onAgentMessage failed', error)
+                })
+            }
         }
 
         // Emit chat updates before ledger capture so SSE is not blocked on
@@ -945,6 +1143,17 @@ export class SyncEngine {
             // Capture is independent of chat display settings (#1462/#1464).
             const session = this.getSession(event.sessionId)
             if (session) {
+                // #1717: stamp the footer onto the session first, so the
+                // blocked session-list chrome is not hostage to work-graph
+                // validation bounds failing on the same message.
+                const notifySignal = extractSessionNotifySignal(
+                    event.message.content,
+                    event.message.createdAt
+                )
+                if (notifySignal) {
+                    this.sessionCache.setSessionLastNotify(session.id, notifySignal)
+                }
+
                 try {
                     ingestNotifySummaryFromMessage({
                         store: this.store,
@@ -961,6 +1170,203 @@ export class SyncEngine {
                 }
             }
         }
+    }
+
+    pinSessionMessage(
+        sessionId: string,
+        input: { messageId: string; summary: string; targetMessageId?: string | null }
+    ): StoredSystemEvent | null {
+        const session = this.getSession(sessionId)
+        if (!session) return null
+        const stored = this.store.sessions.getSession(sessionId)
+        const identity = buildOverseerSessionIdentity({
+            id: session.id,
+            flavor: session.metadata?.flavor ?? 'claude',
+            tag: stored?.tag ?? null,
+            metadata: session.metadata
+        })
+        const summary = input.summary.trim().slice(0, 500) || 'Pinned message'
+        const payloadJson = mergeEventPayloadWithSession(
+            {
+                messageId: input.messageId,
+                targetMessageId: input.targetMessageId ?? null
+            },
+            identity
+        )
+        return this.store.events.insert({
+            ts: Date.now(),
+            sourceKind: 'operator',
+            sourceRef: sessionId,
+            eventType: 'operator_pin',
+            attentionCandidate: 0,
+            operatorActionRequired: 0,
+            summary,
+            relatedSessionId: sessionId,
+            provenance: 'operator pin from Session Log / message actions',
+            idempotencyKey: operatorPinIdempotencyKey(sessionId, input.messageId),
+            payloadJson,
+            severity: deriveSeverity('operator_pin')
+        })
+    }
+
+    unpinSessionMessage(sessionId: string, messageId: string): boolean {
+        return this.store.events.deleteByIdempotencyKey(
+            operatorPinIdempotencyKey(sessionId, messageId)
+        )
+    }
+
+    isSessionMessagePinned(sessionId: string, messageId: string): boolean {
+        return this.store.events.findByIdempotencyKey(
+            operatorPinIdempotencyKey(sessionId, messageId)
+        ) != null
+    }
+
+    getOverseer(namespace = 'default'): OverseerEntity {
+        const key = namespace.trim() || 'default'
+        let entity = this.overseerByNamespace.get(key)
+        if (!entity) {
+            entity = this.createOverseerForNamespace(key)
+            this.overseerByNamespace.set(key, entity)
+        }
+        return entity
+    }
+
+    /** Hub settings KV (persisted active brain, etc.) — see SettingsStore. */
+    getSettings(): SettingsStore {
+        return this.store.settings
+    }
+
+    private createOverseerForNamespace(namespace: string): OverseerEntity {
+        return new OverseerEntity({
+            events: this.store.events,
+            inbox: this.store.inbox,
+            messages: this.store.messages,
+            namespace,
+            getSession: (sessionId) => {
+                const access = this.resolveSessionAccess(sessionId, namespace)
+                return access.ok ? access.session : undefined
+            },
+            getSessions: () => this.getSessionsByNamespace(namespace),
+            relayToSession: async ({ sessionId, message, namespace: relayNs = namespace }) => {
+                return executeSessionRelay(
+                    {
+                        getSession: (id) => {
+                            const access = this.resolveSessionAccess(id, relayNs)
+                            return access.ok ? { active: access.session.active } : undefined
+                        },
+                        resumeSession: (id, ns) => this.resumeSession(id, ns, { allowFreshSpawn: false }),
+                        sendMessage: (id, payload) => this.sendMessage(id, payload)
+                    },
+                    { sessionId, message, namespace: relayNs }
+                )
+            }
+        })
+    }
+
+    getSystemEvents(options: ListSystemEventsOptions = {}): StoredSystemEvent[] {
+        return this.overseerEvents.list(options)
+    }
+
+    getSystemEventCount(namespace?: string | null): number {
+        return this.overseerEvents.count(namespace)
+    }
+
+    /**
+     * Channel ingest path for ContributionState / external producers.
+     * Uses store-level insertSystemEvent (idempotency dedupe). Does not mutate
+     * session metadata, mark GitHub notifications read, or write session
+     * transcript messages (ADR-001).
+     *
+     * Non-deduped attention=1 events with relatedSessionId are promoted into
+     * the operator inbox. Deduped replays return the prior row without
+     * re-promoting or mutating inbox.
+     */
+    /**
+     * System events are keyed by a global idempotency string. Session-linked
+     * rows must resolve in the caller's namespace; session-less rows stay
+     * owner-only (`default`) until events carry a namespace column (#360 P1).
+     */
+    systemEventInNamespace(event: StoredSystemEvent, namespace = 'default'): boolean {
+        const ns = namespace.trim() || 'default'
+        const related = event.relatedSessionId?.trim()
+        if (!related) return ns === 'default'
+        return this.resolveSessionAccess(related, ns).ok
+    }
+
+    insertChannelSystemEvent(
+        input: InsertSystemEventInput,
+        namespace = 'default'
+    ): { event: StoredSystemEvent; deduped: boolean } | 'forbidden' | null {
+        if (input.sourceKind !== 'channel') {
+            throw new Error('insertChannelSystemEvent requires sourceKind channel')
+        }
+        if (input.idempotencyKey) {
+            const existing = this.store.events.getByIdempotencyKey(input.idempotencyKey)
+            if (existing) {
+                // Deduped replay must not leak another namespace's payload (#360 P1).
+                if (!this.systemEventInNamespace(existing, namespace)) {
+                    return 'forbidden'
+                }
+                return { event: existing, deduped: true }
+            }
+        }
+        // New session-less channel rows are owner-only until events grow a
+        // namespace column — same gate as convo_turn writes (#360 P1).
+        const related = input.relatedSessionId?.trim()
+        if (!related && (namespace.trim() || 'default') !== 'default') {
+            return 'forbidden'
+        }
+        const event = this.store.events.insert(input)
+        if (!event) {
+            return null
+        }
+        if (event.attentionCandidate === 1 && event.relatedSessionId) {
+            this.store.inbox.promoteAttentionEvent(event)
+        }
+        return { event, deduped: false }
+    }
+
+    getInboxItems(options: ListInboxItemsOptions = {}): StoredInboxItem[] {
+        return this.store.inbox.list(options)
+    }
+
+    getInboxItemCount(options: Pick<ListInboxItemsOptions, 'namespace'> = {}): number {
+        return this.store.inbox.count(options)
+    }
+
+    getInboxItem(inboxItemId: number): StoredInboxItem | null {
+        return this.store.inbox.getById(inboxItemId)
+    }
+
+    /**
+     * Inbox rows are keyed by a global integer id. Session-linked rows must
+     * resolve in the caller's namespace; session-less rows stay owner-only
+     * (`default`) until the store grows an ownership column (#360 P1).
+     */
+    inboxItemInNamespace(item: StoredInboxItem, namespace = 'default'): boolean {
+        const ns = namespace.trim() || 'default'
+        const related = item.relatedSessionId?.trim()
+        if (!related) return ns === 'default'
+        const access = this.resolveSessionAccess(related, ns)
+        return access.ok
+    }
+
+    recordInboxOperatorAction(
+        inboxItemId: number,
+        action: InboxOperatorAction,
+        feedback: string | null = null,
+        snoozedUntil: number | null = null
+    ): StoredInboxItem | null {
+        return this.store.inbox.recordOperatorAction(inboxItemId, action, feedback, snoozedUntil)
+    }
+
+    private getLastAgentPlainText(sessionId: string): string | null {
+        const messages = this.store.messages.getMessages(sessionId, 80)
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const plain = extractAssistantPlainText(messages[i].content)
+            if (plain) return plain
+        }
+        return null
     }
 
     handleSessionAlive(payload: {
@@ -986,6 +1392,16 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
+        const after = this.sessionCache.getSession(payload.sid)
+        const nowThinking = after?.thinking === true
+        // Reset A6.5 continuous-idle between machine keepalives (#360) — short
+        // turns must not preserve a stale idleSinceMs from the prior tick.
+        if (wasThinking !== nowThinking) {
+            const machineId = after?.metadata?.machineId
+                ?? before?.metadata?.machineId
+                ?? null
+            touchFleetUpgradeWorkingState(machineId, nowThinking, Date.now())
+        }
         // Every heartbeat is the session reporting itself; receipts may only conclude from these. The thinking
         // flag is the one the session sent: the cache keeps its own true for 15 s after a message is queued, for
         // the spinner, and a turn end read from that would come 15 s after every ping.
@@ -995,7 +1411,7 @@ export class SyncEngine {
             active: reported?.active === true,
             ...(reported ? sessionWork(reported) : { blocked: false, background: false })
         })
-        if (wasThinking && !this.sessionCache.getSession(payload.sid)?.thinking) {
+        if (wasThinking && !nowThinking) {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }
@@ -1155,28 +1571,6 @@ export class SyncEngine {
         this.sessionCache.clearQueuedThinkingGrace(sessionId)
     }
 
-    private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
-        const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
-            || current?.flavor !== before.flavor) return
-        // Steer admission closes before an existing request finishes draining.
-        // Only replacement of the owning worker ends its confirmation lease.
-        if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
-            || before.hostStartMarker !== current.hostStartMarker) {
-            this.markSteerDispatchesUncertain(after)
-        }
-    }
-
-    private markSteerDispatchesUncertain(session: Session | undefined): void {
-        // These launchers own confirmation through a single worker. Shared-client
-        // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
-        const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
-        if (localIds.length > 0) {
-            this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
-        }
-    }
-
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
@@ -1197,6 +1591,8 @@ export class SyncEngine {
         const shouldRetryDedup = !ownsPiAttempt && !isPiAttemptChild && (!isCursorAcp || this.sessionReadyIds.has(payload.sid))
 
         this.sessionCache.handleSessionEnd(payload)
+        // Unconfirmed dispatches lose their owner when the session ends: hold
+        // them as unknown rather than leaving them reading as still dispatching.
         // Ending the session is the last turn boundary: settle what waits on this one.
         this.receiptService?.onSessionEnded(payload.sid)
         this.markSteerDispatchesUncertain(this.sessionCache.getSession(payload.sid))
@@ -1216,12 +1612,9 @@ export class SyncEngine {
             sessionId: payload.sid,
             reason: payload.reason
         })
-        // Retry dedup now that this session is inactive — a prior dedup may have
-        // skipped it because it was still active at the time. Cursor ACP rows that
-        // never reached session-ready must not dedup-merge the original on failure.
-        if (shouldRetryDedup) {
-            this.triggerDedupIfNeeded(payload.sid)
-        }
+        // Clear resume/ready bits synchronously. Delaying this until after
+        // onSessionEnd races a reopen's handleSessionReady and wipes the new
+        // native-ready bit (Pi in-place resume then hangs in waitForSessionReady).
         this.sessionReadyIds.delete(payload.sid)
         this.piResumeQuarantinedIds.delete(payload.sid)
         this.piUnexpectedTempOriginalIds.delete(payload.sid)
@@ -1231,6 +1624,30 @@ export class SyncEngine {
         if (ownsPtyAttempt) {
             void this.writePtyResumeAttempt(payload.sid, before!.namespace, null, restorePtyArchive).catch(() => {})
         }
+        const session = this.getSession(payload.sid)
+        // Await recorder work before dedup so a queued LLM/completed_fallback
+        // insert still has a live relatedSessionId.
+        void (async () => {
+            try {
+                if (session) {
+                    await this.overseerEvents.onSessionEnd(
+                        session,
+                        this.store.sessions.getSession(session.id)?.tag ?? null,
+                        payload.time,
+                        payload.reason,
+                        () => this.getLastAgentPlainText(session.id)
+                    )
+                }
+            } catch (error) {
+                console.error('[overseer] onSessionEnd failed', error)
+            }
+            // Retry dedup now that this session is inactive — a prior dedup may have
+            // skipped it because it was still active at the time. Cursor ACP rows that
+            // never reached session-ready must not dedup-merge the original on failure.
+            if (shouldRetryDedup) {
+                this.triggerDedupIfNeeded(payload.sid)
+            }
+        })()
 
         // Notify agent-terminal subscribers so the web UI shows a clear
         // termination message instead of staying connected with stale output.
@@ -1289,13 +1706,14 @@ export class SyncEngine {
         this.sessionCache.setBackgroundTasks(sessionId, tasks)
     }
 
+    
     updateReadState(sessionId: string, namespace: string, request: SessionReadStateRequest) {
         const result = this.store.sessions.updateReadState(sessionId, namespace, request)
         if (result?.status === 'ok') this.sessionCache.syncReadState(sessionId)
         return result
     }
 
-    recordSessionActivity(sessionId: string, updatedAt: number): void {
+recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.sessionCache.recordSessionActivity(sessionId, updatedAt)
     }
 
@@ -1977,16 +2395,181 @@ export class SyncEngine {
             // And receipts that were waiting for a session on it.
             this.receiptService?.retryPending()
         }
+        // Fork #292: effective `auto` (hub default or per-machine override)
+        // pull-applies on every keepalive, not only on machine-updated. The
+        // absorb kept upstream's requeue above and dropped this call, which
+        // left auto-upgrade firing only when a machine record changed.
+        void this.maybeFleetUpgradeMachine(payload.machineId, { source: 'machine-alive' }).catch((error) => {
+            console.warn('[fleet-upgrade] offer resolution failed', error)
+        })
     }
 
     /**
-     * Manual stop-runner for supervised hosts only (banner Restart).
-     * Detached `hapi runner start` has no supervisor — stop would leave the
-     * host offline. Require `metadata.supervisedRestart` (HAPI_RUNNER_SUPERVISED=1).
+     * When a connected runner with effective policy `auto` trails the hub offer,
+     * ask it to self-upgrade. Effective `alert`/`silent` never enter here.
+     * Transient `upgrade_unavailable` (RPC not live yet) does **not** start the
+     * 15m cooldown so the next keepalive (~20s) can retry after re-register.
+     */
+    private clearFleetUpgradeCooldownIfTargetMoved(offer: HubUpgradeOffer): void {
+        const key = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        if (this.lastAutoUpgradeOfferKey !== null && this.lastAutoUpgradeOfferKey !== key) {
+            this.fleetUpgradeAttemptAt.clear()
+            console.warn('[fleet-upgrade] target moved; cleared auto cooldown', {
+                from: this.lastAutoUpgradeOfferKey,
+                to: key,
+            })
+        }
+        this.lastAutoUpgradeOfferKey = key
+    }
+
+    private async maybeFleetUpgradeMachine(
+        machineId: string,
+        options?: { bypassCooldown?: boolean; source?: 'machine-alive' | 'machine-updated' },
+    ): Promise<void> {
+        if (!this.getUpgradeOffer) {
+            return
+        }
+        // Effective policy (hub default or per-machine override).
+        if (getEffectiveFleetUpgradePolicy(machineId) !== 'auto') {
+            // Leaving auto must release this machine's pressure drain so
+            // sendMessage is not stuck refusing turns forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
+            return
+        }
+        const machine = this.machineCache.getMachine(machineId)
+        if (!machine?.active || !machine.metadata) {
+            // Offline owner must not hold pressure drain forever (#360 P1).
+            if (machine && !machine.active) {
+                clearFleetUpgradeDrain(machineId)
+            }
+            return
+        }
+        if (machine.metadata.versionHandoffDisabled === true) {
+            // Same stuck-drain class as leaving auto: handoff-disabled hosts
+            // never reach the scheduler, so clear this machine's pressure drain
+            // or sendMessage stays refused forever (#360 P1).
+            clearFleetUpgradeDrain(machineId)
+            return
+        }
+        // Platform-aware offer (#284): do not trail-check win32 machines against
+        // the hub-OS linux artifact (keepalive used to hammer upgrade_unavailable).
+        const platform = machine.metadata.platform
+        const arch = machine.metadata.arch ?? inferMachineArch(platform)
+        const offer = this.getUpgradeOffer(platform ?? undefined, arch ?? undefined)
+        if (offer.channel === 'off') {
+            return
+        }
+        // Soup tip with no bytes for this platform — do not keepalive-nudge.
+        // Live-tree fingerprint offers omit artifact until prepare compiles.
+        if (
+            offer.channel === 'hub-artifact'
+            && !offer.artifact?.sha256
+            && (Boolean(offer.soupTag) || offer.targetVersion.startsWith('hapi-soup-v'))
+        ) {
+            return
+        }
+        this.clearFleetUpgradeCooldownIfTargetMoved(offer)
+        const trailing = machineTrailsUpgradeOffer(
+            offer,
+            machine.metadata.happyCliVersion,
+            machine.metadata.capabilities,
+            machine.metadata.cliArtifactGeneration,
+        )
+        const tipKey = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        const nowMs = Date.now()
+        const workingIds = this.listWorkingSessionIdsOnMachine(machineId, machine.namespace)
+        const isWorking = workingIds.length > 0
+        const host = machine.metadata.host ?? machine.metadata.displayName ?? machineId
+
+        // A6.5 schedule (#359): auto keepalive is no longer instant-on-idle.
+        // Soft path requires continuous idle + notice; force at deadline may
+        // bypass the #270 idle-gate. Deliberate push still uses upgradeMachineRunner
+        // directly (idle-gate only, no dwell).
+        try {
+            const decision = await runFleetUpgradeScheduleTick({
+                machineId,
+                tipKey,
+                trailing,
+                nowMs,
+                isWorking,
+                apply: async ({ bypassIdleGate, phase, reason }) => {
+                    if (!options?.bypassCooldown) {
+                        const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
+                        if (nowMs - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS && phase !== 'force') {
+                            return { ok: false, message: 'legacy attempt cooldown' }
+                        }
+                    }
+                    const result = await this.upgradeMachineRunner(machineId, machine.namespace, {
+                        bypassIdleGate,
+                    })
+                    console.warn('[fleet-upgrade] scheduled auto attempt', {
+                        machineId,
+                        host,
+                        channel: offer.channel,
+                        source: options?.source ?? 'machine-alive',
+                        phase,
+                        reason,
+                        bypassIdleGate,
+                        result,
+                    })
+                    if (result.type === 'success' || (result.type === 'error' && result.code === 'upgrade_failed')) {
+                        this.fleetUpgradeAttemptAt.set(machineId, Date.now())
+                    }
+                    if (result.type === 'error' && result.code === 'upgrade_failed') {
+                        this.eventPublisher.sendToast(
+                            machine.namespace,
+                            'Runner upgrade failed',
+                            `${host}: ${result.message}`,
+                        )
+                    }
+                    // Layer B: after a successful scheduled runner apply, tick the
+                    // hub-local scheduler (WORKING / notice / cooldown / force) —
+                    // never call armHubLayerBApply() directly (#360 P1).
+                    if (result.type === 'success') {
+                        try {
+                            await tickHubLocalLayerBSchedule(Date.now(), {
+                                isWorking: this.hasAnyWorkingSessions(),
+                            })
+                        } catch (layerBErr) {
+                            console.warn('[fleet-upgrade] hub-local Layer B schedule failed', {
+                                machineId,
+                                message: layerBErr instanceof Error ? layerBErr.message : String(layerBErr),
+                            })
+                        }
+                    }
+                    return {
+                        ok: result.type === 'success',
+                        // upgrade_unavailable must not start abort cooldown —
+                        // keepalive retries after runner re-registers RPC (#292).
+                        transient: result.type === 'error' && result.code === 'upgrade_unavailable',
+                        message: result.type === 'success' ? result.message : result.message,
+                    }
+                },
+            })
+            if (decision.action !== 'noop' && decision.action !== 'wait') {
+                console.warn('[fleet-upgrade] schedule', { machineId, host, decision })
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.warn('[fleet-upgrade] schedule tick failed', { machineId, message })
+            this.fleetUpgradeAttemptAt.set(machineId, Date.now())
+            this.eventPublisher.sendToast(
+                machine.namespace,
+                'Runner upgrade failed',
+                `${host}: ${message}`,
+            )
+        }
+    }
+
+    /**
+     * Manual stop-runner (banner Restart). Only safe when the runner advertised
+     * `supervisedRestart` (HAPI_RUNNER_SUPERVISED=1) — an external supervisor
+     * relaunches. `versionHandoffDisabled` alone is not proof of a supervisor
+     * (detached `hapi runner start` can set that flag with nothing to relaunch).
      */
     async restartMachineRunner(machineId: string, namespace: string): Promise<
         | { type: 'success'; message: string }
-        | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'restart_unsupported' | 'restart_failed' }
+        | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'restart_unavailable' | 'restart_failed' }
     > {
         const machine = this.machineCache.getMachineByNamespace(machineId, namespace)
             ?? this.machineCache.refreshMachine(machineId)
@@ -1996,16 +2579,27 @@ export class SyncEngine {
         if (!machine.active) {
             return { type: 'error', message: 'Machine is offline', code: 'machine_offline' }
         }
+        // Banner Restart is stop-only. Gate on explicit supervisedRestart so a
+        // direct/stale client cannot stop-runner an unsupervised host. Also
+        // require a newer on-disk CLI — otherwise Restart just relaunches the
+        // same bytes and cannot clear skew.
         if (machine.metadata?.supervisedRestart !== true) {
             return {
                 type: 'error',
-                message: 'Restart requires a supervised runner (HAPI_RUNNER_SUPERVISED=1); unsupervised stop would leave the host offline',
-                code: 'restart_unsupported',
+                message: 'Restart requires an external runner supervisor (HAPI_RUNNER_SUPERVISED=1); use Upgrade instead',
+                code: 'restart_unavailable',
+            }
+        }
+        if (!cliBinaryUpdatedOnDisk(machine.metadata)) {
+            return {
+                type: 'error',
+                message: 'No newer CLI is installed; use Upgrade first',
+                code: 'restart_unavailable',
             }
         }
         try {
             await this.rpcGateway.stopRunner(machineId)
-            return { type: 'success', message: 'Runner stop requested; supervisor will relaunch' }
+            return { type: 'success', message: 'Runner restart requested' }
         } catch (error) {
             return {
                 type: 'error',
@@ -2013,6 +2607,346 @@ export class SyncEngine {
                 code: 'restart_failed',
             }
         }
+    }
+
+    /**
+     * Operator-initiated fleet push. Applies hub-artifact upgrade only to
+     * machines whose **effective** policy is `auto` (per-machine override or
+     * hub default). `alert` machines are reported as banner-only; `silent` skipped.
+     */
+    async pushFleetUpgrade(options: {
+        namespace: string
+        machineIds: string[]
+        /** When true, apply even to effective `alert` (owned-host force). */
+        forceAlert?: boolean
+    }): Promise<{
+        results: Array<{
+            machineId: string
+            host: string
+            policy: FleetUpgradePolicy
+            action: 'upgraded' | 'already-current' | 'banner' | 'skipped' | 'error'
+            message: string
+        }>
+    }> {
+        const results: Array<{
+            machineId: string
+            host: string
+            policy: FleetUpgradePolicy
+            action: 'upgraded' | 'already-current' | 'banner' | 'skipped' | 'error'
+            message: string
+        }> = []
+
+        for (const rawId of options.machineIds) {
+            const machineId = rawId.trim()
+            if (!machineId) {
+                continue
+            }
+            const machine = this.machineCache.getMachineByNamespace(machineId, options.namespace)
+                ?? this.machineCache.refreshMachine(machineId)
+            const host = machine?.metadata?.displayName
+                ?? machine?.metadata?.host
+                ?? machineId
+            const policy = getEffectiveFleetUpgradePolicy(machineId)
+
+            if (!machine || machine.namespace !== options.namespace) {
+                results.push({
+                    machineId,
+                    host,
+                    policy,
+                    action: 'error',
+                    message: 'Machine not found',
+                })
+                continue
+            }
+            if (policy === 'silent') {
+                results.push({
+                    machineId,
+                    host,
+                    policy,
+                    action: 'skipped',
+                    message: 'Effective policy is silent',
+                })
+                continue
+            }
+            if (policy === 'alert' && !options.forceAlert) {
+                results.push({
+                    machineId,
+                    host,
+                    policy,
+                    action: 'banner',
+                    message: 'Skew banner only — not auto-applied on push',
+                })
+                continue
+            }
+
+            const result = await this.upgradeMachineRunner(machineId, options.namespace)
+            if (result.type === 'success') {
+                const already = result.response?.status === 'already-current'
+                results.push({
+                    machineId,
+                    host,
+                    policy,
+                    action: already ? 'already-current' : 'upgraded',
+                    message: result.message,
+                })
+            } else {
+                results.push({
+                    machineId,
+                    host,
+                    policy,
+                    action: 'error',
+                    message: result.message,
+                })
+            }
+        }
+
+        console.warn('[fleet-upgrade] deliberate push', {
+            namespace: options.namespace,
+            count: results.length,
+            upgraded: results.filter((row) => row.action === 'upgraded').map((row) => row.host),
+            banner: results.filter((row) => row.action === 'banner').map((row) => row.host),
+            skipped: results.filter((row) => row.action === 'skipped').map((row) => row.host),
+            errors: results.filter((row) => row.action === 'error').map((row) => row.host),
+        })
+        return { results }
+    }
+
+    /**
+     * Ask a remote runner to upgrade to the hub's offered generation.
+     * Concurrent callers for the same machine share one in-flight attempt.
+     */
+    async upgradeMachineRunner(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
+        | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
+        | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
+    > {
+        const existing = this.fleetUpgradeInFlight.get(machineId)
+        if (existing) {
+            return await existing
+        }
+        const task = this.upgradeMachineRunnerUnlocked(machineId, namespace, options)
+        this.fleetUpgradeInFlight.set(machineId, task)
+        try {
+            return await task
+        } finally {
+            if (this.fleetUpgradeInFlight.get(machineId) === task) {
+                this.fleetUpgradeInFlight.delete(machineId)
+            }
+        }
+    }
+
+    private async upgradeMachineRunnerUnlocked(
+        machineId: string,
+        namespace: string,
+        options?: { bypassIdleGate?: boolean },
+    ): Promise<
+        | { type: 'success'; message: string; response: RunnerSelfUpgradeResponse }
+        | { type: 'error'; message: string; code: 'machine_not_found' | 'machine_offline' | 'upgrade_unavailable' | 'upgrade_deferred' | 'upgrade_failed' }
+    > {
+        if (!this.getUpgradeOffer) {
+            return { type: 'error', message: 'Upgrade offer not configured', code: 'upgrade_unavailable' }
+        }
+        const machine = this.machineCache.getMachineByNamespace(machineId, namespace)
+            ?? this.machineCache.refreshMachine(machineId)
+        if (!machine || machine.namespace !== namespace) {
+            return { type: 'error', message: 'Machine not found', code: 'machine_not_found' }
+        }
+        if (!machine.active) {
+            return { type: 'error', message: 'Machine is offline', code: 'machine_offline' }
+        }
+
+        // #270: soup patient-drain signal on ALL fleet upgrades — deliberate
+        // push (POST /fleet/push-upgrade), keepalive pull-apply (effective
+        // auto), and Layer A seal pull → self-upgrade. Defer while any session
+        // on this machine is mid-turn (`thinking` = WORKING). Idle sessions do
+        // not block: the supervised restart terminates them. Under pull that is
+        // the box's own choice to take the seal (see fleet-seal-contract).
+        // #359 A6.5 force path may set bypassIdleGate after the deadline.
+        const workingSessionIds = this.listWorkingSessionIdsOnMachine(machineId, namespace)
+        if (workingSessionIds.length > 0 && !options?.bypassIdleGate) {
+            const sample = workingSessionIds.slice(0, 3).join(', ')
+            const more = workingSessionIds.length > 3 ? ` (+${workingSessionIds.length - 3} more)` : ''
+            return {
+                type: 'error',
+                message:
+                    `Upgrade deferred: ${workingSessionIds.length} WORKING session(s) on this machine `
+                    + `(thinking=true; e.g. ${sample}${more}). Same idle-gate as soup patient drain.`,
+                code: 'upgrade_deferred',
+            }
+        }
+
+        const machinePlatform = machine.metadata?.platform
+        const machineArch = machine.metadata?.arch ?? inferMachineArch(machinePlatform)
+        let offer = this.getUpgradeOffer(
+            machinePlatform ?? undefined,
+            machineArch ?? undefined,
+        )
+        if (offer.channel === 'off') {
+            return { type: 'error', message: 'Fleet upgrade disabled (HAPI_UPGRADE_CHANNEL=off)', code: 'upgrade_unavailable' }
+        }
+
+        // Soup / rebuild-only hosts (and any runner with HAPI_DISABLE_VERSION_HANDOFF=1)
+        // opt out of hub-initiated Upgrade. Fail closed on the manual path too so the
+        // UI cannot "succeed" while systemd keeps the soup entrypoint.
+        if (machine.metadata?.versionHandoffDisabled === true) {
+            return {
+                type: 'error',
+                message: 'Runner opted out of version handoff (soup/rebuild-only or HAPI_DISABLE_VERSION_HANDOFF=1); rematerialize soup or clear the opt-out',
+                code: 'upgrade_unavailable',
+            }
+        }
+
+        // Live-RPC overlay is already applied by MachineCache.getMachineByNamespace.
+        // Skewed runners that predate this RPC cannot self-upgrade remotely — fail
+        // closed with a clear code so the UI can steer operators to a manual path.
+        //
+        // Also require the *live* RpcRegistry entry. Advertised metadata alone is
+        // a lie after hub restart when fire-and-forget `rpc-register` is dropped
+        // but `machine-alive` keeps the row active (Teemo/proxmox 2026-08-10).
+        const capabilities = machine.metadata?.capabilities ?? []
+        const liveSelfUpgrade = this.machineCache.hasLiveRpc(
+            machineId,
+            MACHINE_CAPABILITIES.RunnerSelfUpgrade,
+        )
+        if (!liveSelfUpgrade) {
+            if (capabilities.includes(MACHINE_CAPABILITIES.RunnerSelfUpgrade)) {
+                return {
+                    type: 'error',
+                    message:
+                        'Runner advertises self-upgrade but the RPC is not registered on the live socket; '
+                        + 'restart the runner (or wait for keepalive re-register) then retry',
+                    code: 'upgrade_unavailable',
+                }
+            }
+            return {
+                type: 'error',
+                message: 'Runner does not support self-upgrade; upgrade the CLI manually and restart the runner',
+                code: 'upgrade_unavailable',
+            }
+        }
+
+        if (offer.channel === 'hub-artifact') {
+            if (!this.prepareArtifactOffer) {
+                return { type: 'error', message: 'Artifact builder not configured', code: 'upgrade_unavailable' }
+            }
+            const platform = machinePlatform
+            const arch = machineArch
+            if (!platform || !arch) {
+                return {
+                    type: 'error',
+                    message: 'Machine platform/arch unavailable for hub-artifact upgrade',
+                    code: 'upgrade_unavailable',
+                }
+            }
+            // Soup tip with no binary for this platform — do not compile/serve hub-OS bytes.
+            // Fingerprint offers intentionally omit artifact until prepare builds one.
+            if (
+                !offer.artifact?.sha256
+                && (Boolean(offer.soupTag) || offer.targetVersion.startsWith('hapi-soup-v'))
+            ) {
+                return {
+                    type: 'error',
+                    message:
+                        `No hub-artifact for ${platform}/${arch} on tip ${offer.targetVersion}; `
+                        + 'publish that platform or plant the CLI on the machine',
+                    code: 'upgrade_unavailable',
+                }
+            }
+            try {
+                offer = await this.prepareArtifactOffer(
+                    offer,
+                    platform,
+                    arch,
+                )
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to prepare CLI artifact'
+                // Mid-soup unresolved imports → deferred (no auto toast). Permanent
+                // prep failures → upgrade_failed so auto policy still surfaces them.
+                if (isTransientArtifactBuildFailure(error)) {
+                    return { type: 'error', message, code: 'upgrade_deferred' }
+                }
+                return { type: 'error', message, code: 'upgrade_failed' }
+            }
+            if (!offer.artifact?.sha256) {
+                return { type: 'error', message: 'Artifact missing sha256', code: 'upgrade_unavailable' }
+            }
+            // Artifact prep can take long enough for a new turn to start.
+            // Recheck WORKING before the install RPC (#360 P2).
+            const workingAfterPrep = this.listWorkingSessionIdsOnMachine(machineId, namespace)
+            if (workingAfterPrep.length > 0 && !options?.bypassIdleGate) {
+                const sample = workingAfterPrep.slice(0, 3).join(', ')
+                const more = workingAfterPrep.length > 3 ? ` (+${workingAfterPrep.length - 3} more)` : ''
+                return {
+                    type: 'error',
+                    message:
+                        `Upgrade deferred: ${workingAfterPrep.length} WORKING session(s) on this machine `
+                        + `(thinking=true; e.g. ${sample}${more}). Same idle-gate as soup patient drain.`,
+                    code: 'upgrade_deferred',
+                }
+            }
+        }
+
+        try {
+            const raw = await this.rpcGateway.runnerSelfUpgrade(machineId, offer)
+            const response = raw as RunnerSelfUpgradeResponse
+            if (response?.status === 'failed' || response?.status === 'unsupported') {
+                return {
+                    type: 'error',
+                    message: response.message || `Upgrade ${response.status}`,
+                    code: 'upgrade_failed',
+                }
+            }
+            // Pre-generation runners (and any future gap) can reply already-current
+            // at the same semver while the hub still trails on targetGeneration /
+            // capabilities. That is not success — treating it as one stuck the
+            // banner in a forever "Already at X" loop.
+            if (
+                response?.status === 'already-current'
+                && machineTrailsUpgradeOffer(
+                    offer,
+                    machine.metadata?.happyCliVersion,
+                    machine.metadata?.capabilities,
+                    machine.metadata?.cliArtifactGeneration,
+                )
+            ) {
+                return {
+                    type: 'error',
+                    message:
+                        'Runner reported already-current but still trails the hub offer '
+                        + '(generation or capabilities). Install the hub CLI artifact once '
+                        + 'on that machine, or upgrade to a generation-aware runner.',
+                    code: 'upgrade_failed',
+                }
+            }
+            return {
+                type: 'success',
+                message: response?.message || 'Upgrade started',
+                response,
+            }
+        } catch (error) {
+            // Belt-and-suspenders: registry can race-clear between the live
+            // gate and the emit. Treat missing handler as unavailable (no auto
+            // toast) rather than a hard upgrade_failed.
+            if (error instanceof RpcTargetMissingError) {
+                return {
+                    type: 'error',
+                    message: error.message,
+                    code: 'upgrade_unavailable',
+                }
+            }
+            return {
+                type: 'error',
+                message: error instanceof Error ? error.message : 'Fleet upgrade RPC failed',
+                code: 'upgrade_failed',
+            }
+        }
+    }
+
+    getHubUpgradeOffer(platform?: string, arch?: string): HubUpgradeOffer | null {
+        return this.getUpgradeOffer?.(platform, arch) ?? null
     }
 
     private expireInactive(): void {
@@ -2028,11 +2962,35 @@ export class SyncEngine {
             .map((id) => this.sessionCache.getSession(id))
             .filter((s): s is NonNullable<typeof s> => s != null)
             .sort((a, b) => (b.activeAt - a.activeAt) || (b.updatedAt - a.updatedAt))
+        // Expiry invalidates dispatch ownership on the spot: a caller reading the
+        // queued state on this same tick must not still be told 'dispatching'.
+        // Dedup stays in the async block below because the fork orders it after
+        // the overseer notification; this correction has no such dependency.
         for (const session of sorted) {
             this.markSteerDispatchesUncertain(session)
-            this.triggerDedupIfNeeded(session.id)
         }
-        this.machineCache.expireInactive?.()
+        void (async () => {
+            for (const sessionId of expired) {
+                const session = this.sessionCache.getSession(sessionId)
+                if (!session) continue
+                try {
+                    await this.overseerEvents.onSessionUpdated(
+                        session,
+                        this.store.sessions.getSession(sessionId)?.tag ?? null
+                    )
+                } catch (error) {
+                    console.error('[overseer] onSessionUpdated from expireInactive failed', error)
+                }
+            }
+            for (const session of sorted) {
+                this.triggerDedupIfNeeded(session.id)
+            }
+        })()
+        const offlineMachines = this.machineCache.expireInactive?.() ?? []
+        for (const machineId of offlineMachines) {
+            clearFleetUpgradeDrain(machineId)
+        }
+        this.overseerEvents.checkStaleSessions(this.sessionCache.getSessions())
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
         // forever, so reconcile their agent-health signal separately.
@@ -2159,6 +3117,7 @@ export class SyncEngine {
         )
     }
 
+
     adoptPreallocatedSession(
         id: string,
         tag: string,
@@ -2181,8 +3140,162 @@ export class SyncEngine {
         )
     }
 
-    getOrCreateMachine(id: string, metadata: unknown, runnerState: unknown, namespace: string): Machine {
-        return this.machineCache.getOrCreateMachine(id, metadata, runnerState, namespace)
+    getOrCreateMachine(
+        id: string,
+        metadata: unknown,
+        runnerState: unknown,
+        namespace: string,
+        tag?: string,
+        runnerProof?: string
+    ): Machine {
+        return this.machineCache.getOrCreateMachine(
+            id,
+            metadata,
+            runnerState,
+            namespace,
+            tag,
+            runnerProof
+        )
+    }
+
+    /** Hub-private machine auth fields (tag + proof hash) not on the API Machine DTO. */
+    getMachineAuthMaterial(machineId: string): {
+        namespace: string
+        tag: string | null
+        runnerProofHash: string | null
+    } | null {
+        const stored = this.store.machines.getMachine(machineId)
+        if (!stored) {
+            return null
+        }
+        return {
+            namespace: stored.namespace,
+            tag: stored.tag,
+            runnerProofHash: stored.runnerProofHash,
+        }
+    }
+
+    /**
+     * After machine-id re-enroll, rewrite session metadata.machineId so remote
+     * resume / provenance routing stay attached (#1473 Major).
+     * All remaps commit in one SQLite transaction so a hub crash cannot leave
+     * a partial move onto an abandoned intermediate machine id.
+     */
+    migrateSessionsMachineId(
+        fromMachineId: string,
+        toMachineId: string,
+        namespace: string
+    ): number {
+        const from = fromMachineId.trim()
+        const to = toMachineId.trim()
+        if (!from || !to || from === to) {
+            return 0
+        }
+        const migratedIds: string[] = []
+        this.store.runInTransaction(() => {
+            for (const stored of this.store.sessions.getSessionsByNamespace(namespace)) {
+                let attempts = 0
+                while (attempts < 5) {
+                    attempts += 1
+                    const current = this.store.sessions.getSessionByNamespace(stored.id, namespace)
+                    if (!current) {
+                        break
+                    }
+                    const metadata = (current.metadata && typeof current.metadata === 'object')
+                        ? current.metadata as Record<string, unknown>
+                        : {}
+                    const currentId = typeof metadata.machineId === 'string'
+                        ? metadata.machineId.trim()
+                        : ''
+                    if (currentId !== from) {
+                        break
+                    }
+                    const result = this.store.sessions.updateSessionMetadata(
+                        current.id,
+                        { ...metadata, machineId: to },
+                        current.metadataVersion,
+                        namespace,
+                        { touchUpdatedAt: false }
+                    )
+                    if (result.result === 'success') {
+                        migratedIds.push(current.id)
+                        break
+                    }
+                    if (result.result === 'error' || attempts >= 5) {
+                        throw new Error(
+                            `session migration conflicted for ${current.id} `
+                            + `(${from} → ${to})`
+                        )
+                    }
+                }
+            }
+            const remaining = this.store.sessions.getSessionsByNamespace(namespace).filter((session) => {
+                const metadata = (session.metadata && typeof session.metadata === 'object')
+                    ? session.metadata as Record<string, unknown>
+                    : {}
+                const currentId = typeof metadata.machineId === 'string'
+                    ? metadata.machineId.trim()
+                    : ''
+                return currentId === from
+            })
+            if (remaining.length > 0) {
+                throw new Error(
+                    `session migration incomplete: ${remaining.length} session(s) still on ${from}`
+                )
+            }
+        })
+        for (const id of migratedIds) {
+            this.sessionCache.refreshSession(id)
+        }
+        return migratedIds.length
+    }
+
+    /** Count namespace sessions whose metadata.machineId still equals machineId. */
+    countSessionsOnMachine(machineId: string, namespace: string): number {
+        const target = machineId.trim()
+        if (!target) {
+            return 0
+        }
+        return this.store.sessions.getSessionsByNamespace(namespace).filter((session) => {
+            const metadata = (session.metadata && typeof session.metadata === 'object')
+                ? session.metadata as Record<string, unknown>
+                : {}
+            const currentId = typeof metadata.machineId === 'string'
+                ? metadata.machineId.trim()
+                : ''
+            return currentId === target
+        }).length
+    }
+
+    /**
+     * Mid-turn sessions on a machine (#270 idle-gate / soup WORKING signal).
+     * Same definition as patient drain / `hapi-sessions-health` WORKING:
+     * `session.thinking === true`. Idle/active-but-not-thinking does **not**
+     * block — those sessions are terminated by the supervised runner restart.
+     */
+    listWorkingSessionIdsOnMachine(machineId: string, namespace: string): string[] {
+        const target = machineId.trim()
+        if (!target) {
+            return []
+        }
+        return this.sessionCache.getSessionsByNamespace(namespace)
+            .filter((session) => {
+                if (!session.thinking) {
+                    return false
+                }
+                const mid = session.metadata?.machineId
+                return typeof mid === 'string' && mid.trim() === target
+            })
+            .map((session) => session.id)
+    }
+
+    /**
+     * Any mid-turn session on this hub (#360 hub-local Layer B gate).
+     * Layer B restarts hub (+ co-located runner), so any WORKING session
+     * blocks soft apply — not only sessions on one machineId.
+     */
+    hasAnyWorkingSessions(): boolean {
+        return this.sessionCache.getSessions().some((session) => session.thinking === true)
     }
 
     async sendMessage(
@@ -2198,7 +3311,17 @@ export class SyncEngine {
                 path: string
                 previewUrl?: string
             }>
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            // Keep in sync with MessageService.sendMessage: it reads both
+            // sentFrom === 'peer' and payload.peer to persist the meta.peer
+            // provenance block. The merge narrowed this delegate to upstream's
+            // union and dropped `peer` entirely while the layer below kept
+            // both. The routes' values still reached it (types erase), so the
+            // only cost was TS no longer guarding the peer-delivery path.
+            sentFrom?: 'telegram-bot' | 'webapp' | 'peer' | 'hapi-system'
+            peer?: {
+                sourceSessionId?: string
+                sourceName?: string
+            }
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode | 'default'
         }
@@ -2206,7 +3329,16 @@ export class SyncEngine {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        if (!this.sessionCache.getSession(sessionId)?.thinking) {
+        // #359 thin #84 slice: upgrade-drain refuses NEW turn-starting sends.
+        // Mid-turn (already thinking) may finish — including steers into it.
+        // Distinct from hapi-restart-hub patient drain (do not share that signal).
+        const existingSession = this.sessionCache.getSession(sessionId)
+        if (isFleetUpgradeDrainArmed() && !existingSession?.thinking) {
+            const err = new Error(fleetUpgradeDrainRefuseMessage()) as Error & { code?: string }
+            err.code = FLEET_UPGRADE_DRAIN_REFUSED_CODE
+            throw err
+        }
+        if (!existingSession?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
@@ -2226,6 +3358,14 @@ export class SyncEngine {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        // Hub-side queued prompt sets thinking=true before CLI keepalive — reset
+        // A6.5 continuous-idle here too, not only on the rising-edge alive (#360 P2).
+        const queuedSession = this.sessionCache.getSession(actualSessionId)
+        touchFleetUpgradeWorkingState(
+            queuedSession?.metadata?.machineId ?? null,
+            true,
+            Date.now(),
+        )
     }
 
     /**
@@ -2331,37 +3471,33 @@ export class SyncEngine {
             return { status: 'failed', error: 'Steering is only available for remote sessions', localId: null }
         }
 
-        const invokedResponse = (message: DecryptedMessage): SteerQueuedMessageResponse => ({
-            status: 'invoked',
-            message: {
-                id: message.id,
-                seq: message.seq,
-                localId: message.localId,
-                content: message.content,
-                createdAt: message.createdAt,
-                invokedAt: message.invokedAt,
-                scheduledAt: message.scheduledAt
-            }
-        })
         const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
         if (lookup.status === 'absent') {
             return { status: 'failed', error: 'Message not found', localId: null }
         }
         if (lookup.status === 'invoked') {
-            return invokedResponse(lookup.message)
+            const message = lookup.message
+            return {
+                status: 'invoked',
+                message: {
+                    id: message.id,
+                    seq: message.seq,
+                    localId: message.localId,
+                    content: message.content,
+                    createdAt: message.createdAt,
+                    invokedAt: message.invokedAt,
+                    scheduledAt: message.scheduledAt
+                }
+            }
         }
         const { localId, scheduledAt } = lookup
         if (!localId) {
             return { status: 'failed', error: 'Message has no localId', localId: null }
         }
-        // Reject every scheduled row — mature ones included. A matured row is
-        // released by the scheduled-FIFO path moments later anyway, and the web
-        // never offers Steer on scheduled rows.
         if (scheduledAt != null) {
             return { status: 'failed', error: 'Scheduled messages cannot be steered', localId }
         }
 
-        let failure: string
         try {
             const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId, options)
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
@@ -2369,15 +3505,21 @@ export class SyncEngine {
             if (result.steered) {
                 return { status: 'steered', localId }
             }
-            failure = result.error ?? 'Steer failed'
+            return {
+                status: 'failed',
+                error: result.error ?? 'Steer failed',
+                localId
+            }
         } catch (error) {
-            failure = error instanceof Error ? error.message : 'Steer failed'
+            // A lost reply is exactly the case where the native side may have
+            // accepted anyway: the RPC timed out, so the await THREW and the
+            // post-await settled lookup above never ran. Check before reporting
+            // failure, or a delivered steer is reported as a timeout.
+            const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+            if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
+            const message = error instanceof Error ? error.message : 'Steer failed'
+            return { status: 'failed', error: message, localId }
         }
-        // The consumed event can win the race against an RPC error or stale
-        // negative reply. Persisted invocation is authoritative in either case.
-        const current = this.store.messages.lookupQueuedMessage(sessionId, messageId)
-        if (current.status === 'invoked') return invokedResponse(current.message)
-        return { status: 'failed', error: failure, localId }
     }
 
     sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number): void {
@@ -2478,28 +3620,6 @@ export class SyncEngine {
             await new Promise((resolve) => setTimeout(resolve, 250))
         }
         return false
-    }
-
-    private restoreForkSummaryMetadata(
-        childId: string,
-        namespace: string,
-        summary: NonNullable<Session['metadata']>['summary']
-    ): void {
-        if (!summary) return
-        for (let retry = 0; retry < 5; retry++) {
-            const current = this.sessionCache.refreshSession(childId)
-            if (!current?.metadata) return
-            if (current.metadata.name?.trim()) return
-            const updated = this.store.sessions.updateSessionMetadata(
-                childId,
-                { ...current.metadata, summary },
-                current.metadataVersion,
-                namespace,
-                { touchUpdatedAt: false }
-            )
-            if (updated.result === 'success') { this.sessionCache.refreshSession(childId); return }
-            if (updated.result === 'error') return
-        }
     }
 
     /**
@@ -3292,22 +4412,13 @@ export class SyncEngine {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
 
-        if (
-            rpcResult &&
-            typeof rpcResult === 'object' &&
-            'error' in rpcResult &&
-            typeof rpcResult.error === 'string' &&
-            rpcResult.error.trim()
-        ) {
+        // ForkConversationRpcResponse is a union: the generic RPC layer can
+        // serialise a handler failure. Narrow it, and surface that message
+        // instead of reporting it as a missing session id.
+        if (rpcResult && 'error' in rpcResult) {
             return { type: 'error', message: rpcResult.error }
         }
-
-        if (
-            !rpcResult ||
-            typeof rpcResult !== 'object' ||
-            !('nativeSessionId' in rpcResult) ||
-            !rpcResult.nativeSessionId
-        ) {
+        if (!rpcResult?.nativeSessionId) {
             return { type: 'error', message: 'Native fork did not return a session id' }
         }
         if (latestCompleted && (!rpcResult.sessionId || !rpcResult.completedTurnId)) {
@@ -3316,7 +4427,6 @@ export class SyncEngine {
         if (rpcResult.sessionId) {
             const child = await this.validateSharedChild(source, rpcResult.sessionId, rpcResult.nativeSessionId)
             if (!child || child.metadata?.forkedFrom !== sessionId) return { type: 'error', message: 'Invalid shared-runtime fork binding' }
-            this.restoreForkSummaryMetadata(child.id, namespace, buildForkSessionSummary(source.metadata))
             return { type: 'success', sessionId: child.id }
         }
 
@@ -3450,10 +4560,6 @@ export class SyncEngine {
             if (spawn.type !== 'success') {
                 throw new Error(spawn.message)
             }
-            // CLI bootstrap can replace the provisional fork metadata before
-            // the child becomes ready. Restore the generated fork title only
-            // when startup left the child without an explicit title or summary.
-            this.restoreForkSummaryMetadata(childId, namespace, forkSummary)
 
             // Claude fork is spawn+flag, not an RPC-time snapshot. Keep the
             // source history lock (caller holds historyActionsInFlight) until
@@ -3569,6 +4675,28 @@ export class SyncEngine {
     }
 
     /** Idempotently reconcile a persisted claudeRewind intent when no matching rewind RPC is active. */
+    private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
+        const current = after?.metadata
+        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
+            || current?.flavor !== before.flavor) return
+        // Steer admission closes before an existing request finishes draining.
+        // Only replacement of the owning worker ends its confirmation lease.
+        if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
+            || before.hostStartMarker !== current.hostStartMarker) {
+            this.markSteerDispatchesUncertain(after)
+        }
+    }
+
+    private markSteerDispatchesUncertain(session: Session | undefined): void {
+        // These launchers own confirmation through a single worker. Shared-client
+        // runtimes have separate delivery ownership and are not fenced here.
+        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
+        if (localIds.length > 0) {
+            this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
+        }
+    }
+
     private reconcilePendingClaudeRewind(session: Session | undefined): void {
         if (!session) {
             return
@@ -4059,6 +5187,20 @@ export class SyncEngine {
                     timeoutMs, ...(processStartMarker ? { processStartMarker } : {}),
                 })
             } catch (error) {
+                // Both sides refuse here; they disagree only on the class, and
+                // the scenarios they pin are distinct. Upstream covers a
+                // RunnerStopRpcError timeout (503 archive-cleanup-timeout) and a
+                // plain transport failure ("Runner did not confirm session
+                // cleanup") in syncEngineArchiveSession.test.ts. The fork covers
+                // a handler-not-registered StopSession in archiveSession.test.ts
+                // (#1910/#1911/#2020) and refuses with its 409
+                // session_uncontrollable contract. A missing handler is not a
+                // failed cleanup — it means nothing on that machine can be told
+                // to stop — so it keeps the fork's class and the rest keep
+                // upstream's, and neither side's tests are traded for the other.
+                if (error instanceof RpcTargetMissingError) {
+                    throw new SessionArchiveUncontrollableError(id)
+                }
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
@@ -4093,7 +5235,14 @@ export class SyncEngine {
         const runnerSpawned = Boolean(sessionMeta?.codexResumePending) || sessionMeta?.startedBy === 'runner'
             || sessionMeta?.startedFromRunner === true
         if (machineId && runnerSpawned) {
-            // Missing Runner acknowledgement leaves cleanup unconfirmed.
+            // Missing Runner acknowledgement leaves cleanup unconfirmed. Routed
+            // through stopRunner so an RPC failure becomes a typed
+            // ArchiveCleanupError and the 90s budget is honoured, rather than
+            // being laundered into `still_alive` — which then reached the soft
+            // stand-down below and archived anyway. The fork's intent here was to
+            // refuse on any StopSession failure (#1911 bot Major); throwing is a
+            // stronger refusal than a status value that something downstream can
+            // forgive.
             let status = await stopRunner(machineId, sessionId)
             // KillSession acknowledges before cleanupAndExit finishes, and socket
             // loss is not exit proof. When the runner cannot find the HAPI id,
@@ -4137,7 +5286,35 @@ export class SyncEngine {
                 }
             }
             if (status === 'still_alive' || status === 'unknown') {
-                throw new ArchiveCleanupError('unconfirmed')
+                // tiann/hapi#2020: Peer Done workers may still report
+                // still_alive after KillSession+StopSession (ghost keepalive).
+                // Soft stand-down only while still connected with no live work
+                // - never trust cleared thinking or stale lifecycle=idle after
+                // transport expiry (#2021 Majors). Soup maps refuse to
+                // SessionArchiveUncontrollableError (409 session_uncontrollable).
+                const live = this.sessionCache.getSession(sessionId)
+                if (!live || !canSoftStandDownUnconfirmedStop(live)) {
+                    // Both sides refuse; they differ on the class, and the two
+                    // tests that pin it describe different states. The fork's
+                    // archiveSession.test.ts uses still_alive on a WORKING
+                    // session — the runner positively asserts the process is up,
+                    // so the session is connected-but-uncontrollable and the 409
+                    // session_uncontrollable contract applies. Upstream's
+                    // archivedFork.test.ts uses `unknown` while a codex resume is
+                    // still pending — nobody claims the process is alive, the
+                    // cleanup is merely unproven, which is what
+                    // archive-cleanup-unconfirmed means. Splitting on the status
+                    // keeps both contracts instead of trading one for the other.
+                    if (status === 'unknown') {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    throw new SessionArchiveUncontrollableError(sessionId)
+                // tiann/hapi#2020: Peer Done workers may still report still_alive
+                // after KillSession+StopSession (ghost keepalive). Soft stand-down
+                // only while still connected with no live work — never trust cleared
+                // thinking or stale lifecycle=idle after transport expiry (#2021).
+                }
+                // Fall through: hub-author archive metadata below.
             }
         } else if (machineId && !runnerSpawned) {
             // Terminal / non-runner sessions: KillSession is the primary stop.
@@ -4165,6 +5342,8 @@ export class SyncEngine {
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
+        // Archive is the proof the fence was waiting for: the Runner is gone, so
+        // an unconfirmed resume can no longer be in flight.
         // An archived session never runs again: for receipts this is the same as deleted.
         this.receiptService?.forgetSession(sessionId)
         const archivedSession = this.sessionCache.getSession(sessionId)
@@ -4192,6 +5371,43 @@ export class SyncEngine {
             }
         }
         this.io.of('/cli').to(`session:${sessionId}`).emit('update', update)
+    }
+
+    /**
+     * Bump `metadata.cursorCredentialRefreshAt` and push Socket.IO update-session
+     * so a live Cursor ACP launcher refreshes CURSOR_API_KEY from disk and
+     * relaunches ACP in place (#1909 twin). Flavor must be cursor.
+     */
+    async requestCursorCredentialRefresh(sessionId: string): Promise<{ refreshAt: string }> {
+        const refreshAt = new Date().toISOString()
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            const session = this.sessionCache.getSession(sessionId)
+            if (!session) throw new Error('Session not found')
+            if (session.metadata?.flavor !== 'cursor') {
+                throw new Error('Cursor credential refresh is only supported for Cursor sessions')
+            }
+            const next = {
+                ...(session.metadata ?? { path: '', host: '' }),
+                cursorCredentialRefreshAt: refreshAt
+            }
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+            if (result.result === 'error') {
+                throw new Error('Failed to update session metadata')
+            }
+            if (result.result === 'success') {
+                this.sessionCache.refreshSession(sessionId)
+                this.emitCliSessionMetadataUpdate(sessionId)
+                return { refreshAt }
+            }
+            this.sessionCache.refreshSession(sessionId)
+        }
+        throw new Error('Session was modified concurrently. Please try again.')
     }
 
     /**
@@ -4417,6 +5633,10 @@ export class SyncEngine {
         await this.sessionCache.renameSession(sessionId, name, titleLocked)
     }
 
+    async linkIssue(sessionId: string, ref: ExternalRef): Promise<void> {
+        await this.sessionCache.linkIssue(sessionId, ref)
+    }
+
     async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
         await this.sessionCache.setSessionExternalRefs(sessionId, externalRefs)
     }
@@ -4517,8 +5737,14 @@ export class SyncEngine {
         await this.sessionCache.deleteSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
+        this.overseerEvents.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
         this.receiptService?.forgetSession(sessionId)
+    }
+
+    async deleteArchivedSessions(sessionIds: string[], namespace: string): Promise<void> {
+        await this.sessionCache.deleteArchivedSessions(sessionIds, namespace)
+        for (const sessionId of sessionIds) this.releaseSessionEnumerations(sessionId)
     }
 
     async applySessionConfig(
@@ -4530,8 +5756,8 @@ export class SyncEngine {
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
-            copilotAgentMode?: CopilotAgentMode
             autoBridgeTransientModelErrors?: boolean
+            copilotAgentMode?: CopilotAgentMode
         }
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)
@@ -5170,8 +6396,12 @@ export class SyncEngine {
         if (flavor === 'kimi') return metadata.kimiSessionId ?? null
         if (flavor === 'copilot') return metadata.copilotSessionId ?? null
         if (flavor === 'pi') return metadata.piSessionId ?? null
-        // Current DSH ACP profiles resume persisted sessions through their
-        // `session/resume` method. Never fall through to a stale cross-flavor id.
+        // The official DSH ACP server creates fresh sessions only; never fall
+        // through to a stale Claude id and advertise a false resume path.
+        // Upstream now returns the recorded DSH id when there is one, which
+        // honours that same rule — the guard was against the CLAUDE fallthrough,
+        // not against DSH resume — and adds the native resume the fork's
+        // `return null` silently refused.
         if (flavor === 'dsh') return metadata.dshSessionId ?? null
 
         return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
@@ -5620,7 +6850,11 @@ export class SyncEngine {
         }
     }
 
-    async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+    async resumeSession(sessionId: string, namespace: string, opts?: {
+        permissionMode?: PermissionMode
+        /** When false, refuse never-started stubs that would fresh-spawn (Overseer relay). Default true. */
+        allowFreshSpawn?: boolean
+    }): Promise<ResumeSessionResult> {
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -5648,7 +6882,11 @@ export class SyncEngine {
         return await promise
     }
 
-    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: {
+        permissionMode?: PermissionMode
+        /** When false, refuse never-started stubs that would fresh-spawn (Overseer relay). Default true. */
+        allowFreshSpawn?: boolean
+    }): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -5736,8 +6974,14 @@ export class SyncEngine {
         const targetMachine = this.resolveOnlineMachineForSession(
             session,
             namespace,
+            // Cursor + native Pi bind to a recorded machineId; same-host
+            // siblings must not steal resume when the recorded runner is offline.
             {
                 strictMachineId: flavor === 'cursor'
+                    // A native resume token is only valid on the machine that
+                    // minted it; opencode and dsh need the same pinning pi has,
+                    // or the resume lands on a same-host machine that never saw
+                    // that session.
                     || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
             }
         )
@@ -5890,6 +7134,33 @@ export class SyncEngine {
                 }
             }
 
+            // Arm nonce for runner redeem only — never mint on first /cli connect
+            // (pass 2h B1 TOCTOU). Nonce travels on machine spawn RPC.
+            // Fail closed on host-fallback routing: metadata.host is
+            // self-reported, so a same-namespace tagged machine can spoof the
+            // victim host and steal the mint (#1473 Blocker). Exact machineId
+            // match only; host-fallback resume stays unattributed.
+            // Re-read machineId after awaited probes — a concurrent
+            // migrateSessionsMachineId must not arm against a stale snapshot
+            // (#1473 cold Major).
+            const latestMetadata = this.sessionCache.getSession(access.sessionId)?.metadata
+            const recordedMachineId = typeof latestMetadata?.machineId === 'string'
+                ? latestMetadata.machineId.trim()
+                : ''
+            const resumePeerMintNonce = (
+                recordedMachineId
+                && targetMachine.id === recordedMachineId
+            )
+                ? armResumePeerMint(access.sessionId)
+                : undefined
+
+            // The pending record is written BEFORE the spawn, not after it: the
+            // whole point is to survive a spawn whose outcome is unknown, so
+            // that a fork/reopen/delete arriving later is fenced rather than
+            // racing an unproven native child. The clear-on-childStarted-false
+            // path below was present without this write, so the fence could
+            // only ever be lifted, never raised, and archivedFork.test.ts saw
+            // codexResumePending as undefined in all 7 of its cases.
             if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
@@ -5910,10 +7181,14 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                resumePeerMintNonce
             )
 
             if (spawnResult.type !== 'success') {
+                clearResumePeerMint(access.sessionId)
                 if (flavor === 'codex' && resumeToken) {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
@@ -6168,6 +7443,8 @@ export class SyncEngine {
             const existing = this.reopenTails.get(sessionId)
             if (existing) return await existing
 
+            // A reopen that arrives while a resume is already running adopts that
+            // resume's result rather than queueing a second startup behind it.
             const existingResume = this.resumeTails.get(sessionId)
             if (existingResume) {
                 const result = await existingResume
@@ -6206,6 +7483,9 @@ export class SyncEngine {
         }
 
         let session = access.session
+        // Reopen while a resume is still unproven must JOIN that resume rather
+        // than start a second startup against the same native session; this is
+        // what makes the concurrent reopen callers coalesce.
         if (session.metadata?.codexResumePending) {
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
@@ -7098,16 +8378,28 @@ export class SyncEngine {
         return await this.rpcGateway.listCodexSessionsForMachine(machineId, cwd, sessionIds)
     }
 
-    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListPiSessionsResponse> {
+    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]) {
         return await this.rpcGateway.listPiSessionsForMachine(machineId, cwd, sessionIds)
     }
 
-    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
-        return await this.rpcGateway.listOpencodeSessionsForMachine(machineId, cwd, sessionIds)
+    async listClaudeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]) {
+        return await this.rpcGateway.listClaudeSessionsForMachine(machineId, cwd, sessionIds)
+    }
+
+    async listCursorImportableSessionsForMachine(machineId: string, candidateWorkspacePaths?: string[], limit?: number) {
+        return await this.rpcGateway.listCursorImportableSessionsForMachine(machineId, candidateWorkspacePaths, limit)
+    }
+
+    async prepareCursorImportForMachine(machineId: string, uuid: string, workspacePath?: string | null) {
+        return await this.rpcGateway.prepareCursorImportForMachine(machineId, uuid, workspacePath)
     }
 
     async archiveCodexSessionForMachine(machineId: string, sessionId: string): Promise<RpcArchiveCodexSessionResponse> {
         return await this.rpcGateway.archiveCodexSessionForMachine(machineId, sessionId)
+    }
+
+    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
+        return await this.rpcGateway.listOpencodeSessionsForMachine(machineId, cwd, sessionIds)
     }
 
     async listLocalSessionsForMachine(machineId: string, params: {
@@ -7116,14 +8408,6 @@ export class SyncEngine {
         sessionIds?: string[] | null
     }): Promise<ListLocalSessionsRpcResponse> {
         return await this.rpcGateway.listLocalSessionsForMachine(machineId, params)
-    }
-
-    async prepareCursorImportForMachine(
-        machineId: string,
-        uuid: string,
-        workspacePath?: string | null
-    ) {
-        return await this.rpcGateway.prepareCursorImportForMachine(machineId, uuid, workspacePath)
     }
 
     async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {

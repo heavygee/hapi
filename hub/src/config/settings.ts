@@ -3,6 +3,31 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
+import type { FleetUpgradePolicy } from '@hapi/protocol/upgradeChannel'
+
+export interface StoredTodoBoard {
+    id: string
+    label: string
+    host: string
+    ownerLogin: string
+    projectNumber: number
+    statusFieldName: string
+    doneValues: string[]
+    /** Present when this board is a specific saved view (filter) onto the project, not the whole unfiltered board. */
+    viewNumber?: number
+}
+
+export interface StoredTodoBoard {
+    id: string
+    label: string
+    host: string
+    ownerLogin: string
+    projectNumber: number
+    statusFieldName: string
+    doneValues: string[]
+    /** Present when this board is a specific saved view (filter) onto the project, not the whole unfiltered board. */
+    viewNumber?: number
+}
 
 export interface Settings {
     machineId?: string
@@ -36,6 +61,7 @@ export interface Settings {
     apnsTeamId?: string
     apnsBundleId?: string
     apnsEnv?: string
+    /** Opt-in GitHub PR awareness for sessions. Default off. */
     /** Per-hub relay auth key issued by the relay server (/issue) */
     relayAuthKey?: string
     /**
@@ -43,6 +69,13 @@ export interface Settings {
      * into supported flavor system / developer instructions. Default off.
      */
     sessionSummaryContract?: boolean
+    /**
+     * Agent session-title policy (tiann/hapi#271).
+     * `allow_rename` (default): sparing renames + per-session padlock.
+     * `name_once`: first durable title sticks; hub auto-locks against further
+     * agent renames (unlock padlock to allow one more).
+     */
+    agentTitlePolicy?: 'allow_rename' | 'name_once'
     /** Hub-wide defaults for MCP/CLI spawn_peer (Layer 0 A2A). */
     peerSpawnDefaults?: import('@hapi/protocol/peerSpawnDefaults').PeerSpawnDefaults
     /**
@@ -67,11 +100,33 @@ export interface Settings {
      * Env vars still win when set at process start (ops override).
      */
     providerCredentials?: Partial<Record<string, string>>
+    /** Operator fleet-upgrade policy (no alert / alert / auto-upgrade). Hub default. */
+    fleetUpgradePolicy?: FleetUpgradePolicy
+    /**
+     * Per-machine fleet-upgrade policy overrides (machineId → silent|alert|auto).
+     * Used by deliberate `push-upgrade`: `auto` applies on push; hub default stays
+     * alert so keepalive never unattended-pushes the whole fleet.
+     */
+    fleetUpgradeMachinePolicies?: Record<string, FleetUpgradePolicy>
+    /**
+     * To-do board view (hapi#235) — user-added GitHub Projects v2 boards.
+     * Empty/missing means "fall back to the env-configured default board"
+     * (see createTodoBoardRoutes). Once the operator adds a board, this is the
+     * list, never silently emptied (removal re-seeds the default instead).
+     */
+    todoBoards?: StoredTodoBoard[]
     /**
      * Cap (seconds) on one ElevenLabs ConvAI conversation. Env
      * ELEVENLABS_MAX_DURATION_SECONDS still wins when set at process start.
      */
     elevenLabsMaxDurationSeconds?: number
+    /**
+     * How long a runner waits for a freshly spawned session to report back
+     * before it kills the child (tiann/hapi#2062). Sent to the runner with
+     * each spawn; `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS` on the runner host wins.
+     * Unset = runner default.
+     */
+    sessionStartTimeoutMs?: number
 }
 
 export function getSettingsFile(dataDir: string): string {
@@ -341,4 +396,23 @@ export async function updateSettings<T>(
         outcome.afterCommit?.()
         return outcome.result
     })
+}
+
+/**
+ * Read-modify-write settings under the shared lock (soup callers / fleet policy).
+ * Mutates in place; persists unless the file cannot be read.
+ */
+export async function updateSettingsFile(
+    settingsFile: string,
+    mutate: (settings: Settings) => void,
+): Promise<Settings> {
+    return updateSettings(settingsFile, (settings) => {
+        mutate(settings)
+        return { settings, result: settings }
+    })
+}
+
+/** Test-only: reset the settings write queue between suites. */
+export function resetSettingsWriteQueueForTests(): void {
+    settingsUpdateChains.clear()
 }

@@ -35,6 +35,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
     const generationRef = useRef(0)
     const busy = isPending || isGenerating || isSaving
     const openedRef = useRef(false)
+    const inputRef = useRef<HTMLInputElement>(null)
     const sessionRef = useRef(sessionId)
     const titleLockButtonRef = useRef<HTMLButtonElement>(null)
     const titleLockFue = useFue('session-title-lock')
@@ -63,6 +64,12 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
             setDraftSource('manual')
             setDraftEdited(false)
             setIsGenerating(false)
+            // Fork behaviour upstream does not have: focus the field and select
+            // the existing title so a rename is type-over, not click-and-edit.
+            setTimeout(() => {
+                inputRef.current?.focus()
+                inputRef.current?.select()
+            }, 100)
         }
     }, [isOpen, currentName, currentTitleLocked, sessionId])
 
@@ -136,6 +143,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                 <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
                     <div className="relative">
                         <input
+                            ref={inputRef}
                             type="text"
                             value={name}
                             onChange={(e) => {

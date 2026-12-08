@@ -1,3 +1,5 @@
+import { dirname } from 'node:path'
+import { hostname, platform } from 'node:os'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { CodexCollaborationMode } from '@hapi/protocol/types'
 import { Hono, type Context } from 'hono'
@@ -5,9 +7,13 @@ import type { LocalTranscript, LocalTranscriptSummary } from '@hapi/protocol/loc
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { fanOutImportAcrossOnlineMachines, mergeImportSessionsById } from './transcriptImport'
 import { importLocalTranscript } from './localSessions/importLocalTranscript'
-import { fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './localSessions/fetchLocalTranscripts'
+import { fetchLocalSessions, fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './localSessions/fetchLocalTranscripts'
 import { CODEX_LOCAL_SESSION_SOURCE } from './localSessions/sources'
+// The block below RE-EXPORTS these so this module stays the single Codex route
+// surface; a re-export does not bind them in this module's own scope, which is
+// why the body needs its own import as well.
 import {
     appendScriptLog,
     CODEX_DESKTOP_NOT_FOUND_ERROR,
@@ -64,6 +70,12 @@ export {
     type ScriptLaunchResponse
 } from './codexExtras'
 
+type CodexTranscriptImportData = CodexLocalSessionSummary & {
+    messages: CodexImportedMessageContent[]
+}
+
+type RemoteCodexSession = CodexTranscriptImportData
+
 const NO_SYNC_SESSION_SELECTED_ERROR = '未选择需要导入的 Codex 会话'
 const CODEX_TRANSCRIPT_IMPORT_NAMESPACE_ERROR = 'Codex transcript import is not available outside the default namespace'
 
@@ -79,6 +91,7 @@ type CodexLocalSessionSummary = {
     source?: string | null
     threadSource?: string | null
     forkedFromId?: string | null
+    machineId?: string
 }
 
 type CodexLocalSessionsResponse = {
@@ -203,6 +216,114 @@ function resolveCodexImportMachineId(
         if (resolved) return resolved
     }
     return onlineMachines.length >= 1 ? onlineMachines[0].id : null
+}
+
+function asRemoteCodexSessions(value: unknown, requireMessages: boolean): RemoteCodexSession[] {
+    if (!Array.isArray(value)) return []
+    return value.filter((session): session is RemoteCodexSession => {
+        const record = asRecord(session)
+        return typeof record?.id === 'string'
+            && typeof record.title === 'string'
+            && typeof record.file === 'string'
+            && typeof record.modifiedAt === 'number'
+            && (!requireMessages || Array.isArray(record.messages))
+    })
+}
+
+async function listCodexSessionsViaMachine(options: {
+    engine: SyncEngine | null
+    namespace: string
+    cwd?: string | null
+    machineId?: string | null
+    sessionIds?: string[]
+}): Promise<{ sessions: Array<RemoteCodexSession & { machineId: string }>; error?: string }> {
+    const fanOut = await fanOutImportAcrossOnlineMachines({
+        engine: options.engine,
+        namespace: options.namespace,
+        requestedMachineId: options.machineId,
+        noOnlineError: 'No online machine available for Codex history import',
+        run: async (machineId) => {
+            // Through fetchLocalSessions, not listCodexSessionsForMachine
+            // directly: that helper already picks the unified
+            // ListLocalSessions RPC for a runner advertising
+            // `local-session-import` and falls back to the legacy Codex RPC
+            // otherwise. Calling the legacy RPC here meant the fork's fan-out
+            // could never use the capability, so a capability-advertising
+            // runner answered the unified call with nothing and
+            // GET /codex/sessions returned an empty list. The fan-out stays —
+            // asking every online machine is the fork's deliberate design —
+            // it just speaks the right protocol to each one now.
+            const machine = options.engine!.getOnlineMachinesByNamespace(options.namespace)
+                .find((candidate) => candidate.id === machineId)
+            if (!machine) {
+                throw new Error('Machine went offline during Codex history import')
+            }
+            const result = await fetchLocalSessions({
+                source: CODEX_LOCAL_SESSION_SOURCE,
+                engine: options.engine!,
+                machine,
+                cwd: options.cwd ?? null,
+                sessionIds: options.sessionIds ?? null
+            })
+            if (!result.success) {
+                throw new Error(result.error ?? 'Failed to list local Codex sessions')
+            }
+            return asRemoteCodexSessions(result.sessions, Boolean(options.sessionIds?.length))
+        }
+    })
+    if (fanOut.error) {
+        return { sessions: [], error: fanOut.error }
+    }
+    const stamped = fanOut.results.flatMap(({ machineId, value }) => (
+        value.map((session) => ({ ...session, machineId }))
+    ))
+    return { sessions: mergeImportSessionsById(stamped) }
+}
+
+function buildImportedSessionMetadata(
+    data: CodexTranscriptImportData,
+    existingMetadata?: Record<string, unknown> | null,
+    resolvedMachineId?: string,
+    permissionMode?: string
+): Record<string, unknown> {
+    const now = Date.now()
+    const path = data.cwd ?? (typeof existingMetadata?.path === 'string' ? existingMetadata.path : dirname(data.file))
+    const host = typeof existingMetadata?.host === 'string' ? existingMetadata.host : (process.env.HAPI_HOSTNAME || hostname())
+    const osValue = typeof existingMetadata?.os === 'string' ? existingMetadata.os : platform()
+    const summaryText = data.lastUserMessage ?? data.title
+    const machineId = typeof existingMetadata?.machineId === 'string'
+        ? existingMetadata.machineId
+        : resolvedMachineId
+    const currentCodexSessionId = typeof existingMetadata?.codexSessionId === 'string'
+        ? existingMetadata.codexSessionId
+        : data.id
+
+    return {
+        ...(existingMetadata ?? {}),
+        path,
+        host,
+        os: osValue,
+        name: data.title,
+        summary: summaryText
+            ? {
+                text: summaryText,
+                updatedAt: now
+            }
+            : existingMetadata?.summary,
+        flavor: 'codex',
+        codexSessionId: currentCodexSessionId,
+        codexSourceSessionId: typeof existingMetadata?.codexSourceSessionId === 'string'
+            ? existingMetadata.codexSourceSessionId
+            : data.id,
+        ...(permissionMode ? { preferredPermissionMode: permissionMode } : {}),
+        ...(machineId ? { machineId } : {}),
+        lifecycleState: typeof existingMetadata?.lifecycleState === 'string'
+            ? existingMetadata.lifecycleState
+            : 'imported',
+        lifecycleStateSince: typeof existingMetadata?.lifecycleStateSince === 'number'
+            ? existingMetadata.lifecycleStateSince
+            : now
+    }
 }
 
 /**
@@ -539,33 +660,27 @@ export function createCodexDesktopRoutes(options: {
 
     app.get('/codex/sessions', async (c) => {
         const cwd = c.req.query('cwd')?.trim() || null
-        const requestedMachineId = c.req.query('machineId')?.trim() || null
-        const machine = resolveCodexImportMachineObject(options.getSyncEngine(), c.get('namespace'), cwd, requestedMachineId)
-        if (!machine) {
-            return c.json({
-                success: false,
-                error: 'No online machine available for Codex history import',
-                sessions: []
-            } satisfies CodexLocalSessionsResponse, 503)
-        }
-        const result = await fetchLocalTranscriptSummaries({
-            source: CODEX_LOCAL_SESSION_SOURCE,
-            engine: options.getSyncEngine()!,
-            machine,
-            cwd
+        const machineId = c.req.query('machineId')?.trim() || null
+        const remote = await listCodexSessionsViaMachine({
+            engine: options.getSyncEngine(),
+            namespace: c.get('namespace'),
+            cwd,
+            machineId
         })
-        if (!result.success) {
+        if (remote.error) {
             return c.json({
                 success: false,
-                error: result.error,
-                sessions: [],
-                machineId: machine.id
+                error: remote.error,
+                sessions: []
             } satisfies CodexLocalSessionsResponse, 503)
         }
         return c.json({
             success: true,
-            sessions: result.sessions.map(toWebCodexSessionSummary),
-            machineId: machine.id
+            // toWebCodexSessionSummary flattens the normalized summary's `extra`
+            // bag into the web shape. It was defined in this file and called
+            // from nowhere, so this endpoint shipped the raw normalized record
+            // and clients saw `extra: { cliVersion }` instead of `cliVersion`.
+            sessions: remote.sessions.map((session) => toWebCodexSessionSummary(session as unknown as LocalTranscriptSummary))
         } satisfies CodexLocalSessionsResponse)
     })
 
@@ -625,32 +740,78 @@ export function createCodexDesktopRoutes(options: {
                 codexClientAvailable: codexStatus.clientAvailable
             }, 400)
         }
-        const machine = resolveCodexImportMachineObject(options.getSyncEngine(), c.get('namespace'), parsed.cwd, parsed.machineId)
-        if (!machine) {
+        // Fan out: a selection can span machines, so discover WHICH machine
+        // each requested session lives on before importing. The per-machine
+        // import below then goes through upstream's own transcript pipeline,
+        // which fetches that machine's transcripts itself — so the fork keeps
+        // multi-machine import without carrying a second transcript shape.
+        const remote = await listCodexSessionsViaMachine({
+            engine: options.getSyncEngine(),
+            namespace: c.get('namespace'),
+            cwd: parsed.cwd,
+            machineId: parsed.machineId,
+            sessionIds: parsed.sessionIds
+        })
+        if (remote.error) {
             const { workspace } = getDirectImportRouteContext()
             return c.json({
                 success: false,
-                error: 'No online machine available for Codex history import',
+                error: remote.error,
                 cwd: workspace,
                 codexDesktopRunning: codexStatus.running,
                 codexClientAvailable: codexStatus.clientAvailable
             })
         }
-        const result = await importSelectedCodexSessions({
+        const byMachine = new Map<string, RemoteCodexSession[]>()
+        for (const session of remote.sessions) {
+            const machineId = session.machineId
+            const bucket = byMachine.get(machineId) ?? []
+            bucket.push(session)
+            byMachine.set(machineId, bucket)
+        }
+        const results = []
+        for (const [machineId, sessions] of byMachine) {
+            const result = await importSelectedCodexSessions({
+                codexSessionIds: sessions.map((session) => session.id),
+                store: options.store,
+                namespace: c.get('namespace'),
+                getSyncEngine: options.getSyncEngine,
+                cwd: parsed.cwd,
+                machineId,
+                model: parsed.model,
+                modelReasoningEffort: parsed.modelReasoningEffort,
+                yolo: parsed.yolo
+            })
+            results.push(result)
+            if (!result.success) {
+                return c.json({
+                    ...result,
+                    codexDesktopRunning: codexStatus.running,
+                    codexClientAvailable: codexStatus.clientAvailable
+                })
+            }
+        }
+        const last = results[results.length - 1] ?? await importSelectedCodexSessions({
             codexSessionIds: parsed.sessionIds,
             store: options.store,
             namespace: c.get('namespace'),
             getSyncEngine: options.getSyncEngine,
             cwd: parsed.cwd,
-            machineId: machine.id,
+            machineId: null,
             model: parsed.model,
             modelReasoningEffort: parsed.modelReasoningEffort,
             serviceTier: parsed.serviceTier,
             collaborationMode: parsed.collaborationMode,
             yolo: parsed.yolo
         })
+        const syncedCount = results.reduce((sum, result) => (
+            sum + (result.success ? (result.syncedCount ?? 0) : 0)
+        ), 0)
         return c.json({
-            ...result,
+            ...last,
+            success: true as const,
+            syncedCount,
+            sessionIds: parsed.sessionIds,
             codexDesktopRunning: codexStatus.running,
             codexClientAvailable: codexStatus.clientAvailable
         })

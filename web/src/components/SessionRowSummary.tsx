@@ -5,14 +5,16 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
-import { classifySessionAttention, sessionIsUnread } from '@/lib/sessionAttention'
+import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsUnread } from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
-import { formatRelativeTime } from '@/lib/relativeTime'
+import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { getStoppedSessionTime } from '@/lib/sessionListOrder'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { LOW_RATE_STRIPES_CLASS, useLowRateAnimation } from '@/hooks/useLowRateAnimation'
+import { IssueRefChip } from '@/components/IssueRefChip'
+import { getLinkedGithubIssue } from '@/lib/externalRefs'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -67,6 +69,11 @@ function formatCodexImportedRelativeTime(
     const days = Math.floor(hours / 24)
     if (days < 7) return t('session.time.importedFromCodex.daysAgo', { n: days })
     return formatRelativeTime(value, t)
+}
+
+function getSessionTimeStamp(session: SessionSummary, importedAt: number | null): number | null {
+    if (importedAt !== null) return importedAt
+    return Number.isFinite(session.updatedAt) ? session.updatedAt : null
 }
 
 function getSessionTimeLabel(
@@ -131,6 +138,14 @@ export function SessionRowSummary(props: {
     projectLabel?: string
     /** Machine label shown next to the project name (pinned "in progress" rows). */
     machineLabel?: string
+    /**
+     * False when the parent renders the issue chip itself as a sibling of an
+     * enclosing `role="button"` row (ARIA forbids a focusable descendant of
+     * a button role — see SessionList.tsx's row wrapper). Defaults to true
+     * for callers like the mention-chip tooltip, which aren't inside one
+     * (fork: issue refs, #2303 era).
+     */
+    showIssueChip?: boolean
     /** Context returned by the opt-in session message-content search. */
     contentSnippet?: string
     /** The indexed message exceeded the search index budget. */
@@ -146,6 +161,7 @@ export function SessionRowSummary(props: {
         showDetailedStatus = true,
         selected = false,
         nestedTooltips = true,
+        showIssueChip = true,
         attentionTooltipId: attentionTooltipIdProp,
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
@@ -200,7 +216,16 @@ export function SessionRowSummary(props: {
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
+    // The row shows a relative age; the absolute stamp lives in the title so a
+    // "3d" row can be dated without opening it. Nothing tests this, which is
+    // why the presence audit is the only thing that noticed it going missing.
+    const timeStamp = getSessionTimeStamp(s, importedAt)
+    const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const primaryPrRef = githubPrAwarenessEnabled
+        ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
+        : null
+    const linkedIssue = getLinkedGithubIssue(s.metadata)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -211,10 +236,18 @@ export function SessionRowSummary(props: {
             noHeartbeat: t('session.item.attachedJob.noHeartbeat'),
         })
         : null
-    const primaryPrRef = githubPrAwarenessEnabled
-        ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
-        : null
 
+    // Blocked rides a different visual channel to the attention indicator (chip
+    // + row rail), so a session can be both blocked and awaiting a permission
+    // without either signal having to win.
+    const blocked = getSessionBlockedState(s, { now: nowMs })
+    const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
+
+    // Presence represents work and connection state on the agent icon. Work
+    // that outlives the `thinking` flag — background tasks (e.g. a background
+    // subagent), derived tool work (hub transcript sweep) and an attached job —
+    // is still work, so it renders working: a waiting badge would read as done.
+    const derivedWork = s.derivedToolWork === true
     // An attached process reports through its own meter, independently of the agent.
     const hasForegroundWork = s.active && (s.thinking || s.derivedToolWork === true)
     const isBackgroundOnly = s.active && !hasForegroundWork && (s.backgroundTaskCount ?? 0) > 0
@@ -292,6 +325,23 @@ export function SessionRowSummary(props: {
                         >
                             {sessionName}
                         </div>
+                        {blocked && blockedLabel ? (
+                            <span
+                                data-testid="session-blocked-chip"
+                                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                    blocked.stale
+                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                        : sessionBlockedIsError(blocked)
+                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                                }`}
+                                title={blocked.note ?? blockedLabel}
+                                aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                            >
+                                {blockedLabel}
+                            </span>
+                        ) : null}
+                        {showIssueChip && linkedIssue ? <IssueRefChip ref={linkedIssue} /> : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}
@@ -359,14 +409,17 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                    {/* overflow-visible so the PR chip HoverTooltip is not clipped */}
+                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />
                                 {todoProgress.completed}/{todoProgress.total}
                             </span>
                         ) : null}
-                        {!attention && s.active && s.pendingRequestsCount > 0 ? (
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
                             <span className="shrink-0 text-[var(--app-badge-warning-text)]">
                                 {t('session.item.pending')} {s.pendingRequestsCount}
                             </span>
@@ -380,9 +433,15 @@ export function SessionRowSummary(props: {
                             />
                         ) : null}
                         {timeLabel ? (
-                            <span className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
-                                emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
-                            }`}>{timeLabel}</span>
+                            <span
+                                className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
+                                    emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
+                                }`}
+                                title={timeAbsolute ?? undefined}
+                                data-testid="session-row-age"
+                            >
+                                {timeLabel}
+                            </span>
                         ) : null}
                     </div>
                 </div>

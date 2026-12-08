@@ -3,6 +3,7 @@ import {
     Flavors,
     getYoloToggleMigrationMode,
     getPermissionModesForFlavor,
+    getLaunchPermissionModesForFlavor,
     normalizeCopilotAgentMode,
     type CodexCollaborationMode,
     type CopilotAgentMode,
@@ -75,7 +76,7 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                 : 'interactive',
             yoloMode: Boolean(parsed.yoloMode),
             nativePermissionMode: (() => {
-                const modes = getPermissionModesForFlavor(restoredAgent)
+                const modes = getLaunchPermissionModesForFlavor(restoredAgent)
                 const parsedMode = parsed.nativePermissionMode as PermissionMode | undefined
                 if (agentPreserved && parsedMode && modes.includes(parsedMode)) {
                     return parsedMode

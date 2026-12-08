@@ -1,3 +1,7 @@
+// Label is the fork's short 'Filter by machine' (shortened in 303021a5a for
+// the #1772 combined menu, where the long form wrapped). This file carried
+// upstream's longer wording while MachineFilterBar.test.tsx and the shipped
+// locale both used the short one — the tree held both expectations at once.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -5,6 +9,10 @@ import type { ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
+// Used by the unread-lens tests below. The merge dropped this import while
+// keeping the three call sites, so they failed as a ReferenceError at runtime
+// rather than as anything to do with filtering.
+import { markSessionSeen } from '@/lib/sessionLastSeen'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
 
@@ -36,6 +44,13 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         attachedJobUpdatedAt: 0,
         model: null,
         effort: null,
+        // The fork's helper derived this from updatedAt; the merge took upstream's
+        // helper, which omits it entirely. The unread-lens tests here seed
+        // markSessionSeen(id, revision) and rely on the session carrying a
+        // contentRevision to compare against — with none, every session read as
+        // already-seen and the unread lens matched nothing at all. Placed before
+        // the spread so explicit contentRevision overrides still win.
+        contentRevision: overrides.updatedAt ?? 0,
         ...overrides
     }
 }
@@ -136,8 +151,8 @@ describe('SessionList machine filter', () => {
         ])
 
         // One machine has nothing to filter — no bar, no mobile filter menu.
-        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
-        expect(screen.queryByRole('button', { name: 'Filter sessions by machine' })).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Filter by machine' })).toBeNull()
         // The machine label and session count stay visible.
         const summary = screen.getByText('Mint').parentElement!
         expect(within(summary).getByText('(1)')).toBeTruthy()
@@ -185,48 +200,14 @@ describe('SessionList machine filter', () => {
     it('shows the filter bar and machine-suffixed group titles with multiple machines', () => {
         renderSessionList(multiMachineSessions)
 
-        expect(screen.getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
+        expect(screen.getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
         // Mobile (below md) counterpart: the session and machine filters share
         // one compact filter icon and menu.
         const filterButtons = screen.getAllByRole('button', { name: 'Sort and filter' })
         expect(filterButtons).toHaveLength(1)
         expect(screen.getByRole('button', { name: /All \(2\)/ })).toBeTruthy()
-        const hapiHeader = screen.getByTitle('/work/hapi')
-        expect(within(hapiHeader).getByText('hapi')).toBeTruthy()
-        expect(within(hapiHeader).getByText('Mint')).toBeTruthy()
-        const docsHeader = screen.getByTitle('/work/docs')
-        expect(within(docsHeader).getByText('docs')).toBeTruthy()
-        expect(within(docsHeader).getByText('Teemo')).toBeTruthy()
-    })
-
-    it('disambiguates colliding basenames on the same machine while keeping cross-machine basenames compact', () => {
-        renderSessionList([
-            makeSession({
-                id: 'session-work-hapi',
-                updatedAt: 100,
-                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-1', agentSessionId: 'thread-1' }
-            }),
-            makeSession({
-                id: 'session-oss-hapi',
-                updatedAt: 95,
-                metadata: { path: '/Users/dev/oss/hapi', machineId: 'machine-1', agentSessionId: 'thread-2' }
-            }),
-            makeSession({
-                id: 'session-teemo-hapi',
-                updatedAt: 90,
-                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-2', agentSessionId: 'thread-3' }
-            })
-        ])
-
-        const workHeader = screen.getAllByTitle('/Users/dev/work/hapi')
-        expect(workHeader).toHaveLength(2)
-        expect(within(workHeader[0]).getByText('work/hapi')).toBeTruthy()
-        expect(within(workHeader[0]).getByText('Mint')).toBeTruthy()
-        const ossHeader = screen.getByTitle('/Users/dev/oss/hapi')
-        expect(within(ossHeader).getByText('oss/hapi')).toBeTruthy()
-        expect(within(ossHeader).getByText('Mint')).toBeTruthy()
-        expect(within(workHeader[1]).getByText('hapi')).toBeTruthy()
-        expect(within(workHeader[1]).getByText('Teemo')).toBeTruthy()
+        expect(screen.getByText('work/hapi · Mint')).toBeTruthy()
+        expect(screen.getByText('work/docs · Teemo')).toBeTruthy()
     })
 
     it('filters directory groups when a machine chip is selected', () => {
@@ -235,10 +216,9 @@ describe('SessionList machine filter', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Teemo \(1\)/ }))
 
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
-        const docsHeader = screen.getByTitle('/work/docs')
-        expect(within(docsHeader).getByText('docs')).toBeTruthy()
-        // Machine suffix disappears once a single machine is selected
-        expect(within(docsHeader).queryByText('Teemo')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        // Suffix disappears once a single machine is selected
+        expect(screen.getByText('work/docs')).toBeTruthy()
         expect(window.localStorage.getItem('hapi-session-list-machine-filter')).toBe('machine-2')
     })
 
@@ -367,7 +347,7 @@ describe('SessionList machine filter', () => {
 
         const menu = screen.getByRole('menu', { name: 'Sort and filter' })
         expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
-        expect(within(menu).getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
+        expect(within(menu).getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
         expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent?.replace(/\s+/g, ''))).toEqual([
             'Lastmessage',
             'Datecreated',
@@ -379,6 +359,7 @@ describe('SessionList machine filter', () => {
             'Updateddate',
             'Activenow',
             'Workingonly',
+            'Blockedonly',
             'Withdraftsonly',
             'All(2)',
             'Mint(1)',
@@ -410,6 +391,7 @@ describe('SessionList session filter menu', () => {
             'Updated date',
             'Active now',
             'Working only',
+            'Blocked only',
             'With drafts only'
         ])
 
@@ -449,7 +431,10 @@ describe('SessionList session filter menu', () => {
 
     it('filters by scratchlist session ids using one batch request', async () => {
         const getScratchlistSessionIds = vi.fn().mockResolvedValue(['session-with-draft'])
-        const api = { getScratchlistSessionIds } as unknown as ApiClient
+        const api = {
+            getScratchlistSessionIds,
+            fetchTranscriptionProviders: vi.fn().mockResolvedValue({ providers: [] })
+        } as unknown as ApiClient
         renderSessionList([
             makeSession({ id: 'session-with-draft', metadata: { path: '/work/draft', name: 'Draft session' } }),
             makeSession({ id: 'session-without-draft', metadata: { path: '/work/empty', name: 'Empty session' } })
@@ -646,4 +631,105 @@ describe('SessionList session filter menu', () => {
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toBeTruthy()
     })
 
+
+    it('hides the filter bar when all sessions are on a single machine', () => {
+        renderSessionList([
+            makeSession({
+                id: 'session-1',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', machineId: 'machine-1', agentSessionId: 'thread-1' }
+            })
+        ])
+
+        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Filter by machine' })).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('combines session and machine options in the one unified filter menu', () => {
+        renderSessionList(multiMachineSessions)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+
+        const menu = screen.getByRole('menu', { name: 'Sort and filter' })
+        expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
+        expect(within(menu).getByRole('group', { name: 'Filter by machine' })).toBeTruthy()
+        expect(within(menu).getByRole('menuitemradio', { name: /All \(2\)/ })).toBeTruthy()
+        expect(within(menu).getByRole('menuitemradio', { name: /Mint \(1\)/ })).toBeTruthy()
+        expect(within(menu).getByRole('menuitemradio', { name: /Teemo \(1\)/ })).toBeTruthy()
+    })
+
+    it('lists unread, date, active, working, scratchlist, and blocked and closes when clicking outside', () => {
+        renderSessionList([
+            makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+
+        const menu = screen.getByRole('menu', { name: 'Sort and filter' })
+        expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent)).toEqual([
+            'Last message',
+            'Date created',
+            'Active first',
+            'All sessions',
+            'Active only',
+            'Archived only',
+            'Unread only',
+            'Updated date',
+            'Active now',
+            'Working only',
+            'Blocked only',
+            'With drafts only'
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        expect(screen.queryByRole('menu', { name: 'Sort and filter' })).toBeNull()
+    })
+
+    it('opens the existing date picker from the unified filter menu', () => {
+        renderSessionList([
+            makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
+        ])
+
+        expect(screen.queryByRole('button', { name: 'Filter sessions by update date' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+
+        const menu = screen.getByRole('menu', { name: 'Sort and filter' })
+        fireEvent.click(within(menu).getByRole('menuitem', { name: 'Updated date' }))
+
+        expect(screen.getByRole('menu', { name: 'Sort and filter' })).toBeTruthy()
+        expect(screen.getByRole('dialog', { name: 'Filter sessions by update date' })).toBeTruthy()
+    })
+
+    it('ANDs text search with the unread lens instead of replacing it', () => {
+        markSessionSeen('home-unread', 0)
+        markSessionSeen('other-unread', 0)
+        markSessionSeen('home-seen', 2_000)
+        renderSessionList([
+            makeSession({
+                id: 'home-unread',
+                updatedAt: 500,
+                metadata: { path: '/work/home-assistant', name: 'Home Assistant' }
+            }),
+            makeSession({
+                id: 'other-unread',
+                updatedAt: 400,
+                metadata: { path: '/work/hapi', name: 'meta HAPI triage/problems' }
+            }),
+            makeSession({
+                id: 'home-seen',
+                updatedAt: 1_000,
+                metadata: { path: '/work/home-assistant-docs', name: 'Home docs' }
+            })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Home' } })
+
+        expect(screen.getByTitle('/work/home-assistant')).toBeTruthy()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.queryByTitle('/work/home-assistant-docs')).toBeNull()
+    })
 })

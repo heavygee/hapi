@@ -11,10 +11,12 @@ package app.hapi.protocol.catalog
 object ClaudeModels {
     /** `CLAUDE_MODEL_LABELS` — declaration order preserved (picker order). */
     val LABELS: Map<String, String> = linkedMapOf(
-        "opus" to "Opus",
-        "fable" to "Fable",
         "sonnet" to "Sonnet",
-        "haiku" to "Haiku",
+        "sonnet[1m]" to "Sonnet 1M",
+        "opus" to "Opus",
+        "opus[1m]" to "Opus 1M",
+        "fable" to "Fable",
+        "fable[1m]" to "Fable 1M",
     )
 
     /** `CLAUDE_MODEL_PRESETS`. */

@@ -78,17 +78,6 @@ public struct SessionCapabilities: Codable, Equatable, Sendable {
     }
 }
 
-/// `metadata.piSelectedModel` and the Pi `{provider, modelId}` model switch.
-public struct PiModelReference: Codable, Equatable, Sendable {
-    public var provider: String
-    public var modelId: String
-
-    public init(provider: String, modelId: String) {
-        self.provider = provider
-        self.modelId = modelId
-    }
-}
-
 /// Typed subset of the session `metadata` blob (`MetadataSchema`,
 /// `shared/src/schemas.ts:54-163`) covering what the app renders.
 ///
@@ -104,8 +93,6 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var host: String
     /// User-assigned session name.
     public var name: String?
-    /// Hub-generated title from the initial user prompt.
-    public var promptTitle: String?
     public var os: String?
     public var summary: SessionMetadataSummary?
     public var machineId: String?
@@ -154,7 +141,6 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         path: String,
         host: String,
         name: String? = nil,
-        promptTitle: String? = nil,
         os: String? = nil,
         summary: SessionMetadataSummary? = nil,
         machineId: String? = nil,
@@ -186,7 +172,6 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.path = path
         self.host = host
         self.name = name
-        self.promptTitle = promptTitle
         self.os = os
         self.summary = summary
         self.machineId = machineId

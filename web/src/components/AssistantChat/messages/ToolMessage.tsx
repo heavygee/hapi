@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import type { ChatBlock } from '@/chat/types'
-import type { GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
+import type { ChatBlock, DisplayLinksBlock, GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock } from '@/chat/toolGroups'
-import { isObject, safeStringify } from '@hapi/protocol'
+import { isDisplayableHttpHref, isObject, safeStringify } from '@hapi/protocol'
+import { safeCopyToClipboard } from '@/lib/clipboard'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { ToolGroupCard } from '@/components/ToolCard/ToolGroupCard'
 import { getEventPresentation } from '@/chat/presentation'
@@ -50,6 +50,129 @@ function isGeneratedImageBlock(value: unknown): value is GeneratedImageBlock {
     if (typeof value.fileName !== 'string') return false
     if (value.mimeType !== null && typeof value.mimeType !== 'string') return false
     return true
+}
+
+function isDisplayLinksBlock(value: unknown): value is DisplayLinksBlock {
+    if (!isObject(value)) return false
+    if (value.kind !== 'display-links') return false
+    if (typeof value.id !== 'string') return false
+    if (!Array.isArray(value.urls)) return false
+    if (value.texts != null && !Array.isArray(value.texts)) return false
+    return true
+}
+
+function DisplayLinksCopyRow(props: { value: string; title?: string }) {
+    const { t } = useTranslation()
+    const [copied, setCopied] = useState(false)
+    const label = props.title?.trim() || t('displayLinks.exactString')
+    const handleCopy = useCallback(async () => {
+        try {
+            await safeCopyToClipboard(props.value)
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 1500)
+        } catch {
+            // Clipboard unavailable; the exact bytes remain visible to copy manually.
+        }
+    }, [props.value])
+
+    return (
+        <li className="min-w-0" data-hapi-share-exclude="true">
+            <button
+                type="button"
+                onClick={() => { void handleCopy() }}
+                data-testid="display-links-text"
+                data-copy-value={props.value}
+                aria-label={t('displayLinks.copyAria', { label })}
+                className="block w-full rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 text-left"
+            >
+                {props.title ? (
+                    <span className="mb-0.5 block truncate text-xs font-medium text-[var(--app-hint)]">
+                        {props.title}
+                    </span>
+                ) : null}
+                <span className="block break-all font-mono text-sm text-[var(--app-text)]">
+                    {props.value}
+                </span>
+                <span className="mt-1 block text-xs text-[var(--app-hint)]">
+                    {copied ? t('displayLinks.copied') : t('displayLinks.tapToCopy')}
+                </span>
+            </button>
+        </li>
+    )
+}
+
+/** Exported for display-links renderer tests. */
+export function DisplayLinksCard(props: { block: DisplayLinksBlock }) {
+    const { t } = useTranslation()
+    const texts = props.block.texts ?? []
+    const showLinks = props.block.urls.length > 0
+    const showTexts = texts.length > 0
+    const heading = showLinks && showTexts
+        ? t('displayLinks.heading.both')
+        : showTexts
+            ? t('displayLinks.heading.texts')
+            : t('displayLinks.heading.links')
+    return (
+        <div
+            data-testid="display-links-card"
+            className="max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3"
+        >
+            <div className="mb-2 min-w-0 truncate text-xs font-medium text-[var(--app-hint)]">
+                {heading}
+            </div>
+            {showLinks ? (
+                <ul className="flex flex-col gap-2">
+                    {props.block.urls.map((url, index) => {
+                        const rowKey = `${url.href}:${index}`
+                        const navigable = isDisplayableHttpHref(url.href)
+                        const label = url.title?.trim() || url.href
+                        if (!navigable) {
+                            return (
+                                <li key={rowKey} className="min-w-0">
+                                    <span
+                                        title={url.href}
+                                        className="block truncate text-sm text-[var(--app-hint)]"
+                                    >
+                                        {label}
+                                    </span>
+                                </li>
+                            )
+                        }
+                        return (
+                            <li key={rowKey} className="min-w-0">
+                                <a
+                                    href={url.href}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid="display-links-href"
+                                    data-href={url.href}
+                                    className="block rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3"
+                                >
+                                    <span className="block truncate">{label}</span>
+                                    {url.title ? (
+                                        <span className="mt-0.5 block truncate text-xs font-normal text-[var(--app-hint)] no-underline">
+                                            {url.href}
+                                        </span>
+                                    ) : null}
+                                </a>
+                            </li>
+                        )
+                    })}
+                </ul>
+            ) : null}
+            {showTexts ? (
+                <ul className={showLinks ? 'mt-2 flex flex-col gap-2' : 'flex flex-col gap-2'}>
+                    {texts.map((text, index) => (
+                        <DisplayLinksCopyRow
+                            key={`${text.title ?? 'text'}:${index}`}
+                            value={text.value}
+                            title={text.title}
+                        />
+                    ))}
+                </ul>
+            ) : null}
+        </div>
+    )
 }
 
 const MIN_INLINE_IMAGE_DIMENSION = 64
@@ -109,7 +232,6 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             objectUrlRef.current = null
         }
         setObjectUrl(null)
-        setFileSize(undefined)
         setImageStyle(undefined)
         setIsFetching(true)
         // Clear a previous failure only when we moved to a different block. On a
@@ -135,7 +257,6 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 restoreFocusRef.current = restoreFocusRef.current
                     && document.activeElement === retryButtonRef.current
                 setObjectUrl(nextObjectUrl)
-                setFileSize(blob.size)
                 if (isImage) {
                     setImageStyle(undefined)
                     const probe = new Image()
@@ -216,7 +337,6 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     <a
                         href={objectUrl}
                         download={props.block.fileName}
-                        data-hapi-generated-media-download="true"
                         className="flex items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-sm font-medium text-[var(--app-fg)]"
                     >
                         <FileIcon fileName={props.block.fileName} size={24} />
@@ -228,7 +348,6 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                             src={objectUrl}
                             fileName={props.block.fileName}
                             label={props.block.fileName}
-                            fileSize={fileSize}
                             buttonClassName="block max-h-[min(28rem,60vh)] max-w-full cursor-zoom-in rounded-xl text-left"
                             imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
                             imageStyle={imageStyle}
@@ -260,7 +379,6 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 <button
                     type="button"
                     onClick={() => setLoadMedia(true)}
-                    data-hapi-generated-media-download={isFile ? 'true' : undefined}
                     className="flex h-48 w-72 max-w-full items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm font-medium text-[var(--app-fg)]"
                 >
                     {isVideo ? 'Load video' : isAudio ? 'Load audio' : 'Prepare download'}
@@ -344,6 +462,14 @@ function HappyNestedBlockList(props: {
                     return (
                         <div key={`generated-image:${block.id}`} className="px-1">
                             <GeneratedImageCard block={block} />
+                        </div>
+                    )
+                }
+
+                if (block.kind === 'display-links') {
+                    return (
+                        <div key={`display-links:${block.id}`} className="px-1">
+                            <DisplayLinksCard block={block} />
                         </div>
                     )
                 }
@@ -432,6 +558,14 @@ export function HappyToolMessage(props: ToolCallMessagePartProps) {
         return (
             <div className="py-1 min-w-0 max-w-full overflow-x-hidden">
                 <GeneratedImageCard block={artifact} />
+            </div>
+        )
+    }
+
+    if (isDisplayLinksBlock(artifact)) {
+        return (
+            <div className="py-1 min-w-0 max-w-full overflow-x-hidden">
+                <DisplayLinksCard block={artifact} />
             </div>
         )
     }

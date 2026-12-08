@@ -1,5 +1,6 @@
 import { trimIdent } from '@/utils/trimIdent';
-import { buildTitleInstruction } from './titleInstruction';
+import { DISPLAY_TOOLS_PROMPT_HAPI_MCP } from './displayImagePrompt';
+import { buildAgentTitleSteer, isNameOnceAgentTitlePolicy } from './agentTitlePolicy';
 
 /** Shell fallback for `hapi doctor inline-media` only — not injected into agent prompts. */
 export const INLINE_MEDIA_SHELL_FALLBACK = trimIdent(`
@@ -10,8 +11,26 @@ export const INLINE_MEDIA_SHELL_FALLBACK = trimIdent(`
 `);
 
 /**
- * Title instructions for OpenCode first-prompt /
+ * Title + display_image / display_video / display_media instructions for OpenCode first-prompt /
  * hapi-instructions.md. Cursor uses native MCP overlay + tool descriptions instead
  * (no user-turn prepend — that path was prompt-taint).
  */
-export const HAPI_MCP_BRIDGE_PROMPT = buildTitleInstruction('hapi_change_title');
+const HAPI_MCP_TITLE_INSTRUCTION = trimIdent(`
+    Use the title tool sparingly. For a new chat, call the tool "hapi_change_title" once after the user's initial request is clear, and set a concise task title. Do not rename the chat for routine progress, substeps, implementation details, or a slightly better wording. Rename only when the user's primary objective changes substantially and the existing title would be misleading.
+`);
+
+export const HAPI_MCP_BRIDGE_PROMPT = trimIdent(`
+    ${HAPI_MCP_TITLE_INSTRUCTION}
+    ${DISPLAY_TOOLS_PROMPT_HAPI_MCP}
+`);
+
+/** Resolve title + display steer for the active hub/env agentTitlePolicy (tiann/hapi#271). */
+export function getHapiMcpBridgePrompt(env: NodeJS.ProcessEnv = process.env): string {
+    const title = isNameOnceAgentTitlePolicy(env)
+        ? trimIdent(buildAgentTitleSteer('hapi_change_title', env))
+        : HAPI_MCP_TITLE_INSTRUCTION
+    return trimIdent(`
+        ${title}
+        ${DISPLAY_TOOLS_PROMPT_HAPI_MCP}
+    `)
+}

@@ -5,7 +5,7 @@ import {
     mergePrChipDisplayProfile,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
-import { formatGithubPrChipTitle } from './SessionPrChip'
+import { formatGithubPrChipTitle, isGithubPrHoldPulse } from './SessionPrChip'
 import type { GithubPrExternalRef } from '@/types/api'
 
 const baseRef = (over: Partial<GithubPrExternalRef> = {}): GithubPrExternalRef => ({
@@ -105,3 +105,32 @@ describe('SessionPrChip helpers', () => {
         expect(title).not.toMatch(/\bchecked\b/)
     })
 })
+
+describe('isGithubPrHoldPulse', () => {
+    it('pulses while an operator hold is latched on the legacy status channel', () => {
+        const ref = baseRef({ status: 'needs_operator', statusCheckedAt: Date.now() })
+        expect(isGithubPrHoldPulse(ref, resolveGithubPrChipDisplay(ref, DEFAULT_PR_CHIP_DISPLAY))).toBe(true)
+    })
+
+    it('pulses on the estateCode channel too', () => {
+        const ref = baseRef({ estateCode: 'needs_operator', statusCheckedAt: Date.now() })
+        expect(isGithubPrHoldPulse(ref, resolveGithubPrChipDisplay(ref, DEFAULT_PR_CHIP_DISPLAY))).toBe(true)
+    })
+
+    it('does not pulse without a hold', () => {
+        const ref = baseRef({ status: 'clean', statusCheckedAt: Date.now() })
+        expect(isGithubPrHoldPulse(ref, resolveGithubPrChipDisplay(ref, DEFAULT_PR_CHIP_DISPLAY))).toBe(false)
+    })
+
+    it('does not pulse once the snapshot is stale', () => {
+        const ref = baseRef({
+            status: 'needs_operator',
+            openState: 'open',
+            statusCheckedAt: 1_000
+        })
+        const display = resolveGithubPrChipDisplay(ref, DEFAULT_PR_CHIP_DISPLAY, 1_000 + DEFAULT_PR_CHIP_DISPLAY.staleMs + 1)
+        expect(display.stale).toBe(true)
+        expect(isGithubPrHoldPulse(ref, display)).toBe(false)
+    })
+})
+

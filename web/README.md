@@ -45,17 +45,14 @@ See `src/router.tsx` for route definitions.
 - `/sessions/$sessionId/files` - File browser with git status.
 - `/sessions/$sessionId/file` - File viewer with diff support.
 - `/sessions/$sessionId/terminal` - Terminal interface.
-- `/browse` - Workspace browser, enabled by the runner's configured workspace roots.
 - `/share` - Share-target landing (Web Share Target POST → `?id=`, or native `/share#url=&text=&title=`).
 - `/settings` - Settings category hub (mobile) and responsive master-detail shell.
 - `/settings/general` - Language preferences.
 - `/settings/display` - Appearance, typography, colors, and session list preferences.
-- `/settings/chat` - Message input, concise view, tool card, and conversation color preferences.
+- `/settings/chat` - Message input, tool card, and conversation color preferences.
 - `/settings/voice` - Everyday voice assistant preferences.
 - `/settings/voice/voices` - Full-page voice picker.
 - `/settings/voice/advanced` - Voice persona, tuning, and diagnostics.
-- `/settings/machines` - Machine management and runner status.
-- `/settings/storage` - SQLite storage sizes for the hub owner.
 - `/settings/usage` - Cache-aware token usage dashboard for the hub owner.
 - `/settings/about` - Application links and version information.
 
@@ -87,10 +84,16 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Agent title policy (hub Settings)
+
+Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
+`name_once` gives agents one naming shot via `change_title`; the hub auto-locks
+after that agent write. Spawn labels, board summaries, and manual renames do not
+burn the shot. Unlock remains the escape hatch for another agent naming.
+
 ### Chat interface (`src/components/SessionChat.tsx`)
 
 - Message thread with infinite scroll.
-- Concise view (header toggle or `/settings/chat`, per device): shows only user input and each round's final reply (`src/chat/conciseView.ts`). Permission requests, questions, plan proposals, user shell commands, and errors stay visible; the full thread returns while a search target is active.
 - Composer for sending messages.
 - Composer send shortcut: Alt+S (independent of the Enter behavior setting).
 - A collapsible **Awaiting your reply** section above the composer collects all live non-blocking `request_user_input` questions, including those outside the loaded transcript. Answer there or dismiss individual questions without sending an answer or stopping the agent. Collapsing preserves drafts; blocking permissions retain their existing controls.
@@ -124,12 +127,12 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 ### Terminal (`src/routes/sessions/terminal.tsx`)
 
 - Remote terminal via xterm.js
-- Real-time via Socket.IO `/terminal`
+- Real-time via Socket.IO
 - Resize handling
 
 ### Voice assistant
 
-- ElevenLabs (@elevenlabs/react), Gemini Live, and Qwen Realtime backends
+- ElevenLabs integration (@elevenlabs/react)
 - Real-time voice control
 - Standard and realtime composer dictation with provider capability selection
 
@@ -138,23 +141,10 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 Modular session creation:
 
 - Machine selector
-- Directory input with recent paths. The path tail is revealed after loading or selecting a path and after leaving the editor. Unfocused inputs support horizontal touch scrolling; focused inputs retain native editing and text selection.
+- Directory input with recent paths
 - Agent type selector
 - Model selector
-- Per-agent permission, effort, and collaboration controls when supported
-
-### First-User-Experience (FUE)
-
-For a new, non-essential feature whose affordance would otherwise be hard to
-discover, consider the existing FUE primitive rather than a permanent UI block.
-Optional, not a requirement for every feature or a reason to expand a bug fix.
-
-- `src/lib/use-fue.ts`: `useFue(featureId)` returns `{ status, engage, dismiss }`; acknowledgement is isolated per feature in `hapi.fue.v1.<featureId>` localStorage keys.
-- `src/components/Fue.tsx`: `FueDot` marks the affordance; `FueCallout` explains it while `status === 'engaging'`.
-- Dismissal requires an affirmative user action ("Got it"), never an auto-timeout.
-- The FUE dot and feature-specific badges/counters are mutually exclusive; onboarding wins until acknowledged.
-- Opt in per feature; skip the wrapper if an upstream component already supplies onboarding.
-- Working example: `ScratchlistToggleButton` in `src/components/AssistantChat/ComposerButtons.tsx`. Use the source rather than maintaining a copied example here.
+- Permission mode toggle (YOLO mode)
 
 ### Browser settings export/import
 

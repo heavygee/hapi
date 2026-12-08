@@ -54,6 +54,15 @@ describe('sessionSummaryInstruction', () => {
         expect(body.toLowerCase()).toContain('session tracking')
         expect(body.toLowerCase()).not.toContain('overseer')
         expect(body.toLowerCase()).not.toContain('surveillance')
+        expect(body).not.toContain('<project>')
+        expect(body).not.toContain('<agent-id>')
+        expect(SESSION_SUMMARY_CONTRACT_LINE).not.toContain('"agent"')
+        expect(SESSION_SUMMARY_CONTRACT_LINE).not.toContain('"project"')
+        expect(body.toLowerCase()).toContain('omit the action key')
+        expect(body.toLowerCase()).toContain('asked a')
+        expect(body.toLowerCase()).not.toContain('what this turn did')
+        expect(body).toContain('never emit "action":""')
+        expect(SESSION_SUMMARY_CONTRACT_LINE).toContain('spoken answer or outcome')
     })
 
     it('limits summaries to the final answer while preserving language and footer guidance', () => {
@@ -65,11 +74,12 @@ describe('sessionSummaryInstruction', () => {
         expect(body).toContain(USER_LANGUAGE_INSTRUCTION)
         expect(body).toContain('After status "done", do not emit further user-visible replies')
         expect(body).not.toContain('End every response')
+        expect(body).toBe(buildSessionSummaryInstruction())
     })
 
     it('preserves the exact machine-readable footer format', () => {
         expect(SESSION_SUMMARY_CONTRACT_LINE).toBe(
-            'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"<agent-id>","project":"<project>","status":"done|blocked|needs_review|needs_decision|failed|stalled","action":"<=12 words","summary":"one-line triage"}'
+            'AGENT_NOTIFY_SUMMARY {"version":1,"status":"done|blocked|needs_review|needs_decision|failed|stalled","action":"<=12 words","summary":"spoken answer or outcome"}'
         )
     })
 

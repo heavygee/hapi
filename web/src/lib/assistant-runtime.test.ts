@@ -4,10 +4,11 @@ import {
     aggregateResponseGroups,
     assignThreadMessageIds,
     assignThreadMessageIdsWithStableWrappers,
-    buildSourceMessageIdsByBlock,
     findLatestCompletedBoundaryId,
     getBlockPresentationTimestamp,
-    getResponseGroupTimestamps
+    getResponseGroupTimestamps,
+    textForHumanRender,
+    toThreadMessageLike
 } from './assistant-runtime'
 import type { AgentEventBlock, AgentTextBlock, CliOutputBlock, ToolCallBlock, UserTextBlock } from '@/chat/types'
 import { buildVisibleChatBlocks, type ToolGroupBlock, type VisibleChatBlock } from '@/chat/toolGroups'
@@ -135,20 +136,13 @@ describe('assignThreadMessageIds', () => {
         expect(second[0].threadMessageId).toBe('agent-text:a')
         expect(second[1].threadMessageId).toBe('user-text:u')
     })
-})
 
-describe('buildSourceMessageIdsByBlock', () => {
-    it('keeps a raw search-hit id on the first card of a joined assistant group', () => {
-        const firstTool = toolCall('tool-1')
-        const target = agentText('raw-target:0', {
-            sourceMessageIds: ['raw-target', 'raw-target-stream-update']
-        })
-        const user = userText('user-1')
-        const sourceIdsByBlock = buildSourceMessageIdsByBlock([firstTool, target, user])
-
-        expect(sourceIdsByBlock.get(firstTool)).toEqual(['raw-target', 'raw-target-stream-update'])
-        expect(sourceIdsByBlock.get(target)).toEqual(['raw-target', 'raw-target-stream-update'])
-        expect(sourceIdsByBlock.get(user)).toEqual(['user-1'])
+    it('a fresh WeakMap yields new wrappers so converter caches can bust', () => {
+        const block = agentText('a')
+        const first = assignThreadMessageIdsWithStableWrappers([block], new WeakMap())
+        const second = assignThreadMessageIdsWithStableWrappers([block], new WeakMap())
+        expect(second[0]).not.toBe(first[0])
+        expect(second[0].threadMessageId).toBe(first[0].threadMessageId)
     })
 })
 
@@ -878,5 +872,45 @@ describe('aggregateResponseGroups', () => {
 
         expect(group.roundSummary).toEqual(summary)
         expect(aggregateResponseGroups(visible).get(group.id)?.roundSummary).toEqual(summary)
+    })
+})
+
+describe('textForHumanRender', () => {
+    const raw = 'Answer body.\n\nAGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"p","status":"done","action":"none","summary":"ok"}'
+
+    it('strips by default', () => {
+        expect(textForHumanRender(raw, false)).toBe('Answer body.')
+    })
+
+    it('keeps the notify line when showAgentContract is true', () => {
+        expect(textForHumanRender(raw, true)).toBe(raw)
+    })
+})
+
+describe('toThreadMessageLike peer provenance', () => {
+    it('maps user-text peer meta into custom.sentFrom / custom.peer', () => {
+        const message = toThreadMessageLike(
+            userText('u-peer', {
+                text: 'handoff',
+                meta: {
+                    sentFrom: 'peer',
+                    peer: {
+                        sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4',
+                        sourceName: 'Orchestrator'
+                    }
+                }
+            }),
+            'user-text:u-peer',
+            1_000,
+            false
+        )
+        expect(message.metadata?.custom).toMatchObject({
+            kind: 'user',
+            sentFrom: 'peer',
+            peer: {
+                sourceSessionId: '6212dae5-8a60-4284-b7a5-c09aa3571ce4',
+                sourceName: 'Orchestrator'
+            }
+        })
     })
 })

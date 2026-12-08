@@ -10,6 +10,9 @@
         "./startHub": {
             "types": "./src/startHub.d.ts",
             "default": "./src/startHub.ts"
+        },
+        "./upgrade/hubLayerBRuntime": {
+            "default": "./src/upgrade/hubLayerBRuntime.ts"
         }
     },
     "scripts": {
@@ -31,6 +34,7 @@
         "reflect-metadata": "^0.2.2",
         "socket.io": "^4.8.3",
         "web-push": "^3.6.7",
+        "yaml": "^2.8.2",
         "zod": "^4.2.1"
     },
     "devDependencies": {
@@ -38,6 +42,7 @@
         "@types/qrcode": "^1.5.6",
         "@types/web-push": "^3.6.4",
         "bun-types": "1.4.0",
-        "typescript": "^5"
+        "typescript": "^5",
+        "vitest": "^4.0.16"
     }
 }

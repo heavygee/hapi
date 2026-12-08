@@ -7,6 +7,12 @@ import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS } from '@/components/HoverTooltip'
 import { HandIcon, LoaderIcon, MessageIcon } from '@/components/icons'
 
+const ATTENTION_DOT_CLASS: Record<Exclude<SessionAttention['kind'], 'background'>, string> = {
+    permission: 'bg-amber-500 animate-pulse',
+    input: 'bg-blue-500',
+    unread: 'bg-[var(--app-link)]',
+}
+
 /**
  * Pending-request symbol: amber hand (permission) or bubble (input). Symbols,
  * not dots, so the row's presence badge stays its only dot.
@@ -35,8 +41,7 @@ export function SessionSpinner(props: { background?: boolean }) {
 }
 
 /**
- * Visible attention symbol (or a caller-provided `target`, e.g. the row's
- * agent icon) + hover tooltip explaining the indicator.
+ * Visible attention dot + hover tooltip explaining the indicator.
  *
  * The tooltip body composes from `summary.pendingRequests` (capped oldest-first;
  * see `PENDING_REQUEST_SUMMARY_CAP` in `@hapi/protocol`) for permission / input
@@ -54,10 +59,14 @@ export function SessionAttentionIndicator(props: {
     const kind = props.attention.kind
     const dot = props.target ?? (kind === 'background' ? (
         <SessionSpinner background />
-    ) : kind === 'unread' ? (
-        <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-[var(--app-link)]" />
     ) : (
-        <SessionRequestIcon kind={kind} requestId={props.pendingRequestId} />
+        kind === 'unread' ? (
+            <span
+                className={`inline-flex h-2 w-2 shrink-0 rounded-full ${ATTENTION_DOT_CLASS.unread}`}
+            />
+        ) : (
+            <SessionRequestIcon kind={kind} requestId={props.pendingRequestId} />
+        )
     ))
 
     return (

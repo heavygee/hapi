@@ -1,6 +1,5 @@
 import Foundation
 import HapiClient
-import HapiProtocol
 import Observation
 import OSLog
 import Security
@@ -69,12 +68,9 @@ final class PushCoordinator: NSObject {
         /// Session id of the chat currently on screen, for the one
         /// suppression rule (`shouldSuppressPush` on Android).
         let openChatSessionId: @MainActor () -> String?
-        /// The active hub's session list already has this id (no lookup).
-        let activeHubKnowsSession: @MainActor (String) -> Bool
-        /// Tap-through navigation: switch to the owning hub when one was
-        /// located (nil = stay on the active hub), then stash the target
-        /// session for the home screen (Android `pendingOpenSessionId`).
-        let openSession: @MainActor (_ sessionId: String, _ hubUrl: String?) -> Void
+        /// Tap-through navigation: stash the target session for the home
+        /// screen's navigation path (Android `pendingOpenSessionId`).
+        let openSession: @MainActor (String) -> Void
     }
 
     // MARK: - Observable state (Settings row)
@@ -86,10 +82,6 @@ final class PushCoordinator: NSObject {
     private(set) var registeredHubs: Set<String> = []
     /// Human-readable failure of the latest APNs/registration attempt.
     private(set) var lastRegistrationProblem: String?
-    /// Per-device push event filter persisted locally and synced to each hub.
-    let preferencesStore = PushNotificationPrefs()
-
-    var preferences: PushNotificationPreferences { preferencesStore.preferences }
 
     /// Paired hub origins (for the Settings "x of y" count). Snapshot, not
     /// observable — refreshed whenever the observable fields change.
@@ -97,7 +89,6 @@ final class PushCoordinator: NSObject {
 
     @ObservationIgnored private var environment: Environment?
     @ObservationIgnored private var apnsTokenHex: String?
-    @ObservationIgnored private var preferencesSyncTask: Task<Void, Never>?
     @ObservationIgnored private let log = Logger(subsystem: "run.hapi.companion", category: "push")
 
     // MARK: - Wiring (AppModel)
@@ -184,24 +175,6 @@ final class PushCoordinator: NSObject {
         }
     }
 
-    /// Updates per-device push event preferences and re-registers every paired
-    /// hub (debounced so rapid switch flips coalesce into one round-trip).
-    func updatePreferences(_ updated: PushNotificationPreferences) {
-        guard preferencesStore.preferences != updated else { return }
-        preferencesStore.setPreferences(updated)
-        preferencesSyncTask?.cancel()
-        guard let hubs = environment?.registry.hubs, !hubs.isEmpty else { return }
-        preferencesSyncTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let self else { return }
-            if self.apnsTokenHex != nil {
-                await self.registerHubs(hubs)
-            } else if self.authorizationStatus == .authorized || self.authorizationStatus == .provisional {
-                UIApplication.shared.registerForRemoteNotifications()
-            }
-        }
-    }
-
     // MARK: - APNs callbacks (AppDelegate)
 
     func handleAPNsToken(_ deviceToken: Data) {
@@ -258,7 +231,6 @@ final class PushCoordinator: NSObject {
             lastRegistrationProblem = String(localized: "Could not store the push key.")
             return
         }
-        let currentPreferences = preferencesStore.preferences
         for hub in hubs {
             // Re-check the roster per hub: a sign-out can land mid-loop.
             guard environment.registry.hubs.contains(hub) else { continue }
@@ -270,15 +242,7 @@ final class PushCoordinator: NSObject {
             )
             let api = APIClient(baseURL: url, authManager: auth, performer: environment.performer)
             do {
-                let response = try await api.registerDevice(
-                    token: token,
-                    deviceId: deviceId,
-                    pushKey: pushKey.base64,
-                    preferences: currentPreferences
-                )
-                if let hubId = response.hubId {
-                    environment.registry.setHubId(hubId, for: hub)
-                }
+                try await api.registerDevice(token: token, deviceId: deviceId, pushKey: pushKey.base64)
                 registeredHubs.insert(hub)
             } catch {
                 registeredHubs.remove(hub)
@@ -370,12 +334,6 @@ extension PushCoordinator: UNUserNotificationCenterDelegate {
         if let payload = payload(from: notification.request.content.userInfo),
            let openId = environment?.openChatSessionId(),
            openId == payload.sessionId {
-            if let registry = environment?.registry,
-               let targetHub = Self.directTapTarget(forHubId: payload.hubId, registry: registry),
-               let activeHub = registry.activeHub,
-               targetHub != activeHub {
-                return [.banner, .list, .sound]
-            }
             return []
         }
         return [.banner, .list, .sound]
@@ -392,11 +350,11 @@ extension PushCoordinator: UNUserNotificationCenterDelegate {
         }
         switch response.actionIdentifier {
         case UNNotificationDefaultActionIdentifier:
-            await openSession(payload)
+            environment?.openSession(payload.sessionId)
         case ActionID.allow:
             guard payload.type == .permissionRequest, payload.supportsActions,
                   let requestId = payload.requestId else { return }
-            let outcome = await actionRunner(preferredHubId: payload.hubId).approve(
+            let outcome = await actionRunner().approve(
                 sessionId: payload.sessionId,
                 requestId: requestId
             )
@@ -404,7 +362,7 @@ extension PushCoordinator: UNUserNotificationCenterDelegate {
         case ActionID.deny:
             guard payload.type == .permissionRequest, payload.supportsActions,
                   let requestId = payload.requestId else { return }
-            let outcome = await actionRunner(preferredHubId: payload.hubId).deny(
+            let outcome = await actionRunner().deny(
                 sessionId: payload.sessionId,
                 requestId: requestId
             )
@@ -414,7 +372,7 @@ extension PushCoordinator: UNUserNotificationCenterDelegate {
             let text = (response as? UNTextInputNotificationResponse)?
                 .userText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty else { return }
-            let outcome = await actionRunner(preferredHubId: payload.hubId).sendMessage(
+            let outcome = await actionRunner().sendMessage(
                 sessionId: payload.sessionId,
                 text: text,
                 localId: UUID().uuidString
@@ -425,61 +383,22 @@ extension PushCoordinator: UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Tap-through. When the encrypted payload includes `hubId` and it maps to
-    /// a paired hub, switches directly in O(1) with zero network probing.
-    /// Older hubs (no `hubId`) fall back to probing paired hubs (active first).
-    private func openSession(_ payload: PushPayload) async {
-        guard let environment else { return }
-        if let directHub = Self.directTapTarget(forHubId: payload.hubId, registry: environment.registry) {
-            environment.openSession(payload.sessionId, directHub)
-            return
-        }
-        var owner: String?
-        if hubsActiveFirst().count > 1, !environment.activeHubKnowsSession(payload.sessionId),
-           case .success(let hubUrl) = await actionRunner(preferredHubId: nil).locate(sessionId: payload.sessionId) {
-            owner = hubUrl
-        }
-        environment.openSession(payload.sessionId, owner)
-    }
-
-    private func actionRunner(preferredHubId: String?) -> PushActionRunner {
-        let hubs: [String]
-        if let registry = environment?.registry {
-            hubs = Self.candidateHubs(forHubId: preferredHubId, registry: registry)
-        } else {
-            hubs = []
-        }
-        return PushActionRunner(
-            hubs: hubs,
+    private func actionRunner() -> PushActionRunner {
+        PushActionRunner(
+            hubs: hubsActiveFirst(),
             credentialStore: environment?.credentialStore ?? InMemoryCredentialStore(),
             performer: environment?.performer ?? URLSessionHTTPPerformer.shared
         )
     }
 
-    /// Direct O(1) tap-through target when `hubId` resolves to a paired hub.
-    static func directTapTarget(forHubId hubId: String?, registry: HubRegistry) -> String? {
-        hubId.flatMap { registry.hubUrl(forHubId: $0) }
-    }
-
-    /// Hub try-order for push actions. When `hubId` matches paired hub(s),
-    /// returns only those hub(s) (active first) so actions hit the owning hub
-    /// directly without probing unrelated hubs. Falls back to every paired hub
-    /// (active first) when `hubId` is absent or not yet cached.
-    static func candidateHubs(forHubId hubId: String?, registry: HubRegistry) -> [String] {
-        if let hubId {
-            let matched = registry.hubUrls(forHubId: hubId)
-            if !matched.isEmpty { return matched }
-        }
+    /// Paired hub origins with the active hub first — the try-order for
+    /// hub-resolving actions (the payload carries no hub URL; for the
+    /// overwhelmingly common single-hub setup the first try is the only try).
+    private func hubsActiveFirst() -> [String] {
+        guard let registry = environment?.registry else { return [] }
         let hubs = registry.hubs
         guard let active = registry.activeHub else { return hubs }
         return [active] + hubs.filter { $0 != active }
-    }
-
-    /// Paired hub origins with the active hub first — the fallback try-order
-    /// when a push carries no `hubId`.
-    private func hubsActiveFirst() -> [String] {
-        guard let registry = environment?.registry else { return [] }
-        return Self.candidateHubs(forHubId: nil, registry: registry)
     }
 
     /// The Android workers flip the notification through pending → done /
@@ -561,14 +480,6 @@ struct PushActionRunner {
     func sendMessage(sessionId: String, text: String, localId: String) async -> PushActionOutcome {
         await resolveAcrossHubs { api in
             try await api.sendMessage(sessionId: sessionId, text: text, localId: localId)
-        }
-    }
-
-    /// `GET /sessions/:id` — `.success` names the hub that owns the session
-    /// (notification tap-through).
-    func locate(sessionId: String) async -> PushActionOutcome {
-        await resolveAcrossHubs { api in
-            _ = try await api.session(id: sessionId)
         }
     }
 

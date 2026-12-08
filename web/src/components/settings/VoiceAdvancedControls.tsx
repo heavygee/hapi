@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
 import { SelectControl } from '@/components/ui/select-control'
 import {
     DEFAULT_VOICE_CHARACTER,
@@ -21,7 +21,6 @@ import {
 } from '@hapi/protocol/voice-personality'
 import { readVoiceContextNotice } from '@/lib/voiceContextStream'
 import { useVoicePersonality } from '@/hooks/useVoicePersonality'
-import { useMemo } from 'react'
 
 type Translate = (key: string) => string
 

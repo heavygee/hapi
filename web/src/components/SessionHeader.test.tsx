@@ -95,6 +95,33 @@ describe('resolveSessionHeaderMachineLabel', () => {
 })
 
 describe('SessionHeader', () => {
+    it('renders an issue chip linking to the latest-linked GitHub issue, keeping the title truncatable', () => {
+        renderHeader(baseSession({
+            metadata: {
+                flavor: 'codex',
+                path: '/repo',
+                host: 'machine',
+                name: 'A very long session title that should still truncate with an issue chip present',
+                externalRefs: [
+                    { kind: 'github_issue', url: 'https://github.com/heavygee/hapi/issues/235', repo: 'heavygee/hapi', number: 235, linkedAt: 1 },
+                ],
+            }
+        }))
+
+        const chip = screen.getByTestId('issue-ref-chip')
+        expect(chip).toHaveTextContent('#235')
+        expect(chip).toHaveAttribute('href', 'https://github.com/heavygee/hapi/issues/235')
+
+        const title = screen.getByText('A very long session title that should still truncate with an issue chip present')
+        expect(title.className).toContain('min-w-0')
+        expect(title.className).toContain('truncate')
+    })
+
+    it('renders no issue chip when the session has no linked issue', () => {
+        renderHeader(baseSession())
+        expect(screen.queryByTestId('issue-ref-chip')).not.toBeInTheDocument()
+    })
+
     it('does not offer manual Codex sync while the HAPI session is active', () => {
         const api = {
             getMachines: vi.fn().mockResolvedValue({ machines: [] }),
@@ -124,7 +151,7 @@ describe('SessionHeader', () => {
         }), api)
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        expect(screen.getByRole('menuitem', { name: /Sync session/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Sync Codex/ })).toBeInTheDocument()
     })
 
     it('hides title generation when the Hub does not advertise the capability', () => {
@@ -189,7 +216,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        fireEvent.click(screen.getByRole('menuitem', { name: /Sync session/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: /Sync Pi history/ }))
 
         await waitFor(() => expect(importPiSessions).toHaveBeenCalledWith({
             sessionIds: ['pi-native-1'],
@@ -222,7 +249,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
-        expect(screen.queryByRole('menuitem', { name: /Sync session/ })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: /Sync Pi history/ })).toBeNull()
     })
 
     it('renders and toggles the agent terminal control', () => {
@@ -249,29 +276,69 @@ describe('SessionHeader', () => {
         expect(onToggleTerminal).toHaveBeenCalledOnce()
     })
 
+    // SessionChat has always passed onToggleConciseView/conciseViewActive and
+    // the filter behind them is live (filterConciseChatBlocks, applied in
+    // SessionChat), but the absorb paired base/upstream's SessionChat with the
+    // fork's SessionHeader, which declared neither prop. React silently drops
+    // unknown props, so the toggle simply was not rendered and the operator
+    // had no way to reach a working feature. Nothing failed: this file covered
+    // the terminal toggle but no other header control.
+    it('renders and toggles the concise-view control', () => {
+        const onToggleConciseView = vi.fn()
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession()}
+                            onBack={vi.fn()}
+                            onToggleConciseView={onToggleConciseView}
+                            conciseViewActive
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        const concise = screen.getByRole('button', { name: 'Show full conversation' })
+        expect(concise).toHaveAttribute('aria-pressed', 'true')
+        concise.click()
+        expect(onToggleConciseView).toHaveBeenCalledOnce()
+    })
+
+    it('omits the concise-view control when no handler is supplied', () => {
+        renderHeader(baseSession())
+
+        expect(screen.queryByRole('button', { name: 'Show full conversation' })).toBeNull()
+        expect(screen.queryByRole('button', {
+            name: 'Concise view: show only your messages and final replies'
+        })).toBeNull()
+    })
+
     it('shows an inherited catalog-default Fast tier', () => {
         renderHeader(baseSession(), { serviceTier: 'priority' })
         expect(screen.getByText('fast')).toBeInTheDocument()
-        expect(screen.queryByText('effort default')).not.toBeInTheDocument()
+        expect(screen.queryByText('reasoning default')).not.toBeInTheDocument()
     })
 
-    it('shows Pi ordinary effort as effort metadata', () => {
+    it('shows Pi ordinary effort as reasoning metadata', () => {
         renderHeader(baseSession({
             metadata: { flavor: 'pi', path: '/repo', host: 'machine' },
             modelReasoningEffort: null,
             effort: 'max'
         }))
 
-        expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('effort max')
+        expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('reasoning max')
     })
 
-    it('uses model reasoning effort for Codex and ordinary effort for Claude', () => {
+    it('keeps model reasoning effort for Codex and hides ordinary effort for non-Pi flavors', () => {
         const { rerender } = renderHeader(baseSession({
             modelReasoningEffort: 'xhigh',
             effort: 'max'
         }))
 
-        expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('effort xhigh')
+        expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('reasoning xhigh')
 
         rerender(
             <QueryClientProvider client={new QueryClient()}>
@@ -291,7 +358,7 @@ describe('SessionHeader', () => {
             </QueryClientProvider>
         )
 
-        expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('effort max')
+        expect(screen.queryByTestId('session-header-reasoning')).not.toBeInTheDocument()
     })
 
     it('hides Pi reasoning metadata when the header reasoning setting is disabled', () => {
@@ -321,28 +388,43 @@ describe('SessionHeader', () => {
         expect(screen.getByTestId('session-header-age')).toHaveTextContent(/5m ago|5分钟前/)
     })
 
-    it('shows the project label from the worktree base path separately from its branch', () => {
+    it('shows sidebar-style project label from path by default', () => {
         renderHeader(baseSession({
             metadata: {
                 flavor: 'cursor',
-                path: '/home/user/coding/hapi-worktrees/fix-resume',
-                host: 'machine',
-                worktree: {
-                    basePath: '/home/user/coding/hapi',
-                    branch: 'fix/resume',
-                    name: 'fix-resume',
-                    worktreePath: '/home/user/coding/hapi-worktrees/fix-resume'
-                }
+                path: '/home/heavygee/coding/hapi',
+                host: 'homelab',
             }
         }))
 
-        expect(screen.getByTestId('session-header-project')).toHaveTextContent('project: coding/hapi')
-        expect(screen.getByText('worktree: fix/resume')).toBeInTheDocument()
+        expect(screen.getByTestId('session-header-project')).toHaveTextContent(/coding\/hapi/)
     })
 
-    it('hides the project label when its display setting is disabled', () => {
+    it('uses worktree basePath for project and still shows the branch', () => {
+        renderHeader(baseSession({
+            metadata: {
+                flavor: 'cursor',
+                path: '/tmp/hapi-worktrees/feat-header',
+                host: 'homelab',
+                worktree: {
+                    basePath: '/home/heavygee/coding/hapi',
+                    branch: 'feat/session-header-project-path',
+                    name: 'feat-header',
+                    worktreePath: '/tmp/hapi-worktrees/feat-header',
+                },
+            }
+        }))
+
+        expect(screen.getByTestId('session-header-project')).toHaveTextContent(/coding\/hapi/)
+        expect(screen.getByTestId('session-header-project')).not.toHaveTextContent(/feat-header/)
+        expect(screen.getByTestId('session-header-worktree')).toHaveTextContent(/feat\/session-header-project-path/)
+    })
+
+    it('hides project when the header project setting is disabled', () => {
         localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ project: false }))
-        renderHeader(baseSession({ metadata: { flavor: 'cursor', path: '/home/user/coding/hapi', host: 'machine' } }))
+        renderHeader(baseSession({
+            metadata: { flavor: 'cursor', path: '/home/heavygee/coding/hapi', host: 'homelab' }
+        }))
 
         expect(screen.queryByTestId('session-header-project')).not.toBeInTheDocument()
     })
@@ -438,6 +520,31 @@ describe('SessionHeader', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: 'Pin globally' }))
 
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('session-pin', 'global'))
+    })
+
+    it('shows in-conversation search when a jump handler is provided', () => {
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            searchSessionContentMatches: vi.fn().mockResolvedValue({ matches: [], total: 0 }),
+        } as unknown as ApiClient
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession()}
+                            onBack={vi.fn()}
+                            api={api}
+                            onSearchMessage={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByTestId('session-in-chat-search-toggle')).toBeInTheDocument()
     })
 
     it('shows an error toast when toggling the pin fails', async () => {

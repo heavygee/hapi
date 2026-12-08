@@ -4,6 +4,8 @@ import { updateSessionReadState } from './sessionReadState'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import {
+    clearSessionLastNotify,
+    deleteArchivedSessions,
     deleteSession,
     getOrCreateSession,
     adoptPreallocatedSession,
@@ -14,11 +16,14 @@ import {
     setSessionEffort,
     setSessionModel,
     setSessionModelReasoningEffort,
+    setImportedSessionActivity,
     setSessionServiceTier,
     setSessionActive,
     setSessionPinned,
     setSessionPinMode,
     type SessionPinMode,
+    setSessionBlockedAck,
+    setSessionLastNotify,
     setSessionTeamState,
     setSessionTodos,
     replaceSessionTodos,
@@ -71,14 +76,7 @@ export class SessionStore {
         metadata: unknown,
         expectedVersion: number,
         namespace: string,
-        options?: {
-            touchUpdatedAt?: boolean
-            allowUnarchive?: boolean
-            allowTitleUpdate?: boolean
-            preservePreallocation?: boolean
-            titleLocked?: boolean
-            inheritTitleLockFrom?: string
-        }
+        options?: { touchUpdatedAt?: boolean; allowUnarchive?: boolean; replaceExternalRefs?: boolean; allowTitleUpdate?: boolean; preservePreallocation?: boolean; titleLocked?: boolean; inheritTitleLockFrom?: string }
     ): VersionedUpdateResult<unknown | null> {
         return updateSessionMetadata(this.db, id, metadata, expectedVersion, namespace, options)
     }
@@ -102,6 +100,26 @@ export class SessionStore {
         namespace: string
     ): boolean {
         return replaceSessionTodos(this.db, id, todos, namespace)
+    }
+
+    setSessionLastNotify(
+        id: string,
+        signal: { status: string; at: number; note: string | null },
+        namespace: string
+    ): boolean {
+        return setSessionLastNotify(this.db, id, signal, namespace)
+    }
+
+    setSessionBlockedAck(
+        id: string,
+        ack: { at: number; reason: string },
+        namespace: string
+    ): boolean {
+        return setSessionBlockedAck(this.db, id, ack, namespace)
+    }
+
+    clearSessionLastNotify(id: string, namespace: string): boolean {
+        return clearSessionLastNotify(this.db, id, namespace)
     }
 
     setSessionTeamState(id: string, teamState: unknown, updatedAt: number, namespace: string): boolean {
@@ -145,6 +163,10 @@ export class SessionStore {
         return touchSessionUpdatedAt(this.db, id, updatedAt, namespace)
     }
 
+    setImportedSessionActivity(id: string, updatedAt: number, namespace: string): boolean {
+        return setImportedSessionActivity(this.db, id, updatedAt, namespace)
+    }
+
     getSession(id: string): StoredSession | null {
         return getSession(this.db, id)
     }
@@ -163,5 +185,9 @@ export class SessionStore {
 
     deleteSession(id: string, namespace: string): boolean {
         return deleteSession(this.db, id, namespace)
+    }
+
+    deleteArchivedSessions(ids: string[], namespace: string): StoredSession[] | null {
+        return deleteArchivedSessions(this.db, ids, namespace)
     }
 }

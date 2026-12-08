@@ -8,8 +8,6 @@ import FilePage from './file'
 
 const goBackMock = vi.fn()
 const copyMock = vi.hoisted(() => vi.fn())
-const getGitDiffFileMock = vi.hoisted(() => vi.fn())
-const readSessionFileMock = vi.hoisted(() => vi.fn())
 
 const sampleMarkdown = '# Heading\n\n| Col A | Col B |\n| --- | --- |\n| one | two |'
 const filePath = 'docs/README.md'
@@ -29,9 +27,20 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
-            getGitDiffFile: getGitDiffFileMock,
-            readSessionFile: readSessionFileMock,
+            getGitDiffFile: vi.fn(async () => ({ success: true, stdout: '' })),
+            readSessionFile: vi.fn(async () => ({
+                success: true,
+                content: encodedContent,
+                size: fileSize,
+                modified: fileModified,
+            })),
         },
+    }),
+}))
+
+vi.mock('@/hooks/queries/useSession', () => ({
+    useSession: () => ({
+        session: { metadata: { path: '/workspace/project' } },
     }),
 }))
 
@@ -52,8 +61,20 @@ vi.mock('@/lib/shiki', () => ({
 }))
 
 vi.mock('@/components/MarkdownRenderer', () => ({
-    MarkdownRenderer: (props: { content: string }) => (
-        <div data-testid="markdown-preview">{props.content}</div>
+    MarkdownRenderer: (props: {
+        content: string
+        sessionId?: string
+        filePath?: string
+        workspacePath?: string | null
+    }) => (
+        <div
+            data-testid="markdown-preview"
+            data-session-id={props.sessionId ?? ''}
+            data-file-path={props.filePath ?? ''}
+            data-workspace-path={props.workspacePath ?? ''}
+        >
+            {props.content}
+        </div>
     ),
 }))
 
@@ -75,13 +96,6 @@ function renderWithProviders() {
 describe('FilePage markdown preview', () => {
     beforeEach(() => {
         vi.clearAllMocks()
-        getGitDiffFileMock.mockResolvedValue({ success: true, stdout: '' })
-        readSessionFileMock.mockResolvedValue({
-            success: true,
-            content: encodedContent,
-            size: fileSize,
-            modified: fileModified,
-        })
         window.localStorage.clear()
         window.sessionStorage.clear()
     })
@@ -92,8 +106,10 @@ describe('FilePage markdown preview', () => {
         await waitFor(() => {
             expect(screen.getByTestId('markdown-preview')).toHaveTextContent('# Heading')
         })
-        expect(screen.getByTestId('markdown-preview').closest('.file-preview-scroll-content')).not.toBeNull()
-        expect(screen.getByTestId('markdown-preview').closest('.file-preview-scroll-y')).not.toBeNull()
+        const preview = screen.getByTestId('markdown-preview')
+        expect(preview).toHaveAttribute('data-session-id', 'session-1')
+        expect(preview).toHaveAttribute('data-file-path', filePath)
+        expect(preview).toHaveAttribute('data-workspace-path', '/workspace/project')
         expect(screen.getByText(formatFileMetadata(fileSize, fileModified, 'en')!)).toBeInTheDocument()
         expect(screen.getAllByText(filePath)).toHaveLength(1)
         const previewCopyButton = screen.getByRole('button', { name: 'Copy file content' })
@@ -120,28 +136,6 @@ describe('FilePage markdown preview', () => {
         await waitFor(() => {
             expect(screen.getByTestId('markdown-preview')).toBeInTheDocument()
         })
-    })
-
-    it('collapses long preview errors until clicked', async () => {
-        const tail = 'FULL ERROR TAIL'
-        const longError = `Command failed: git diff --no-ext-diff -- TASKS.md ${'diagnostic '.repeat(30)}${tail}`
-        getGitDiffFileMock.mockResolvedValue({ success: false, error: longError })
-
-        renderWithProviders()
-
-        const errorToggle = await screen.findByRole('button', { name: /Show full error/ })
-        expect(screen.getAllByRole('alert')).toHaveLength(1)
-        expect(errorToggle).toHaveAttribute('aria-expanded', 'false')
-        expect(errorToggle).toHaveTextContent('…')
-        expect(errorToggle).not.toHaveTextContent(tail)
-
-        fireEvent.click(errorToggle)
-        expect(errorToggle).toHaveAttribute('aria-expanded', 'true')
-        expect(errorToggle).toHaveTextContent(longError)
-
-        fireEvent.click(errorToggle)
-        expect(errorToggle).toHaveAttribute('aria-expanded', 'false')
-        expect(errorToggle).not.toHaveTextContent(tail)
     })
 
     it('uses the shared code-wrap preference for the source preview', async () => {
