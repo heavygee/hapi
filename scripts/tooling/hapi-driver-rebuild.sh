@@ -630,9 +630,48 @@ remat_rollback_live_tip() {
     # assumption rather than a check.
     if [[ -n "${REMAT:-}" && -n "${WIP_BRANCH:-}" && -n "${PREV_TIP:-}" ]] \
         && [[ "${REMAT_MODE:-}" == "tip-forward" ]]; then
+        # DO NOT reset when the soup seat has hand-resolved work on the WIP.
+        #
+        # 2026-12-08, same night this reset shipped: it threw away two hand-resolved
+        # commits (a 30-file take-ours sync resolution and a symbol rename) because
+        # a LATER gate failed. The reset was written for a rejected LAYER's merge
+        # residue, but it fires on post-promote failures — tests, typecheck,
+        # sentinel — which are precisely the runs where the WIP carries valid
+        # resolution work that cost real judgement to produce. Resetting there
+        # recreates the "WIP commits evaporate" hazard that soup-heals exist to
+        # work around, with me as the author.
+        #
+        # Heuristic, and deliberately conservative: the seat's resolution commits
+        # are subject-prefixed merge(soup)/fix(soup)/chore(soup). If any exist on
+        # the WIP since the previous tip, the reset is SKIPPED and the residue
+        # hazard is reported instead. Losing an owner's amended-tip collision is
+        # recoverable by one hand-resolve; losing a 30-file resolution is not.
+        # The discriminator has to exclude two things that would otherwise match
+        # every run and disable this guard entirely: the rebuild's OWN automatic
+        # "apply heal" commits, and commits that merely arrived via origin/main
+        # (`--not origin/main`). What remains is work authored on the WIP itself.
+        # Verified against the two commits this reset destroyed — both matched —
+        # and against the current WIP, where it correctly returns 0.
+        local _seat_work=0
+        if [[ -n "${PREV_TIP:-}" ]]; then
+            _seat_work="$(git -C "$REMAT" log --no-merges --format='%s' "${PREV_TIP}..HEAD" \
+                    --not origin/main 2>/dev/null \
+                | grep -vE 'apply heal' \
+                | grep -cE '^(merge|fix|chore)\(soup\)' || true)"
+        fi
+        if [[ "${_seat_work:-0}" -gt 0 ]]; then
+            echo "       NOT resetting $WIP_BRANCH — it carries $_seat_work hand-resolved" >&2
+            echo "       soup commit(s) since ${PREV_TIP:0:12} that a reset would destroy." >&2
+            echo "       If a layer owner's amended tip now collides, hand-resolve that one" >&2
+            echo "       file rather than resetting, or use HAPI_REMAT_RESUME=0 deliberately." >&2
+            return_after_hold=1
+        fi
+
         local _wip_head
         _wip_head="$(git -C "$REMAT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
-        if [[ "$_wip_head" != "$WIP_BRANCH" ]]; then
+        if [[ "${return_after_hold:-0}" -eq 1 ]]; then
+            : # skip the reset; the warning above already explained why
+        elif [[ "$_wip_head" != "$WIP_BRANCH" ]]; then
             echo "WARN: $REMAT has '${_wip_head:-<detached>}' checked out, not $WIP_BRANCH —" >&2
             echo "      NOT resetting. Next run may need HAPI_REMAT_RESUME=0 to clear the" >&2
             echo "      rejected layer merge." >&2
