@@ -1836,8 +1836,19 @@ layers:
   # The raw body stays on `ApiError.body` so `apiErrorMessage()` still recovers
   # the hub's own message.
   #
+  # Sentinel renamed 2026-12-08: this fix LANDED UPSTREAM as tiann/hapi#2812
+  # (9d99e33ca) under the name `errorBodyForMessage`, exported rather than
+  # private. The soup kept its own implementation — it reports the body length in
+  # the placeholder and matches `<html[\s>]` rather than any `<html` prefix — but
+  # adopted upstream's NAME so future syncs stop conflicting on this symbol.
+  #
+  # The sentinel caught that rename within minutes: it reported "behaviour lost
+  # despite being composed" and rolled the tip back. TRUE positive on "the named
+  # symbol is gone", false positive on "behaviour lost" — which is the documented
+  # limit of the mechanism, since a rename is indistinguishable from a deletion.
+  # The declaration has to move with the code.
   - branch: driver/web-proxy-error-body-leak
-    sentinel: sanitizeErrorBodyForMessage
+    sentinel: errorBodyForMessage
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
