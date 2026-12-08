@@ -266,4 +266,90 @@ describe('upgrade routes', () => {
         expect(body.offer.artifact?.platform).not.toBe('linux')
         expect(body.offer.artifact?.sha256).not.toBe(linuxSha)
     })
+
+    it('unsubscribed channel=off still receives tip identity + notes (#335)', async () => {
+        const soupRoot = mkdtempSync(join(tmpdir(), 'hapi-soup-335-off-'))
+        const policyDir = mkdtempSync(join(tmpdir(), 'hapi-upgrade-335-off-'))
+        tmpDirs.push(soupRoot, policyDir)
+        const previousChannel = process.env.HAPI_UPGRADE_CHANNEL
+        const previousSeal = process.env.HAPI_UPSTREAM_SEAL_URL
+        const previousSealTag = process.env.HAPI_UPSTREAM_SEAL_TAG
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = soupRoot
+        process.env.HAPI_UPGRADE_CHANNEL = 'off'
+        delete process.env.HAPI_UPSTREAM_SEAL_URL
+        delete process.env.HAPI_UPSTREAM_SEAL_TAG
+        try {
+            const { tag } = writeDualPlatformTip(soupRoot)
+            writeFileSync(
+                join(soupRoot, tag, 'NOTES.md'),
+                '### Changes\n\n- unsubscribed host knowledge path (#335)\n',
+            )
+            initFleetUpgradePolicy({ dataDir: policyDir, persisted: 'alert' })
+
+            const res = await makeApp().request('/api/upgrade/offer?platform=linux&arch=x64')
+            expect(res.status).toBe(200)
+            const body = await res.json() as {
+                offer: {
+                    channel: string
+                    soupTag?: string
+                    releaseNotes?: string
+                    artifact?: { sha256: string }
+                }
+            }
+            expect(body.offer.channel).toBe('off')
+            expect(body.offer.artifact).toBeUndefined()
+            expect(body.offer.soupTag).toBe(tag)
+            expect(body.offer.releaseNotes).toContain('#335')
+        } finally {
+            if (previousChannel === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = previousChannel
+            if (previousSeal === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = previousSeal
+            if (previousSealTag === undefined) delete process.env.HAPI_UPSTREAM_SEAL_TAG
+            else process.env.HAPI_UPSTREAM_SEAL_TAG = previousSealTag
+        }
+    })
+
+    it('subscribed alert host still gets hub-artifact tip + notes (#335 must-not-regress)', async () => {
+        const soupRoot = mkdtempSync(join(tmpdir(), 'hapi-soup-335-alert-'))
+        const policyDir = mkdtempSync(join(tmpdir(), 'hapi-upgrade-335-alert-'))
+        tmpDirs.push(soupRoot, policyDir)
+        const previousChannel = process.env.HAPI_UPGRADE_CHANNEL
+        const previousSeal = process.env.HAPI_UPSTREAM_SEAL_URL
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = soupRoot
+        delete process.env.HAPI_UPGRADE_CHANNEL
+        process.env.HAPI_UPSTREAM_SEAL_URL = 'https://example.test/hapi-fleet/manifest.json'
+        try {
+            const { tag, linuxSha } = writeDualPlatformTip(soupRoot)
+            // Seal-subscribed hubs read fleet-latest, not dogfood latest.
+            symlinkSync(tag, join(soupRoot, 'fleet-latest'))
+            writeFileSync(
+                join(soupRoot, tag, 'NOTES.md'),
+                '### Changes\n\n- subscribed alert pet still works (#335 guard)\n',
+            )
+            initFleetUpgradePolicy({ dataDir: policyDir, persisted: 'alert' })
+
+            const res = await makeApp().request('/api/upgrade/offer?platform=linux&arch=x64')
+            expect(res.status).toBe(200)
+            const body = await res.json() as {
+                offer: {
+                    channel: string
+                    soupTag?: string
+                    releaseNotes?: string
+                    artifact?: { sha256: string }
+                }
+                policy: string
+            }
+            expect(body.policy).toBe('alert')
+            expect(body.offer.channel).toBe('hub-artifact')
+            expect(body.offer.soupTag).toBe(tag)
+            expect(body.offer.releaseNotes).toContain('#335 guard')
+            expect(body.offer.artifact?.sha256).toBe(linuxSha)
+        } finally {
+            if (previousChannel === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = previousChannel
+            if (previousSeal === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = previousSeal
+        }
+    })
 })

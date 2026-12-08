@@ -517,7 +517,9 @@ export function RunnerVersionSkewBanner({
                     <pre className="max-h-40 w-full min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words border-t border-zinc-700 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-zinc-100">
                         {offer.releaseNotes?.trim()
                             ? offer.releaseNotes
-                            : t('runner.skew.banner.whatsNewEmpty')}
+                            : offer.soupTag
+                                ? t('runner.skew.banner.whatsNewEmpty')
+                                : t('runner.skew.banner.whatsNewUnavailable')}
                     </pre>
                 </details>
             </div>
@@ -618,7 +620,9 @@ export function RunnerVersionSkewBanner({
                 <pre className="max-h-40 w-full min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words border-t border-zinc-700 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-zinc-100">
                     {offer?.releaseNotes?.trim()
                         ? offer.releaseNotes
-                        : t('runner.skew.banner.whatsNewEmpty')}
+                        : offer?.soupTag
+                            ? t('runner.skew.banner.whatsNewEmpty')
+                            : t('runner.skew.banner.whatsNewUnavailable')}
                 </pre>
             </details>
 

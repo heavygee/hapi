@@ -902,4 +902,41 @@ describe('RunnerVersionSkewBanner', () => {
             /No release notes published for this tip yet/,
         )
     })
+
+    it('does not claim notes were unpublished when soupTag is absent (#335)', () => {
+        // Banner only lists skewed machines when channel !== off; the copy bug
+        // is "soupTag missing ⇒ blame publishing". Use a trailing npm offer
+        // with no tip identity — same empty-body branch as the instrument host.
+        useUpgradeInfoMock.mockReturnValue({
+            info: {
+                offer: {
+                    ...TEST_OFFER,
+                    soupTag: undefined,
+                    releaseNotes: undefined,
+                },
+                policy: 'alert',
+            },
+            isLoading: false,
+        })
+        useMachinesMock.mockReturnValue({
+            machines: [
+                makeUpgradeableMachine({
+                    id: 'instrument',
+                    metadata: {
+                        host: 'instrument',
+                        platform: 'linux',
+                        happyCliVersion: '0.20.0',
+                    },
+                }),
+            ],
+            isLoading: false,
+            error: null,
+        })
+
+        renderBanner()
+
+        const notes = screen.getByTestId('runner-version-skew-release-notes')
+        expect(notes).toHaveTextContent(/no tip identity/i)
+        expect(notes).not.toHaveTextContent(/No release notes published for this tip yet/)
+    })
 })

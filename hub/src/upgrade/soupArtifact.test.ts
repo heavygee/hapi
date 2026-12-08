@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+    attachSoupTipKnowledge,
     ensureSoupCliArtifact,
     findSoupBinary,
     preferPublishedSoupTip,
@@ -374,5 +375,67 @@ describe('release notes ride inside the manifest (#304 — Ian empty "what\'s ne
         writeFileSync(join(root, 'latest-tag.txt'), base.tag)
         expect(readPublishedSoupTip(root, {} as NodeJS.ProcessEnv)?.releaseNotes).toBe('legacy notes on disk')
         rmSync(root, { recursive: true, force: true })
+    })
+})
+
+describe('attachSoupTipKnowledge (#335 — unsubscribed knowledge path)', () => {
+    it('fills soupTag + releaseNotes on channel=off without re-arming apply', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-knowledge-'))
+        try {
+            const tag = 'hapi-soup-v2026.11.12-360c9d5'
+            const tipDir = writeTipFixture(root, tag, '360c9d5knowledge')
+            writeFileSync(
+                join(tipDir, 'NOTES.md'),
+                '### Changes\n\n- knowledge path for unsubscribed hosts (#335)\n',
+            )
+            symlinkSync(tag, join(root, 'latest'))
+            const tip = readPublishedSoupTip(root, {} as NodeJS.ProcessEnv)
+            expect(tip?.tag).toBe(tag)
+
+            const offOffer = {
+                channel: 'off' as const,
+                targetVersion: '0.37.3',
+                targetCapabilities: [] as string[],
+            }
+            const enriched = attachSoupTipKnowledge(offOffer, tip)
+            expect(enriched.channel).toBe('off')
+            expect(enriched.artifact).toBeUndefined()
+            expect(enriched.soupTag).toBe(tag)
+            expect(enriched.releaseNotes).toContain('#335')
+            expect(enriched.targetVersion).toBe('0.37.3')
+            // Contrast: the apply overlay would flip channel to hub-artifact.
+            const armed = soupTipToUpgradeOffer(tip!, 'linux', 'x64', offOffer)
+            expect(armed?.channel).toBe('hub-artifact')
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('leaves an already-populated subscribed offer unchanged', () => {
+        const tip = {
+            root: '/tmp/unused',
+            tag: 'hapi-soup-v2026.12.01-abc',
+            composedTipSha: 'abc',
+            manifestPath: '/tmp/unused/manifest.json',
+            binaries: [],
+            releaseNotes: 'stale tip notes that must not clobber',
+        }
+        const subscribed = {
+            channel: 'hub-artifact' as const,
+            targetVersion: 'hapi-soup-v2026.12.01-abc',
+            targetGeneration: 'hapi-soup-v2026.12.01-abc',
+            soupTag: 'hapi-soup-v2026.12.01-abc',
+            releaseNotes: '### Changes\n\n- already on subscribed alert host\n',
+            targetCapabilities: ['runner-self-upgrade'],
+            artifact: {
+                url: '/cli/upgrade/cli-artifact?sha256=deadbeef',
+                sha256: 'deadbeef',
+                platform: 'linux',
+                arch: 'x64',
+                sizeBytes: 12,
+            },
+        }
+        const out = attachSoupTipKnowledge(subscribed, tip)
+        expect(out).toEqual(subscribed)
     })
 })
