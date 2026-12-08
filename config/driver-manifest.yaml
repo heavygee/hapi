@@ -1393,7 +1393,11 @@ layers:
   # existing banner sink. Thin tip @ fb143a768 on live soup e4fcde991.
   # Worktree: ~/coding/hapi/worktrees/release-notes-knowledge-path
   # Hub+web → remat --build-web --verify + hapi-restart-hub. SCHEMA 39==39.
+  # Sentinel names the producer; 3 hub consumers (startHub + upgrade routes)
+  # are the behaviour — deletion of the symbol OR those call sites breaks it.
   - branch: driver/335-release-notes-knowledge-path
+    sentinel: attachSoupTipKnowledge
+    sentinel_path: hub/src/upgrade/soupArtifact.ts
 
   # heavygee/hapi#250 — bind Tailwind dark: to data-theme (dark|oled), not OS
   # prefers-color-scheme. Fixes Light appearance + dark OS (Quest) light-on-light
