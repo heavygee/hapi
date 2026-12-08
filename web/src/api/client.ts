@@ -182,7 +182,7 @@ function parseErrorDisplay(bodyText: string): string | undefined {
  * Callers must keep passing the *raw* body to `ApiError`'s `body` argument —
  * `apiErrorMessage()` parses it to recover the hub's own message.
  */
-function sanitizeErrorBodyForMessage(
+export function errorBodyForMessage(
     bodyText: string,
     contentType?: string | null,
     maxLen = 300
@@ -343,7 +343,7 @@ export class ApiClient {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}`,
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -376,7 +376,7 @@ export class ApiClient {
                 throw error
             }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
+            const detail = body ? `: ${errorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -393,7 +393,7 @@ export class ApiClient {
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
-            const detail = text ? `: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}` : ''
+            const detail = text ? `: ${errorBodyForMessage(text, res.headers.get('content-type'))}` : ''
             throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
         }
         return await res.json() as T
@@ -428,7 +428,7 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${sanitizeErrorBodyForMessage(body, res.headers.get('content-type'))}` : ''
+            const detail = body ? `: ${errorBodyForMessage(body, res.headers.get('content-type'))}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -1105,7 +1105,7 @@ export class ApiClient {
             // the `body` argument below, and `apiErrorMessage()` parses that to
             // recover the hub's own message.
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(detail, res.headers.get('content-type'))}`,
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(detail, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1189,7 +1189,7 @@ export class ApiClient {
         }
         // Plain `Error`, not `ApiError`: `apiErrorMessage()` falls back to
         // `.message` for non-`ApiError`, so a call-site fix cannot reach this one.
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${sanitizeErrorBodyForMessage(text, res.headers.get('content-type'))}`)
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
