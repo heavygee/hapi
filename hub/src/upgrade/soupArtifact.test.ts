@@ -438,4 +438,16 @@ describe('attachSoupTipKnowledge (#335 — unsubscribed knowledge path)', () => 
         const out = attachSoupTipKnowledge(subscribed, tip)
         expect(out).toEqual(subscribed)
     })
+
+    it('is a no-op when tip is null (unsubscribed host with no local tip)', () => {
+        // Target class for #335 when CM stages elsewhere / nowhere: knowledge
+        // path cannot invent notes without a tip or a fetch arm.
+        const offOffer = {
+            channel: 'off' as const,
+            targetVersion: '0.37.3',
+            targetCapabilities: [] as string[],
+        }
+        expect(attachSoupTipKnowledge(offOffer, null)).toEqual(offOffer)
+        expect(attachSoupTipKnowledge(offOffer, undefined)).toEqual(offOffer)
+    })
 })
