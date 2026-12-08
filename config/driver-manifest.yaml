@@ -1872,9 +1872,22 @@ layers:
   # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
   # Measure vs soup tip: 9 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
   # Re-thin after dogfood bump.
-  - branch: driver/hub-backed-cold-resume
-    sentinel: ensureClaudeTranscriptFromHub
-    sentinel_path: cli/src/claude/coldResumeTranscript.ts
+  # PULLED 2026-12-08 by tooling/meta (cbd1073e) — rolled back remat82 post-promote.
+  # The 7-line hook added to BOTH launchers is an unconditional `await` on a hub
+  # round-trip placed on the critical launch path, with no timeout and no failure
+  # isolation. In tests session.api is a stub, so the launcher suites time out
+  # (5005ms against a 5s limit, one file at 40491ms) and
+  # claudeRemoteLauncher.launchFailure.test.ts never reports at all — the cli suite
+  # hung and the watchdog killed it at 1800s. The layer touched NONE of the four
+  # launcher tests that exercise the path it modified; it tested only its own new
+  # modules. Same unbounded await would block a real agent launch against a slow or
+  # unreachable hub, so this wants fixing rather than a test patch.
+  # Owner 1acb21ba to bound + isolate the call and update the four launcher tests,
+  # then re-request. Re-enable by uncommenting; the tip no longer carries it
+  # (5f6baf38b predates a0bb07972), so nothing is stranded.
+  # - branch: driver/hub-backed-cold-resume
+  #   sentinel: ensureClaudeTranscriptFromHub
+  #   sentinel_path: cli/src/claude/coldResumeTranscript.ts
 
   # 2026-12-08 tiann/hapi#2846 - always offer OpenAI-compatible dictation in Settings.
   # Thin tip on soup HEAD 2ce1721db: driver/dictation-openai-compatible-selectable @ 2eef6f4d8
