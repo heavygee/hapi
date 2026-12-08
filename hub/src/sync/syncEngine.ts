@@ -949,6 +949,9 @@ export class SyncEngine {
                 // And receipts that were waiting for a session on it.
                 this.receiptService?.retryPending()
             }
+            void this.maybeFleetUpgradeMachine(event.machineId, { source: 'machine-updated' }).catch((error) => {
+                console.warn('[fleet-upgrade] offer resolution failed', error)
+            })
             return
         }
 
@@ -1027,6 +1030,16 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
+        const after = this.sessionCache.getSession(payload.sid)
+        const nowThinking = after?.thinking === true
+        // Reset A6.5 continuous-idle between machine keepalives (#360) — short
+        // turns must not preserve a stale idleSinceMs from the prior tick.
+        if (wasThinking !== nowThinking) {
+            const machineId = after?.metadata?.machineId
+                ?? before?.metadata?.machineId
+                ?? null
+            touchFleetUpgradeWorkingState(machineId, nowThinking, Date.now())
+        }
         // Every heartbeat is the session reporting itself; receipts may only conclude from these. The thinking
         // flag is the one the session sent: the cache keeps its own true for 15 s after a message is queued, for
         // the spinner, and a turn end read from that would come 15 s after every ping.
@@ -2611,7 +2624,10 @@ export class SyncEngine {
             this.markSteerDispatchesUncertain(session)
             this.triggerDedupIfNeeded(session.id)
         }
-        this.machineCache.expireInactive?.()
+        const offlineMachines = this.machineCache.expireInactive?.() ?? []
+        for (const machineId of offlineMachines) {
+            clearFleetUpgradeDrain(machineId)
+        }
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
         // forever, so reconcile their agent-health signal separately.
@@ -2812,6 +2828,14 @@ export class SyncEngine {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        // Hub-side queued prompt sets thinking=true before CLI keepalive — reset
+        // A6.5 continuous-idle here too, not only on the rising-edge alive (#360 P2).
+        const queuedSession = this.sessionCache.getSession(actualSessionId)
+        touchFleetUpgradeWorkingState(
+            queuedSession?.metadata?.machineId ?? null,
+            true,
+            Date.now(),
+        )
     }
 
     /**

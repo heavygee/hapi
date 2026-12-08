@@ -1,6 +1,4 @@
 import chalk from 'chalk'
-import { hubCommand } from './hub'
-import { helpCommand } from './help'
 import type { CommandContext, CommandDefinition } from './types'
 
 // Gemini CLI was sunset (Google stopped serving the consumer Gemini CLI on
@@ -50,26 +48,13 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['link-pr', async () => (await import('./linkPr')).linkPrCommand],
     ['ping-peer', async () => (await import('./pingPeer')).pingPeerCommand],
     ['inspect-peer', async () => (await import('./inspectPeer')).inspectPeerCommand],
-    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
     ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
     // Fork-only: upstream's lazy-map rewrite has no search-content entry.
     // Dropping it costs a served CLI command while still typechecking.
     ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
     ['job', async () => (await import('./job')).jobCommand],
-    ['usage', async () => (await import('./usage')).usageCommand],
-    // Fork-only commands. Upstream's lazy-map rewrite has no entries for these,
-    // and resolveCommand only consults commandMap, so omitting them silently
-    // unregisters served CLI commands while still typechecking. `version` is
-    // needed as a bare word: runCli handles -v/--version before resolveCommand
-    // but not `hapi version`, which the fork's own help documents (semver,
-    // artifact generation, hub target, skew). `help` is already covered there.
-    ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
-    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
-    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
-    ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
-    ['help', async () => helpCommand],
-    ['version', async () => (await import('./version')).versionCommand],
+    ['usage', async () => (await import('./usage')).usageCommand]
 ])
 
 export async function resolveCommand(args: string[]): Promise<{ command: CommandDefinition; context: CommandContext } | null> {
@@ -83,7 +68,7 @@ export async function resolveCommand(args: string[]): Promise<{ command: Command
         context: {
             args,
             subcommand,
-            commandArgs: args.slice(1),
-        },
+            commandArgs: args.slice(1)
+        }
     }
 }
