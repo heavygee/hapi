@@ -344,4 +344,54 @@ describe('SessionLogPanel', () => {
             expect(screen.getByText('No summaries match this filter')).toBeInTheDocument()
         })
     })
+
+    it('paginates with unfiltered beforeId when All tab hides a full page (#360 P2)', async () => {
+        const linkPage = Array.from({ length: 3 }, (_, index) => ({
+            id: 100 - index,
+            ts: NOW - index * 1_000,
+            sourceKind: 'system' as const,
+            sourceRef: 'sess-1',
+            eventType: 'link_seen',
+            attentionCandidate: 0,
+            summary: `Link seen: example.com/${index}`,
+            artifactRefs: null,
+            provenance: null,
+            relatedSessionId: 'sess-1',
+            payloadJson: null,
+            severity: 1,
+        }))
+        const olderProgress = {
+            id: 50,
+            ts: NOW - 60_000,
+            sourceKind: 'worker' as const,
+            sourceRef: 'sess-1',
+            eventType: 'progress',
+            attentionCandidate: 0,
+            summary: 'Older progress after links',
+            artifactRefs: null,
+            provenance: null,
+            relatedSessionId: 'sess-1',
+            payloadJson: null,
+            severity: 1,
+        }
+        const fetchSystemEvents = vi.fn(async (params: { beforeId?: number }) => {
+            if (params.beforeId === 98) {
+                return { total: 1, events: [olderProgress] }
+            }
+            return { total: linkPage.length, events: linkPage }
+        })
+        renderPanel({}, fetchSystemEvents as ApiClient['fetchSystemEvents'])
+
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: /Load earlier/i })).toBeInTheDocument()
+        })
+        // All-tab exclusions hide every row on the first page — still show Load earlier.
+        expect(screen.queryByText('Older progress after links')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /Load earlier/i }))
+        await waitFor(() => {
+            expect(fetchSystemEvents).toHaveBeenCalledWith(expect.objectContaining({ beforeId: 98 }))
+            expect(screen.getByText('Older progress after links')).toBeInTheDocument()
+        })
+    })
 })

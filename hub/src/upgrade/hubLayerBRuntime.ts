@@ -116,22 +116,58 @@ export function resolveHubListenPortForHealth(env: NodeJS.ProcessEnv = process.e
         const n = Number(legacy)
         if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
     }
-    const fromFile = readListenPortFromSettingsFile(env)
-    if (fromFile !== null) return fromFile
+    const fromFile = readListenSettingsFromFile(env)
+    if (fromFile?.listenPort !== undefined) return fromFile.listenPort
     return 3006
 }
 
-/** Sync read of settings.json listenPort (env > file path under HAPI_HOME / ~/.hapi). */
-function readListenPortFromSettingsFile(env: NodeJS.ProcessEnv): number | null {
+/**
+ * Bind host for Layer B health probes — must match Bun.serve hostname
+ * (HAPI_LISTEN_HOST / settings.json listenHost), not hardcoded 127.0.0.1 (#360 P2).
+ */
+export function resolveHubListenHostForHealth(env: NodeJS.ProcessEnv = process.env): string {
+    const fromEnv = env.HAPI_LISTEN_HOST?.trim()
+    if (fromEnv) return fromEnv
+    const fromFile = readListenSettingsFromFile(env)
+    if (fromFile?.listenHost) return fromFile.listenHost
+    return '127.0.0.1'
+}
+
+/** Format host for http URL (bracket IPv6 literals). */
+export function formatHealthCheckHost(host: string): string {
+    const trimmed = host.trim()
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) return trimmed
+    if (trimmed.includes(':')) return `[${trimmed}]`
+    return trimmed
+}
+
+export function defaultLayerBHealthUrl(env: NodeJS.ProcessEnv = process.env): string {
+    const host = formatHealthCheckHost(resolveHubListenHostForHealth(env))
+    const port = resolveHubListenPortForHealth(env)
+    return `http://${host}:${port}/health`
+}
+
+/** Sync read of settings.json listenPort/listenHost under HAPI_HOME / ~/.hapi. */
+function readListenSettingsFromFile(
+    env: NodeJS.ProcessEnv,
+): { listenPort?: number; listenHost?: string } | null {
     const home = env.HAPI_HOME?.trim()
         ? env.HAPI_HOME.trim().replace(/^~/, env.HOME ?? homedir())
         : join(homedir(), '.hapi')
     const settingsFile = join(home, 'settings.json')
     if (!existsSync(settingsFile)) return null
     try {
-        const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as { listenPort?: unknown }
+        const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
+            listenPort?: unknown
+            listenHost?: unknown
+        }
+        const out: { listenPort?: number; listenHost?: string } = {}
         const n = typeof raw.listenPort === 'number' ? raw.listenPort : Number(raw.listenPort)
-        if (Number.isFinite(n) && n > 0 && n < 65536) return Math.floor(n)
+        if (Number.isFinite(n) && n > 0 && n < 65536) out.listenPort = Math.floor(n)
+        if (typeof raw.listenHost === 'string' && raw.listenHost.trim()) {
+            out.listenHost = raw.listenHost.trim()
+        }
+        return out.listenPort !== undefined || out.listenHost !== undefined ? out : null
     } catch {
         // unreadable / malformed — fall through to default
     }
@@ -290,7 +326,6 @@ export function resolveHubDataPaths(
 export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>): HubSelfApplyDeps {
     const scope = resolveLayerBSystemdScope()
     const systemctl = layerBSystemctlArgv(scope)
-    const healthPort = resolveHubListenPortForHealth()
     const { dataDir, dbPath } = resolveHubDataPaths()
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
@@ -305,7 +340,7 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
         // finalize launcher allowlist accepts it (#360 P2).
         stageDir: process.env.HAPI_LAYER_B_STAGE_DIR?.trim() || defaultHubSelfApplyStageDir(dataDir),
         healthUrl: process.env.HAPI_LAYER_B_HEALTH_URL?.trim()
-            || `http://127.0.0.1:${healthPort}/health`,
+            || defaultLayerBHealthUrl(),
         healthWaitMs: Number(process.env.HAPI_LAYER_B_HEALTH_WAIT_MS) || 90_000,
         healthPollMs: 2_000,
         systemctl,
@@ -511,8 +546,13 @@ export async function armHubLayerBApply(): Promise<
     const scope = resolveLayerBSystemdScope()
     const userScope = scope === 'user'
     const dataPaths = resolveHubDataPaths()
+    // User-scope systemd-run exec's hapiBin for finalize. After put-in-place
+    // installBin is the candidate — if it cannot start, finalize never runs and
+    // rollback never arms. Launch from retained hapi.previous instead (system
+    // scope already uses the root-owned launcher, not the candidate) (#360 P2).
+    const finalizeBin = userScope ? previousPath : installBin
     const launched = await launchLayerBFinalizeOutsideCgroup({
-        hapiBin: installBin,
+        hapiBin: finalizeBin,
         userScope,
         env: {
             ...process.env,

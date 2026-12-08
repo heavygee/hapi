@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import {
     resolveHubDataPaths,
     resolveHubListenPortForHealth,
+    resolveHubListenHostForHealth,
+    defaultLayerBHealthUrl,
+    formatHealthCheckHost,
     resolveStagedTipBinary,
     hubInstallTrailsStagedTip,
     armHubLayerBApply,
@@ -52,6 +55,33 @@ describe('resolveHubListenPortForHealth', () => {
                 HAPI_HOME: home,
                 HAPI_LISTEN_PORT: '4123',
             })).toBe(4123)
+        } finally {
+            rmSync(home, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('resolveHubListenHostForHealth / defaultLayerBHealthUrl (#360 P2)', () => {
+    it('prefers HAPI_LISTEN_HOST and brackets IPv6', () => {
+        expect(resolveHubListenHostForHealth({ HAPI_LISTEN_HOST: '10.0.0.5' })).toBe('10.0.0.5')
+        expect(formatHealthCheckHost('::1')).toBe('[::1]')
+        expect(defaultLayerBHealthUrl({
+            HAPI_LISTEN_HOST: '::1',
+            HAPI_LISTEN_PORT: '4010',
+        })).toBe('http://[::1]:4010/health')
+    })
+
+    it('reads listenHost from settings.json when env is unset', () => {
+        const home = mkdtempSync(join(tmpdir(), 'layerb-listen-host-'))
+        try {
+            writeFileSync(join(home, 'settings.json'), JSON.stringify({
+                listenHost: '192.168.1.10',
+                listenPort: 4010,
+            }))
+            expect(resolveHubListenHostForHealth({ HAPI_HOME: home })).toBe('192.168.1.10')
+            expect(defaultLayerBHealthUrl({ HAPI_HOME: home })).toBe(
+                'http://192.168.1.10:4010/health',
+            )
         } finally {
             rmSync(home, { recursive: true, force: true })
         }

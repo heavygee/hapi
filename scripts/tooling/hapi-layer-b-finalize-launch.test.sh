@@ -243,10 +243,11 @@ check "rejects /tmp --db-path" test "$rc" -eq 2
 out="$("$LAUNCHER" --db-path '/var/lib/hapi/../tmp/evil.db' 2>&1)" && rc=0 || rc=$?
 check "rejects --db-path with .." test "$rc" -eq 2
 
-if grep -Fq 'DB_PATH_ARG" != "$CONF_HAPI_HOME"/*' "$LAUNCHER"; then
-    echo "ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+if grep -Fq 'DB_PATH_ARG" == "$CONF_HAPI_HOME"/*' "$LAUNCHER" \
+    && grep -Fq 'CONF_DB_PATH' "$LAUNCHER"; then
+    echo "ok - --db-path allowlist uses CONF_HAPI_HOME or conf DB_PATH"
 else
-    echo "not ok - --db-path allowlist uses CONF_HAPI_HOME (not hardcoded /var/lib/hapi)"
+    echo "not ok - --db-path allowlist uses CONF_HAPI_HOME or conf DB_PATH"
     fail=1
 fi
 if grep -Eq 'DB_PATH_ARG" != /var/lib/hapi/\*' "$LAUNCHER"; then
@@ -254,6 +255,13 @@ if grep -Eq 'DB_PATH_ARG" != /var/lib/hapi/\*' "$LAUNCHER"; then
     fail=1
 else
     echo "ok - --db-path must not hardcode /var/lib/hapi allowlist"
+fi
+if grep -Fq 'CONF_LISTEN_HOST' "$LAUNCHER" \
+    && grep -Fq 'loopback|LISTEN_HOST' "$LAUNCHER"; then
+    echo "ok - --health-url allowlist includes conf LISTEN_HOST"
+else
+    echo "not ok - --health-url allowlist includes conf LISTEN_HOST"
+    fail=1
 fi
 # Staged restore tmp must be unlinked when copy/promote fails (ENOSPC debris).
 if grep -A40 'restore_db_from_snapshot()' "$LAUNCHER" | grep -q 'promoted = False' \

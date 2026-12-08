@@ -124,6 +124,12 @@ resolve_hapi_home() {
 }
 CONF_HAPI_HOME="$(resolve_hapi_home)"
 readonly CONF_HAPI_HOME
+# Optional root-recorded paths for installs that place DB / listen outside the
+# HAPI_HOME tree (still exact-match only — not caller-chosen arbitrary paths).
+CONF_DB_PATH="$(conf_get DB_PATH '')"
+readonly CONF_DB_PATH
+CONF_LISTEN_HOST="$(conf_get LISTEN_HOST '127.0.0.1')"
+readonly CONF_LISTEN_HOST
 
 # Absolute path — same class as /bin/systemctl. secure_path prefers
 # /usr/local/* wrappers; bare `runuser` would silently change what "drop
@@ -221,22 +227,39 @@ if [[ -n "$HAPI_HOME_DIR" && "$HAPI_HOME_DIR" != "$CONF_HAPI_HOME" ]]; then
     echo "ERROR: --home must match installed HAPI_HOME ($CONF_HAPI_HOME) (got: ${HAPI_HOME_DIR})" >&2
     exit 2
 fi
-# DB_PATH must stay under the installed HAPI_HOME tree (same root-controlled
-# allowlist as --stage-dir). Hardcoding /var/lib/hapi rejects legitimate
-# --hapi-home installs (e.g. /srv/hapi) and aborts every Layer B upgrade.
+# DB_PATH: under installed HAPI_HOME, or exact match of root-recorded DB_PATH in
+# layer-b.conf (supports HAPI_HOME=/var/lib/hapi + DB_PATH=/srv/hapi-db/hapi.db).
 if [[ -n "$DB_PATH_ARG" ]]; then
-    if [[ "$DB_PATH_ARG" != "$CONF_HAPI_HOME"/* ]]; then
-        echo "ERROR: --db-path must be under $CONF_HAPI_HOME/ (got: ${DB_PATH_ARG})" >&2
-        exit 2
-    fi
     if [[ "$DB_PATH_ARG" == *..* ]]; then
         echo "ERROR: --db-path must not contain .." >&2
         exit 2
     fi
+    if [[ "$DB_PATH_ARG" == "$CONF_HAPI_HOME"/* ]]; then
+        :
+    elif [[ -n "$CONF_DB_PATH" && "$DB_PATH_ARG" == "$CONF_DB_PATH" ]]; then
+        :
+    else
+        echo "ERROR: --db-path must be under $CONF_HAPI_HOME/ or match layer-b.conf DB_PATH (got: ${DB_PATH_ARG})" >&2
+        exit 2
+    fi
 fi
-if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/health$ ]]; then
-    echo "ERROR: --health-url must be http://127.0.0.1:<port>/health" >&2
-    exit 2
+# Health URL must hit the hub's configured bind host (loopback or conf LISTEN_HOST).
+if [[ -n "$HEALTH_URL" ]]; then
+    health_ok=0
+    if [[ "$HEALTH_URL" =~ ^http://(.+):([0-9]{1,5})/health$ ]]; then
+        url_host="${BASH_REMATCH[1]}"
+        conf_host="$CONF_LISTEN_HOST"
+        if [[ "$conf_host" == *:* && "$conf_host" != \[* ]]; then
+            conf_host="[$conf_host]"
+        fi
+        case "$url_host" in
+            127.0.0.1|'[::1]'|"$conf_host") health_ok=1 ;;
+        esac
+    fi
+    if [[ "$health_ok" -ne 1 ]]; then
+        echo "ERROR: --health-url must be http://<loopback|LISTEN_HOST>:<port>/health (got: ${HEALTH_URL})" >&2
+        exit 2
+    fi
 fi
 if [[ -n "$LISTEN_PORT" && ! "$LISTEN_PORT" =~ ^[0-9]{1,5}$ ]]; then
     echo "ERROR: --listen-port must be numeric" >&2
