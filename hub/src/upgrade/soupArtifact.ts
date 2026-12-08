@@ -8,6 +8,7 @@
  * the hub offer must use the same identity or auto-upgrade stomps the tip.
  */
 
+import { createHash } from 'node:crypto'
 import {
     chmodSync,
     copyFileSync,
@@ -316,7 +317,24 @@ export function ensureSoupCliArtifact(options: {
         && existing.sourceFingerprint === options.tip.tag
         && existsSync(outPath)
     ) {
-        return existing
+        // Metadata-only cache hits keep forever-wrong mirrors when a same-tag
+        // refresh briefly advertised a new digest over old tip bytes (#360 P2).
+        try {
+            const onDisk = createHash('sha256').update(readFileSync(outPath)).digest('hex')
+            if (onDisk.toLowerCase() === entry.sha256.toLowerCase()) {
+                return existing
+            }
+        } catch {
+            // fall through and re-copy
+        }
+    }
+
+    const sourceDigest = createHash('sha256').update(readFileSync(absolutePath)).digest('hex')
+    if (sourceDigest.toLowerCase() !== entry.sha256.toLowerCase()) {
+        throw new Error(
+            `Soup tip ${options.tip.tag} binary digest mismatch for ${options.platform}/${options.arch}: `
+            + `on-disk ${sourceDigest} vs manifest ${entry.sha256}`,
+        )
     }
 
     copyFileSync(absolutePath, outPath)

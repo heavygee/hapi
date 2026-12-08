@@ -38,6 +38,12 @@ vi.mock('@/lib/app-context', () => ({
     }),
 }))
 
+vi.mock('@/hooks/queries/useSession', () => ({
+    useSession: () => ({
+        session: { metadata: { path: '/workspace/project' } },
+    }),
+}))
+
 vi.mock('@/hooks/useAppGoBack', () => ({
     useAppGoBack: () => goBackMock,
 }))
@@ -55,8 +61,20 @@ vi.mock('@/lib/shiki', () => ({
 }))
 
 vi.mock('@/components/MarkdownRenderer', () => ({
-    MarkdownRenderer: (props: { content: string }) => (
-        <div data-testid="markdown-preview">{props.content}</div>
+    MarkdownRenderer: (props: {
+        content: string
+        sessionId?: string
+        filePath?: string
+        workspacePath?: string | null
+    }) => (
+        <div
+            data-testid="markdown-preview"
+            data-session-id={props.sessionId ?? ''}
+            data-file-path={props.filePath ?? ''}
+            data-workspace-path={props.workspacePath ?? ''}
+        >
+            {props.content}
+        </div>
     ),
 }))
 
@@ -88,6 +106,10 @@ describe('FilePage markdown preview', () => {
         await waitFor(() => {
             expect(screen.getByTestId('markdown-preview')).toHaveTextContent('# Heading')
         })
+        const preview = screen.getByTestId('markdown-preview')
+        expect(preview).toHaveAttribute('data-session-id', 'session-1')
+        expect(preview).toHaveAttribute('data-file-path', filePath)
+        expect(preview).toHaveAttribute('data-workspace-path', '/workspace/project')
         expect(screen.getByText(formatFileMetadata(fileSize, fileModified, 'en')!)).toBeInTheDocument()
         expect(screen.getAllByText(filePath)).toHaveLength(1)
         const previewCopyButton = screen.getByRole('button', { name: 'Copy file content' })

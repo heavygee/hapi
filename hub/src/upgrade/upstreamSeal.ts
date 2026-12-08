@@ -478,26 +478,12 @@ export async function materializeUpstreamSeal(options: {
     const tag = options.manifest.tag
     const tipDir = join(options.artifactsRoot, tag)
     mkdirSync(tipDir, { recursive: true })
-    writeFileSync(join(tipDir, 'manifest.json'), `${JSON.stringify(options.manifest, null, 2)}\n`)
 
-    // Notes ride inside the manifest we already hold, so by the time a host
-    // knows this tip exists it also has the notes — no second request, nothing
-    // to lag or 404. That is the whole point: artifact availability and notes
-    // availability are the same event.
-    //
-    // The network fetch remains only for manifests published before the field
-    // existed. It was the sole path until 2026-11-12, which is why a host could
-    // end up with the software installed and the banner saying no notes had
-    // been published (#304, twice).
-    const manifestNotes = typeof options.manifest.releaseNotes === 'string'
-        ? options.manifest.releaseNotes.trim()
-        : ''
-    if (manifestNotes.length > 0) {
-        writeFileSync(join(tipDir, 'NOTES.md'), `${manifestNotes}\n`)
-    } else {
-        await downloadFleetNotesToTip(options.manifestUrl, tipDir)
-    }
-
+    // Same-tag seal refresh keeps fleet-latest → tipDir. Publishing the new
+    // manifest before verified binaries land advertises digests that still
+    // resolve to the previous bytes; ensureSoupCliArtifact then mirrors those
+    // stale bytes under the new sha forever (#360 P2). Stage binaries (+ notes)
+    // first; write manifest.json only when the hub platform is verified.
     const downloadAndVerify = async (entry: SoupBinaryEntry): Promise<string> => {
         const destBinary = join(tipDir, entry.path)
         const downloadUrl = resolveBinaryDownloadUrl(options.manifestUrl, entry)
@@ -517,13 +503,37 @@ export async function materializeUpstreamSeal(options: {
     // artifacts — otherwise arm64 offers have no digest and never upgrade (#360 P2).
     // Transient secondary failures are swallowed here so the hub platform can
     // still seal; {@link refillMissingSealBinaries} retries on later ticks.
+    // Skip its tip-manifest rewrite — we publish the refreshed manifest below
+    // once staging is done (secondaries may still be incomplete; refill ticks
+    // finish them without advertising early hub-platform digests).
     await refillMissingSealBinaries({
         manifestUrl: options.manifestUrl,
         manifest: options.manifest,
         tipDir,
         skipPaths: new Set([options.binary.path]),
         downloadAndVerify,
+        deferManifestWrite: true,
     })
+
+    // Notes ride inside the manifest we already hold, so by the time a host
+    // knows this tip exists it also has the notes — no second request, nothing
+    // to lag or 404. That is the whole point: artifact availability and notes
+    // availability are the same event.
+    //
+    // The network fetch remains only for manifests published before the field
+    // existed. It was the sole path until 2026-11-12, which is why a host could
+    // end up with the software installed and the banner saying no notes had
+    // been published (#304, twice).
+    const manifestNotes = typeof options.manifest.releaseNotes === 'string'
+        ? options.manifest.releaseNotes.trim()
+        : ''
+    if (manifestNotes.length > 0) {
+        writeFileSync(join(tipDir, 'NOTES.md'), `${manifestNotes}\n`)
+    } else {
+        await downloadFleetNotesToTip(options.manifestUrl, tipDir)
+    }
+
+    writeFileSync(join(tipDir, 'manifest.json'), `${JSON.stringify(options.manifest, null, 2)}\n`)
 
     for (const name of ['latest', 'fleet-latest']) {
         const link = join(options.artifactsRoot, name)
@@ -594,6 +604,8 @@ async function refillMissingSealBinaries(options: {
     tipDir: string
     skipPaths?: Set<string>
     downloadAndVerify?: (entry: SoupBinaryEntry) => Promise<string>
+    /** Caller publishes tipDir/manifest.json after staging (materialize path). */
+    deferManifestWrite?: boolean
 }): Promise<{ attempted: number; filled: number; manifestUpdated: boolean }> {
     const missing = listMissingSealBinaryEntries(options.tipDir, options.manifest)
         .filter((entry) => !(options.skipPaths?.has(entry.path)))
@@ -627,6 +639,9 @@ async function refillMissingSealBinaries(options: {
     // otherwise soupTipToUpgradeOffer keeps advertising stale secondary digests
     // after a same-tag binary refill (#360 P2).
     let manifestUpdated = false
+    if (options.deferManifestWrite) {
+        return { attempted: missing.length, filled, manifestUpdated }
+    }
     const diskComplete = listMissingSealBinaryEntries(options.tipDir, options.manifest).length === 0
     if (diskComplete && (filled > 0 || tipManifestOutOfDate(options.tipDir, options.manifest))) {
         writeFileSync(

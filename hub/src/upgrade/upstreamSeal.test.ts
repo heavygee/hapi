@@ -13,6 +13,7 @@ import {
     downloadFleetNotesToTip,
     ghAssetNameForBinaryPath,
     listMissingSealBinaryEntries,
+    materializeUpstreamSeal,
     sealedTipNeedsTagPromote,
     resolveBinaryDownloadUrl,
     resolveFleetNotesUrl,
@@ -507,7 +508,7 @@ describe('runUpstreamSealTick', () => {
                 return new Response(armBytes, { status: 200 })
             }
             return new Response('not found', { status: 404 })
-        }) as typeof fetch
+        }) as unknown as typeof fetch
 
         try {
             const config: UpstreamSealConfig = {
@@ -615,7 +616,7 @@ describe('runUpstreamSealTick', () => {
                 return new Response(newArm, { status: 200 })
             }
             return new Response('not found', { status: 404 })
-        }) as typeof fetch
+        }) as unknown as typeof fetch
 
         try {
             const config: UpstreamSealConfig = {
@@ -650,6 +651,78 @@ describe('runUpstreamSealTick', () => {
             const offer = soupTipToUpgradeOffer(tip!, 'linux', 'arm64')
             expect(offer?.artifact?.sha256).toBe(newArmSha)
             expect(offer?.targetGeneration).toBe(`${tip!.tag}:${newArmSha}`)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+})
+
+describe('materializeUpstreamSeal publish order (#360 P2)', () => {
+    let root = ''
+    afterEach(() => {
+        if (root) rmSync(root, { recursive: true, force: true })
+        root = ''
+    })
+
+    it('keeps the prior tip manifest until the refreshed binary is verified', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-publish-order-'))
+        const oldBytes = Buffer.from('old-same-tag-bytes')
+        const newBytes = Buffer.from('new-same-tag-bytes')
+        const oldSha = createHash('sha256').update(oldBytes).digest('hex')
+        const newSha = createHash('sha256').update(newBytes).digest('hex')
+        const tag = 'hapi-soup-v2026.12.08-same-tag-refresh'
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), oldBytes)
+        const staleManifest: SoupManifest = {
+            schema: 1,
+            tag,
+            composedTipSha: 'old',
+            binaries: [{
+                target: 'bun-linux-x64-baseline',
+                platform: 'linux',
+                arch: 'x64',
+                variant: 'baseline',
+                path: 'linux-x64-baseline/hapi',
+                sha256: oldSha,
+                sizeBytes: oldBytes.length,
+            }],
+            releaseNotes: 'stale notes',
+        }
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(staleManifest))
+        writeFileSync(join(tipDir, 'NOTES.md'), 'stale notes\n')
+        symlinkSync(tag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tag}\n`)
+
+        let sawManifestDuringDownload = ''
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = (async () => {
+            sawManifestDuringDownload = readFileSync(join(tipDir, 'manifest.json'), 'utf8')
+            return new Response(newBytes, { status: 200 })
+        }) as unknown as typeof fetch
+
+        try {
+            const remote: SoupManifest = {
+                ...staleManifest,
+                composedTipSha: 'new',
+                releaseNotes: 'fresh notes',
+                binaries: [{
+                    ...staleManifest.binaries![0]!,
+                    sha256: newSha,
+                    sizeBytes: newBytes.length,
+                }],
+            }
+            await materializeUpstreamSeal({
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                manifest: remote,
+                binary: remote.binaries![0]!,
+                artifactsRoot: root,
+            })
+            expect(JSON.parse(sawManifestDuringDownload).binaries[0].sha256).toBe(oldSha)
+            const published = JSON.parse(readFileSync(join(tipDir, 'manifest.json'), 'utf8')) as SoupManifest
+            expect(published.binaries![0]!.sha256).toBe(newSha)
+            expect(createHash('sha256').update(readFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'))).digest('hex'))
+                .toBe(newSha)
         } finally {
             globalThis.fetch = originalFetch
         }
