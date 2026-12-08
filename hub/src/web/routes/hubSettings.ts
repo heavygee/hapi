@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
-import { UpdateHubSettingsRequestSchema, clampSessionStartTimeoutMs, type HubSettingsResponse } from '@hapi/protocol'
+import { UpdateHubSettingsRequestSchema, type HubSettingsResponse } from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import {
     agentTitlePolicyFromSettings,
     applyAgentTitlePolicyRuntime,
     normalizeAgentTitlePolicy
 } from '../../config/agentTitlePolicy'
+import { clearNameOnceTitleLocks } from '../../config/clearNameOnceTitleLocks'
 import {
     getSettingsFile,
     readSettingsOrThrowCached,
@@ -19,19 +20,24 @@ import type { WebAppEnv } from '../middleware/auth'
 
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
-function toHubSettings(settings: Settings): HubSettingsResponse {
-    const agentTitlePolicy = agentTitlePolicyFromSettings(settings)
-    applyAgentTitlePolicyRuntime(agentTitlePolicy)
+/** Pure serializer — no runtime mutations (PUT must not apply policy pre-commit). */
+function serializeHubSettings(settings: Settings): HubSettingsResponse {
     return {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
-        agentTitlePolicy,
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
-        sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs),
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
+        agentTitlePolicy: agentTitlePolicyFromSettings(settings),
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
+}
+
+/** Read path: sync the process-wide flag from committed settings. */
+function toHubSettings(settings: Settings): HubSettingsResponse {
+    const response = serializeHubSettings(settings)
+    applyAgentTitlePolicyRuntime(response.agentTitlePolicy)
+    return response
 }
 
 export function createHubSettingsRoutes(
@@ -62,7 +68,8 @@ export function createHubSettingsRoutes(
             parsed.data.sessionSummaryInChat,
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
-            parsed.data.followUpDefault
+            parsed.data.followUpDefault,
+            parsed.data.agentTitlePolicy
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -96,7 +103,8 @@ export function createHubSettingsRoutes(
                 await writeAutoBridgeTransientModelErrorsEnabled(dataDir, enabled)
             }
         }
-        const response = await updateSettings(getSettingsFile(dataDir), (current) => {
+        const settingsFile = getSettingsFile(dataDir)
+        const response = await updateSettings(settingsFile, (current) => {
             const settings: Settings = { ...current }
             if (parsed.data.sessionSummaryContract !== undefined) {
                 settings.sessionSummaryContract = parsed.data.sessionSummaryContract
@@ -107,11 +115,11 @@ export function createHubSettingsRoutes(
             if (parsed.data.translateInputByDefault !== undefined) {
                 settings.translateInputByDefault = parsed.data.translateInputByDefault
             }
-            if (parsed.data.agentTitlePolicy !== undefined) {
-                settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
-            }
             if (parsed.data.followUpDefault !== undefined) {
                 settings.followUpDefault = parsed.data.followUpDefault
+            }
+            if (parsed.data.agentTitlePolicy !== undefined) {
+                settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(
@@ -119,19 +127,35 @@ export function createHubSettingsRoutes(
                     parsed.data.peerSpawnDefaults
                 )
             }
-            if (parsed.data.sessionStartTimeoutMs !== undefined) {
-                // null clears the override so runners fall back to their default.
-                if (parsed.data.sessionStartTimeoutMs === null) {
-                    delete settings.sessionStartTimeoutMs
-                } else {
-                    settings.sessionStartTimeoutMs = parsed.data.sessionStartTimeoutMs
-                }
-            }
+            const result = serializeHubSettings(settings)
             return {
                 settings,
-                result: toHubSettings(settings)
+                result,
+                // Apply only after the settings file write succeeds (#2831).
+                afterCommit: () => applyAgentTitlePolicyRuntime(result.agentTitlePolicy)
             }
         })
+        // Idempotent: every allow_rename PUT (and startup) clears leftover name_once
+        // stamps so a crash between commit and cleanup cannot leave stale padlocks (#2831).
+        if (response.agentTitlePolicy === 'allow_rename') {
+            const engine = getSyncEngine?.() ?? null
+            if (engine && typeof engine.getSessions === 'function' && typeof engine.renameSession === 'function') {
+                await clearNameOnceTitleLocks(
+                    engine.getSessions(),
+                    async (sessionId) => {
+                        // Re-check live metadata so a user padlock saved during the
+                        // walk is not cleared by a stale snapshot (#2831).
+                        const live = engine.getSession?.(sessionId)?.metadata as {
+                            titleLocked?: boolean
+                            titleLockSource?: string
+                        } | null | undefined
+                        if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                            await engine.renameSession(sessionId, undefined, false)
+                        }
+                    }
+                )
+            }
+        }
         c.header('Cache-Control', 'no-store')
         return c.json(response)
     })

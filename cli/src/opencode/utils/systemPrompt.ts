@@ -15,13 +15,11 @@ import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryIn
 
 const PEER_STEER = isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
     inspectTool: 'hapi_inspect_peer',
-    pingTool: 'hapi_ping_peer',
-    listPeersTool: 'hapi_list_peers',
-    spawnTool: 'hapi_spawn_peer',
 });
 
 /**
  * Title, peer, and skill instructions for OpenCode to call the HAPI MCP tools.
+ * Default allow_rename text stays byte-stable; getTitleInstruction swaps under name_once.
  */
 export const TITLE_INSTRUCTION = trimIdent(`
     ${HAPI_MCP_BRIDGE_PROMPT}
@@ -30,15 +28,11 @@ export const TITLE_INSTRUCTION = trimIdent(`
 `);
 
 export function getTitleInstruction(env: NodeJS.ProcessEnv = process.env): string {
-    // Same indentation as TITLE_INSTRUCTION above, deliberately: trimIdent
-    // dedents by the literal's own margin, so interpolating these multi-line
-    // blocks one level deeper leaves them indented four extra spaces and the
-    // two renderings of identical content stop matching.
     const body = trimIdent(`
-    ${getHapiMcpBridgePrompt(env)}
-    ${PEER_STEER}
-    ${SKILL_LOOKUP_INSTRUCTION}
-`)
+        ${getHapiMcpBridgePrompt(env)}
+        ${PEER_STEER}
+        ${SKILL_LOOKUP_INSTRUCTION}
+    `)
     return withSessionSummaryInstruction(withSessionJobInstruction(body), env)
 }
 

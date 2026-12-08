@@ -3,6 +3,11 @@ type TitleWriteOptions = {
     titleLocked?: boolean
     /** Override process-wide name-once policy for tests. */
     nameOnce?: boolean
+    /**
+     * Hub resume/dedup title carry-forward: do not consume the name_once shot,
+     * but still honor an active title lock's protected fields (#2831).
+     */
+    hubTitleTransfer?: boolean
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -50,12 +55,26 @@ function stampLock(
     result.titleLockSource = source
 }
 
+/**
+ * name_once policy stamps only enforce while the policy is on. Explicit user /
+ * legacy padlocks (missing source) always enforce. Switching to allow_rename
+ * must not leave owners unlocking every auto-locked row by hand (#2831).
+ */
+function priorLockIsActive(
+    previous: Record<string, unknown> | null,
+    nameOnce: boolean
+): boolean {
+    if (previous?.titleLocked !== true) return false
+    if (previous.titleLockSource === 'name_once' && !nameOnce) return false
+    return true
+}
+
 /** Only a user title save may change the lock; enforce against the raw persisted row. */
 export function preserveSessionTitle(prior: unknown, incoming: unknown, options?: TitleWriteOptions): unknown {
     const previous = record(prior)
     const nameOnce = options?.nameOnce ?? nameOnceEnabled
-    const locked = options?.titleLocked ?? (previous?.titleLocked === true)
-    const protectTitle = previous?.titleLocked === true && !options?.allowTitleUpdate
+    const locked = options?.titleLocked ?? priorLockIsActive(previous, nameOnce)
+    const protectTitle = priorLockIsActive(previous, nameOnce) && !options?.allowTitleUpdate
     const next = record(incoming)
     if (!next && !locked && !protectTitle && !nameOnce) return incoming
     const result = { ...(next ?? previous ?? {}) }
@@ -71,6 +90,9 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         // Preserve an existing stamp. Legacy rows without titleLockSource are
         // upstream #2072 user padlocks — do not rewrite them to name_once just
         // because the live policy flipped on (#372 cold review).
+        // Explicit titleLocked:true (padlock click) always records a user lock,
+        // even if a name_once stamp raced in first (#2831). Omitted titleLocked
+        // keeps the prior source.
         const priorSource = previous?.titleLockSource
         const source: 'user' | 'name_once' =
             options?.allowTitleUpdate && options?.titleLocked === true
@@ -82,7 +104,9 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
     } else if (nameOnce) {
         // Explicit unlock (titleLocked:false) leaves the padlock open until the next
         // intentional title write — not the next ordinary agent metadata heartbeat (#372).
-        if (options?.allowTitleUpdate) {
+        if (options?.hubTitleTransfer) {
+            // Resume/dedup: keep lock state from titleOwner; never stamp a new shot.
+        } else if (options?.allowTitleUpdate) {
             // Rename dialog always sends an explicit titleLocked boolean. Omitted
             // titleLocked is the spawnPeer PATCH { name } path — provisional label,
             // must not consume the agent's content-based naming shot (#372 live-verify).

@@ -166,4 +166,90 @@ describe('name_once agent title policy', () => {
         expect(next).toMatchObject({ name: 'Agent' })
         expect(next).not.toHaveProperty('titleLocked', true)
     })
+
+    it('ignores name_once locks after switching back to allow_rename', () => {
+        setNameOnceTitlePolicyEnabled(false)
+        const next = preserveSessionTitle(
+            {
+                path: '/p',
+                host: 'h',
+                name: 'Named once',
+                titleLocked: true,
+                titleLockSource: 'name_once'
+            },
+            { path: '/p', host: 'h', name: 'Agent rename after policy off' }
+        )
+        expect(next).toMatchObject({ name: 'Agent rename after policy off' })
+        expect(next).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('still enforces explicit user locks under allow_rename', () => {
+        setNameOnceTitlePolicyEnabled(false)
+        const next = preserveSessionTitle(
+            {
+                path: '/p',
+                host: 'h',
+                name: 'Pinned',
+                titleLocked: true,
+                titleLockSource: 'user'
+            },
+            { path: '/p', host: 'h', name: 'Should not stick' }
+        )
+        expect(next).toMatchObject({
+            name: 'Pinned',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
+    })
+
+    it('records an explicit padlock click as a user lock even over a raced name_once stamp', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const next = preserveSessionTitle(
+            {
+                path: '/p',
+                host: 'h',
+                name: 'Original',
+                titleLocked: true,
+                titleLockSource: 'name_once'
+            },
+            { path: '/p', host: 'h', name: 'Edited by user' },
+            { allowTitleUpdate: true, titleLocked: true }
+        )
+        expect(next).toMatchObject({
+            name: 'Edited by user',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
+    })
+
+    it('does not consume the naming shot on hub title carry-forward', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const next = preserveSessionTitle(
+            { path: '/p', host: 'h' },
+            { path: '/p', host: 'h', name: 'Carried from prior row' },
+            { hubTitleTransfer: true }
+        )
+        expect(next).toMatchObject({ name: 'Carried from prior row' })
+        expect(next).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('hub title carry-forward still protects a locked source title', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const next = preserveSessionTitle(
+            {
+                path: '/p',
+                host: 'h',
+                name: 'Source pinned',
+                titleLocked: true,
+                titleLockSource: 'user'
+            },
+            { path: '/p', host: 'h', name: 'Replacement already named' },
+            { hubTitleTransfer: true }
+        )
+        expect(next).toMatchObject({
+            name: 'Source pinned',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
+    })
 })
