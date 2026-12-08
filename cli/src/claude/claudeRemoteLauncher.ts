@@ -639,6 +639,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         api: session.api,
                         hapiSessionId: session.client.sessionId,
                         agentSessionId: resumeSessionId,
+                        claudeArgs: session.claudeArgs,
                         workingDirectory: session.path
                     });
                     await claudeRemote({
