@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { parseCodexVerdict, deriveVerdictSignals } from './codex-verdict-parse.mjs'
+import { execFileSync } from 'node:child_process'
+import { parseCodexVerdict, deriveVerdictSignals, SUPPORTED_LANGUAGES } from './codex-verdict-parse.mjs'
 
 /**
  * Fixtures mirror the exact output of `renderReview()` in
@@ -224,5 +225,49 @@ describe('deriveVerdictSignals — the signal the 23-round loop lacked', () => {
         expect(s.rounds).toBe(0)
         expect(s.escalation).toBe('none')
         expect(s.remedy).toBeNull()
+    })
+})
+
+/**
+ * CANARY: our language table must not drift behind upstream's.
+ *
+ * The zh false-green is closed because zh is in LABELS. If upstream adds a third
+ * language to pr-review.cjs, detectLanguage returns null for it, no verdict is
+ * derived, pec_bot_body_findings_clean's veto does not fire, and the body falls
+ * through to the English-only checks — the same false-green on a new axis, with
+ * nothing to notice it. This turns that silent recurrence into a red test.
+ *
+ * Reads upstream directly rather than hardcoding ['en','zh'], because a
+ * hardcoded expectation here would drift in exactly the same way as the
+ * "keep in sync" comment it exists to replace. Skips rather than fails when the
+ * upstream ref is unavailable (fresh clone, no remote) so it cannot flake in CI
+ * — a canary that cries wolf gets deleted.
+ */
+describe('language table parity with upstream pr-review.cjs', () => {
+    test('SUPPORTED_LANGUAGES covers every language upstream emits', () => {
+        let src = null
+        try {
+            src = execFileSync('git', ['show', 'upstream/main:.github/scripts/pr-review.cjs'], {
+                encoding: 'utf8', cwd: new URL('../../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'ignore'],
+            })
+        } catch {
+            src = null
+        }
+        if (!src) {
+            console.warn('  [skip] upstream/main:.github/scripts/pr-review.cjs unavailable — fetch upstream to run this canary')
+            return
+        }
+        // Upstream pins its languages in two places; the validation list is the
+        // explicit one: if (!['en', 'zh'].includes(result.language)) throw ...
+        const m = src.match(/\[([^\]]*)\]\s*\.includes\(\s*result\.language\s*\)/)
+        expect(m, 'upstream language validation list not found — pr-review.cjs shape changed, re-point this canary').toBeTruthy()
+        const upstreamLangs = m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).sort()
+        expect(upstreamLangs.length).toBeGreaterThan(0)
+        const missing = upstreamLangs.filter((l) => !SUPPORTED_LANGUAGES.includes(l))
+        expect(
+            missing,
+            `upstream emits ${JSON.stringify(upstreamLangs)} but this parser reads ${JSON.stringify(SUPPORTED_LANGUAGES)}. `
+                + 'Add the missing language to LABELS in codex-verdict-parse.mjs, or a verdict in that language scores CLEAN.',
+        ).toEqual([])
     })
 })

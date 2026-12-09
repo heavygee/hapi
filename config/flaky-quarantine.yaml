@@ -22,10 +22,105 @@
 #     unchanged commit" (same bug retried is not flake; this is a regression)
 # "Failed once" is never sufficient evidence.
 #
-# Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called
-# from both CI (.github/workflows/test.yml, ios.yml) and the local remat gate
+# A RE-RUN BURIES ATTEMPT-1 EVIDENCE, IT DOES NOT DESTROY IT (verified 2026-12-09
+# against tiann/hapi run 48259704387):
+#     repos/.../actions/runs/48259704387/attempts/1/jobs  -> ios-simulator failure
+#     repos/.../actions/runs/48259704387/jobs  (default)  -> ios-simulator cancelled
+# Prior attempts stay readable at /actions/runs/<id>/attempts/<n>/jobs; only the
+# default surfaces (gh pr checks, the rollup, the run's own /jobs) show the latest
+# attempt. Two consequences, and the second is the one to guard:
+#   - the ">=2 failures, DIFFERENT signatures, same unchanged commit" form can
+#     often be satisfied from a SINGLE re-run run, because attempts 1 and 2 are two
+#     observations of the same commit by construction. That puts the bar within
+#     hours instead of days for exactly the flakes hardest to catch twice.
+#   - tooling that reads only the default view sees `cancelled` where a real
+#     failure happened, so a genuine REGRESSION reads as an infra cancel. Treat
+#     `run_attempt > 1` as a signal to go look at the attempts, never as noise.
+#     Same shape as every other bug found this week: a truthful-sounding word
+#     (`cancelled`) naming a different condition (a superseded failure).
+#
+# THE BAR ABOVE WAS DESIGNED FOR VITEST AND IS NEAR-UNSATISFIABLE ON MOBILE.
+# "isolation passes, full-suite fails" is effectively unobservable on a hosted
+# emulator or simulator: you cannot cheaply run one Compose/XCTest case in
+# isolation on the same runner image, and doing it locally proves something about
+# your machine rather than about CI. So mobile entries would have only the second
+# form available. READ THIS BEFORE WIRING ios.yml/android.yml IN: enforcing the
+# gate on mobile without revisiting the bar makes mobile flakes detectable but
+# UNFILABLE — mechanism present, gate enforcing, no legitimate row ever addable.
+# That is worse than today, where the absence is at least honest.
+#
+# MEASURED INSTANCE for a mobile third form (tiann/hapi#2741, verified 2026-12-09):
+#     7fe743727  ios-simulator SUCCESS  run 48279755263 attempt 1
+#     4488ff0a0  ios-simulator FAILURE  run 48289727245 attempt 1
+#     ios/ files changed between those tips:  0
+#     all files changed between them:        6  (cli/, scripts/tooling/, shared/ —
+#                                                TypeScript, unreachable from XCTest)
+#     positive control: 15 ios/ files differ from merge-base f19bab0f8, so the 0 is
+#     a real measurement and not a broken pathspec
+# Same assertion each time (ComposerMentionPresentationTests…KeepTheCaretAtTheEnd),
+# which also fails on upstream/main's own run at 2b625d3bc.
+#
+# This is PASS AND FAIL ON AN IDENTICAL SUBTREE — arguably stronger evidence than
+# either accepted form, since the same code produced both outcomes rather than it
+# being inferred from differing signatures. Yet it satisfies NEITHER clause: the
+# signature is identical every time, so the two-different-signatures test rejects
+# it, and isolation-vs-suite was never observable. Candidate third form, as a
+# property rather than a mechanism: "same test, same unchanged subtree, both pass
+# and fail observed across runs." Cheap to verify by diff, no log-scraping, and it
+# still rejects a genuine regression — a regression does not pass on the same
+# subtree.
+#
+# MY ASSESSMENT of the scope caveat, which is the part that needs care: "ios/
+# unchanged" is an APPROXIMATION of the property we actually want, which is "the
+# artifact under test is identical". The rigorous version is the iOS build-input
+# closure, not a directory. It happens to be sound in the instance above because
+# every changed file is TypeScript that cannot reach an XCTest — but a change
+# OUTSIDE ios/ that does feed the iOS build (generated resources, localisable
+# strings) would make a real regression look like a flake, which is the
+# over-permissive direction and the one that costs us. If the closure is too
+# expensive to compute, use the directory but record it as an approximation and
+# name that failure mode in the row. Do not let the cheapness of the diff decide
+# the scope.
+#
+# Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called from
+# CI (.github/workflows/test.yml) and the local remat gate
 # (hapi-driver-rebuild.sh) via scripts/tooling/flaky-quarantine-gate.sh — ONE
-# script, so the two gates cannot drift onto different lists.
+# script, so those two gates cannot drift onto different lists.
+#
+# CORRECTED 2026-12-09. This header previously also claimed ios.yml. It does not
+# and never did by any route — measured rather than recalled:
+#   grep 'flaky-quarantine' refs
+#     test.yml                           5
+#     hapi-driver-rebuild.sh             3
+#     ios.yml                            0
+#     ios/scripts/test-transcript.sh     0   <- the only script ios.yml runs
+#     android.yml                        0
+#   complete set of files referencing the gate: hapi-driver-rebuild.sh,
+#   lib/flaky-quarantine-core.mjs, test.yml, flaky-quarantine.mjs,
+#   flaky-quarantine-gate.sh. No iOS or Android entry point in it.
+#
+# WHY THAT WAS THE MOST DANGEROUS CLAUSE IN THIS FILE: XCTest ids ARE a supported
+# id format below, which implies iOS quarantine works. Combined with a header
+# asserting ios.yml is wired, an `ios:` row would read as suppressing a red light
+# while enforcing NOTHING — a truthful-sounding statement naming a condition that
+# does not hold. Two of the three original wiring claims were true, which is
+# exactly where a single false clause does the most damage: nobody re-checks the
+# rest. Found by the PR watcher session, who flagged it as a disagreement between
+# the header and their measurement rather than asserting it was broken.
+#
+# UNCOVERED SURFACES (gaps, not bugs — both can hold a PR red):
+#   - ios.yml     : XCTest id format exists, no enforcement wired.
+#   - android.yml : no id format defined for Android instrumentation/Compose
+#                   tests at all, and no enforcement wired. Live example
+#                   2026-12-09 on tiann/hapi#2741: transcript-layout (36) red
+#                   from HomeScreenTest.manualFolderCollapseHidesOnlyItsOwnRows-
+#                   AndSurvivesARefresh, a 10s waitUntil ComposeTimeoutException
+#                   with the Android subtree byte-identical to a tip where both
+#                   API levels were green. It correctly did NOT qualify (failed
+#                   once is never sufficient), but a second signature would have
+#                   nowhere to go.
+# Do NOT add an ios:/android: row expecting it to take effect until the wiring
+# exists. Adding the row first is the failure mode this note prevents.
 #
 # Fields (all required unless noted):
 #   id             - stable test identifier.

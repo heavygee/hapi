@@ -466,6 +466,56 @@ else
     eq "findings dirty: Major" "no" "no"
 fi
 
+# LANGUAGE AXIS (2026-12-09). Every check in pec_bot_body_findings_clean reads
+# English prose, so a zh "needs changes" verdict with no findings list scored
+# CLEAN — the #2147 false-green with the language flipped, and
+# hapi-pr-merge-gate.sh uses this function as its final verdict test. The clean-zh
+# case is here too: the veto must not simply reject anything non-English.
+_zh_dirty_body='**⚠️ 需要调整**
+
+**需求合理性 — 通过**
+
+**实现方向 — 需要调整**
+
+**建议**
+
+- 要求确定的退出证据。
+
+**代码实现 — 未评审**
+'
+_zh_clean_body='**✅ 所有阶段通过**
+
+**需求合理性 — 通过**
+
+**实现方向 — 通过**
+
+**代码实现 — 通过**
+'
+# Regression guard: delegating to the parser's `clean` flag (rather than its
+# verdict) flipped this previously-CLEAN body to not-clean, because the parser
+# fails closed when it sees no stage lines.
+_clean_body_headline_only_none='**✅ All stages passed**
+
+**Findings**
+
+- None.
+'
+if pec_bot_body_findings_clean "$_zh_dirty_body"; then
+    eq "findings dirty: zh needs-changes, no findings list" "yes" "no"
+else
+    eq "findings dirty: zh needs-changes, no findings list" "no" "no"
+fi
+if pec_bot_body_findings_clean "$_zh_clean_body"; then
+    eq "findings clean: zh all stages passed" "yes" "yes"
+else
+    eq "findings clean: zh all stages passed" "no" "yes"
+fi
+if pec_bot_body_findings_clean "$_clean_body_headline_only_none"; then
+    eq "findings clean: headline + Findings None, no stage lines" "yes" "yes"
+else
+    eq "findings clean: headline + Findings None, no stage lines" "no" "yes"
+fi
+
 # Explicit "Needs changes" verdict with NO findings list and NO [Major] tags.
 # Real shape: tiann/hapi#2147 round 9 (review 5986856502, tip 832dbd852625).
 # The bot stopped at the approach, so it emitted no finding bullets and no

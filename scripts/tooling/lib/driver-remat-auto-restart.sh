@@ -22,12 +22,36 @@
 # `job` then `run`.
 
 # driver_remat_touched_hub_cli_shared <repo> <from_sha> <to_sha>
-# Exit 0 when hub/cli/shared differ between the two commits.
+# Exit 0 when SHIPPED hub/cli/shared code differs between the two commits.
+#
+# Test files and docs are excluded deliberately (2026-12-08). They are not loaded
+# by the running hub or by a spawned CLI, so they cannot change runtime behaviour
+# — but a bare path match on hub/ cli/ shared/ counted them, and the consequences
+# compounded three ways:
+#   1. a patient restart that DRAINS live WORKING sessions, for nothing
+#   2. HAPI_WEB_SWAP_DEFER=1, which SKIPS web/dist verify + both session smokes
+#      rather than deferring them
+#   3. the skipped gate is verify-soup-web-dist — the one that detects the stale
+#      dist the defer itself creates, so the loop disables its own detector
+# Measured case: aba8d20f0 -> 276ce2de4 advanced ONE hub file,
+# hub/src/upgrade/soupArtifact.test.ts, and triggered all three. The drain then
+# ran 1936s without converging, because on this estate a drain that needs every
+# session idle at one poll is close to unreachable.
+# Test files change in most remats, which is why the under-reporting was the
+# common case rather than an edge case.
 driver_remat_touched_hub_cli_shared() {
     local repo="$1" from="$2" to="$3"
     [[ -n "$repo" && -n "$from" && -n "$to" ]] || return 1
     [[ "$from" != "$to" ]] || return 1
-    git -C "$repo" diff --name-only "$from" "$to" -- hub/ cli/ shared/ 2>/dev/null | grep -q .
+    git -C "$repo" diff --name-only "$from" "$to" -- \
+        hub/ cli/ shared/ \
+        ':(exclude)**/*.test.ts' \
+        ':(exclude)**/*.test.tsx' \
+        ':(exclude)**/*.spec.ts' \
+        ':(exclude)**/*.spec.tsx' \
+        ':(exclude)**/__tests__/**' \
+        ':(exclude)**/*.md' \
+        2>/dev/null | grep -q .
 }
 
 # driver_remat_hub_schema_version <repo> <ref>

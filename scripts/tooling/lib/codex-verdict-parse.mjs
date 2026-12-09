@@ -19,7 +19,14 @@ const VERSION = 2
 const SEVERITIES = ['Blocker', 'Major', 'Minor', 'Nit']
 const BLOCKING_SEVERITIES = ['Blocker', 'Major']
 
-/** Mirrors LABELS in pr-review.cjs. Keep in sync; a new language must be added here. */
+/**
+ * Mirrors LABELS in pr-review.cjs. Parity is ENFORCED by the language-table test
+ * in codex-verdict-parse.test.mjs, which reads upstream's own validation list —
+ * add the language here and that test goes green. This is deliberately not a
+ * manual-sync obligation any more: the previous wording asked a human to keep two
+ * files aligned and gave a reader no hint that a guard existed, which invites
+ * deleting the test as redundant with the comment.
+ */
 const LABELS = {
     en: {
         mode: 'Review mode',
@@ -36,6 +43,20 @@ const LABELS = {
         headline: { pass: '✅ 全部通过', needs_changes: '⚠️ 需要调整', needs_clarification: '❓ 需要澄清' },
     },
 }
+
+/**
+ * Languages this parser can actually read. Exported so a test can compare it
+ * against upstream's own list rather than trusting the "keep in sync" comment
+ * above — that comment is an instruction to a human, and instructions rot.
+ *
+ * Why it matters (2026-12-09): pec_bot_body_findings_clean now vetoes on this
+ * parser's verdict, which closed the zh false-green. But detectLanguage returns
+ * null for a language absent from LABELS, so no verdict is derived, the veto
+ * does not fire, and the body falls through to the ENGLISH checks — the same
+ * false-green, on a new axis, silently. The instance is closed; the class is not.
+ * A red test the day upstream adds a third language is the whole point.
+ */
+export const SUPPORTED_LANGUAGES = Object.keys(LABELS)
 
 /** Longest-match first so 'Needs clarification' is not shadowed by 'Needs changes'. */
 function statusFromLabel(labels, text) {

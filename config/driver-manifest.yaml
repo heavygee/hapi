@@ -1874,9 +1874,10 @@ layers:
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
-  # Thin tip on soup HEAD aba8d20f0: driver/hub-backed-cold-resume @ 6d301c6b6
-  # (48d31d0fa + Codex P1 abort-on-timeout + reconstitution hardenings;
-  # cherry-picks of feat/hub-backed-cold-resume through 1051abc5a; launcher
+  # Thin tip on soup HEAD 11bef778e: driver/hub-backed-cold-resume @ dd1a43c58
+  # (6d301c6b6 + upstream #2850 follow-up: clear/fork partition, batch bind,
+  # temp+link publish, dirname path check, sanitized explicit-resume errors;
+  # cherry-picks of feat/hub-backed-cold-resume through 79d7bd28a; launcher
   # hooks still unioned with soup resume-guard helpers). CLI/hub dogfood: remat
   # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
   # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts /
@@ -1919,3 +1920,35 @@ layers:
   - branch: driver/overseer-spawn-dispatch
     sentinel: stampEvidenceContract
     sentinel_path: hub/src/sync/overseerEntity.ts
+
+  # 2026-12-09 heavygee/hapi#381 - dedupe fleet skew/PWA banners (superimposed twins).
+  # Thin tip on soup HEAD 11bef778e: driver/381-dedupe-fleet-banners @ da08d5ac2
+  # App remounted RunnerVersionSkewBanner + PwaUpdateBannerWithStatusOffset beside
+  # TopFleetBanners after soup merge — operators saw two stacked skew banners.
+  # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION unchanged.
+  # Tip-unique: App.fleet-banners-dedupe.test / #381 comment in App.tsx
+  # Worktree: ~/coding/hapi/worktrees/double-fleet-banner
+  # Measure vs soup tip: 3 files / 1 commit.
+  # Re-thin after dogfood bump.
+  # SENTINEL FIXED 2026-12-09 by tooling/meta (cbd1073e) — the original declaration
+  # could never pass and held a remat with "behaviour lost despite being composed",
+  # which was a FALSE POSITIVE. It declared the symbol as the file's own NAME:
+  #     sentinel: App.fleet-banners-dedupe.test
+  #     sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
+  # The check greps for the symbol INSIDE sentinel_path, and that string occurs 0
+  # times in the file (verified at layer tip da08d5ac2). A filename is not a symbol.
+  #
+  # Replacement is a string that genuinely exists in the file (1 occurrence at the
+  # layer tip, 0 anywhere in soup tip 11bef778e, so it is tip-unique) and contains
+  # no '#', which would otherwise read as a YAML comment.
+  #
+  # WHY A TEST STRING RATHER THAN APP.TSX: this layer's behaviour is an ABSENCE —
+  # PWA/skew banners must NOT be remounted beside TopFleetBanners — and a
+  # presence-grep cannot assert an absence. The '#381' comment in App.tsx would
+  # match, but a comment survives while the behaviour is re-broken, which is the
+  # deletion-vs-disconnection weakness. So the composition is: this sentinel proves
+  # the TEST survived the merge, and the test proves the behaviour. Keep them
+  # together; dropping the test file silently disarms both.
+  - branch: driver/381-dedupe-fleet-banners
+    sentinel: does not remount PWA/skew beside TopFleetBanners
+    sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
