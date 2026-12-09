@@ -449,18 +449,19 @@ export type OverseerPingResult = {
 /**
  * Spawn contract (Muse / operator disclosure — keep honest).
  *
- * - Default permission mode = hub `peerSpawnDefaults` (stock: `yolo` + claude/`sonnet`).
- * - `yolo` **is reachable**: omit `permissionMode` to inherit stock/hub default; pass an
- *   explicit mode only to tighten (or when the operator names one).
+ * - `permissionMode` is **required**. Omission must not inherit hub/stock yolo —
+ *   that would turn absent fields into maximum privilege (prompt-injection →
+ *   no-prompt session). `yolo` remains reachable by passing it explicitly.
  * - Remit (`message`) is required; empty session after spawn+deliver = failed spawn.
  * - Evidence is second-hand without a shell: bake receipts into the remit via
  *   `evidenceContract`, then verify with read tools (`get_session_recent_output`,
  *   `get_session_state`, `query_events`) — never trust a worker's "done" claim alone.
  */
 export const OVERSEER_SPAWN_CONTRACT = {
-    defaultPermissionModeSource: 'hub peerSpawnDefaults (stock: yolo)',
-    stockPermissionMode: 'yolo',
+    permissionModeRequired: true,
+    /** Still reachable — but only when the caller names it. Never via omission. */
     yoloReachable: true,
+    omitDoesNotInheritHubYolo: true,
     remitRequired: true,
     emptySessionIsFailure: true,
     evidenceVia: [
@@ -489,10 +490,10 @@ export const spawnSessionArgsSchema = z.object({
     agent: creatableAgentSchema.optional(),
     model: z.string().min(1).max(256).optional(),
     /**
-     * Omit to inherit hub/stock peerSpawnDefaults (stock = yolo). Pass only to tighten
-     * or when the operator names a mode — do not invent a tighter default here.
+     * Required. `yolo` is reachable by passing it explicitly — omission must NOT
+     * fall through to hub/stock peerSpawnDefaults (absence ≠ permission).
      */
-    permissionMode: PermissionModeSchema.optional(),
+    permissionMode: PermissionModeSchema,
     sessionType: z.enum(['simple', 'worktree']).optional(),
     /**
      * Optional evidence instructions stamped into the remit so a verifier returns
@@ -665,7 +666,7 @@ export const OVERSEER_TOOL_CATALOG: OverseerToolCatalogEntry[] = [
     },
     {
         name: 'spawn_session',
-        description: 'WRITE: spawn a new worker session with a required remit (directory + message). Omit permissionMode to inherit hub peerSpawnDefaults (stock yolo — yolo is reachable). Pass evidenceContract when the worker must return receipts rather than a claim. Only call when the operator clearly directed a spawn/dispatch. Irreversible once the remit lands.',
+        description: 'WRITE: spawn a new worker session with a required remit (directory + message + permissionMode). permissionMode is mandatory — yolo is reachable only when named explicitly; omitting it is refused (absence is not permission). Pass evidenceContract when the worker must return receipts rather than a claim. Only call when the operator clearly directed a spawn/dispatch. Irreversible once the remit lands.',
         readonly: false
     }
 ]
@@ -754,9 +755,10 @@ export function buildOverseerSystemPrompt(): string {
         '  dismiss (tombstone), snooze (needs snoozedUntil), or open (reopen).',
         '- ping_session — relay a message to ONE worker session (resume if needed, then enqueue).',
         '  Pass sessionId and/or itemId. Irreversible once delivered.',
-        '- spawn_session — spawn a NEW worker with directory + required remit message. Omit',
-        '  permissionMode to inherit hub defaults (stock yolo — yolo is reachable). Pass',
-        '  evidenceContract when verification must return receipts, not a claim.',
+        '- spawn_session — spawn a NEW worker with directory + required remit + required',
+        '  permissionMode. Name yolo explicitly if that is what the operator directed —',
+        '  omitting permissionMode is refused. Pass evidenceContract when verification',
+        '  must return receipts, not a claim.',
         '',
         'You still CANNOT invent work, or confirm anything on a worker\'s behalf without evidence.',
         'If the operator asks you to "just handle it" without naming a target and an intent, ask.',
@@ -785,8 +787,8 @@ export function buildOverseerSystemPrompt(): string {
         '- Call spawn_session ONLY when the operator clearly directed a spawn/dispatch ("spawn a',
         '  verifier in …", "start a peer to …"). Never invent a spawn.',
         '- directory must exist on the target machine. message is the remit (required).',
-        '- Default permission mode is hub peerSpawnDefaults (stock yolo). Pass permissionMode only',
-        '  to tighten or when the operator names a mode.',
+        '- permissionMode is required. yolo is reachable only when you pass it explicitly;',
+        '  never invent a mode the operator did not name.',
         '- When the task is verification, set evidenceContract so the worker returns receipts',
         '  (artifact paths, command output, event ids). Then check get_session_recent_output /',
         '  get_session_state / query_events — do not trust a bare "done".',

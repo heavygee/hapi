@@ -1274,8 +1274,8 @@ export class SyncEngine {
 
     /**
      * In-process spawn+deliver for Overseer `spawn_session` (same fail-closed
-     * remit contract as MCP spawn_peer). Uses hub peerSpawnDefaults; stock yolo
-     * when defaults omit permissionMode.
+     * remit contract as MCP spawn_peer). permissionMode is required — never
+     * inherit hub/stock yolo from an omitted field.
      */
     private async spawnOverseerWorkerSession(args: {
         directory: string
@@ -1296,6 +1296,13 @@ export class SyncEngine {
         error?: string
     }> {
         const ns = (args.namespace?.trim() || 'default')
+        const permissionOverride = (args.permissionMode ?? '').trim() as PermissionMode | ''
+        if (!permissionOverride) {
+            return {
+                ok: false,
+                error: 'permissionMode_required'
+            }
+        }
         const machineId = this.resolveOverseerSpawnMachineId(args.machine, ns)
         if (!machineId) {
             return {
@@ -1328,10 +1335,8 @@ export class SyncEngine {
         }
 
         const agentOverride = args.agent && isKnownFlavor(args.agent) ? args.agent : undefined
-        const permissionOverride = args.permissionMode as PermissionMode | undefined
         if (
-            permissionOverride !== undefined
-            && agentOverride
+            agentOverride
             && !getLaunchPermissionModesForFlavor(agentOverride).includes(permissionOverride)
         ) {
             return {
@@ -1340,9 +1345,11 @@ export class SyncEngine {
             }
         }
 
+        // Always pass permissionMode so resolvePeerSpawnConfig cannot fill stock yolo
+        // from an omitted override (absence ≠ permission).
         const resolved = resolvePeerSpawnConfig({
             ...(agentOverride !== undefined ? { agent: agentOverride } : {}),
-            ...(permissionOverride !== undefined ? { permissionMode: permissionOverride } : {}),
+            permissionMode: permissionOverride,
             ...(args.model !== undefined ? { model: args.model } : {})
         }, hubDefaults)
 
