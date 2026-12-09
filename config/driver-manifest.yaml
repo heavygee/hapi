@@ -1941,3 +1941,17 @@ layers:
   - branch: driver/381-dedupe-fleet-banners
     sentinel: does not remount PWA/skew beside TopFleetBanners
     sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
+
+  # 2026-12-09 tiann/hapi#2857 - cross-OS soup digest false-positive skew banner.
+  # Thin tip on soup HEAD 070504f8e: driver/2857-cross-platform-generation-trail @ 61a482efb
+  # Web offer defaults to linux digest; tip-current Windows runners advertise windows
+  # digest → permanent banner (OOS-WIN10 / personal-win). Tag-only compare cross-OS;
+  # full digest same-OS. Cooldown key by soup tip tag.
+  # Hub+web: remat --build-web --verify + hapi-restart-hub.
+  # Tip-unique: soupArtifactGenerationsMatch / machinePlatform trails option
+  # Worktree: ~/coding/hapi/worktrees/cross-platform-skew-banner
+  # Measure vs soup tip: 5 files / 1 commit.
+  # Re-thin after dogfood bump.
+  - branch: driver/2857-cross-platform-generation-trail
+    sentinel: soupArtifactGenerationsMatch
+    sentinel_path: shared/src/upgradeChannel.ts
