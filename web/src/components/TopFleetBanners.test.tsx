@@ -89,5 +89,8 @@ describe('TopFleetBanners', () => {
         expect(skew.className).not.toMatch(/fixed/)
         expect(stack.contains(pwa)).toBe(true)
         expect(stack.contains(skew)).toBe(true)
+        // One of each — App must not mount a second skew/PWA beside this stack (#381).
+        expect(screen.getAllByTestId('pwa-update-banner')).toHaveLength(1)
+        expect(screen.getAllByTestId('runner-version-skew-banner')).toHaveLength(1)
     })
 })
