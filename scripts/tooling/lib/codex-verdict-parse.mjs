@@ -19,7 +19,14 @@ const VERSION = 2
 const SEVERITIES = ['Blocker', 'Major', 'Minor', 'Nit']
 const BLOCKING_SEVERITIES = ['Blocker', 'Major']
 
-/** Mirrors LABELS in pr-review.cjs. Keep in sync; a new language must be added here. */
+/**
+ * Mirrors LABELS in pr-review.cjs. Parity is ENFORCED by the language-table test
+ * in codex-verdict-parse.test.mjs, which reads upstream's own validation list —
+ * add the language here and that test goes green. This is deliberately not a
+ * manual-sync obligation any more: the previous wording asked a human to keep two
+ * files aligned and gave a reader no hint that a guard existed, which invites
+ * deleting the test as redundant with the comment.
+ */
 const LABELS = {
     en: {
         mode: 'Review mode',
