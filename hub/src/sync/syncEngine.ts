@@ -2619,7 +2619,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      * 15m cooldown so the next keepalive (~20s) can retry after re-register.
      */
     private clearFleetUpgradeCooldownIfTargetMoved(offer: HubUpgradeOffer): void {
-        const key = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        // Key by soup tip tag (not per-OS digest). Linux/windows keepalives used to
+        // flip `tag:linuxSha` ↔ `tag:windowsSha` every ~20s and clear cooldowns forever (#2857).
+        const tipTag = (offer.soupTag?.trim()
+            || (typeof offer.targetGeneration === 'string' && offer.targetGeneration.includes(':')
+                ? offer.targetGeneration.slice(0, offer.targetGeneration.indexOf(':'))
+                : offer.targetGeneration)
+            || offer.targetVersion
+            || '').trim()
+        const key = `${offer.channel}:${tipTag}`
         if (this.lastAutoUpgradeOfferKey !== null && this.lastAutoUpgradeOfferKey !== key) {
             this.fleetUpgradeAttemptAt.clear()
             console.warn('[fleet-upgrade] target moved; cleared auto cooldown', {
@@ -2682,6 +2690,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             machine.metadata.happyCliVersion,
             machine.metadata.capabilities,
             machine.metadata.cliArtifactGeneration,
+            { machinePlatform: machine.metadata.platform },
         )
         const tipKey = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
         const nowMs = Date.now()
@@ -3118,6 +3127,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     machine.metadata?.happyCliVersion,
                     machine.metadata?.capabilities,
                     machine.metadata?.cliArtifactGeneration,
+                    { machinePlatform: machine.metadata?.platform },
                 )
             ) {
                 return {

@@ -164,7 +164,11 @@ export function listSkewedMachines(machines: Machine[], offer: HubUpgradeOffer |
             machine.metadata?.happyCliVersion,
             machine.metadata?.capabilities,
             machine.metadata?.cliArtifactGeneration,
-            { ignoreGenerationDrift: handoffDisabled },
+            {
+                ignoreGenerationDrift: handoffDisabled,
+                // Banner offer is browser/hub OS; compare digests only same-platform (#2857).
+                machinePlatform: machine.metadata?.platform,
+            },
         )) {
             return true
         }
