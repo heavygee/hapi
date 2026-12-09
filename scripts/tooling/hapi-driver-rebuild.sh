@@ -716,7 +716,17 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
     # shellcheck source=lib/driver-remat-auto-restart.sh
     source "$LIB_DIR/driver-remat-auto-restart.sh"
     if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
-        if driver_remat_needs_hub_restart "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
+        if [[ "${HAPI_DRIVER_NO_RESTART:-}" == "1" ]]; then
+            # Deferring is only coherent when a restart is actually coming. With
+            # HAPI_DRIVER_NO_RESTART=1 it never is, so a defer would park
+            # web/dist.next forever: the bundle stays stale, and the three gates
+            # the defer SKIPS include verify-soup-web-dist — the one that detects
+            # that staleness. Measured 2026-12-08: swap deferred under
+            # NO_RESTART=1, dist kept a bundle with none of the tip's web
+            # changes, and nothing reported it. Swap inline instead so the gates
+            # run against what will actually be served.
+            echo "post-remat: HAPI_DRIVER_NO_RESTART=1 — swapping web/dist inline (no restart is coming to finish a deferred swap)" >&2
+        elif driver_remat_needs_hub_restart "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
             export HAPI_WEB_SWAP_DEFER=1
             WEB_SWAP_DEFERRED=1
             echo "post-remat: hub restart pending — deferring web/dist swap until hub is live" >&2
