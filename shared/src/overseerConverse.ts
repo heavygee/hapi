@@ -215,14 +215,14 @@ const OVERSEER_TOOL_PARAMS: Record<OverseerToolName, JsonSchema> = {
         model: { type: 'string', description: 'Optional model id for the resolved flavor.' },
         permissionMode: {
             type: 'string',
-            description: 'Optional permission mode. Omit to inherit hub peerSpawnDefaults (stock yolo — yolo is reachable). Pass only to tighten or when the operator names a mode.'
+            description: 'Required permission mode. yolo is reachable only when named explicitly — omitting this field is refused (absence is not permission).'
         },
         sessionType: { type: 'string', enum: ['simple', 'worktree'], description: 'simple (default) uses directory as cwd; worktree creates a new tree from directory.' },
         evidenceContract: {
             type: 'string',
             description: 'Optional evidence instructions stamped into the remit so the worker returns receipts, not a bare done claim.'
         }
-    }, ['directory', 'message'])
+    }, ['directory', 'message', 'permissionMode'])
 }
 
 /** Keys OpenAI forbids at the root of `function.parameters` (Chat Completions / Responses). */

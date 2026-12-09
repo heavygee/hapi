@@ -727,6 +727,18 @@ export class OverseerEntity {
                 error: 'directory_required'
             }
         }
+        const permissionMode = (args.permissionMode ?? '').trim()
+        if (!permissionMode) {
+            return {
+                ok: false,
+                sessionId: '',
+                sessionName: null,
+                flavor: null,
+                permissionMode: null,
+                tombstone: 'Spawn refused — permissionMode is required (yolo only when named explicitly).',
+                error: 'permissionMode_required'
+            }
+        }
         const remit = stampEvidenceContract(args.message, args.evidenceContract)
         if (!this.spawnWorkerSession) {
             return {
@@ -747,7 +759,7 @@ export class OverseerEntity {
             machine: args.machine,
             agent: args.agent,
             model: args.model,
-            permissionMode: args.permissionMode,
+            permissionMode,
             sessionType: args.sessionType,
             namespace: this.namespace
         })

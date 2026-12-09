@@ -610,19 +610,28 @@ describe('OverseerEntity dispositions (Stage 1 keystone)', () => {
                     sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
                     sessionName: 'Verifier',
                     flavor: 'claude',
-                    permissionMode: args.permissionMode ?? 'yolo'
+                    permissionMode: args.permissionMode
                 }
             }
         })
 
         await expect(runOverseerTool(o, 'spawn_session', {
             directory: '/tmp/x',
-            message: 'check the chown'
+            message: 'check the chown',
+            permissionMode: 'yolo'
         })).rejects.toBeInstanceOf(OverseerWriteNotAllowedError)
+
+        // Omitted permissionMode must fail closed — never inherit stock yolo.
+        await expect(runOverseerTool(o, 'spawn_session', {
+            directory: '/tmp/x',
+            message: 'check the chown'
+        }, true)).rejects.toThrow()
+        expect(lastSpawn).toBeUndefined()
 
         const res = await runOverseerTool(o, 'spawn_session', {
             directory: '/tmp/x',
             message: 'check the chown',
+            permissionMode: 'plan',
             evidenceContract: 'Return the ls -ld output as a receipt.'
         }, true) as {
             ok: boolean
@@ -633,8 +642,9 @@ describe('OverseerEntity dispositions (Stage 1 keystone)', () => {
         expect(res.ok).toBe(true)
         expect(res.sessionId).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
         expect(res.tombstone).toMatch(/Spawned/)
-        expect(res.permissionMode).toBe('yolo')
+        expect(res.permissionMode).toBe('plan')
         expect(lastSpawn?.directory).toBe('/tmp/x')
+        expect(lastSpawn?.permissionMode).toBe('plan')
         expect(lastSpawn?.message).toContain('[Overseer evidence contract]')
         expect(lastSpawn?.message).toContain('Return the ls -ld output as a receipt.')
         expect(lastSpawn?.message).toContain('check the chown')

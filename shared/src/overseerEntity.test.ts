@@ -38,8 +38,21 @@ describe('overseer entity protocol', () => {
         expect(identity.canDisposition).toBe(true)
         expect(identity.canRelay).toBe(true)
         expect(identity.spawnContract.yoloReachable).toBe(true)
-        expect(identity.spawnContract.stockPermissionMode).toBe('yolo')
+        expect(identity.spawnContract.permissionModeRequired).toBe(true)
+        expect(identity.spawnContract.omitDoesNotInheritHubYolo).toBe(true)
         expect(identity.tools).toHaveLength(OVERSEER_TOOL_NAMES.length)
+    })
+
+    it('spawn_session refuses an omitted permissionMode at the schema boundary', () => {
+        expect(overseerToolArgsSchemas.spawn_session.safeParse({
+            directory: '/tmp/x',
+            message: 'hi'
+        }).success).toBe(false)
+        expect(overseerToolArgsSchemas.spawn_session.safeParse({
+            directory: '/tmp/x',
+            message: 'hi',
+            permissionMode: 'yolo'
+        }).success).toBe(true)
     })
 
     it('system prompt frames chief-of-staff + read tools + disposition/relay/spawn write discipline', () => {
@@ -49,7 +62,7 @@ describe('overseer entity protocol', () => {
         expect(prompt).toContain('record_disposition')
         expect(prompt).toContain('ping_session')
         expect(prompt).toContain('spawn_session')
-        expect(prompt).toContain('yolo is reachable')
+        expect(prompt).toContain('permissionMode is required')
         expect(prompt).not.toContain('CANNOT spawn')
         expect(prompt).toContain('Show receipts')
     })
