@@ -537,3 +537,50 @@ gh api graphql -f query='{
   | select(.isResolved == false)
   | {threadId: .id, commentId: .comments.nodes[0].databaseId, body: .comments.nodes[0].body[:80]}'
 ```
+
+## KNOWN GAP (logged 2026-12-09, not yet fixed): the gate's word for inherited red
+
+The **chip** excuses inherited-red CI; the **merge gate** does not, and that is
+deliberate — but the gate's *message* names the wrong condition.
+
+Verified citations, not recalled:
+
+- chip HAS it — `hapi-pr-emoji-batch.sh:293-295`: *"Is the `test` gate already red
+  on the PR's OWN base tip? Then a red head is inherited and the branch cannot fix
+  it"*, with `_base_checks_failing` printing **0 on any uncertainty**.
+- gate has NONE — `hapi-pr-merge-gate.sh:165` is
+  `|| fail "checks not green on head ${HEAD:0:9}: …"`. Zero references to base or
+  inherited anywhere in its green logic (`grep -ciE 'base_check|inherited|base tip'`
+  → 0).
+
+Live case when logged: `tiann/hapi#2741`. `ios-simulator` red, and the sole failing
+assertion
+(`ComposerMentionPresentationTests.testProgrammaticPrefillAndSlashCommandKeepTheCaretAtTheEnd`)
+also fails on `upstream/main`'s own run at `2b625d3bc`; `app-build` is red purely
+as the cascade from "require both platform jobs to succeed".
+
+**Do NOT copy the chip's excusal into the gate.** Same verifier-vs-gate distinction
+that produced the `pec_bot_body_findings_clean` veto scoping (6412c6ce1):
+
+- the chip answers *"what should this session do?"* — excusing inherited red is
+  right, because sending someone to fix the unfixable is pure waste
+- the gate answers *"may this merge?"* — inherited red still means **this merge
+  ships with red CI**. That is a real risk and an operator's call to accept.
+  Auto-excusing it would quietly convert a human judgement into a tool's
+  assumption, which is worse than a block.
+
+**Keep the verdict, change the word.** `checks not green on head …` reads as a
+fixable defect. It should distinguish red-on-head-AND-red-on-base as *inherited,
+not fixable on this branch; accepting it is an operator judgement* and still BLOCK.
+Same failure shape as the sentinel's `queued`-vs-`unknown` bug fixed in
+`a882c64b4`: a truthful-sounding word naming the wrong condition is more dangerous
+than a wrong answer, because nobody re-reads it.
+
+Must inherit the chip's uncertainty discipline: if the base state cannot be
+established, say "not green" and nothing more — never imply inherited without
+evidence.
+
+Priority when logged: below the chip rejection counters and below `clarify`
+handling. It costs a sharper message, not a changed decision, and no PR was held
+up by it. Credit: PR watcher session, who recommended against their own first
+instinct.
