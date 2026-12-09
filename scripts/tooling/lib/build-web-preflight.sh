@@ -3,7 +3,11 @@
 #
 # MemAvailable floor is the primary gate. High swap alone (sticky pages from an
 # earlier spike) does not block when plenty of RAM is free.
-# Exit 0 = OK to build; 1 = refuse with recovery hints.
+# Exit 0 = OK to build; 75 = refuse (precondition; see lib/driver-remat-exit.sh).
+
+# shellcheck source=driver-remat-exit.sh
+source "$(dirname "${BASH_SOURCE[0]}")/driver-remat-exit.sh"
+
 build_web_preflight() {
     local max_swap_pct="${HAPI_BUILD_MAX_SWAP_USED_PCT:-85}"
     local min_avail_kib="${HAPI_BUILD_MIN_AVAIL_MEM_KIB:-2097152}" # 2 GiB
@@ -16,11 +20,13 @@ build_web_preflight() {
             if [[ -n "${HAPI_BUILD_MAX_SWAP_USED_PCT:-}" && "${HAPI_BUILD_MAX_SWAP_USED_PCT}" -gt 85 ]]; then
                 echo "ERROR: HAPI_BUILD_MAX_SWAP_USED_PCT=${HAPI_BUILD_MAX_SWAP_USED_PCT} refused from agent shell." >&2
                 echo "       Report blocked. Operator: swapoff/swapon or drain sessions, then rebuild." >&2
-                return 1
+                driver_remat_refuse memory_bypass_blocked "agent raised HAPI_BUILD_MAX_SWAP_USED_PCT"
+                return $?
             fi
             if [[ -n "${HAPI_BUILD_MIN_AVAIL_MEM_KIB:-}" && "${HAPI_BUILD_MIN_AVAIL_MEM_KIB}" -lt 2097152 ]]; then
                 echo "ERROR: HAPI_BUILD_MIN_AVAIL_MEM_KIB=${HAPI_BUILD_MIN_AVAIL_MEM_KIB} refused from agent shell." >&2
-                return 1
+                driver_remat_refuse memory_bypass_blocked "agent lowered HAPI_BUILD_MIN_AVAIL_MEM_KIB"
+                return $?
             fi
         fi
     fi
@@ -54,7 +60,8 @@ build_web_preflight() {
         echo "ERROR: MemAvailable $(( avail / 1024 ))MiB below $(( min_avail_kib / 1024 ))MiB floor — refuse vite build." >&2
         echo "       Try: sync; sudo sh -c 'echo 1 > /proc/sys/vm/drop_caches'" >&2
         echo "       If swap is full: sudo swapoff -a && sudo swapon -a (slow; ~3min on this host)" >&2
-        return 1
+        driver_remat_refuse memory_pressure "MemAvailable $(( avail / 1024 ))MiB < $(( min_avail_kib / 1024 ))MiB floor"
+        return $?
     fi
 
     if (( swap_total > 0 && swap_used_pct > max_swap_pct && avail < swap_pressure_avail_kib )); then
@@ -62,7 +69,8 @@ build_web_preflight() {
         echo "       Recovery (operator TTY): sync; sudo swapoff -a && sudo swapon -a" >&2
         echo "       Or wait for remote agents to drain: hapi-remote-agent-budget.sh" >&2
         echo "       Then: hapi-driver-build-web" >&2
-        return 1
+        driver_remat_refuse memory_pressure "swap ${swap_used_pct}% + MemAvailable $(( avail / 1024 ))MiB"
+        return $?
     fi
 
     if (( swap_total > 0 && swap_used_pct > max_swap_pct )); then

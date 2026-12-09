@@ -485,13 +485,28 @@ Incident 2026-07-29 19:11Z: in-place `checkout -B driver/integration upstream/ma
 
 Override remat worktree: `HAPI_DRIVER_REMAT_WT=/path`.
 
+### Remat exit contract (2026-12-09)
+
+`hapi-driver-rebuild` / compose-base / build-web preflight share one refuse shape (`lib/driver-remat-exit.sh`):
+
+| Exit | Meaning |
+|------|---------|
+| **0** | Did the requested work |
+| **75** | Refused / incomplete — **not success**. Machine line on stderr: `REMAT_EXIT=75 reason=<token> detail=…` |
+| **76** | Remat hold / lease |
+| other non-zero | Tried and failed |
+
+**75 is also** `hapi-driver-status --quiet` / stack flock busy. Grep `REMAT_EXIT` / `reason=` — do **not** sleep-retry every 75 (`currency_ahead`, `fat_tip_skip`, `memory_pressure` will not heal by waiting; `stack_busy` may).
+
+`hapi job run` wrappers that treat any non-zero as failed job are correct for refuse; wrappers that treated **0** as "composed" while a gate declined were the bug this contract closes.
+
 ### Fat SKIP is not a thin layer (2026-08-15, #1424)
 
 Incident: `driver/session-attached-jobs` stayed fat; tip-forward SKIP WARN (57c/90f). Rescue was a **new thin** `driver/session-jobs-delta`. Operator intuition "rebase keeps soup thin" is false when the layer ref is not **re-tipped** onto live soup HEAD after each dogfood bump.
 
 **Must:**
 
-1. Remat SKIP WARN → **ping the layer owner** (`hapi-ping-peer`). Do not call the wave green for that feature.
+1. Remat SKIP → **exit 75** (`REMAT_EXIT reason=fat_tip_skip`) after promote/push work — tip-forward may still promote other layers (WAVE CLEAR), but automation must **not** call the remat green. Ping the layer owner (`hapi-ping-peer`).
 2. Owner: cherry-pick / re-thin **1–3 commits onto current soup tip**, force-push the layer branch, update the manifest comment (`thin-tip SHA` + `re-thin after dogfood bump`). Do **not** grow fat `driver/<feature>`.
 3. Dogfood close: `hapi-driver-status` HEAD == the SHA in the manifest comment. MCP subprocesses may need **session resume** after hub restart (lifecycle soup promotion).
 4. Gate A when the upstream PR merges: drop **fat parent and rescue delta** together.

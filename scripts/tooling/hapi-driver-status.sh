@@ -12,6 +12,8 @@
 #   hapi-driver-status              # human-readable summary
 #   hapi-driver-status --json       # raw JSON for scripts
 #   hapi-driver-status --quiet      # exit code only: 0 idle, 75 busy, 76 remat-hold, 2 stale
+# Note: hapi-driver-rebuild also exits 75 for precondition refuse / fat-tip skip
+# (REMAT_EXIT reason=… on stderr). Same number, different meaning — grep reason=.
 #   hapi-driver-status --heal       # clear dead-pid running status, then print
 #   hapi-driver-status --watch      # poll every 2s (Ctrl-C to stop)
 #

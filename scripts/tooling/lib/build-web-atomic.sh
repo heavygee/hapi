@@ -68,8 +68,13 @@ build_web_atomic() {
 
     # shellcheck source=build-web-preflight.sh
     source "$(dirname "${BASH_SOURCE[0]}")/build-web-preflight.sh"
-    if ! build_web_preflight; then
-        return 1
+    # Capture without `if !` collapsing $? to 0.
+    set +e
+    build_web_preflight
+    _pf_rc=$?
+    set -e
+    if [[ "$_pf_rc" -ne 0 ]]; then
+        return "$_pf_rc"
     fi
 
     rm -rf "$next"

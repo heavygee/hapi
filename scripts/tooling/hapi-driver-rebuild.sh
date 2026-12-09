@@ -30,6 +30,14 @@
 # Inside `hapi job run`: skip in-tree exec (kills supervisor). Run
 # hapi-restart-hub after the job exits (heavygee/hapi#205).
 #
+# Exit contract (lib/driver-remat-exit.sh):
+#   0  = did the work
+#  75 = refused / incomplete (REMAT_EXIT reason=… on stderr) — NOT success
+#  76 = remat hold / lease
+#  other non-zero = tried and failed
+# Fat-tip SKIP still promotes other layers (tip-forward / WAVE CLEAR) but the
+# script exits 75 so automation cannot call a partial recipe "done".
+#
 set -euo pipefail
 
 PRIMARY="${HAPI_PRIMARY:-$HOME/coding/hapi}"
@@ -39,6 +47,8 @@ LIB_DIR="$(dirname "$(readlink -f "$0")")/lib"
 source "$LIB_DIR/hapi-manifest-path.sh"
 # shellcheck source=lib/hapi-feature-peer-reminders.sh
 source "$LIB_DIR/hapi-feature-peer-reminders.sh"
+# shellcheck source=lib/driver-remat-exit.sh
+source "$LIB_DIR/driver-remat-exit.sh"
 MANIFEST="$(hapi_manifest_path "$PRIMARY")"
 PARSE="$PRIMARY/scripts/tooling/parse-driver-manifest.mjs"
 DRIVER_BRANCH="${HAPI_DRIVER_BRANCH:-driver/integration}"
@@ -97,7 +107,12 @@ fi
 source "$LIB_DIR/driver-rebuild-agent-guard.sh"
 # shellcheck source=lib/driver-remat-atomic.sh
 source "$LIB_DIR/driver-remat-atomic.sh"
-driver_rebuild_agent_guard "$BUILD_WEB" || exit 1
+# Capture rc without `if !` (which collapses $? to 0 on the failure branch).
+set +e
+driver_rebuild_agent_guard "$BUILD_WEB"
+_guard_rc=$?
+set -e
+[[ "$_guard_rc" -eq 0 ]] || exit "$_guard_rc"
 
 if [[ ! -f "$MANIFEST" ]]; then
     echo "ERROR: manifest not found: $MANIFEST" >&2
@@ -190,9 +205,11 @@ fi
 
 # shellcheck source=lib/driver-remat-compose-base.sh
 source "$LIB_DIR/driver-remat-compose-base.sh"
-if ! driver_remat_validate_compose_base "$PRIMARY" "$base_ref"; then
-    exit 1
-fi
+set +e
+driver_remat_validate_compose_base "$PRIMARY" "$base_ref"
+_base_rc=$?
+set -e
+[[ "$_base_rc" -eq 0 ]] || exit "$_base_rc"
 
 # Atomic remat: merge layers on WIP in a side worktree; only move live tip on success.
 # Failed remat must leave driver/integration (= dogfood source) unchanged (2026-07-29).
@@ -328,6 +345,11 @@ resolve_merge_ref() {
     esac
 }
 
+# Fat-tip skips: tip-forward still promotes other layers (WAVE CLEAR), but the
+# remat must not exit 0 — callers treated that as "composed" while the claimed
+# layer never absorbed. Track refs; terminal exit 75 after post-remat work.
+FAT_SKIPPED_LAYERS=()
+
 for i in $(seq 0 $((layer_count - 1))); do
     type="$(echo "$manifest_json" | jq -r ".layers[$i].type")"
     ref="$(echo "$manifest_json" | jq -r ".layers[$i].ref")"
@@ -343,9 +365,12 @@ for i in $(seq 0 $((layer_count - 1))); do
         # Refuse absorb ≠ abort remat. Tip already carries prior union content;
         # skip fat/moved tips so upstream tip-forward can still promote (WAVE CLEAR).
         # Layer owner must re-thin; Meta may HAPI_REMAT_ABSORB_FAT=1 to force.
+        # Exit code: remat ends 75 (fat_tip_skip) so automation cannot claim done.
         if ! driver_remat_layer_gate "$REMAT" HEAD "$merge_ref"; then
             echo "Layer $((i + 1))/$layer_count: SKIP $merge_ref (fat tip; tip-forward refuse absorb)"
             echo "       Re-thin onto current soup tip, then remat again to refresh this layer."
+            echo "       Remat will exit 75 (REMAT_EXIT reason=fat_tip_skip) — not success."
+            FAT_SKIPPED_LAYERS+=("$merge_ref")
             continue
         fi
     fi
@@ -736,7 +761,17 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
     echo "Building web (atomic swap + stamp)..."
     # shellcheck source=lib/build-web-atomic.sh
     source "$LIB_DIR/build-web-atomic.sh"
-    if ! build_web_atomic "$DRIVER"; then
+    set +e
+    build_web_atomic "$DRIVER"
+    _web_rc=$?
+    set -e
+    if [[ "$_web_rc" -ne 0 ]]; then
+        # 75 = memory_pressure / precondition refuse — tip rollback still applies
+        # when PROMOTED; do not relabel as a generic build failure.
+        if [[ "$_web_rc" -eq "${HAPI_REMAT_EXIT_REFUSED:-75}" ]]; then
+            remat_rollback_live_tip "web build refused (precondition)"
+            exit "$_web_rc"
+        fi
         remat_rollback_live_tip "web build failed"
         exit 1
     fi
@@ -1003,6 +1038,15 @@ if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
             echo "WARN: post-remat kitchen push skipped or failed (soft keepalive remains)" >&2
         }
     fi
+fi
+
+# Fat-tip SKIP: tip may have promoted; recipe is still incomplete. Exit 75 after
+# the #382 push block so kitchen push still runs when restart was skipped.
+if (( ${#FAT_SKIPPED_LAYERS[@]} > 0 )); then
+    echo "" >&2
+    echo "ERROR: tip-forward skipped ${#FAT_SKIPPED_LAYERS[@]} fat layer(s) — recipe incomplete." >&2
+    echo "       Ping each layer owner to re-thin; do not call this remat green." >&2
+    driver_remat_exit_refuse fat_tip_skip "skipped ${#FAT_SKIPPED_LAYERS[@]}: ${FAT_SKIPPED_LAYERS[*]}"
 fi
 
 if [[ "$ACTIVATE" -eq 1 ]]; then
