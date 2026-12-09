@@ -243,6 +243,7 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
                     machine.metadata?.happyCliVersion,
                     machine.metadata?.capabilities,
                     machine.metadata?.cliArtifactGeneration,
+                    { machinePlatform: machine.metadata?.platform },
                 )
                 tipKey = trailing
                     ? `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`

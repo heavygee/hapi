@@ -139,6 +139,78 @@ export type MachineTrailsOptions = {
      * false positive. Callers should set this for handoff-disabled machines.
      */
     ignoreGenerationDrift?: boolean
+    /**
+     * Runner OS (`linux` / `win32` / `darwin`). When this differs from
+     * `offer.artifact.platform` (or the offer is tag-only), generation drift
+     * compares soup **tag** identity only — digests are per-OS binaries and
+     * must not false-positive the skew banner (#2857).
+     */
+    machinePlatform?: string | null
+}
+
+/** Soup tip identity: `hapi-soup-v…` or the tag before `:sha256`. */
+export function soupGenerationTag(generation: string | null | undefined): string {
+    if (typeof generation !== 'string') {
+        return ''
+    }
+    const trimmed = generation.trim()
+    if (!trimmed) {
+        return ''
+    }
+    const colon = trimmed.indexOf(':')
+    return colon === -1 ? trimmed : trimmed.slice(0, colon)
+}
+
+/** Normalize Node / soup / UA platform tokens for equality checks. */
+export function normalizeMachinePlatform(raw: string | null | undefined): string | null {
+    if (raw == null) {
+        return null
+    }
+    const value = raw.trim().toLowerCase()
+    if (!value) {
+        return null
+    }
+    if (value === 'windows' || value === 'win' || value === 'win32') {
+        return 'win32'
+    }
+    if (value === 'darwin' || value === 'macos' || value === 'osx') {
+        return 'darwin'
+    }
+    if (value === 'linux') {
+        return 'linux'
+    }
+    return value
+}
+
+/**
+ * Whether advertised generation is current for this offer.
+ * Same OS + both sides carry `tag:sha256` → full string match (same-tag refill).
+ * Cross-OS or tag-only either side → soup tag identity only (#2857).
+ */
+export function soupArtifactGenerationsMatch(
+    offerGeneration: string,
+    machineGeneration: string | null | undefined,
+    options?: { samePlatform?: boolean },
+): boolean {
+    const machine = typeof machineGeneration === 'string' ? machineGeneration.trim() : ''
+    const offer = offerGeneration.trim()
+    if (!offer) {
+        return false
+    }
+    if (offer === machine) {
+        return true
+    }
+    const offerHasDigest = offer.includes(':')
+    const machineHasDigest = machine.includes(':')
+    const compareTagsOnly = options?.samePlatform === false
+        || !offerHasDigest
+        || !machineHasDigest
+    if (!compareTagsOnly) {
+        return false
+    }
+    const offerTag = soupGenerationTag(offer)
+    const machineTag = soupGenerationTag(machine)
+    return offerTag.length > 0 && offerTag === machineTag
 }
 
 /**
@@ -196,11 +268,15 @@ export function machineTrailsUpgradeOffer(
     const advertised = new Set(capabilities ?? [])
     const missingCapability = offer.targetCapabilities.some((cap) => !advertised.has(cap))
     const versionBehind = versionRelation !== null && versionRelation < 0
+    const offerPlatform = normalizeMachinePlatform(offer.artifact?.platform)
+    const machinePlatform = normalizeMachinePlatform(options?.machinePlatform)
+    const samePlatform = offerPlatform == null || machinePlatform == null
+        || offerPlatform === machinePlatform
     const generationDrift = !options?.ignoreGenerationDrift
         && offer.channel === 'hub-artifact'
         && typeof offer.targetGeneration === 'string'
         && offer.targetGeneration.length > 0
-        && offer.targetGeneration !== (generation ?? '')
+        && !soupArtifactGenerationsMatch(offer.targetGeneration, generation, { samePlatform })
     return missingCapability || versionBehind || generationDrift
 }
 

@@ -158,12 +158,14 @@ describe('machineTrailsUpgradeOffer', () => {
             '0.24.0',
             ['cursor-chat-store-status', 'runner-self-upgrade'],
             'gen-a',
+            { machinePlatform: 'linux' },
         )).toBe(true)
         expect(machineTrailsUpgradeOffer(
             artifactOffer,
             '0.24.0',
             ['cursor-chat-store-status', 'runner-self-upgrade'],
             'gen-b',
+            { machinePlatform: 'linux' },
         )).toBe(false)
         expect(machineTrailsUpgradeOffer(
             artifactOffer,
@@ -176,6 +178,42 @@ describe('machineTrailsUpgradeOffer', () => {
             artifactOffer,
             '0.24.0',
             ['cursor-chat-store-status', 'runner-self-upgrade'],
+            undefined,
+            { machinePlatform: 'linux' },
+        )).toBe(true)
+    })
+
+    it('does not trail tip-current Windows runners against a linux digest offer (#2857)', () => {
+        const tip = 'hapi-soup-v2026.12.09-070504f'
+        const linuxOffer: HubUpgradeOffer = {
+            channel: 'hub-artifact',
+            targetVersion: tip,
+            targetCapabilities: ['runner-self-upgrade'],
+            targetGeneration: `${tip}:a37e954f8f9b7025461bb267a02e1c69ffe368e2`,
+            soupTag: tip,
+            artifact: {
+                url: '/cli/upgrade/cli-artifact?sha256=a37e',
+                sha256: 'a37e954f8f9b7025461bb267a02e1c69ffe368e2',
+                platform: 'linux',
+                arch: 'x64',
+                sizeBytes: 1,
+            },
+        }
+        const winGen = `${tip}:4899b08d3e3c213779c7c2e46175093a917341e9`
+        expect(machineTrailsUpgradeOffer(
+            linuxOffer,
+            '0.37.3',
+            ['runner-self-upgrade'],
+            winGen,
+            { machinePlatform: 'win32' },
+        )).toBe(false)
+        // Same OS, different digest → still trails (same-tag refill).
+        expect(machineTrailsUpgradeOffer(
+            linuxOffer,
+            '0.37.3',
+            ['runner-self-upgrade'],
+            `${tip}:deadbeef`,
+            { machinePlatform: 'linux' },
         )).toBe(true)
     })
 
