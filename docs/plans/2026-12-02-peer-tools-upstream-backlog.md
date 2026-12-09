@@ -142,6 +142,7 @@ If Meta wants public framing: one upstream Discussion + umbrella issue titled ar
 | Wave 1 search_peers successor | https://github.com/tiann/hapi/pull/2739 (supersedes #2010; Fixes #1710) |
 | Wave 1 archive_peer successor | https://github.com/tiann/hapi/pull/2740 (supersedes #2021; Fixes #2020) |
 | Wave 1 display_links successor | https://github.com/tiann/hapi/pull/2741 (supersedes #1564; Fixes #1516) |
+| display_links whitelist admission follow-up | https://github.com/tiann/hapi/issues/2851 (blacklist stays in #2741; whitelist terminates cross-parser divergence — Meta 2026-12-09: cluster is three disagreeing parsers, not "missing a parser") |
 
 ### Actions outage window (do not re-litigate “0 checks / CLEAN”)
 
