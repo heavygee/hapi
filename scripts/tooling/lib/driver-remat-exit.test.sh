@@ -60,4 +60,35 @@ grep -q 'REMAT_EXIT=75 reason=memory_pressure' "$err" \
     || { echo "FAIL: preflight missing REMAT_EXIT" >&2; cat "$err" >&2; exit 1; }
 echo "OK: build_web_preflight memory_pressure → 75"
 
+# Regression: returning non-zero from a helper must NOT abort a set +e caller
+# via a leaked set -e (remat-queue-4 — tip kept, rollback skipped).
+set -euo pipefail
+leaky_old() {
+    set +e
+    false
+    local rc=$?
+    set -e
+    return "$rc"
+}
+safe_new() {
+    local rc=0
+    false || rc=$?
+    [[ "$rc" -eq 0 ]] || return "$rc"
+}
+# Leaky pattern aborts the shell before $? capture (prove in a subshell).
+set +e
+leaky_out="$(set +e; leaky_old; echo SURVIVED_RC=$?)"
+leaky_wrap=$?
+set -e
+[[ "$leaky_wrap" -ne 0 ]] || { echo "FAIL: leaky subshell should be non-zero" >&2; exit 1; }
+[[ "$leaky_out" != *SURVIVED* ]] || { echo "FAIL: leaky pattern should not reach SURVIVED" >&2; exit 1; }
+echo "OK: leaky set -e before return aborts caller (known hazard)"
+
+set +e
+safe_new
+safe_rc=$?
+set -e
+[[ "$safe_rc" -eq 1 ]] || { echo "FAIL: safe_new expected 1, got $safe_rc" >&2; exit 1; }
+echo "OK: safe || rc=\$? capture returns to caller"
+
 echo "driver-remat-exit.test.sh: all passed"

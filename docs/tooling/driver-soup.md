@@ -500,6 +500,17 @@ Override remat worktree: `HAPI_DRIVER_REMAT_WT=/path`.
 
 `hapi job run` wrappers that treat any non-zero as failed job are correct for refuse; wrappers that treated **0** as "composed" while a gate declined were the bug this contract closes.
 
+**Capture `$?` on its own line** — `printf '… %s\n' "$? "` after `$(date …)` records date's status, not the rebuild's (2026-12-09 meta harness false alarm).
+
+**Post-promote 75 is reason-dependent (explicit, not lucky):**
+
+| `reason=` | Tip | Why |
+|-----------|-----|-----|
+| `memory_pressure` / currency / agent-guard | **Rolled back** to pre-remat tip | Nothing attested; refuse means undo promote |
+| `fat_tip_skip` | **May stay advanced** | Tip-forward still promoted other layers; recipe incomplete |
+
+Incident 2026-12-09 remat-queue-4: `set -e` re-armed inside `build_web_atomic` before `return 75` aborted the caller before `remat_rollback_live_tip` — tip stayed at `c4fdc5b1c` with dist stamp still on `8de3a3a1d`. Fixed: capture via `cmd \|\| rc=$?` only; never toggle `set -e` around a non-zero return.
+
 ### Fat SKIP is not a thin layer (2026-08-15, #1424)
 
 Incident: `driver/session-attached-jobs` stayed fat; tip-forward SKIP WARN (57c/90f). Rescue was a **new thin** `driver/session-jobs-delta`. Operator intuition "rebase keeps soup thin" is false when the layer ref is not **re-tipped** onto live soup HEAD after each dogfood bump.

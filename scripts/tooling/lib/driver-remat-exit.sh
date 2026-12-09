@@ -16,6 +16,20 @@
 # Do not sleep-and-retry on every 75 — currency_ahead / fat_tip_skip /
 # memory_pressure will not heal by waiting. stack_busy may.
 #
+# Capturing the code (callers AND this repo):
+#   rc=0; cmd || rc=$?          # safe under set -e
+#   printf '... %s\n' "$?"      # WRONG if anything ran in the same
+#                               # command (e.g. $(date)) — $? becomes
+#                               # that command's status (2026-12-09 meta
+#                               # harness false alarm).
+# Never `set -e` inside a function right before `return $nonzero` —
+# set -e is shell-global and will abort the caller before it can
+# capture $? / run rollback (remat-queue-4 incident).
+#
+# Post-promote meaning of 75 depends on reason=:
+#   memory_pressure / compose refuse → tip ROLLED BACK (nothing kept)
+#   fat_tip_skip → tip may have ADVANCED; recipe incomplete
+#
 # Sourced by rebuild, compose-base, build-web-preflight, agent-guard.
 
 HAPI_REMAT_EXIT_OK="${HAPI_REMAT_EXIT_OK:-0}"

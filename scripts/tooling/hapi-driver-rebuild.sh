@@ -107,11 +107,11 @@ fi
 source "$LIB_DIR/driver-rebuild-agent-guard.sh"
 # shellcheck source=lib/driver-remat-atomic.sh
 source "$LIB_DIR/driver-remat-atomic.sh"
-# Capture rc without `if !` (which collapses $? to 0 on the failure branch).
-set +e
-driver_rebuild_agent_guard "$BUILD_WEB"
-_guard_rc=$?
-set -e
+# Capture without `if !` (collapses $?) and without toggling set -e
+# (shell-global — re-arming before a non-zero return aborts the caller;
+# see build-web-atomic.sh 2026-12-09 remat-queue-4 incident).
+_guard_rc=0
+driver_rebuild_agent_guard "$BUILD_WEB" || _guard_rc=$?
 [[ "$_guard_rc" -eq 0 ]] || exit "$_guard_rc"
 
 if [[ ! -f "$MANIFEST" ]]; then
@@ -205,10 +205,8 @@ fi
 
 # shellcheck source=lib/driver-remat-compose-base.sh
 source "$LIB_DIR/driver-remat-compose-base.sh"
-set +e
-driver_remat_validate_compose_base "$PRIMARY" "$base_ref"
-_base_rc=$?
-set -e
+_base_rc=0
+driver_remat_validate_compose_base "$PRIMARY" "$base_ref" || _base_rc=$?
 [[ "$_base_rc" -eq 0 ]] || exit "$_base_rc"
 
 # Atomic remat: merge layers on WIP in a side worktree; only move live tip on success.
@@ -761,13 +759,13 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
     echo "Building web (atomic swap + stamp)..."
     # shellcheck source=lib/build-web-atomic.sh
     source "$LIB_DIR/build-web-atomic.sh"
-    set +e
-    build_web_atomic "$DRIVER"
-    _web_rc=$?
-    set -e
+    # Explicit contract (2026-12-09): post-promote web precondition refuse
+    # (memory_pressure) ROLLS THE TIP BACK. Incomplete fat-tip skip keeps the
+    # tip (exit 75 later). Do not let "refuse" mean keep-tip by accident —
+    # remat-queue-4 did that when set -e leaked out of build_web_atomic.
+    _web_rc=0
+    build_web_atomic "$DRIVER" || _web_rc=$?
     if [[ "$_web_rc" -ne 0 ]]; then
-        # 75 = memory_pressure / precondition refuse — tip rollback still applies
-        # when PROMOTED; do not relabel as a generic build failure.
         if [[ "$_web_rc" -eq "${HAPI_REMAT_EXIT_REFUSED:-75}" ]]; then
             remat_rollback_live_tip "web build refused (precondition)"
             exit "$_web_rc"
