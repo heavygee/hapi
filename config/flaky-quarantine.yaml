@@ -47,10 +47,40 @@
 # form available. READ THIS BEFORE WIRING ios.yml/android.yml IN: enforcing the
 # gate on mobile without revisiting the bar makes mobile flakes detectable but
 # UNFILABLE — mechanism present, gate enforcing, no legitimate row ever addable.
-# That is worse than today, where the absence is at least honest. A mobile-specific
-# third form probably wants measuring (candidate shape: same test, same unchanged
-# commit, signature differs across attempts, plus a runner-infra signature in the
-# log) rather than designing from the armchair.
+# That is worse than today, where the absence is at least honest.
+#
+# MEASURED INSTANCE for a mobile third form (tiann/hapi#2741, verified 2026-12-09):
+#     7fe743727  ios-simulator SUCCESS  run 48279755263 attempt 1
+#     4488ff0a0  ios-simulator FAILURE  run 48289727245 attempt 1
+#     ios/ files changed between those tips:  0
+#     all files changed between them:        6  (cli/, scripts/tooling/, shared/ —
+#                                                TypeScript, unreachable from XCTest)
+#     positive control: 15 ios/ files differ from merge-base f19bab0f8, so the 0 is
+#     a real measurement and not a broken pathspec
+# Same assertion each time (ComposerMentionPresentationTests…KeepTheCaretAtTheEnd),
+# which also fails on upstream/main's own run at 2b625d3bc.
+#
+# This is PASS AND FAIL ON AN IDENTICAL SUBTREE — arguably stronger evidence than
+# either accepted form, since the same code produced both outcomes rather than it
+# being inferred from differing signatures. Yet it satisfies NEITHER clause: the
+# signature is identical every time, so the two-different-signatures test rejects
+# it, and isolation-vs-suite was never observable. Candidate third form, as a
+# property rather than a mechanism: "same test, same unchanged subtree, both pass
+# and fail observed across runs." Cheap to verify by diff, no log-scraping, and it
+# still rejects a genuine regression — a regression does not pass on the same
+# subtree.
+#
+# MY ASSESSMENT of the scope caveat, which is the part that needs care: "ios/
+# unchanged" is an APPROXIMATION of the property we actually want, which is "the
+# artifact under test is identical". The rigorous version is the iOS build-input
+# closure, not a directory. It happens to be sound in the instance above because
+# every changed file is TypeScript that cannot reach an XCTest — but a change
+# OUTSIDE ios/ that does feed the iOS build (generated resources, localisable
+# strings) would make a real regression look like a flake, which is the
+# over-permissive direction and the one that costs us. If the closure is too
+# expensive to compute, use the directory but record it as an approximation and
+# name that failure mode in the row. Do not let the cheapness of the diff decide
+# the scope.
 #
 # Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called from
 # CI (.github/workflows/test.yml) and the local remat gate
