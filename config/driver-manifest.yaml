@@ -1863,9 +1863,10 @@ layers:
     sentinel_path: web/src/api/client.ts
 
   # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
-  # Thin tip on soup HEAD aba8d20f0: driver/hub-backed-cold-resume @ 6d301c6b6
-  # (48d31d0fa + Codex P1 abort-on-timeout + reconstitution hardenings;
-  # cherry-picks of feat/hub-backed-cold-resume through 1051abc5a; launcher
+  # Thin tip on soup HEAD 11bef778e: driver/hub-backed-cold-resume @ dd1a43c58
+  # (6d301c6b6 + upstream #2850 follow-up: clear/fork partition, batch bind,
+  # temp+link publish, dirname path check, sanitized explicit-resume errors;
+  # cherry-picks of feat/hub-backed-cold-resume through 79d7bd28a; launcher
   # hooks still unioned with soup resume-guard helpers). CLI/hub dogfood: remat
   # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
   # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts /
