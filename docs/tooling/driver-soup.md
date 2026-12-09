@@ -1004,3 +1004,45 @@ deferral fires on hub/cli/shared changes, so the two cases separate cleanly:
 
 Applying the process-age test to a web-only tip produces a false "not serving" and
 invites a pointless restart. Check what the tip touched first.
+
+### An unattributed writer published stale-source web over a landed fix (2026-12-09)
+
+The build stamp is the ONLY thing that caught this. That is the argument for making
+`.hapi-build-meta.json` mandatory rather than best-effort.
+
+Sequence, during the #381 banner-dedupe remat:
+
+```
+13:12:28  remat promotes tip 070504f8e
+13:13:09  its web build -> dist.next   index sha 8b31055eef867d59
+13:26:52  SOMETHING builds + swaps into dist, UNSTAMPED
+                                       index sha 7d27fa4453e32934
+13:35:20  owner re-runs hapi-driver-build-web -> dist   8b31055eef867d59  (stamped)
+```
+
+Evidence that the 13:26 bundle was built from DIFFERENT source, not merely a
+different build of the same source — this is the part that needed a premise:
+
+- the build is deterministic here. Two independent builds of 070504f8e (13:13 and
+  13:35) produced the SAME index sha. Without that, differing hashes prove nothing,
+  and an earlier claim of mine asserted "not your build" before establishing it.
+- the 13:26 bundle has a different sha, but the SAME 98 chunk base names with none
+  added or removed — a content delta without a module-graph change, which is the
+  shape of #381's `App.tsx` deletion. So it looks like pre-#381 web.
+- it was built fresh at 13:26:52, NOT an orphaned `dist.next` from the previous
+  night's deferred swap (those inner mtimes would read 12-08 23:23). That
+  hypothesis is dead.
+
+**The writer is unidentified.** Do not assume it was the remat: the remat's own
+build is accounted for at 13:13.
+
+Why it matters: an unstamped swap of stale-source web into the live `dist` is how a
+landed fix silently stops being served, and the natural reading downstream is "the
+fix did not work" rather than "the bundle is not from that tip". `verify-web-dist`
+caught it only because the stamp was ABSENT; had the writer stamped it with
+whatever it built, the gate would have passed and nobody would have looked.
+
+Queue item: make the stamp mandatory (fail the swap without one) and record
+`driverHead` in it, so a stale-source publish is detectable rather than inferable.
+`dist.prev` held the evidence and is overwritten by the next swap, so the hashes
+above are recorded here deliberately — they are perishable.
