@@ -1909,3 +1909,16 @@ layers:
   - branch: driver/overseer-spawn-dispatch
     sentinel: stampEvidenceContract
     sentinel_path: hub/src/sync/overseerEntity.ts
+
+  # 2026-12-09 heavygee/hapi#381 - dedupe fleet skew/PWA banners (superimposed twins).
+  # Thin tip on soup HEAD 11bef778e: driver/381-dedupe-fleet-banners @ da08d5ac2
+  # App remounted RunnerVersionSkewBanner + PwaUpdateBannerWithStatusOffset beside
+  # TopFleetBanners after soup merge — operators saw two stacked skew banners.
+  # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION unchanged.
+  # Tip-unique: App.fleet-banners-dedupe.test / #381 comment in App.tsx
+  # Worktree: ~/coding/hapi/worktrees/double-fleet-banner
+  # Measure vs soup tip: 3 files / 1 commit.
+  # Re-thin after dogfood bump.
+  - branch: driver/381-dedupe-fleet-banners
+    sentinel: App.fleet-banners-dedupe.test
+    sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
