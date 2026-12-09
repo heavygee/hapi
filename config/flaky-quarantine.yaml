@@ -22,10 +22,45 @@
 #     unchanged commit" (same bug retried is not flake; this is a regression)
 # "Failed once" is never sufficient evidence.
 #
-# Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called
-# from both CI (.github/workflows/test.yml, ios.yml) and the local remat gate
+# Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called from
+# CI (.github/workflows/test.yml) and the local remat gate
 # (hapi-driver-rebuild.sh) via scripts/tooling/flaky-quarantine-gate.sh — ONE
-# script, so the two gates cannot drift onto different lists.
+# script, so those two gates cannot drift onto different lists.
+#
+# CORRECTED 2026-12-09. This header previously also claimed ios.yml. It does not
+# and never did by any route — measured rather than recalled:
+#   grep 'flaky-quarantine' refs
+#     test.yml                           5
+#     hapi-driver-rebuild.sh             3
+#     ios.yml                            0
+#     ios/scripts/test-transcript.sh     0   <- the only script ios.yml runs
+#     android.yml                        0
+#   complete set of files referencing the gate: hapi-driver-rebuild.sh,
+#   lib/flaky-quarantine-core.mjs, test.yml, flaky-quarantine.mjs,
+#   flaky-quarantine-gate.sh. No iOS or Android entry point in it.
+#
+# WHY THAT WAS THE MOST DANGEROUS CLAUSE IN THIS FILE: XCTest ids ARE a supported
+# id format below, which implies iOS quarantine works. Combined with a header
+# asserting ios.yml is wired, an `ios:` row would read as suppressing a red light
+# while enforcing NOTHING — a truthful-sounding statement naming a condition that
+# does not hold. Two of the three original wiring claims were true, which is
+# exactly where a single false clause does the most damage: nobody re-checks the
+# rest. Found by the PR watcher session, who flagged it as a disagreement between
+# the header and their measurement rather than asserting it was broken.
+#
+# UNCOVERED SURFACES (gaps, not bugs — both can hold a PR red):
+#   - ios.yml     : XCTest id format exists, no enforcement wired.
+#   - android.yml : no id format defined for Android instrumentation/Compose
+#                   tests at all, and no enforcement wired. Live example
+#                   2026-12-09 on tiann/hapi#2741: transcript-layout (36) red
+#                   from HomeScreenTest.manualFolderCollapseHidesOnlyItsOwnRows-
+#                   AndSurvivesARefresh, a 10s waitUntil ComposeTimeoutException
+#                   with the Android subtree byte-identical to a tip where both
+#                   API levels were green. It correctly did NOT qualify (failed
+#                   once is never sufficient), but a second signature would have
+#                   nowhere to go.
+# Do NOT add an ios:/android: row expecting it to take effect until the wiring
+# exists. Adding the row first is the failure mode this note prevents.
 #
 # Fields (all required unless noted):
 #   id             - stable test identifier.
