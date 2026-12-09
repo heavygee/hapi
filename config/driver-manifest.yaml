@@ -1919,6 +1919,25 @@ layers:
   # Worktree: ~/coding/hapi/worktrees/double-fleet-banner
   # Measure vs soup tip: 3 files / 1 commit.
   # Re-thin after dogfood bump.
+  # SENTINEL FIXED 2026-12-09 by tooling/meta (cbd1073e) — the original declaration
+  # could never pass and held a remat with "behaviour lost despite being composed",
+  # which was a FALSE POSITIVE. It declared the symbol as the file's own NAME:
+  #     sentinel: App.fleet-banners-dedupe.test
+  #     sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
+  # The check greps for the symbol INSIDE sentinel_path, and that string occurs 0
+  # times in the file (verified at layer tip da08d5ac2). A filename is not a symbol.
+  #
+  # Replacement is a string that genuinely exists in the file (1 occurrence at the
+  # layer tip, 0 anywhere in soup tip 11bef778e, so it is tip-unique) and contains
+  # no '#', which would otherwise read as a YAML comment.
+  #
+  # WHY A TEST STRING RATHER THAN APP.TSX: this layer's behaviour is an ABSENCE —
+  # PWA/skew banners must NOT be remounted beside TopFleetBanners — and a
+  # presence-grep cannot assert an absence. The '#381' comment in App.tsx would
+  # match, but a comment survives while the behaviour is re-broken, which is the
+  # deletion-vs-disconnection weakness. So the composition is: this sentinel proves
+  # the TEST survived the merge, and the test proves the behaviour. Keep them
+  # together; dropping the test file silently disarms both.
   - branch: driver/381-dedupe-fleet-banners
-    sentinel: App.fleet-banners-dedupe.test
+    sentinel: does not remount PWA/skew beside TopFleetBanners
     sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
