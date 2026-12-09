@@ -1,6 +1,6 @@
 # Overseer spawn contract (Stage 2 dispatch)
 
-**Status:** settled for `#378` implementation · 2026-12-08  
+**Status:** tightened 2026-12-09 · `#378` (permissionMode required; omit ≠ yolo)  
 **Scope:** fork soup / driver layer only. Overseer product files do **not** live on fork `main`.  
 **Serving tree:** `/work/coding/hapi/driver` (or rematerialized soup tip). Grepping mirror `main` for overseer routes returns zero hits — that is not absence.
 
@@ -15,11 +15,11 @@ Caretaker posture is settled: operator-directed dispatch only. Do not re-litigat
 | Field | Value |
 |-------|-------|
 | Tool | `spawn_session` (write; converse `allowWrites` / write-intent gated; raw HTTP tool route 403s writes) |
-| Required args | `directory`, `message` (remit) |
-| Optional args | `name`, `machine`, `agent`, `model`, `permissionMode`, `sessionType`, `evidenceContract` |
-| Default agent | hub `peerSpawnDefaults` → stock `claude` |
-| Default permission mode | hub `peerSpawnDefaults` → stock **`yolo`** |
-| **Is `yolo` reachable?** | **Yes.** Omit `permissionMode` to inherit stock/hub default. Pass an explicit mode only to tighten or when the operator names one. |
+| Required args | `directory`, `message` (remit), **`permissionMode`** |
+| Optional args | `name`, `machine`, `agent`, `model`, `sessionType`, `evidenceContract` |
+| Default agent | hub `peerSpawnDefaults` → stock `claude` (agent still optional) |
+| Default permission mode | **None.** Omission is refused at the schema / entity / SyncEngine boundary. |
+| **Is `yolo` reachable?** | **Yes — only when named explicitly.** Never via omitting `permissionMode` (absence is not permission; prevents prompt-injection → no-prompt session). |
 | Remit | Required. Empty session after spawn+deliver = **failed spawn** (same fail-closed rule as MCP `spawn_peer`). |
 | Parent stamp | Overseer is not a HAPI agent session; spawned peers are not Parent-stamped to a chat row. |
 | Audit | Successful spawn records a `dispatched` system event (same path as `ping_session`). `toolTrace` on `/overseer/converse` already audits tool calls. |

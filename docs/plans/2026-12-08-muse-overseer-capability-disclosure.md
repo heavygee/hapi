@@ -80,8 +80,8 @@ Full text: `docs/plans/2026-12-08-overseer-spawn-contract.md`.
 
 Summary Muse must see:
 
-- Default permission mode = hub `peerSpawnDefaults` (**stock `yolo`**).
-- **`yolo` is reachable** by omitting `permissionMode`.
+- **`permissionMode` is required.** Omission is refused (does not inherit hub/stock yolo).
+- **`yolo` is reachable only when named explicitly** — absence is not permission.
 - Remit required; empty session after deliver = failure.
 - Optional `evidenceContract` stamps receipt requirements into the remit.
 - Verification without a shell: read tools above — do not trust bare "done".

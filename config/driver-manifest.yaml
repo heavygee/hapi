@@ -1913,14 +1913,14 @@ layers:
     sentinel: always-available generic
     sentinel_path: web/src/components/settings/transcriptionProviders.ts
 
-  # 2026-12-08 heavygee/hapi#378 - Overseer Stage 2 spawn_session (superset-by-delegation).
-  # Thin tip on soup HEAD 5f6baf38b: driver/overseer-spawn-dispatch @ bee6a220b
-  # Adds spawn_session write tool + spawnContract on identity; yolo reachable via
-  # hub peerSpawnDefaults. Muse capability disclosure under docs/plans/.
+  # 2026-12-08/09 heavygee/hapi#378 - Overseer Stage 2 spawn_session (superset-by-delegation).
+  # Thin tip on soup HEAD 8de3a3a1d: driver/overseer-spawn-dispatch @ 2fb29d05c
+  # permissionMode REQUIRED (omit refused; yolo only when named). Prior bee6a220b
+  # already absorbed; this tip is the absence≠permission tighten + Muse doc sync.
   # Hub dogfood: remat + hapi-restart-hub (no SCHEMA_VERSION bump).
-  # Tip-unique: stampEvidenceContract / OVERSEER_SPAWN_CONTRACT / spawn_session
+  # Tip-unique: stampEvidenceContract / permissionModeRequired / spawn_session
   # Worktree: ~/coding/hapi/worktrees/overseer-spawn-dispatch
-  # Measure vs soup tip: 13 files / 1 commit (under fat-tip gate).
+  # Measure vs soup tip: 9 files / 1 commit (under fat-tip gate).
   # Re-thin after dogfood bump.
   - branch: driver/overseer-spawn-dispatch
     sentinel: stampEvidenceContract
