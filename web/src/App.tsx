@@ -36,8 +36,7 @@ import { LoginPrompt } from '@/components/LoginPrompt'
 import { InstallPrompt } from '@/components/InstallPrompt'
 import { OfflineBanner } from '@/components/OfflineBanner'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
-import { PwaUpdateBanner, PwaUpdateBannerWithStatusOffset } from '@/components/PwaUpdateBanner'
-import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
+import { PwaUpdateBanner } from '@/components/PwaUpdateBanner'
 import { SyncingBanner } from '@/components/SyncingBanner'
 import { ReconnectingBanner } from '@/components/ReconnectingBanner'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
@@ -626,12 +625,7 @@ function AppInner() {
                     paddingTop: connectionBannerHeight,
                     '--route-safe-area-top': connectionBannerHeight ? '0px' : undefined
                 } as CSSProperties}>
-                    <PwaUpdateBannerWithStatusOffset
-                        isSyncing={revealSyncing}
-                        isReconnecting={revealReconnecting || revealAuthRefresh}
-                        inStatusStack={connectionBannerHeight > 0}
-                    />
-                    <RunnerVersionSkewBanner inStatusStack={connectionBannerHeight > 0} />
+                    {/* PWA + runner skew live only in TopFleetBanners — do not remount here (#381). */}
                     <div className="flex min-h-0 flex-1 flex-col">
                         <Outlet />
                     </div>
