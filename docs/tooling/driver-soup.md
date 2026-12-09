@@ -1046,3 +1046,54 @@ Queue item: make the stamp mandatory (fail the swap without one) and record
 `driverHead` in it, so a stale-source publish is detectable rather than inferable.
 `dist.prev` held the evidence and is overwritten by the next swap, so the hashes
 above are recorded here deliberately — they are perishable.
+
+#### RESOLVED (2026-12-09, same day): the writer was the artifact publisher
+
+The "unattributed writer" above is identified, and the entry before this one is
+superseded. No unknown actor: **the soup-artifact publisher rebuilds web into the
+live `dist` with a raw vite build, after the gates have verified a different
+bundle.**
+
+Proof from the build script rather than inference:
+
+```
+build:single-exe:all = bun run download:tunwg && bun run build:web && ...
+build:web            = cd web && bun run build        <- raw vite, straight into web/dist
+```
+
+`build:web` bypasses `build_web_atomic` completely, so it performs no atomic swap
+and writes no `.hapi-build-meta.json`. Observed order within one remat
+(log remat2857-window3, tip 8de3a3a1d):
+
+```
+line  527  vite build (the remat's own, via build_web_atomic)
+line  549  verify-soup-web-dist OK          <- gate verifies THAT bundle
+line  554  session-open-smoke OK
+line  558  session-send-smoke OK
+line 4131  soup-artifact: dist-exe tip stamp stale — rebuilding
+line 4132  running bun build:single-exe:all
+line 4146  vite build again  ->  overwrites driver/web/dist, UNSTAMPED
+      dist inner-build 14:41:11, stamp NO, gate now FAILS
+```
+
+Consequences, which are systematic rather than occasional:
+
+1. after ANY remat that publishes an artifact, the live `dist` is the publisher's
+   rebuild, not the bundle the gates attested, and carries no stamp
+2. `hapi-verify-web-dist` therefore FAILS immediately after a successful remat —
+   so the gate's red is expected noise here, which is the worst thing a gate can
+   become
+3. the served bundle is probably equivalent (same source, same tip) but is NOT
+   the attested one, and in the #381 round the two had different content hashes,
+   so "probably" is as far as this goes
+
+Fix options, in preference order: have the publisher's web step go through
+`build_web_atomic` so it stamps and swaps; or re-stamp `dist` after the publisher
+runs; or build the artifact's web into a scratch dir so it never touches the live
+`dist`. The third is cleanest — the artifact needs a bundle to embed, not to
+publish.
+
+Retraction: the previous entry says "the writer is unidentified. Do not assume it
+was the remat". That was correct caution with the evidence I had, and it is now
+wrong — it WAS the remat, in its publish stage, which is why no external writer
+was ever found.
