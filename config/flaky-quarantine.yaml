@@ -22,6 +22,36 @@
 #     unchanged commit" (same bug retried is not flake; this is a regression)
 # "Failed once" is never sufficient evidence.
 #
+# A RE-RUN BURIES ATTEMPT-1 EVIDENCE, IT DOES NOT DESTROY IT (verified 2026-12-09
+# against tiann/hapi run 48259704387):
+#     repos/.../actions/runs/48259704387/attempts/1/jobs  -> ios-simulator failure
+#     repos/.../actions/runs/48259704387/jobs  (default)  -> ios-simulator cancelled
+# Prior attempts stay readable at /actions/runs/<id>/attempts/<n>/jobs; only the
+# default surfaces (gh pr checks, the rollup, the run's own /jobs) show the latest
+# attempt. Two consequences, and the second is the one to guard:
+#   - the ">=2 failures, DIFFERENT signatures, same unchanged commit" form can
+#     often be satisfied from a SINGLE re-run run, because attempts 1 and 2 are two
+#     observations of the same commit by construction. That puts the bar within
+#     hours instead of days for exactly the flakes hardest to catch twice.
+#   - tooling that reads only the default view sees `cancelled` where a real
+#     failure happened, so a genuine REGRESSION reads as an infra cancel. Treat
+#     `run_attempt > 1` as a signal to go look at the attempts, never as noise.
+#     Same shape as every other bug found this week: a truthful-sounding word
+#     (`cancelled`) naming a different condition (a superseded failure).
+#
+# THE BAR ABOVE WAS DESIGNED FOR VITEST AND IS NEAR-UNSATISFIABLE ON MOBILE.
+# "isolation passes, full-suite fails" is effectively unobservable on a hosted
+# emulator or simulator: you cannot cheaply run one Compose/XCTest case in
+# isolation on the same runner image, and doing it locally proves something about
+# your machine rather than about CI. So mobile entries would have only the second
+# form available. READ THIS BEFORE WIRING ios.yml/android.yml IN: enforcing the
+# gate on mobile without revisiting the bar makes mobile flakes detectable but
+# UNFILABLE — mechanism present, gate enforcing, no legitimate row ever addable.
+# That is worse than today, where the absence is at least honest. A mobile-specific
+# third form probably wants measuring (candidate shape: same test, same unchanged
+# commit, signature differs across attempts, plus a runner-infra signature in the
+# log) rather than designing from the armchair.
+#
 # Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called from
 # CI (.github/workflows/test.yml) and the local remat gate
 # (hapi-driver-rebuild.sh) via scripts/tooling/flaky-quarantine-gate.sh — ONE
