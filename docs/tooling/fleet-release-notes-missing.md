@@ -1,5 +1,9 @@
 # "No release notes published for this tip yet" — what to check
 
+> **Related:** apply lanes (kitchen tip vs seal) live in
+> [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md). This page is only about
+> missing `releaseNotes` on the offer — not which path forces binary apply.
+
 Your hub shows an update banner, but where the changelog should be you get
 *"No release notes published for this tip yet."*
 

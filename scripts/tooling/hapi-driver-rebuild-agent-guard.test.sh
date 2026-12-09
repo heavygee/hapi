@@ -12,11 +12,15 @@ source "$GUARD"
 expect_refuse() {
     local label="$1"
     shift
-    if driver_rebuild_agent_guard "$@" 2>/dev/null; then
-        echo "FAIL expected refuse: $label" >&2
-        exit 1
-    fi
-    echo "OK refuse: $label"
+    local rc
+    set +e
+    driver_rebuild_agent_guard "$@" >/dev/null 2>/tmp/agent-guard-refuse.err
+    rc=$?
+    set -e
+    [[ "$rc" -eq 75 ]] || { echo "FAIL expected refuse 75: $label (got $rc)" >&2; cat /tmp/agent-guard-refuse.err >&2; exit 1; }
+    grep -q 'REMAT_EXIT=75 reason=manifest_only_agent' /tmp/agent-guard-refuse.err \
+        || { echo "FAIL missing REMAT_EXIT: $label" >&2; cat /tmp/agent-guard-refuse.err >&2; exit 1; }
+    echo "OK refuse 75: $label"
 }
 
 expect_allow() {

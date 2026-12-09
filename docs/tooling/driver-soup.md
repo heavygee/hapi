@@ -355,6 +355,11 @@ Pre-push hook blocks `web/src/garden/**` on upstream-PR-bound refs — Garden is
 
 ### Soup hosts vs fleet Upgrade
 
+**Living apply contract:** [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md) —
+soup kitchen tip thrash (remat → force push on kitchen hub) vs spoken fleet seal
+(separate). Soft keepalive is reconnect backup. Bare `hapi-restart-hub` does not
+fan out unless remat armed `HAPI_FLEET_PUSH_AFTER_RESTART=1`.
+
 **Ops call (2026-07-22, meta):** soup-entrypoint hosts are **rebuild-only**. Do **not** expect hub UI Upgrade to move their advertised CLI version.
 
 | Host type | How version moves | Upgrade button |
@@ -480,13 +485,28 @@ Incident 2026-07-29 19:11Z: in-place `checkout -B driver/integration upstream/ma
 
 Override remat worktree: `HAPI_DRIVER_REMAT_WT=/path`.
 
+### Remat exit contract (2026-12-09)
+
+`hapi-driver-rebuild` / compose-base / build-web preflight share one refuse shape (`lib/driver-remat-exit.sh`):
+
+| Exit | Meaning |
+|------|---------|
+| **0** | Did the requested work |
+| **75** | Refused / incomplete — **not success**. Machine line on stderr: `REMAT_EXIT=75 reason=<token> detail=…` |
+| **76** | Remat hold / lease |
+| other non-zero | Tried and failed |
+
+**75 is also** `hapi-driver-status --quiet` / stack flock busy. Grep `REMAT_EXIT` / `reason=` — do **not** sleep-retry every 75 (`currency_ahead`, `fat_tip_skip`, `memory_pressure` will not heal by waiting; `stack_busy` may).
+
+`hapi job run` wrappers that treat any non-zero as failed job are correct for refuse; wrappers that treated **0** as "composed" while a gate declined were the bug this contract closes.
+
 ### Fat SKIP is not a thin layer (2026-08-15, #1424)
 
 Incident: `driver/session-attached-jobs` stayed fat; tip-forward SKIP WARN (57c/90f). Rescue was a **new thin** `driver/session-jobs-delta`. Operator intuition "rebase keeps soup thin" is false when the layer ref is not **re-tipped** onto live soup HEAD after each dogfood bump.
 
 **Must:**
 
-1. Remat SKIP WARN → **ping the layer owner** (`hapi-ping-peer`). Do not call the wave green for that feature.
+1. Remat SKIP → **exit 75** (`REMAT_EXIT reason=fat_tip_skip`) after promote/push work — tip-forward may still promote other layers (WAVE CLEAR), but automation must **not** call the remat green. Ping the layer owner (`hapi-ping-peer`).
 2. Owner: cherry-pick / re-thin **1–3 commits onto current soup tip**, force-push the layer branch, update the manifest comment (`thin-tip SHA` + `re-thin after dogfood bump`). Do **not** grow fat `driver/<feature>`.
 3. Dogfood close: `hapi-driver-status` HEAD == the SHA in the manifest comment. MCP subprocesses may need **session resume** after hub restart (lifecycle soup promotion).
 4. Gate A when the upstream PR merges: drop **fat parent and rescue delta** together.
@@ -1046,3 +1066,54 @@ Queue item: make the stamp mandatory (fail the swap without one) and record
 `driverHead` in it, so a stale-source publish is detectable rather than inferable.
 `dist.prev` held the evidence and is overwritten by the next swap, so the hashes
 above are recorded here deliberately — they are perishable.
+
+#### RESOLVED (2026-12-09, same day): the writer was the artifact publisher
+
+The "unattributed writer" above is identified, and the entry before this one is
+superseded. No unknown actor: **the soup-artifact publisher rebuilds web into the
+live `dist` with a raw vite build, after the gates have verified a different
+bundle.**
+
+Proof from the build script rather than inference:
+
+```
+build:single-exe:all = bun run download:tunwg && bun run build:web && ...
+build:web            = cd web && bun run build        <- raw vite, straight into web/dist
+```
+
+`build:web` bypasses `build_web_atomic` completely, so it performs no atomic swap
+and writes no `.hapi-build-meta.json`. Observed order within one remat
+(log remat2857-window3, tip 8de3a3a1d):
+
+```
+line  527  vite build (the remat's own, via build_web_atomic)
+line  549  verify-soup-web-dist OK          <- gate verifies THAT bundle
+line  554  session-open-smoke OK
+line  558  session-send-smoke OK
+line 4131  soup-artifact: dist-exe tip stamp stale — rebuilding
+line 4132  running bun build:single-exe:all
+line 4146  vite build again  ->  overwrites driver/web/dist, UNSTAMPED
+      dist inner-build 14:41:11, stamp NO, gate now FAILS
+```
+
+Consequences, which are systematic rather than occasional:
+
+1. after ANY remat that publishes an artifact, the live `dist` is the publisher's
+   rebuild, not the bundle the gates attested, and carries no stamp
+2. `hapi-verify-web-dist` therefore FAILS immediately after a successful remat —
+   so the gate's red is expected noise here, which is the worst thing a gate can
+   become
+3. the served bundle is probably equivalent (same source, same tip) but is NOT
+   the attested one, and in the #381 round the two had different content hashes,
+   so "probably" is as far as this goes
+
+Fix options, in preference order: have the publisher's web step go through
+`build_web_atomic` so it stamps and swaps; or re-stamp `dist` after the publisher
+runs; or build the artifact's web into a scratch dir so it never touches the live
+`dist`. The third is cleanest — the artifact needs a bundle to embed, not to
+publish.
+
+Retraction: the previous entry says "the writer is unidentified. Do not assume it
+was the remat". That was correct caution with the evidence I had, and it is now
+wrong — it WAS the remat, in its publish stage, which is why no external writer
+was ever found.

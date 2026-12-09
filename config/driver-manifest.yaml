@@ -1304,16 +1304,32 @@ layers:
     sentinel: hapi#302
     sentinel_path: web/src/components/BoardList.filter.test.tsx
 
-  # heavygee/hapi#238 closed 2026-11-29 (superseded by feat/boards, now
-  # carried into the soup as driver/boards above; Meta measurement: 33/36
-  # board-ish files already there) — these five genuinely-new files carried
-  # forward on their own branch rather than bundled into feat/boards itself,
-  # since that branch doubles as the live upstream PR diff for
-  # tiann/hapi#2147 and this is fork-only dogfooding work (a demo-repo-
-  # specific e2e suite, a not-yet-consumed assignee-picker hook + its
-  # plumbing). Depends on driver/boards above for todoBoard.ts/the Boards
-  # API surface — layer order matters.
-  - branch: driver/238-carry
+  # heavygee/hapi#238 — LAYER REMOVED 2026-12-09 by operator decision. The work
+  # is fork-only dogfood content with no upstream destination, so it belongs ON
+  # FORK MAIN, which is the base of every remat — it does not need a layer to
+  # reach the soup. Carrying it as a layer bought nothing and cost: it went fat
+  # (182 files vs the 40 limit), was SKIPPED silently for at least two remats
+  # while the manifest still claimed it, and the canon remedy (re-thin and
+  # force-push) is unpushable because the leak scanner mis-scans a
+  # non-fast-forward range.
+  #
+  # Disposition, measured rather than assumed:
+  #   e2e/peer/238-newcard-template-and-block.spec.ts   -> committed to fork main
+  #   e2e/peer/257-board-item-edit.spec.ts              -> committed to fork main
+  #     (both import only @playwright/test, node builtins and an existing
+  #      scripts/dev helper, so they drop in with nothing to graft)
+  #   web/src/hooks/queries/useRepoAssignableUsers.ts   -> DROPPED, deliberately
+  #     It cannot compile at the tip: it needs queryKeys.repoAssignableUsers and
+  #     api.getRepoAssignableUsers, both 0 occurrences, and it has 0 consumers.
+  #     Adding dead code plus new API surface for a feature nobody is building is
+  #     worse than not having it. Recoverable from tag
+  #     archive/238-carry-fat-2026-12-08 (a92e5e5d2) if an assignee picker is
+  #     ever built; it should land WITH its consumer and a sentinel on that
+  #     consumer.
+  #
+  # The other ~179 files the fat branch showed had already landed via other
+  # routes, and 83 of them held STALE ancestors — absorbing it would have
+  # reverted Boards UI files. The gate refusing it was the gate working.
 
   # Retired 2026-11-28, superseded by feat/boards above — kept commented
   # for history/rollback reference only, not active layers.
@@ -1908,14 +1924,14 @@ layers:
     sentinel: always-available generic
     sentinel_path: web/src/components/settings/transcriptionProviders.ts
 
-  # 2026-12-08 heavygee/hapi#378 - Overseer Stage 2 spawn_session (superset-by-delegation).
-  # Thin tip on soup HEAD 5f6baf38b: driver/overseer-spawn-dispatch @ bee6a220b
-  # Adds spawn_session write tool + spawnContract on identity; yolo reachable via
-  # hub peerSpawnDefaults. Muse capability disclosure under docs/plans/.
+  # 2026-12-08/09 heavygee/hapi#378 - Overseer Stage 2 spawn_session (superset-by-delegation).
+  # Thin tip on soup HEAD 8de3a3a1d: driver/overseer-spawn-dispatch @ 2fb29d05c
+  # permissionMode REQUIRED (omit refused; yolo only when named). Prior bee6a220b
+  # already absorbed; this tip is the absence≠permission tighten + Muse doc sync.
   # Hub dogfood: remat + hapi-restart-hub (no SCHEMA_VERSION bump).
-  # Tip-unique: stampEvidenceContract / OVERSEER_SPAWN_CONTRACT / spawn_session
+  # Tip-unique: stampEvidenceContract / permissionModeRequired / spawn_session
   # Worktree: ~/coding/hapi/worktrees/overseer-spawn-dispatch
-  # Measure vs soup tip: 13 files / 1 commit (under fat-tip gate).
+  # Measure vs soup tip: 9 files / 1 commit (under fat-tip gate).
   # Re-thin after dogfood bump.
   - branch: driver/overseer-spawn-dispatch
     sentinel: stampEvidenceContract

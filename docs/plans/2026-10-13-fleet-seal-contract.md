@@ -20,9 +20,12 @@ and public one-liner pet installs.
 **Issues:** [#255](https://github.com/heavygee/hapi/issues/255) Layer A ·
 [#256](https://github.com/heavygee/hapi/issues/256) GH `hapi-fleet` ·
 [#257](https://github.com/heavygee/hapi/issues/257) pet-install poles ·
-[#258](https://github.com/heavygee/hapi/issues/258) seal dispatcher.  
+[#258](https://github.com/heavygee/hapi/issues/258) seal dispatcher ·
+[#382](https://github.com/heavygee/hapi/issues/382) kitchen tip force-push ·
+[#383](https://github.com/heavygee/hapi/issues/383) Layer A post-materialize push.  
 **Related:** #247 #248 #251 · [#270](https://github.com/heavygee/hapi/issues/270) idle-gate ·
-#1108 / #122 context.
+#1108 / #122 context.  
+**Living apply lanes (kitchen tip vs seal):** [`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
 
 ## Product requirement (operator)
 
@@ -38,20 +41,26 @@ hubs need the same *discover* half as a **native hub capability**
 
 ## Pull vs push (consent sits on the box)
 
-Steady-state fleet upgrades are a **pull**, not a push. The box (hub Layer A
-watcher, or keepalive against a local offer that already trailed a seal) watches
-the sealed `fleet-latest` / GH `hapi-fleet` pointer and **decides to take it**.
-Nothing reaches into a foreign machine and upgrades it unsolicited.
+**Discovery** is pull. **Apply**, once a hub has adopted a tip (spoken seal on
+the foundry, or Layer A materialize on a subscriber), is deliberate
+`POST /api/fleet/push-upgrade` with `forceAlert` on **that** hub. Soft #251 /
+A6.5 keepalive is reconnect backup only. Living lanes:
+[`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
+
+Nothing reaches into a *foreign* hub's machines. Push is always hub-local
+(SyncEngine of the hub you call) - kitchen tip thrash pushes oos pets; a
+standalone hub that materializes a seal pushes *its* runners.
 
 | Path | Who decides | Call it |
 |------|-------------|---------|
-| Layer A seal poll → materialize → #251 apply | Subscriber hub / machine | **pull** |
-| Per-machine `auto` keepalive apply when local offer trails | That machine's hub | **pull** |
-| `POST /api/fleet/push-upgrade` | Operator (or #258 dispatcher kicking **alert** hosts after a spoken seal) | **push** (deliberate only) |
+| Layer A seal poll → digest compare | Subscriber hub | **pull** (discover) |
+| Layer A materialize → `pushFleetUpgrade(forceAlert)` on that hub (#383) | That hub (after it took the seal) | **push** (apply) |
+| Spoken seal → #258 estate-hub → `hapi-fleet-push-at-safe-idle` | Operator + sealing hub | **push** (apply) |
+| Soup remat tip thrash → remat-armed restart / idle push (#382) | Kitchen tooling | **push** (apply) — not a seal |
+| Soft keepalive when offer trails | Reconnect backup | **not** "push-upgrade" |
 
 Do **not** call the watcher / keepalive path "push-upgrade." That name is reserved
-for the deliberate operator/API path. Words shape consent: "push" implied a
-remote yank model this fleet does not have.
+for the deliberate API / helper path.
 
 ## Idle-gate on apply (#270)
 
@@ -103,9 +112,10 @@ verify passes. A check that cannot go red is not a check.
 **Tooling:** `hapi-fleet-seal [tag]` verifies local tip digests, upserts GH
 `hapi-fleet`, verifies the **public** manifest (tag+digests), **then** points
 local `fleet-latest` (#256). Spoken gate required. Does **not** move dogfood
-`latest`. Estate deliberate push (alert hosts) / cattle VM-swap are the #258
-dispatcher, not this script alone. Layer A / `auto` hosts **pull** the new
-pointer on their own.
+`latest`. Estate forceAlert push + cattle VM-swap are the #258 dispatcher
+(`hapi-fleet-push-at-safe-idle` on the sealing hub). Layer A subscribers
+**discover** the new pointer themselves, then **push their own runners** after
+materialize (#383).
 
 ## Poll locations
 
@@ -164,8 +174,8 @@ After download: re-hash bytes; must equal `binaries[].sha256` or abort.
 
 | Class | Examples | Mechanism on spoken seal |
 |-------|----------|--------------------------|
-| `estate-pet` | machines registered on oos hub | local `fleet-latest` → offer trail → **#251 keepalive pull**; deliberate `POST /fleet/push-upgrade` only for alert hosts / explicit waves |
-| `standalone-layer-a` | standalone personal hub CT, public pets | GH `hapi-fleet` → Layer A **self-discover pull** |
+| `estate-hub` / estate pets | machines registered on oos hub | local `fleet-latest` retarget + **deliberate** `hapi-fleet-push-at-safe-idle` (`forceAlert`) on that hub — soft #251 keepalive is reconnect backup only |
+| `standalone-layer-a` | standalone personal hub CT, public pets | GH `hapi-fleet` → Layer A digest-discover → **materialize on that hub** → then **that hub** forceAlert push-upgrade its own runners (#383). Not an oos-centric push. |
 | `cattle-vm-swap` | antevorta, soon `hapi-gc-in` | VM-swap pipeline (disk reattach / new root / front door) — **not** binary in-place |
 
 Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
@@ -175,7 +185,7 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 | Layer | What | Scope |
 |-------|------|-------|
-| **A - discover** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` → existing offer + #251 | Landed (#255). GH channel (#256) unblocks public/pet claim. |
+| **A - discover + hub-local push** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` → **forceAlert `pushFleetUpgrade` on this hub's runners** (#383). Soft #251 keepalive = reconnect backup. | Landed discover (#255); post-materialize push (#383). GH channel (#256) unblocks public/pet claim. |
 | **B - hub process apply** | Swap hub's own binary + patient drain / systemd restart | Follow-on; reuse runner swap primitives. |
 
 **What "I am SoT" means today:** offer URLs are relative `/cli/upgrade/cli-artifact?…` served by this hub; policy targets registered machines. Correct subscriber model: **materialize remote seal locally first**, then this hub remains SoT for *its* runners. Do not leave offer URLs pointed at oos while standalone personal hub runners download through a proxy forever.
@@ -188,6 +198,22 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 4. Hub restart under live sessions = patient drain, not `pkill`.
 
 ## Apply sequence (standalone hub - Layer A)
+
+> **UNRECONCILED (flagged 2026-12-09 by tooling/meta during a soup remat).** This
+> section had a genuine conflict: the soup carried the #358 policy-gated sequence
+> below, while fork main carried a #383 force-push sequence. They are not two
+> versions of one thing — they document different features, so taking either side
+> alone would have silently deleted the other's canon. **Both are kept verbatim
+> below, and their interaction is NOT settled**: #358 says materialize only when
+> policy is `auto`, while #383 force-pushes to active machines as "the same hammer
+> as the soup-kitchen tip lane". Whether #383 deliberately overrides the #358 gate
+> or is expected to respect it is the owner's call, not a merge decision — see
+> [fleet upgrade policy wiring](/sessions/1cb5f09c-e9f8-4aaf-9f3d-5354b8d678fa).
+> Until they reconcile it, treat #358 as the steady-state rule and #383 as an
+> explicit operator-driven override, and do not infer precedence from the ordering
+> of these two blocks.
+
+### Sequence per #358 (policy-gated materialization)
 
 1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/` **only when hub
    `fleetUpgradePolicy` is `auto`** (heavygee/hapi#358). Digest-new under
@@ -216,6 +242,12 @@ Deliberate break from the pre-#358 default (`APPLY` unset → always materialize
 
 Unset `HAPI_UPSTREAM_SEAL_APPLY` no longer means apply-on. Settings policy is the
 steady-state control; the env var is the emergency brake only.
+### Sequence per #383 (force-push lane, from fork main)
+
+1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/`.
+2. Point local offer tip pointer → that tip.
+3. **ForceAlert `pushFleetUpgrade` on this hub's active machines** (#383) — same hammer as soup-kitchen tip lane, scoped to *this* hub because it just adopted the sealed tip. Soft #251 keepalive remains reconnect backup.
+4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
 
 ## Operator seal action
 
@@ -230,7 +262,9 @@ Mechanical:
 4. **Mandatory:** fetch public channel URL; require HTTP 200; compare tag + digests
    to sealed tip. Fail closed if CDN stale/404 (public URL is part of the seal).
 5. Only then retarget local `fleet-latest` + `fleet-latest-tag.txt`.
-6. **Dispatch (#258):** estate deliberate push (alert) / Layer A (passive **pull**) / cattle VM-swap per registry.
+6. **Dispatch (#258):** estate-hub → `hapi-fleet-push-at-safe-idle` (forceAlert);
+   Layer A targets verify the public channel (subscribers discover + materialize
+   + push their own runners per #383); cattle VM-swap per registry.
 7. Unrelated product commits already destined for `tiann/hapi` on their own merits
    may still get an upstream PR — that does **not** mean seal machinery goes upstream.
 
@@ -252,10 +286,12 @@ Mechanical:
 | Seal `fleet-latest` / `fleet-latest-tag.txt` | **Exists** via `hapi-fleet-seal` |
 | GH channel `hapi-fleet` upsert on every seal | **Exists** (`hapi-fleet-seal` + upsert; live channel bootstrapped) |
 | Hub native Layer A poll + materialize | **#255** kernel on soup tip |
+| Layer A post-materialize forceAlert push | **#383** (hub `startHub` onResult) |
+| Kitchen tip remat force push | **#382** (`HAPI_FLEET_PUSH_AFTER_RESTART` + helper) |
 | Pet installer wires seal URL + 3-pole policy (default `auto`) | **Exists** (`install-hapi-pet.sh` #257; opt-out `--fleet-policy=alert|silent`) |
-| Fleet-seal dispatcher (estate / Layer A / cattle) | **Exists** (`fleet-targets.yaml` + `hapi-fleet-seal-dispatch` #258) |
+| Fleet-seal dispatcher (estate / Layer A / cattle) | **Exists** (`fleet-targets.yaml` + `hapi-fleet-seal-dispatch` #258; estate uses helper) |
 | Hub process self-apply (Layer B) | **Missing** - follow-on |
-| Estate pets via oos hub offer | **Exists** (#247/#251) |
+| Estate pets via oos hub offer + seal/tip push | **Exists** (#247/#251 + #382/#258) |
 
 ## Scope evolution (operator 2026-10-13)
 

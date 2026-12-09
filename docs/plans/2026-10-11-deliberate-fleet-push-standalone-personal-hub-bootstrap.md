@@ -1,5 +1,11 @@
 # Deliberate fleet push - standalone personal hub chicken-egg bootstrap (#247)
 
+> **Apply lanes (2026-12):** living canon is
+> [`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
+> Hub-local `push-upgrade` scoping below is still true. Soft keepalive is
+> reconnect backup; Layer A materialize now forceAlert-pushes that hub's
+> runners (#383). Kitchen tip thrash on oos is a separate remat lane (#382).
+
 **Status:** soup tip `42e160795` / artifact `hapi-soup-v2026.10.11-42e1607` live on oos (#247 + #248). `offer.releaseNotes` confirmed. **A standalone personal hub stays off the oos fleet** - do not register it there.
 
 ## Architecture (hub-local - confirmed)
@@ -55,14 +61,21 @@ Keep hub-wide `fleetUpgradePolicy=alert` (opt down from default `auto`, #292). O
 curl -X POST "$HUB/api/fleet/push-upgrade" \
   -H "Authorization: Bearer $STANDALONE_JWT" \
   -H 'content-type: application/json' \
-  -d '{"machineIds":["<local-machine-id>"]}'
+  -d '{"machineIds":["<local-machine-id>"],"forceAlert":true}'
 ```
 
-Or one-shot: `POST $HUB/api/machines/<id>/upgrade-runner`.
+Or one-shot: `POST $HUB/api/machines/<id>/upgrade-runner`. Prefer
+`hapi-fleet-push-at-safe-idle` when calling the kitchen/estate helper shape.
 
 ### 4. Later tips
 
-When oos publishes a new `hapi-soup-v*`: copy that tip tree onto the standalone personal hub's `soup-artifacts` (and/or swap the single-exe), then `push-upgrade` on **that hub's** API. Still no oos registration.
+**Preferred:** wire Layer A (`HAPI_UPSTREAM_SEAL_URL` → GH `hapi-fleet`
+manifest). On digest-new materialize, that hub forceAlert-pushes its own
+runners (#383). Still no oos registration.
+
+**Manual fallback:** when oos seals a new tip, copy that tip tree onto the
+standalone personal hub's `soup-artifacts` (and/or swap the single-exe), then
+`push-upgrade` on **that hub's** API.
 
 ## What oos's hub is for
 
