@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Force fleet tip convergence at a proven-safe idle moment (heavygee/hapi#382).
+# Force tip convergence on THIS hub's active runners (heavygee/hapi#382 / #383).
 #
-# FORK-ONLY. Soft A6.5 notice/keepalive is fine as reconnect backup; it is the
-# wrong primary path once we already know effective WORKING=0 (patient hub
-# restart drain, or remat tip publish while the fleet is idle).
+# FORK-ONLY. Same hammer, two callers — do not conflate:
+#   1) Soup kitchen tip thrash — remat arms HAPI_FLEET_PUSH_AFTER_RESTART into
+#      hapi-restart-hub, or remat calls this when restart is skipped + idle.
+#   2) Fleet seal — estate-hub dispatch after spoken seal; Layer A hubs after
+#      they materialize a sealed tip (#383, hub-side).
+# Bare hub restart / unrelated upgrades must NOT call this.
+# Soft A6.5 keepalive remains reconnect backup only.
 #
 # Usage:
 #   hapi-fleet-push-at-safe-idle.sh [--skip-working-check] [--dry-run]

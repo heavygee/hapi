@@ -89,29 +89,47 @@ PY
 hapi_fleet_dispatch_estate_hub() {
     local id="$1" tag="$2" dry_run="$3"
     echo "dispatch[$id]: estate-hub — local fleet-latest should already point at $tag"
+    # Same hammer as soup-kitchen tip lane, different trigger: spoken seal.
+    # Fan out to runners registered on THIS hub (forceAlert). Legacy override:
+    # HAPI_FLEET_PUSH_URL + HAPI_FLEET_PUSH_MACHINE_IDS still wins when set.
     if [[ "$dry_run" == "1" ]]; then
-        echo "dispatch[$id]: dry-run — would POST /api/fleet/push-upgrade when HAPI_FLEET_PUSH_URL + machine ids set"
+        if [[ -n "${HAPI_FLEET_PUSH_URL:-}" && -n "${HAPI_FLEET_PUSH_MACHINE_IDS:-}" ]]; then
+            echo "dispatch[$id]: dry-run — would POST $HAPI_FLEET_PUSH_URL with configured machine ids"
+        else
+            echo "dispatch[$id]: dry-run — would run hapi-fleet-push-at-safe-idle (this hub's active machines)"
+        fi
         return 0
     fi
     local push_url="${HAPI_FLEET_PUSH_URL:-}"
     local machine_ids="${HAPI_FLEET_PUSH_MACHINE_IDS:-}"
     local token="${HAPI_FLEET_PUSH_TOKEN:-}"
-    if [[ -z "$push_url" || -z "$machine_ids" ]]; then
-        echo "dispatch[$id]: skip push-upgrade (set HAPI_FLEET_PUSH_URL + HAPI_FLEET_PUSH_MACHINE_IDS to fan out)"
+    if [[ -n "$push_url" && -n "$machine_ids" ]]; then
+        local body
+        body="$(python3 -c 'import json,os; print(json.dumps({"machineIds":[x for x in os.environ["IDS"].split(",") if x], "forceAlert": True}))' \
+            IDS="$machine_ids")"
+        local auth=()
+        if [[ -n "$token" ]]; then
+            auth=(-H "Authorization: Bearer ${token}")
+        fi
+        curl -fsS -X POST "$push_url" \
+            -H 'Content-Type: application/json' \
+            "${auth[@]}" \
+            -d "$body" >/dev/null
+        echo "dispatch[$id]: push-upgrade OK → $push_url"
         return 0
     fi
-    local body
-    body="$(python3 -c 'import json,os; print(json.dumps({"machineIds":[x for x in os.environ["IDS"].split(",") if x]}))' \
-        IDS="$machine_ids")"
-    local auth=()
-    if [[ -n "$token" ]]; then
-        auth=(-H "Authorization: Bearer ${token}")
+    local push_bin
+    push_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/hapi-fleet-push-at-safe-idle.sh"
+    if [[ ! -x "$push_bin" ]] && command -v hapi-fleet-push-at-safe-idle >/dev/null 2>&1; then
+        push_bin="$(command -v hapi-fleet-push-at-safe-idle)"
     fi
-    curl -fsS -X POST "$push_url" \
-        -H 'Content-Type: application/json' \
-        "${auth[@]}" \
-        -d "$body" >/dev/null
-    echo "dispatch[$id]: push-upgrade OK → $push_url"
+    if [[ ! -x "$push_bin" ]]; then
+        echo "ERROR: dispatch[$id]: hapi-fleet-push-at-safe-idle missing (and no HAPI_FLEET_PUSH_URL override)" >&2
+        return 1
+    fi
+    # Spoken seal is deliberate — skip thinking re-check (same as post-drain).
+    "$push_bin" --skip-working-check
+    echo "dispatch[$id]: push-upgrade OK via $push_bin (sealed=$tag)"
 }
 
 hapi_fleet_dispatch_standalone_layer_a() {

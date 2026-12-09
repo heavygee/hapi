@@ -989,8 +989,8 @@ hapi_print_feature_peer_reminders "driver rebuild @ $(git -C "$DRIVER" rev-parse
 if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
     # shellcheck source=lib/driver-remat-auto-restart.sh
     source "$LIB_DIR/driver-remat-auto-restart.sh"
-    # When this execs hapi-restart-hub, that script owns #382 fleet push.
-    # When it returns (NO_RESTART / web-only / inside job), push here if idle.
+    # Soup-kitchen tip lane (#382): remat restart arms HAPI_FLEET_PUSH_AFTER_RESTART
+    # (exec path). When restart is skipped, push here if idle. Not a fleet seal.
     if ! driver_remat_auto_restart_hub "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
         echo "ERROR: post-remat auto-restart failed" >&2
         exit 1
@@ -998,9 +998,9 @@ if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
     FLEET_PUSH_BIN="$(dirname "$(readlink -f "$0")")/hapi-fleet-push-at-safe-idle.sh"
     if [[ -x "$FLEET_PUSH_BIN" ]]; then
         echo ""
-        echo "post-remat: tip published without hub restart — try fleet push at safe idle (#382)"
+        echo "post-remat: soup tip published without hub restart — try kitchen push at safe idle (#382)"
         "$FLEET_PUSH_BIN" || {
-            echo "WARN: post-remat fleet push skipped or failed (soft keepalive remains)" >&2
+            echo "WARN: post-remat kitchen push skipped or failed (soft keepalive remains)" >&2
         }
     fi
 fi

@@ -375,21 +375,24 @@ if [[ -n "$DRIVER" && -d "$DRIVER/web" ]]; then
     build_web_finish_deferred_swap "$DRIVER" || true
 fi
 
-# heavygee/hapi#382 — proven safe idle (patient drain just finished). Fan out
-# deliberate push-upgrade so alert/auto pets take the tip now, not after A6.5
-# notice dwell. Soft keepalive remains reconnect backup. Opt out:
-# HAPI_SKIP_FLEET_PUSH_ON_RESTART=1
-FLEET_PUSH_BIN="$(dirname "$(readlink -f "$0")")/hapi-fleet-push-at-safe-idle.sh"
-if [[ -x "$FLEET_PUSH_BIN" ]]; then
-    echo ""
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "  FLEET: push-upgrade at post-restart safe idle (#382)"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    # Drain already proved effective WORKING=0; skip re-check (caller may still
-    # show as WORKING while this script runs).
-    "$FLEET_PUSH_BIN" --skip-working-check || {
-        echo "WARN: fleet push-upgrade failed (hub is up; pets may still take soft keepalive)" >&2
-    }
-else
-    echo "WARN: missing $FLEET_PUSH_BIN — fleet not force-pushed after restart" >&2
+# Soup-kitchen tip lane only (heavygee/hapi#382). Remat exports
+# HAPI_FLEET_PUSH_AFTER_RESTART=1 before exec'ing this script. Bare hub
+# restarts (hung process, env bounce) must NOT fan out upgrades — fleet seal
+# is a separate spoken act with its own dispatch.
+# Opt out: HAPI_SKIP_FLEET_PUSH_ON_RESTART=1
+if [[ "${HAPI_FLEET_PUSH_AFTER_RESTART:-}" == "1" ]]; then
+    FLEET_PUSH_BIN="$(dirname "$(readlink -f "$0")")/hapi-fleet-push-at-safe-idle.sh"
+    if [[ -x "$FLEET_PUSH_BIN" ]]; then
+        echo ""
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "  FLEET: soup-tip push-upgrade after remat restart (#382)"
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        # Drain already proved effective WORKING=0; skip re-check (caller may
+        # still show as WORKING while this script runs).
+        "$FLEET_PUSH_BIN" --skip-working-check || {
+            echo "WARN: fleet push-upgrade failed (hub is up; soft keepalive remains)" >&2
+        }
+    else
+        echo "WARN: missing $FLEET_PUSH_BIN — soup tip not force-pushed after remat restart" >&2
+    fi
 fi

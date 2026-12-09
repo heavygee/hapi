@@ -225,5 +225,8 @@ driver_remat_auto_restart_hub() {
     if declare -F driver_remat_lease_teardown >/dev/null 2>&1; then
         driver_remat_lease_teardown
     fi
+    # Soup-kitchen tip lane (#382): arm post-restart force push. Bare restarts
+    # without this env do not fan out (seal is a separate spoken act).
+    export HAPI_FLEET_PUSH_AFTER_RESTART=1
     exec "$restart_bin"
 }

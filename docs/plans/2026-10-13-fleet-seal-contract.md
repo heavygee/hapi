@@ -179,8 +179,8 @@ After download: re-hash bytes; must equal `binaries[].sha256` or abort.
 
 | Class | Examples | Mechanism on spoken seal |
 |-------|----------|--------------------------|
-| `estate-pet` | machines registered on oos hub | local `fleet-latest` → offer trail → **#251 keepalive pull**; deliberate `POST /fleet/push-upgrade` only for alert hosts / explicit waves |
-| `standalone-layer-a` | standalone personal hub CT, public pets | GH `hapi-fleet` → Layer A **self-discover pull** |
+| `estate-hub` / estate pets | machines registered on oos hub | local `fleet-latest` retarget + **deliberate** `hapi-fleet-push-at-safe-idle` (`forceAlert`) on that hub — soft #251 keepalive is reconnect backup only |
+| `standalone-layer-a` | standalone personal hub CT, public pets | GH `hapi-fleet` → Layer A digest-discover → **materialize on that hub** → then **that hub** forceAlert push-upgrade its own runners (#383). Not an oos-centric push. |
 | `cattle-vm-swap` | antevorta, soon `hapi-gc-in` | VM-swap pipeline (disk reattach / new root / front door) — **not** binary in-place |
 
 Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
@@ -206,7 +206,8 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/`.
 2. Point local offer tip pointer → that tip.
-3. Existing #247/#251 path: offer moves → machine-policy runner apply.
+3. **ForceAlert `pushFleetUpgrade` on this hub's active machines** (#383) — same hammer as soup-kitchen tip lane, scoped to *this* hub because it just adopted the sealed tip. Soft #251 keepalive remains reconnect backup.
+4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
 
 ## Operator seal action
 
