@@ -209,6 +209,8 @@ All three block gate 2 identically: **"nothing is broken" ≠ ready to merge.**
 
 **Gate 3 ≠ verdict severity count (Meta 2026-12-09, tip `5861be8fe`):** tip-matched headline **"(N Minor)"** answers "what did the reviewer find"; gate 3 answers "what is still open" via paginated `reviewThreads` (`!isResolved && !isOutdated`). Never derive gate 3 from the severity count - a finding may be body-only, already resolved, or outdated after a tip move. **Incident:** Parent reported 2 NON-outdated from "(2 Minor)" while Meta measured **1** open (`startHappyServer.ts` MCP GET fallthrough); the probe-health Minor was already closed. Over-report is the safer wrong direction but still burns a leaf round. Always list open threads by path:line from the GraphQL walk.
 
+**Silent board absence ≠ done (Meta 2026-12-09):** same failure shape as unpaginated threads and severity-as-gate3 — a silent drop reads as resolved. Meta-daily rows must keep **frozen operator-grant pending** PRs visible (`#2737` / `#2839` / `#2854` Lane B grants) even when Parent is not coding them. When something leaves the board, say **why** (merged / descoped / parked / handed off) — never delete the row without a disposition. One-liner OK: `frozen, operator grant pending ×N`.
+
 **Triage `⚠️ Needs changes` by stage, not headline (Meta 2026-12-08; `@codex` step dropped same day):** both Code-reviewed and Approach-rejected tips share the same emoji. Branch on the stage lines before waking a leaf:
 
 1. **`Code — Reviewed`** (Requirement/Approach Pass) → auto-fix is correct. Findings are concrete file:line defects; expect convergence in one or two rounds. Example: #2741 @ `569834544` cleared 1 Major + 2 Minor in a single tip → `bdb51eca5`.
