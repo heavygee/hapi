@@ -303,6 +303,50 @@ pec_attestation_is_stale() {
     [[ "$head_iso" > "$label_iso" ]]
 }
 
+# pec_bot_verdict_rejects <body>
+# Exit 0 when codex-verdict-parse.mjs positively identifies a NON-clean verdict,
+# in any language. Used as a veto, so a wrong answer here can only block a merge,
+# never allow one.
+#
+# Scoping decision, stated because it is the arguable part: this vetoes on a
+# rejecting VERDICT (parser recognised one and it is not `pass`), NOT on the
+# parser's `clean` flag, and a body the parser cannot parse falls through to the
+# English logic rather than vetoing.
+#
+# Delegating to `clean` — the obvious wiring, and what was recommended — was
+# measured and REGRESSED a case: the parser fails closed to clean=false on a
+# headline with no stage lines (its own test covers "headline only, no stages"),
+# so `**✅ All stages passed**` + `**Findings** - None.` flipped from CLEAN to
+# not-clean. That is the parser being correctly strict about verifying stages,
+# but inheriting it here would make previously-passing clean bodies reject.
+# Vetoing on the verdict closes the demonstrated hole — a needs_changes verdict
+# scored clean — and inherits none of the parser's extra strictness.
+# Full fail-closed (veto on every parse failure) is the stricter option, and for a
+# merge gate that is normally right — but this helper is shared with the chip and
+# runs on every review body, so a format the parser does not yet know would turn
+# every PR not-clean and make gate 4 unpassable. A gate that never passes gets
+# worked around, which is worse than one that is strict. The demonstrated hole is
+# closed either way, because zh verdicts ARE parsed.
+pec_bot_verdict_rejects() {
+    local body="$1" lib_dir parser out
+    [[ -n "$body" ]] || return 1
+    lib_dir="${BASH_SOURCE[0]%/*}"
+    parser="$lib_dir/codex-verdict-parse.mjs"
+    [[ -f "$parser" ]] || return 1
+    command -v node >/dev/null 2>&1 || return 1
+    out="$(printf '%s' "$body" | HAPI_VERDICT_PARSER="$parser" node --input-type=module -e '
+        import { pathToFileURL } from "node:url";
+        const { parseCodexVerdict } = await import(pathToFileURL(process.env.HAPI_VERDICT_PARSER).href);
+        let b = "";
+        process.stdin.setEncoding("utf8");
+        for await (const c of process.stdin) b += c;
+        const r = parseCodexVerdict(b);
+        if (!r || !r.verdict) { console.log("unparsed"); }
+        else { console.log(r.verdict === "pass" ? "pass" : "reject"); }
+    ' 2>/dev/null)" || return 1
+    [[ "$out" == "reject" ]]
+}
+
 pec_bot_body_findings_clean() {
     local body="$1" findings stripped
     # An EXPLICIT verdict outranks findings-section shape. The 2026-11 review
@@ -315,6 +359,29 @@ pec_bot_body_findings_clean() {
     # not absence of objections.
     if printf '%s' "$body" | grep -qE \
         '^\*\*[^*]*Needs changes|[—-][[:space:]]*Needs changes'; then
+        return 1
+    fi
+    # LANGUAGE-INDEPENDENT VETO (2026-12-09). Every check in this function reads
+    # ENGLISH prose, so the #2147 fix above is blind on the language axis — and
+    # we do not choose the language, the bot sets result.language itself.
+    # Reproduced by execution:
+    #   zh '**⚠️ 需要调整** … **实现方向 — 需要调整** … **代码实现 — 未评审**'
+    #     -> this function returned CLEAN
+    #   the same body in English -> not-clean   (so the function works; the hole
+    #                                            is specifically the language)
+    # Path: the zh headline misses the Needs-changes grep, misses the English
+    # "no findings" allowlist, then the awk below looks for a literal
+    # **Findings** heading that a zh body spells 代码实现, extracts nothing, and
+    # `[[ -z "$stripped" ]] && return 0` reads empty findings as clean. That is
+    # exactly the stage rejection that carries NO findings — the shape the bot
+    # emits when requirement/approach fails, which appeared 23 of 23 times in the
+    # archive_peer postmortem. hapi-pr-merge-gate.sh calls this as its final
+    # verdict test, so a zh Approach rejection could reach Ready-YES with the bot
+    # actively rejecting the PR.
+    # This veto can only make the answer STRICTER: it never turns not-clean into
+    # clean. Deliberately NOT fully fail-closed on unparseable bodies — see
+    # pec_bot_verdict_rejects.
+    if pec_bot_verdict_rejects "$body"; then
         return 1
     fi
     if printf '%s' "$body" | grep -qiE \
