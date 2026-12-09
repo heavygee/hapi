@@ -1,5 +1,11 @@
 # #1108 fleet upgrade rollout checklist (honest edition)
 
+> **2026-12:** Fork apply semantics moved — see
+> [`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
+> This checklist remains useful for ghost-RPC / first-generation chicken-egg;
+> do not re-teach "auto fleet-upgrade after one manual restart" as the kitchen
+> tip or seal apply path.
+
 **Audience:** Meta / fleets deploying hub↔runner version governance after [tiann/hapi#1108](https://github.com/tiann/hapi/pull/1108) lands on main.  
 **Status:** draft for collaboration with Peer `7d55ed21` (governance) + Peer #1203 (provenance).  
 **Date:** 2026-08-10  

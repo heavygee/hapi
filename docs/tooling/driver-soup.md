@@ -355,6 +355,11 @@ Pre-push hook blocks `web/src/garden/**` on upstream-PR-bound refs — Garden is
 
 ### Soup hosts vs fleet Upgrade
 
+**Living apply contract:** [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md) —
+soup kitchen tip thrash (remat → force push on kitchen hub) vs spoken fleet seal
+(separate). Soft keepalive is reconnect backup. Bare `hapi-restart-hub` does not
+fan out unless remat armed `HAPI_FLEET_PUSH_AFTER_RESTART=1`.
+
 **Ops call (2026-07-22, meta):** soup-entrypoint hosts are **rebuild-only**. Do **not** expect hub UI Upgrade to move their advertised CLI version.
 
 | Host type | How version moves | Upgrade button |

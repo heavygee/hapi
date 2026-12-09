@@ -1,5 +1,9 @@
 # Fleet upgrade "what's new" in skew banner (#248)
 
+> **Apply lanes (2026-12):** banner notes still ride the offer; primary apply is
+> deliberate push at kitchen tip / seal adoption —
+> [`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
+
 **Status:** v1 implementing alongside #247 deliberate push (parallel track; does not block P0).
 **Issue:** https://github.com/heavygee/hapi/issues/248
 

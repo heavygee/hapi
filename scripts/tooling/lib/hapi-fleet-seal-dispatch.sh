@@ -3,8 +3,9 @@
 # FORK-ONLY. Canon: docs/plans/2026-10-13-fleet-seal-contract.md
 #
 # Types (generic registry — not host-hardcoded):
-#   estate-hub          — optional push-upgrade fan-out
-#   standalone-layer-a  — GH channel already upserted; verify poll URL
+#   estate-hub          — forceAlert push via hapi-fleet-push-at-safe-idle (this hub)
+#   standalone-layer-a  — GH channel already upserted; verify poll URL (subscribers
+#                         materialize + push their own runners — hub #383)
 #   cattle-vm-swap      — plan (default) or apply VM-swap when HAPI_FLEET_CATTLE_APPLY=1
 #
 # Usage (sourced or via hapi-fleet-seal-dispatch):

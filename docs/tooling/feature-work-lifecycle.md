@@ -176,7 +176,7 @@ Manifest format, atomic swap mechanics, DB jiu-jitsu: [`driver-soup.md`](./drive
 | Stage | Meaning |
 |-------|---------|
 | **Ready for operator** | Peer gates passed; links + inline proof delivered |
-| **Operator dogfood OK / fleet seal** | **Operator-spoken only** (not agent-proposed). Phrases: `fleet seal`, `good enough for fleet`, `seal tip <soupTag>`. Means: retarget sealed `fleet-latest` / GH `hapi-fleet` so subscribers **pull** new digests; #258 may still deliberate-**push** alert estate hosts. **And** open the upstream PR if that code is destined upstream. Fork-only tooling gets the fleet half only. Dogfood remat / tip thrash ≠ seal. Agents must ask if unclear; never invent seal. |
+| **Operator dogfood OK / fleet seal** | **Operator-spoken only** (not agent-proposed). Phrases: `fleet seal`, `good enough for fleet`, `seal tip <soupTag>`. Means: retarget sealed `fleet-latest` / GH `hapi-fleet`, then **forceAlert push** on that hub (#258 / `hapi-fleet-push-at-safe-idle`); Layer A subscribers materialize then push **their** runners (#383). Soft keepalive = reconnect backup. **And** open the upstream PR if destined upstream. Dogfood remat / tip thrash ≠ seal (kitchen tip lane is automatic remat tooling - see [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md)). Agents must ask if unclear; never invent seal. |
 | **Operator approved** | Legacy alias for the upstream-PR half of fleet seal (explicit OK to open upstream PR). Prefer the fleet-seal phrases above when both apply. |
 | **Shipped upstream** | PR merged on `tiann/hapi` — **not** the fleet gate (upstream is slow; do not wait on merge to push fleet) |
 | **Post-merge cleanup done** | Session notified; peer dropped soup layer(s); worktree + branch gone (or audit-clean) |
@@ -184,16 +184,9 @@ Manifest format, atomic swap mechanics, DB jiu-jitsu: [`driver-soup.md`](./drive
 | **Done on soup (web-only)** | Manifest layer + rebuild/build-web + **`hapi-verify-web-dist` OK** + operator hard-reload |
 | **Done on soup (hub/cli)** | Rebuild `--verify` + verify-web-dist (if web touched) + **`hapi-restart-hub`** + operator proof on `:3006` |
 
-**Fleet upgrade rule (#247 / #251 / #270 / fork #382 / #383):** `latest` / soup tip is dogfood. Steady state is a **pull** - the box watches the sealed pointer / local offer and decides to take it. Hub-wide policy stays `alert` (banner, no keepalive apply). **Per-machine `auto`** means pull-apply when you can: keepalive retries once the live self-upgrade RPC is registered; transient RPC gaps are not sticky errors. Deliberate `POST /fleet/push-upgrade` is the genuine **push** path - do not call watcher/keepalive paths "push." Soft A6.5 notice is reconnect backup.
+**Fleet upgrade rule:** living canon is [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md) (#247 / #251 / #270 / fork #382 / #383). Short form: discovery may be pull; **apply at tip remat or seal adoption is deliberate `push-upgrade` + `forceAlert` on that hub**. Soft A6.5 / keepalive = reconnect backup. Bare hub restart does not fan out. Remat ≠ seal. Idle-gate: `thinking` defers. Do not gate fleet on upstream merge.
 
-Two force-push **lanes** (same hammer, different triggers — do not conflate):
-
-1. **Soup kitchen tip thrash (oos remat only).** When remat publishes a new dogfood tip, arm `HAPI_FLEET_PUSH_AFTER_RESTART=1` into the patient restart (or call `hapi-fleet-push-at-safe-idle` when restart is skipped and idle). Bare `hapi-restart-hub` for hung hub / env bounce does **not** fan out. Opt out: `HAPI_SKIP_FLEET_PUSH_ON_RESTART=1`.
-2. **Fleet seal adoption.** Spoken seal retargets `fleet-latest` / GH `hapi-fleet`; estate dispatch force-pushes runners on the sealing hub. When a **subscriber** hub materializes that sealed tip (Layer A), it force-pushes **its own** runners (#383). Remat ≠ seal.
-
-Idle-gate: mid-turn (`thinking`) defers; idle sessions are terminated by the restart. Do not gate fleet on upstream merge. Standalone personal hubs are self-contained Layer A pullers - not in oos kitchen tip push unless registered on that hub.
-
-**Fleet seal contract (standalone watchers):** operator seal must retarget `soup-artifacts/fleet-latest` (not dogfood `latest`). Watchers discover via that pointer or GH `manifest.json`; **newness = platform binary sha256 ≠ on-disk** (tag/date/NOTES alone are insufficient — `44ef482d2`). After materialize on that hub, forceAlert push its runners. Canon: [`docs/plans/2026-10-13-fleet-seal-contract.md`](../plans/2026-10-13-fleet-seal-contract.md).
+**Fleet seal contract:** [`2026-10-13-fleet-seal-contract.md`](../plans/2026-10-13-fleet-seal-contract.md) — retarget `fleet-latest` / GH `hapi-fleet` (not dogfood `latest`); newness = platform sha256 ≠ on-disk.
 
 **Ship After Fix (fork):** when your branch is already in the manifest and you pushed **`web/` only**, retip the layer + ping **Meta tooling** to `hapi-driver-rebuild --build-web` — not "wait for the human operator," and not a peer self-serve remat.
 
