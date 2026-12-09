@@ -37,6 +37,20 @@ const LABELS = {
     },
 }
 
+/**
+ * Languages this parser can actually read. Exported so a test can compare it
+ * against upstream's own list rather than trusting the "keep in sync" comment
+ * above — that comment is an instruction to a human, and instructions rot.
+ *
+ * Why it matters (2026-12-09): pec_bot_body_findings_clean now vetoes on this
+ * parser's verdict, which closed the zh false-green. But detectLanguage returns
+ * null for a language absent from LABELS, so no verdict is derived, the veto
+ * does not fire, and the body falls through to the ENGLISH checks — the same
+ * false-green, on a new axis, silently. The instance is closed; the class is not.
+ * A red test the day upstream adds a third language is the whole point.
+ */
+export const SUPPORTED_LANGUAGES = Object.keys(LABELS)
+
 /** Longest-match first so 'Needs clarification' is not shadowed by 'Needs changes'. */
 function statusFromLabel(labels, text) {
     const entries = Object.entries(labels.status).sort((a, b) => b[1].length - a[1].length)
