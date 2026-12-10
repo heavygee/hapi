@@ -41,11 +41,12 @@ describe('SessionRowSummary density', () => {
             </I18nProvider>
         )
         const header = container.querySelector('.session-row-header')
-        expect(header?.className).toContain('flex-wrap')
+        expect(header?.className).toContain('flex-nowrap')
         expect(header?.querySelector('.session-row-title-cluster')).not.toBeNull()
         const title = screen.getByTitle('upstream issue/pr discovery with a long title')
         expect(title.className).toContain('session-row-title')
-        expect(title.className).toContain('min-w-[min(100%,max(12rem,55%))]')
+        expect(title.className).toContain('min-w-0')
+        expect(title.className).toContain('truncate')
     })
 
     it('does not truncate the relative age', () => {
@@ -160,6 +161,30 @@ describe('SessionRowSummary density', () => {
             </I18nProvider>
         )
         expect(screen.getByTestId('session-row-age')).toBeInTheDocument()
+    })
+
+    it('keeps status and todos on the metadata line, with age on the title line', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        todoProgress: { completed: 0, total: 1 },
+                        lastNotify: {
+                            status: 'blocked',
+                            at: Date.now() - 4 * 60 * 60_000,
+                            note: 'stuck',
+                        },
+                    })}
+                />
+            </I18nProvider>
+        )
+        const meta = container.querySelector('.session-row-meta')
+        expect(meta).not.toBeNull()
+        expect(meta?.querySelector('[data-testid="session-row-age"]')).toBeNull()
+        expect(meta?.textContent ?? '').toContain('0/1')
+        expect(meta?.querySelector('[data-testid="session-blocked-chip"]')).not.toBeNull()
+        expect(container.querySelector('.session-row-header [data-testid="session-row-age"]')).not.toBeNull()
+        expect(container.querySelector('.session-row-header [data-testid="session-blocked-chip"]')).toBeNull()
     })
 
     it('still shows incomplete todo progress', () => {

@@ -6,6 +6,7 @@ import {
     SESSION_ROW_PARENT_AFFORDANCE_REM,
     SESSION_ROW_TITLE_MIN_REM,
     SESSION_ROW_TITLE_MIN_SHARE,
+    sessionRowRefChips,
     sessionRowTimeReferent,
     sessionRowVisibleAge,
     shouldShowSessionRowAge,
@@ -23,7 +24,7 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toContain('container-name: session-row')
         expect(css).toContain('@container session-row (max-width: 32rem)')
         expect(css).toContain('flex-basis: 55%')
-        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*flex: 1 0 100%/)
+        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*\.session-row-title/)
     })
 
     it('reserves restored grouping indent and a future flat-mode parent affordance', () => {
@@ -36,6 +37,22 @@ describe('sessionRowDensity width budget', () => {
         expect(shouldStackIssueAndPr(true, false)).toBe(false)
         expect(shouldStackIssueAndPr(false, true)).toBe(false)
         expect(shouldStackIssueAndPr(false, false)).toBe(false)
+    })
+
+    it('names which reference chips a row must reserve space for', () => {
+        expect(sessionRowRefChips(true, true)).toBe('both')
+        expect(sessionRowRefChips(true, false)).toBe('issue')
+        expect(sessionRowRefChips(false, true)).toBe('pr')
+        expect(sessionRowRefChips(false, false)).toBeUndefined()
+    })
+
+    it('keeps reference chips on the metadata line instead of a new row', () => {
+        const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
+        expect(css).toContain('.session-row-meta')
+        expect(css).toContain('.session-row-refs')
+        expect(css).toMatch(/\.session-row-refs[\s\S]*flex-direction:\s*row/)
+        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*\.session-row-refs[\s\S]*position:\s*absolute/)
+        expect(css).toContain('--session-row-ref-reserve')
     })
 })
 

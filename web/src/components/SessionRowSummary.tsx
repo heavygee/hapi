@@ -354,31 +354,15 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <div className="session-row-title-cluster flex min-w-[min(12rem,100%)] flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <div className="session-row-header flex min-w-0 flex-nowrap items-center gap-x-2">
+                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2">
                         <div
-                            className={`session-row-title min-w-[min(100%,max(12rem,55%))] flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`session-row-title min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
                             data-testid="session-row-title"
                         >
                             {sessionName}
                         </div>
-                        {blocked && blockedLabel ? (
-                            <span
-                                data-testid="session-blocked-chip"
-                                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
-                                    blocked.stale
-                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                        : sessionBlockedIsError(blocked)
-                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
-                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                                }`}
-                                title={blocked.note ?? blockedLabel}
-                                aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
-                            >
-                                {blockedLabel}
-                            </span>
-                        ) : null}
                         {showIssueChip && linkedIssue ? <IssueRefChip ref={linkedIssue} /> : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
@@ -447,42 +431,22 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    {/* overflow-visible so the PR chip HoverTooltip is not clipped */}
-                    <div className={`ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
-                        {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                {todoProgress.completed}/{todoProgress.total}
-                            </span>
-                        ) : null}
-                        {/* The blocked chip already names the reason; repeating
-                            "pending N" here just crowds the title out of a narrow row. */}
-                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
-                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                                {t('session.item.pending')} {s.pendingRequestsCount}
-                            </span>
-                        ) : null}
-                        {primaryPrRef && showPrChip ? (
-                            <SessionPrChip
-                                refs={s.metadata?.externalRefs}
-                                displayProfile={prChipDisplay}
-                                nowMs={prNowMs}
-                                interactive={false}
-                            />
-                        ) : null}
-                        {showAge && visibleAge ? (
-                            <span
-                                className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
-                                    emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
-                                }`}
-                                title={timeTitle}
-                                data-testid="session-row-age"
-                                data-time-referent={timeReferent}
-                            >
-                                {visibleAge}
-                            </span>
-                        ) : null}
-                    </div>
+                    {(showAge && visibleAge) || trailingClassName ? (
+                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
+                            {showAge && visibleAge ? (
+                                <span
+                                    className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
+                                        emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
+                                    }`}
+                                    title={timeTitle}
+                                    data-testid="session-row-age"
+                                    data-time-referent={timeReferent}
+                                >
+                                    {visibleAge}
+                                </span>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
                 {attachedJob && jobProgressLabel ? (
                     <div
@@ -572,20 +536,64 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                 ) : null}
-                {projectLabel || machineLabel ? (
-                    <div className="truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
-                        {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                <div className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs">
+                    {blocked && blockedLabel ? (
+                        <span
+                            data-testid="session-blocked-chip"
+                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                blocked.stale
+                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                    : sessionBlockedIsError(blocked)
+                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                            }`}
+                            title={blocked.note ?? blockedLabel}
+                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                        >
+                            {blockedLabel}
+                        </span>
+                    ) : null}
+                    {projectLabel || machineLabel ? (
+                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
+                            {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                        </div>
+                    ) : showPath || worktreeLabel ? (
+                        <div
+                            className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
+                            title={worktreeLabel
+                                ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
+                                : undefined}
+                        >
+                            {worktreeLabel ?? s.metadata?.path ?? s.id}
+                        </div>
+                    ) : (
+                        <div className="min-w-0 flex-1" />
+                    )}
+                    {/* overflow-visible so the PR chip HoverTooltip is not clipped */}
+                    <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs">
+                        {todoProgress ? (
+                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3" />
+                                {todoProgress.completed}/{todoProgress.total}
+                            </span>
+                        ) : null}
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
+                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                                {t('session.item.pending')} {s.pendingRequestsCount}
+                            </span>
+                        ) : null}
+                        {primaryPrRef && showPrChip ? (
+                            <SessionPrChip
+                                refs={s.metadata?.externalRefs}
+                                displayProfile={prChipDisplay}
+                                nowMs={prNowMs}
+                                interactive={false}
+                            />
+                        ) : null}
                     </div>
-                ) : showPath || worktreeLabel ? (
-                    <div
-                        className="truncate text-xs text-[var(--app-hint)]"
-                        title={worktreeLabel
-                            ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                            : undefined}
-                    >
-                        {worktreeLabel ?? s.metadata?.path ?? s.id}
-                    </div>
-                ) : null}
+                </div>
             </div>
         </div>
     )

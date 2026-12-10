@@ -106,6 +106,9 @@ describe('SessionList row density', () => {
         const pr = await screen.findByTestId('session-pr-chip')
         const stack = screen.getByTestId('session-row-ref-stack')
         expect(stack).toHaveAttribute('data-stacked', '1')
+        expect(stack.className).toContain('session-row-refs')
+        expect(stack.className).toContain('flex-row')
+        expect(issue.closest('.session-list-row')).toHaveAttribute('data-ref-chips', 'both')
         expect(stack.contains(issue)).toBe(true)
         expect(stack.contains(pr)).toBe(true)
         expect(issue.closest('[role="button"]')).toBeNull()
@@ -142,6 +145,7 @@ describe('SessionList row density', () => {
 
         const issue = await screen.findByTestId('issue-ref-chip')
         expect(issue).toBeInTheDocument()
+        expect(issue.closest('.session-list-row')).toHaveAttribute('data-ref-chips', 'issue')
         const stack = screen.queryByTestId('session-row-ref-stack')
         if (stack) {
             expect(stack).toHaveAttribute('data-stacked', '0')
