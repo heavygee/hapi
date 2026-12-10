@@ -275,6 +275,12 @@ export const MetadataSchema = z.object({
         machineId: z.string().min(1),
         sessionId: z.string().min(1)
     }).optional().catch(undefined),
+    // Native museai-acp ACP session id (session/load when persistence is on).
+    museaiSessionId: z.string().optional(),
+    museaiConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),

@@ -230,6 +230,24 @@ const dsh = defineFlavor({
     steering: null,
 })
 
+const museai = defineFlavor({
+    label: 'Muse.ai',
+    supportsModelChange: false,
+    modelField: null,
+    settingsFields: [],
+    effort: null,
+    permissionReplyStyle: 'generic',
+    // museai-acp owns local tool approval via ACP request_permission; HAPI
+    // still bridges those prompts through AcpPermissionHandler.
+    permissionModes: [],
+    launchPermissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    decisionToolNamePrefix: null,
+    ownPermissionFormState: false,
+    migratesYoloToggle: false,
+    creatable: true,
+    steering: null,
+})
+
 const copilot = defineFlavor({
     label: 'Copilot',
     supportsModelChange: true,
@@ -350,7 +368,7 @@ const pi = defineFlavor({
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dsh, museai, copilot, cursor, gemini, grok, kimi, opencode, pi,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

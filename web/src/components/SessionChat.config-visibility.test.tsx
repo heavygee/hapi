@@ -117,7 +117,7 @@ afterEach(() => {
 })
 
 const FLAVORS = [
-    'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+    'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor',
     'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
 ] as const
 
