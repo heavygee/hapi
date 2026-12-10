@@ -2007,9 +2007,32 @@ layers:
   # tooling, and the fix belongs in the layer. Precedent today:
   # driver/hub-backed-cold-resume was pulled the same way and re-enabled within
   # hours once its owner fixed it.
-  # - branch: driver/session-search-pr-number
-  #   sentinel: collectPrimaryPrSearchValues
-  #   sentinel_path: web/src/lib/sessionListSearch.ts
+  #
+  # UN-PARKED 2026-12-10, retipped to 0222f6d6e. Owner restored the active-first
+  # tiebreak explicitly (hasActiveSession compared before the order-key fallback —
+  # verified present at the new tip) and reports 22/22 locally across
+  # sessionListSearch.test.ts and SessionList.order.test.tsx.
+  #
+  # Their root cause is sharper than my diagnosis and worth keeping: a full-file
+  # checkout from the upstream feat tip OVERWROTE the soup's
+  # rankSessionGroupsBySearchRelevance, which already carried the pinned/active/
+  # recency tiebreak. So this was not a deliberate behaviour change — it was soup
+  # work silently reverted by taking a whole file from a tree that never had it.
+  # That is the wholesale-overwrite class, and it is why "graft the intent, do not
+  # copy the file" is the rule for anything that exists on both sides.
+  #
+  # Also correcting MY advice: I offered "return 0 on tie and let the stable sort
+  # preserve input order" as an option. That would NOT have worked — the input
+  # order was already archived-first, so preserving it preserves the bug. Only the
+  # explicit active-first comparison fixes it. Note for next time: "let the stable
+  # sort preserve it" is only a fix when the input order is already correct, and I
+  # did not check that before suggesting it.
+  #
+  # Upstream feat/session-search-pr-number intentionally differs — its test expects
+  # the opposite order, which is correct for that tree. Do not reconcile them.
+  - branch: driver/session-search-pr-number
+    sentinel: collectPrimaryPrSearchValues
+    sentinel_path: web/src/lib/sessionListSearch.ts
 
   # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
   # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ cc1ac4cd4
