@@ -2057,8 +2057,10 @@ layers:
   # (1 commit / 10 files vs that tip). Re-thin after dogfood bump.
   # Retip after two-line rows: 9444623d8, cut from previously landed bb2a385a0,
   # which is in tip 56fe90066 (1 commit / 7 files vs merge-base bb2a385a0).
-  # Tip-unique: session-row-ref-stack; SESSION_ROW_TITLE_MIN_SHARE.
+  # Retip after compact ages: 511c14c9e, cut from previously landed 9444623d8,
+  # which is in tip 8b101db2f (1 commit / 12 files vs merge-base 9444623d8).
+  # Tip-unique: session.time.compact.minutes
   # Worktree: ~/coding/hapi/worktrees/session-row-density
   - branch: driver/384-session-row-density
-    sentinel: SESSION_ROW_TITLE_MIN_SHARE
-    sentinel_path: web/src/lib/sessionRowDensity.ts
+    sentinel: session.time.compact.minutes
+    sentinel_path: web/src/lib/locales/en.ts
