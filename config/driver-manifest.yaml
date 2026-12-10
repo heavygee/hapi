@@ -2052,6 +2052,8 @@ layers:
   # 2026-12-10 heavygee/hapi#384 — session-row density.
   # Thin tip on soup HEAD 3b64855be: driver/384-session-row-density @ c7a1d654e
   # (1 commit / 11 files). Web-only: remat --build-web.
+  # Retip after visible age labels: bb2a385a0 on soup HEAD f04ccffec
+  # (1 commit / 10 files vs that tip). Re-thin after dogfood bump.
   # Tip-unique: session-row-ref-stack; SESSION_ROW_TITLE_MIN_SHARE.
   # Worktree: ~/coding/hapi/worktrees/session-row-density
   - branch: driver/384-session-row-density
