@@ -1983,9 +1983,33 @@ layers:
   # 2026-12-10: retipped after remat caught full-file overlay wiping soup
   # active-first group tiebreak (SessionList.order.test).
   # Session: Peer #2842 session search PR numbers
-  - branch: driver/session-search-pr-number
-    sentinel: collectPrimaryPrSearchValues
-    sentinel_path: web/src/lib/sessionListSearch.ts
+  # PARKED 2026-12-10 by tooling/meta (cbd1073e) — fails the suite, so leaving it
+  # enabled blocks EVERY other layer. Re-enable by uncommenting once fixed; the
+  # branch and sentinel are untouched and the sentinel preflighted clean.
+  #
+  #     FAIL web/src/components/SessionList.order.test.tsx
+  #          > keeps the default project order for equally relevant search results
+  #     expected ['liveOlder','archivedNewer'], got ['archivedNewer','liveOlder']
+  #
+  # Cause, from the layer's own diff: it removed the active-first tiebreak and
+  # replaced it with `return compareSessionsByOrderKeyDesc(a, b)` under the comment
+  # "groups is already in stable list order; stable sort preserves it". But the tie
+  # is no longer a tie — returning a recency comparison makes the sort actively
+  # reorder, so a newer ARCHIVED row overtakes a live one. A stable sort preserves
+  # input order only when the comparator returns 0.
+  #
+  # The failing test predates both this layer and museai, and its own comment says
+  # active-first is deliberate. So this is an intent regression the suite caught,
+  # not a flaky test. Owner notified with two remedies (return 0 on tie, or keep
+  # active-first before the order-key fallback).
+  #
+  # Parked rather than healed: a soup-heal would hide a live UX regression behind
+  # tooling, and the fix belongs in the layer. Precedent today:
+  # driver/hub-backed-cold-resume was pulled the same way and re-enabled within
+  # hours once its owner fixed it.
+  # - branch: driver/session-search-pr-number
+  #   sentinel: collectPrimaryPrSearchValues
+  #   sentinel_path: web/src/lib/sessionListSearch.ts
 
   # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
   # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ cc1ac4cd4
