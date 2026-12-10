@@ -29,6 +29,7 @@ import { hasUrgentModelError } from '@/components/ModelErrorBanner'
 import {
     sessionRowTimeReferent,
     sessionRowTimeTitle,
+    sessionRowVisibleAge,
     shouldShowSessionRowAge,
 } from '@/lib/sessionRowDensity'
 
@@ -62,18 +63,19 @@ function getTodoProgress(session: SessionSummary): { completed: number; total: n
 function formatCodexImportedRelativeTime(
     value: number,
     t: (key: string, params?: Record<string, string | number>) => string
-): string | null {
+): { label: string; named: boolean } | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms)) return null
     const delta = Date.now() - ms
-    if (delta < 60_000) return t('session.time.importedFromCodex.justNow')
+    if (delta < 60_000) return { label: t('session.time.importedFromCodex.justNow'), named: true }
     const minutes = Math.floor(delta / 60_000)
-    if (minutes < 60) return t('session.time.importedFromCodex.minutesAgo', { n: minutes })
+    if (minutes < 60) return { label: t('session.time.importedFromCodex.minutesAgo', { n: minutes }), named: true }
     const hours = Math.floor(minutes / 60)
-    if (hours < 24) return t('session.time.importedFromCodex.hoursAgo', { n: hours })
+    if (hours < 24) return { label: t('session.time.importedFromCodex.hoursAgo', { n: hours }), named: true }
     const days = Math.floor(hours / 24)
-    if (days < 7) return t('session.time.importedFromCodex.daysAgo', { n: days })
-    return formatRelativeTime(value, t)
+    if (days < 7) return { label: t('session.time.importedFromCodex.daysAgo', { n: days }), named: true }
+    const fallback = formatRelativeTime(value, t)
+    return fallback ? { label: fallback, named: false } : null
 }
 
 function getSessionTimeStamp(session: SessionSummary, importedAt: number | null): number | null {
@@ -86,14 +88,16 @@ function getSessionTimeLabel(
     importedAt: number | null,
     t: (key: string, params?: Record<string, string | number>) => string,
     showStoppedTime: boolean
-): string | null {
+): { label: string; importAgeAlreadyNamed: boolean } | null {
     if (importedAt !== null) {
-        return formatCodexImportedRelativeTime(importedAt, t)
+        const imported = formatCodexImportedRelativeTime(importedAt, t)
+        return imported ? { label: imported.label, importAgeAlreadyNamed: imported.named } : null
     }
     // In a list ordering stopped sessions by stop time (Active first), a stopped
     // row shows that time: its stop time when later than its last update.
     const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
-    return formatRelativeTime(time, t)
+    const label = formatRelativeTime(time, t)
+    return label ? { label, importAgeAlreadyNamed: false } : null
 }
 
 const PRESENCE_BADGE_CLASS = {
@@ -226,7 +230,8 @@ export function SessionRowSummary(props: {
     // why the presence audit is the only thing that noticed it going missing.
     const timeStamp = getSessionTimeStamp(s, importedAt)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
-    const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabel = timeLabelParts?.label ?? null
     const timeReferent = sessionRowTimeReferent({
         imported: importedAt !== null,
         showStoppedTime,
@@ -273,6 +278,22 @@ export function SessionRowSummary(props: {
         thinking: Boolean(s.thinking),
         unread: isUnread,
     })
+    const visibleAge = timeLabel
+        ? sessionRowVisibleAge({
+            referent: timeReferent,
+            relativeLabel: timeLabel,
+            importAgeAlreadyNamed: timeLabelParts?.importAgeAlreadyNamed ?? false,
+            blockedAge: (() => {
+                if (!blocked) return null
+                const blockedAge = formatRelativeTime(blocked.at, t)
+                // Same rounded age as the row clock: repeating it spends width
+                // without naming a different instant.
+                if (!blockedAge || blockedAge === timeLabel) return null
+                return blockedAge
+            })(),
+            t,
+        })
+        : null
     const requestKind = urgentAttention
         ? attention.kind as 'permission' | 'input'
         : s.active && (s.pendingRequestsCount ?? 0) > 0
@@ -449,7 +470,7 @@ export function SessionRowSummary(props: {
                                 interactive={false}
                             />
                         ) : null}
-                        {showAge && timeLabel ? (
+                        {showAge && visibleAge ? (
                             <span
                                 className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
                                     emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
@@ -458,7 +479,7 @@ export function SessionRowSummary(props: {
                                 data-testid="session-row-age"
                                 data-time-referent={timeReferent}
                             >
-                                {timeLabel}
+                                {visibleAge}
                             </span>
                         ) : null}
                     </div>
