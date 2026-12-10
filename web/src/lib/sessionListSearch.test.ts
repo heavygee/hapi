@@ -278,3 +278,76 @@ describe('sessionMatchesQuery multi-word inclusion (shared callers)', () => {
         expect(sessionMatchesQuery(session, 'home assistant', 'oos')).toBe(false)
     })
 })
+
+describe('primary GitHub PR search (#2842)', () => {
+    const primaryPr = {
+        kind: 'github_pr' as const,
+        repo: 'tiann/hapi',
+        number: 2831,
+        url: 'https://github.com/tiann/hapi/pull/2831',
+        role: 'primary' as const,
+    }
+
+    function sessionWithPrimaryPr(id: string, updatedAt = 100): SessionSummary {
+        return makeSession({
+            id,
+            updatedAt,
+            metadata: {
+                path: '/work/coding/hapi/worktrees/unrelated',
+                name: 'unrelated feature peer',
+                externalRefs: [primaryPr],
+            },
+        })
+    }
+
+    it('weights pr above path and id (near summary)', () => {
+        // Regression guard on the design contract — not a repro of the gap alone.
+        expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBe(SESSION_SEARCH_FIELD_WEIGHTS.summary)
+        expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.path)
+        expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.id)
+    })
+
+    it('matches bare number, #number, and owner/repo#number', () => {
+        // Matching coverage — proves the three indexed forms; ranking is tested below.
+        const linked = sessionWithPrimaryPr('pr-linked')
+        expect(sessionMatchesQuery(linked, '2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(linked, '#2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(linked, 'tiann/hapi#2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(linked, '9999', 'oos')).toBe(false)
+    })
+
+    it('ranks a primary-PR hit above a session whose id contains the same digits', () => {
+        // Valuable gap test: incidental UUID digit run must lose to a real PR attach.
+        const withPr = sessionWithPrimaryPr('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 100)
+        const idCollision = makeSession({
+            id: 'ffffffff-2831-aaaa-bbbb-cccccccccccc',
+            updatedAt: 99_000,
+            metadata: {
+                path: '/work/other',
+                name: 'newer unrelated session',
+            },
+        })
+        const corpus = [idCollision, withPr]
+        const index = buildSessionSearchScoreIndex(corpus, '2831', () => 'oos')
+
+        expect(index.matchedIds.has(withPr.id)).toBe(true)
+        expect(index.matchedIds.has(idCollision.id)).toBe(true)
+        expect(index.scores.get(withPr.id) ?? 0).toBeGreaterThan(index.scores.get(idCollision.id) ?? 0)
+        expect(sortSessionsBySearchRelevance(corpus, index)[0]?.id).toBe(withPr.id)
+    })
+
+    it('ranks a primary-PR hit above a path that embeds the same digits', () => {
+        const withPr = sessionWithPrimaryPr('pr-over-path', 100)
+        const pathCollision = makeSession({
+            id: 'path-digits',
+            updatedAt: 99_000,
+            metadata: {
+                path: '/tmp/build-2831-artifacts',
+                name: 'path only collision',
+            },
+        })
+        const index = buildSessionSearchScoreIndex([pathCollision, withPr], '2831', () => 'oos')
+        expect(index.scores.get(withPr.id) ?? 0).toBeGreaterThan(index.scores.get(pathCollision.id) ?? 0)
+        expect(sortSessionsBySearchRelevance([pathCollision, withPr], index)[0]?.id).toBe(withPr.id)
+    })
+})
