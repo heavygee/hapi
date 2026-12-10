@@ -95,39 +95,46 @@ describe('sessionRowDensity relative time', () => {
         }
         expect(sessionRowVisibleAge({
             referent: 'lastActivity',
-            relativeLabel: '23h ago',
+            relativeLabel: '23h',
             importAgeAlreadyNamed: false,
             blockedAge: null,
             t,
-        })).toBe('23h ago')
+        })).toBe('23h')
         expect(sessionRowVisibleAge({
             referent: 'stoppedAt',
-            relativeLabel: '23h ago',
+            relativeLabel: '23h',
             importAgeAlreadyNamed: false,
             blockedAge: null,
             t,
-        })).toBe('stopped 23h ago')
+        })).toBe('stopped 23h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: 'imported from Codex 3h ago',
+            relativeLabel: 'imported from Codex 3h',
             importAgeAlreadyNamed: true,
             blockedAge: null,
             t,
-        })).toBe('imported from Codex 3h ago')
+        })).toBe('imported from Codex 3h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: '2w ago',
+            relativeLabel: '2w',
             importAgeAlreadyNamed: false,
             blockedAge: null,
             t,
-        })).toBe('imported 2w ago')
+        })).toBe('imported 2w')
+    })
+
+    it('keeps blocked-since off the visible age', () => {
+        const t = (key: string, params?: Record<string, string | number>) => {
+            if (key === 'session.time.visible.blocked') return `blocked ${params?.time}`
+            return key
+        }
         expect(sessionRowVisibleAge({
             referent: 'lastActivity',
-            relativeLabel: '23h ago',
+            relativeLabel: '12m',
             importAgeAlreadyNamed: false,
-            blockedAge: '4h ago',
+            blockedAge: '11m',
             t,
-        })).toBe('23h ago · blocked 4h ago')
+        })).toBe('12m')
     })
 
     it('hides the age while a turn is running unless the row is unread', () => {
