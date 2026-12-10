@@ -2035,8 +2035,8 @@ layers:
     sentinel_path: web/src/lib/sessionListSearch.ts
 
   # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
-  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ cc1ac4cd4
-  # (+1 commit / ~23 files). Registers hapi museai + shared AgentFlavor museai.
+  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ dcb11db05
+  # (+2 commits / ~23 files). Registers hapi museai + shared AgentFlavor museai.
   # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
   # Tip-unique: createMuseaiBackend
   # Upstream PR branch: feat/museai-acp-flavor
