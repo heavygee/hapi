@@ -22,6 +22,14 @@ export function shouldStackIssueAndPr(hasIssue: boolean, hasPr: boolean): boolea
     return hasIssue && hasPr
 }
 
+/** Which reference chips the metadata line must leave room for. */
+export function sessionRowRefChips(hasIssue: boolean, hasPr: boolean): 'both' | 'issue' | 'pr' | undefined {
+    if (hasIssue && hasPr) return 'both'
+    if (hasIssue) return 'issue'
+    if (hasPr) return 'pr'
+    return undefined
+}
+
 export type SessionRowTimeReferent = 'lastActivity' | 'stoppedAt' | 'importedFromCodex'
 
 export function sessionRowTimeReferent(opts: {
