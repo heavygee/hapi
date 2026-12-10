@@ -1,0 +1,76 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+    SESSION_ROW_MEMBER_INDENT_REM,
+    SESSION_ROW_PARENT_AFFORDANCE_REM,
+    SESSION_ROW_TITLE_MIN_REM,
+    SESSION_ROW_TITLE_MIN_SHARE,
+    sessionRowTimeReferent,
+    shouldShowSessionRowAge,
+    shouldStackIssueAndPr,
+} from './sessionRowDensity'
+
+describe('sessionRowDensity width budget', () => {
+    it('gives the title a guaranteed minimum share and floor', () => {
+        expect(SESSION_ROW_TITLE_MIN_SHARE).toBe(0.55)
+        expect(SESSION_ROW_TITLE_MIN_REM).toBe(12)
+    })
+
+    it('lets the title take the first line on sidebar and Quest widths', () => {
+        const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
+        expect(css).toContain('container-name: session-row')
+        expect(css).toContain('@container session-row (max-width: 32rem)')
+        expect(css).toContain('flex-basis: 55%')
+        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*flex: 1 0 100%/)
+    })
+
+    it('reserves restored grouping indent and a future flat-mode parent affordance', () => {
+        expect(SESSION_ROW_MEMBER_INDENT_REM).toBe(2.125)
+        expect(SESSION_ROW_PARENT_AFFORDANCE_REM).toBeGreaterThan(0)
+    })
+
+    it('stacks issue and PR chips only when both are present', () => {
+        expect(shouldStackIssueAndPr(true, true)).toBe(true)
+        expect(shouldStackIssueAndPr(true, false)).toBe(false)
+        expect(shouldStackIssueAndPr(false, true)).toBe(false)
+        expect(shouldStackIssueAndPr(false, false)).toBe(false)
+    })
+})
+
+describe('sessionRowDensity relative time', () => {
+    it('names last activity as the default referent', () => {
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: false,
+            active: true,
+        })).toBe('lastActivity')
+    })
+
+    it('names stop time when Active-first orders a stopped row by it', () => {
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+        })).toBe('stoppedAt')
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: true,
+        })).toBe('lastActivity')
+    })
+
+    it('names Codex import age while the import marker is set', () => {
+        expect(sessionRowTimeReferent({
+            imported: true,
+            showStoppedTime: false,
+            active: true,
+        })).toBe('importedFromCodex')
+    })
+
+    it('hides the age while a turn is running unless the row is unread', () => {
+        expect(shouldShowSessionRowAge({ thinking: true, unread: false })).toBe(false)
+        expect(shouldShowSessionRowAge({ thinking: true, unread: true })).toBe(true)
+        expect(shouldShowSessionRowAge({ thinking: false, unread: false })).toBe(true)
+    })
+})

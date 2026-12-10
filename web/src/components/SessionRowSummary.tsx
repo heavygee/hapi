@@ -26,6 +26,11 @@ import {
     isAttachedJobStale
 } from '@/lib/attachedJob'
 import { hasUrgentModelError } from '@/components/ModelErrorBanner'
+import {
+    sessionRowTimeReferent,
+    sessionRowTimeTitle,
+    shouldShowSessionRowAge,
+} from '@/lib/sessionRowDensity'
 
 function BulbIcon(props: { className?: string }) {
     return (
@@ -222,6 +227,11 @@ export function SessionRowSummary(props: {
     const timeStamp = getSessionTimeStamp(s, importedAt)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeReferent = sessionRowTimeReferent({
+        imported: importedAt !== null,
+        showStoppedTime,
+        active: s.active,
+    })
     const primaryPrRef = githubPrAwarenessEnabled
         ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
         : null
@@ -242,6 +252,8 @@ export function SessionRowSummary(props: {
     // without either signal having to win.
     const blocked = getSessionBlockedState(s, { now: nowMs })
     const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
+    const blockedSinceAbsolute = blocked ? formatAbsoluteDateTime(blocked.at) : null
+    const timeTitle = sessionRowTimeTitle(timeReferent, timeAbsolute, blockedSinceAbsolute, t)
 
     // Presence represents work and connection state on the agent icon. Work
     // that outlives the `thinking` flag — background tasks (e.g. a background
@@ -256,6 +268,10 @@ export function SessionRowSummary(props: {
     const isUnread = sessionIsUnread(s, {
         lastSeenAt: getSessionLastSeenAt(s.id),
         manualUnreadAt: getSessionManualUnreadAt(s.id, s.readState),
+    })
+    const showAge = Boolean(timeLabel) && shouldShowSessionRowAge({
+        thinking: Boolean(s.thinking),
+        unread: isUnread,
     })
     const requestKind = urgentAttention
         ? attention.kind as 'permission' | 'input'
@@ -317,11 +333,12 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                <div className="session-row-header flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <div className="session-row-title-cluster flex min-w-[min(12rem,100%)] flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
                         <div
-                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`session-row-title min-w-[min(100%,max(12rem,55%))] flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
+                            data-testid="session-row-title"
                         >
                             {sessionName}
                         </div>
@@ -410,7 +427,7 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                     {/* overflow-visible so the PR chip HoverTooltip is not clipped */}
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
+                    <div className={`ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />
@@ -432,13 +449,14 @@ export function SessionRowSummary(props: {
                                 interactive={false}
                             />
                         ) : null}
-                        {timeLabel ? (
+                        {showAge && timeLabel ? (
                             <span
-                                className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
+                                className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
                                     emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                 }`}
-                                title={timeAbsolute ?? undefined}
+                                title={timeTitle}
                                 data-testid="session-row-age"
+                                data-time-referent={timeReferent}
                             >
                                 {timeLabel}
                             </span>

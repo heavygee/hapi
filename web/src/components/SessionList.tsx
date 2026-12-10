@@ -104,6 +104,7 @@ import { KitchenStatusChip } from '@/components/KitchenStatusChip'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { IssueRefChip } from '@/components/IssueRefChip'
+import { shouldStackIssueAndPr } from '@/lib/sessionRowDensity'
 import { getLinkedGithubIssue, type BoardItemMatch } from '@/lib/externalRefs'
 import { Spinner } from '@/components/Spinner'
 import { useToast, useAddToast } from '@/lib/toast-context'
@@ -2544,7 +2545,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
                 className={cn(
-                    'session-list-item session-list-row relative flex w-full items-start gap-1 rounded-lg py-2 pr-2 transition-colors',
+                    'session-list-item session-list-row relative flex w-full flex-wrap items-start gap-1 rounded-lg py-2 pr-2 transition-colors',
                     groupSummary ? 'flex-wrap' : '',
                     selected ? 'bg-[var(--app-secondary-bg)]' : '',
                     // Reserve the rail width on every row so blocked rows do
@@ -2585,7 +2586,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         pendingRequestPressedRef.current = event.target instanceof Element
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
-                    className="session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg cursor-pointer"
+                    className="session-row-control group/session-row flex min-w-[min(12rem,100%)] flex-1 flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg cursor-pointer"
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
                     aria-describedby={describedBy}
@@ -2613,30 +2614,63 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         showStoppedTime={showStoppedTime}
                     />
                 </div>
-                {linkedIssue ? (
-                    <IssueRefChip
-                        ref={linkedIssue}
-                        className="mt-0.5 shrink-0"
-                        boardMatch={linkedIssueBoardMatch}
-                        onOpenBoardItem={onOpenBoardItem}
-                    />
-                ) : null}
-                {githubPrAwarenessEnabled && primaryPrRef ? (
+                {shouldStackIssueAndPr(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef)) ? (
                     <div
-                        data-testid="session-pr-chip-wrap"
-                        className="flex shrink-0 items-center self-start py-2 pr-2"
+                        data-testid="session-row-ref-stack"
+                        data-stacked="1"
+                        className="ml-auto flex shrink-0 flex-col items-end justify-start gap-0.5 self-start py-0.5"
                         style={hasQuickAction
                             ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
                             : undefined}
                     >
-                        <SessionPrChip
-                            refs={s.metadata?.externalRefs}
-                            displayProfile={prChipDisplay}
-                            nowMs={prNowMs}
-                            interactive
-                        />
+                        {linkedIssue ? (
+                            <IssueRefChip
+                                ref={linkedIssue}
+                                className="shrink-0"
+                                boardMatch={linkedIssueBoardMatch}
+                                onOpenBoardItem={onOpenBoardItem}
+                            />
+                        ) : null}
+                        <div
+                            data-testid="session-pr-chip-wrap"
+                            className="flex shrink-0 items-center self-end"
+                        >
+                            <SessionPrChip
+                                refs={s.metadata?.externalRefs}
+                                displayProfile={prChipDisplay}
+                                nowMs={prNowMs}
+                                interactive
+                            />
+                        </div>
                     </div>
-                ) : null}
+                ) : (
+                    <>
+                        {linkedIssue ? (
+                            <IssueRefChip
+                                ref={linkedIssue}
+                                className="mt-0.5 shrink-0"
+                                boardMatch={linkedIssueBoardMatch}
+                                onOpenBoardItem={onOpenBoardItem}
+                            />
+                        ) : null}
+                        {githubPrAwarenessEnabled && primaryPrRef ? (
+                            <div
+                                data-testid="session-pr-chip-wrap"
+                                className="flex shrink-0 items-center self-start py-2 pr-2"
+                                style={hasQuickAction
+                                    ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
+                                    : undefined}
+                            >
+                                <SessionPrChip
+                                    refs={s.metadata?.externalRefs}
+                                    displayProfile={prChipDisplay}
+                                    nowMs={prNowMs}
+                                    interactive
+                                />
+                            </div>
+                        ) : null}
+                    </>
+                )}
                 {hasQuickAction ? (
                     <div className="session-row-quick-action absolute right-1 top-1.5 items-center gap-0.5">
                         {showQuickUnpin ? (
