@@ -480,6 +480,23 @@ pec_decide_emoji() {
         bot_stale="${16:-0}" merge_state_raw="${17:-}" checks_inherited="${18:-0}" \
         merged_on_base="${19:-}"
 
+    # POSITIONAL 19 WAS UNREACHABLE AND THE GUARD BELOW NEVER FIRED (fixed
+    # 2026-12-10). Every merged-path caller passes 12 arguments, so supplying the
+    # 19th meant filling six unrelated slots — awkward enough that the guard was
+    # written and never wired. Measured: `grep -rn merged_on_base scripts/`
+    # returned 3 hits, ALL inside this file. Zero callers. Meanwhile #362 was
+    # being chipped 🔧 with the destructive cleanup brief and its owning session
+    # had to refuse it in writing.
+    #
+    # So it is readable from the environment as well. A caller that has done the
+    # ancestry check exports PEC_MERGED_ON_BASE=0|1 and needs to know nothing
+    # about argument order. Env wins over the positional when both are set,
+    # because only a caller that deliberately exported it has actually checked.
+    # Tri-state is preserved: unset/"" still means "nobody checked".
+    if [[ -n "${PEC_MERGED_ON_BASE:-}" ]]; then
+        merged_on_base="${PEC_MERGED_ON_BASE}"
+    fi
+
     if [[ "$data_unavailable" == "1" ]]; then
         printf '%s\t%s' "?" "GitHub data unavailable this run — retry sweep (title unchanged)"
         return

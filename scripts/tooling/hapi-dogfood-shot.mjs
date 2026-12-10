@@ -268,10 +268,14 @@ async function main() {
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
     })
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    const page = await browser.newPage({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'dark',
+    })
 
     await page.addInitScript(({ key, token }) => {
         localStorage.setItem(key, token)
+        localStorage.setItem('hapi-appearance', 'dark')
     }, { key: `hapi_access_token::${auth.hubUrl}`, token: auth.cliApiToken })
 
     let targetUrl = `${auth.hubUrl}/sessions/${args.session}`

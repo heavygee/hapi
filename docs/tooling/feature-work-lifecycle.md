@@ -414,6 +414,12 @@ Peer stack and soup are **both** required for normal feature work. They solve di
 then `pr-attach-proof` at PR time. This section is the HAPI product-workflow
 deep dive of the same contract.
 
+**Dark mode:** capture operator-facing PNG and MP4 proof in dark mode. Set
+`localStorage` `hapi-appearance` to `dark` before load, and Playwright
+`colorScheme: 'dark'`. Headless Chromium defaults to light. Light-mode proof
+is a failed snapshot unless the change under review is itself a light-mode
+behavior.
+
 **Soup dogfood after web remat:** `hapi-session-open-smoke` (mount) **and**
 `hapi-session-send-smoke` (type + Send/Enter; message POSTs aborted). Mount-only
 is not enough — 2026-08-08 tip-forward shipped send-dead composer while open-smoke

@@ -34,6 +34,7 @@ Upstream PR branches are **`upstream/main...HEAD`** in `~/coding/hapi/worktrees/
 - **Docs (this file, intake §6):** mirror `~/coding/hapi/docs/tooling/` — link, do not duplicate
 - **Peer e2e specs:** mirror `~/coding/hapi/e2e/peer/<issue>-<slug>.spec.ts` — **fork main only**, never in upstream PR branches
 - **Proof artifacts:** product worktree `localdocs/playwright-runs/` (gitignored; `HAPI_PEER_WORKTREE` points Playwright output there)
+- **Dark mode:** proof PNG and MP4 use dark mode (`hapi-appearance=dark`, Playwright `colorScheme: 'dark'`). Light-mode proof does not match what the operator sees.
 - **`localdocs/peer-stack.env`:** written into the **product worktree** by `hapi-peer-stack up --worktree`
 
 **Canonical Playwright command** (always from mirror):

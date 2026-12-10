@@ -476,7 +476,98 @@ classify_one() {
     fi
 
     if [[ "$merged" -eq 1 ]]; then
+        # FALSE-MERGED input (wired 2026-12-10). pec_decide_emoji has carried a
+        # guard for "GitHub says merged but the merge commit is not on the PR's
+        # base" since the #362 incident, and it had NEVER FIRED: it read
+        # positional 19 while this call site passes 12, so nothing could supply
+        # it. #362 was still being chipped 🔧 — the destructive cleanup brief —
+        # and its owning session had to refuse the instruction in writing.
+        #
+        # Strict tri-state, and the strictness is the point: export 0 ONLY when
+        # the ancestry test actually ran and came back negative; export 1 when it
+        # ran and was positive; leave it UNSET on any failure (no gh data, no
+        # merge commit, base not resolvable locally). Unset means "nobody
+        # checked" and preserves the historical 🔧 default. A guard that guesses
+        # on missing data would mislabel real merges as false ones, which is the
+        # opposite error and just as expensive.
+        # WHY NOT ANCESTRY-VS-BASE, which is what the guard's own comment
+        # suggested and what I implemented first: it is VACUOUS. Merging a PR into
+        # its base makes the merge commit an ancestor of that base by
+        # construction, so the test returns "fine" for every genuinely merged PR
+        # — including #362, measured: f4f2f6bb9 IS an ancestor of
+        # origin/driver/359-fleet-a65-scheduler. It could only ever fire if the
+        # base were later force-pushed, which makes it unreproducible as well as
+        # useless (ancestry over a moving ref is not a stable predicate).
+        #
+        # WHY NOT ANCESTRY-VS-MAIN ALONE: it flags three of forty merged PRs, two
+        # legitimately — a stacked PR merged into its driver base whose content
+        # reached main via the land vehicle, and a squash whose content is on main
+        # under a different commit. Ancestry cannot see content that arrived by
+        # another route.
+        #
+        # SO: two stages, and the second is a CONTENT test, which is what the PR
+        # watcher used by hand to establish #362.
+        #   1. merge commit is an ancestor of origin/main  -> 1, genuine
+        #   2. otherwise, does any file this PR touched exist on the SOUP TIP but
+        #      NOT on origin/main?  -> 0, the layer is the only carrier
+        #      If every touched file is present on main, the content landed by
+        #      another route -> 1.
+        # Anything we cannot establish leaves it UNSET (historical 🔧).
+        # NOT ARMED BY DEFAULT — opt in with HAPI_PEC_FALSE_MERGED_PROBE=1.
+        #
+        # Measured 2026-12-10 over 14 recent merged fork PRs: this test flags 3
+        # (#362, #285, #282), each with a real carrier file absent from
+        # origin/main under ANY path and present on the soup tip — so none of the
+        # three is a rename artefact. But whether that is a DEFECT or the normal
+        # state for a fork PR is unsettled: a land-vehicle PR merged into a driver
+        # base legitimately leaves its content on layers until it goes upstream.
+        # An earlier note of mine recorded two of these three as legitimate, and
+        # the PR watcher separately reported #285 as closed with no data loss.
+        #
+        # So the detector works and its MEANING does not. Arming it would flip
+        # 3-in-14 merged PRs from "clean up" to "this is a defect, do not clean
+        # up" — and if that is wrong it is the opposite destructive error, told
+        # with the same confidence. A guard that fires wrongly trains people to
+        # ignore it, which is how we lose the one case that mattered.
+        # Prevalence and detection are not enough; the predicate needs a meaning.
+        # Decide the workflow question first: is merged-content-only-on-a-layer
+        # expected for land-vehicle PRs, or always a defect?
+        local _fm_json _fm_commit _fm_files _fm_only_on_soup
+        unset PEC_MERGED_ON_BASE
+        if [[ "${HAPI_PEC_FALSE_MERGED_PROBE:-}" != "1" ]]; then
+            _fm_json=""
+        else
+        _fm_json="$(gh_t pr view "$n" --repo "$REPO" --json mergeCommit,files 2>/dev/null || true)"
+        fi
+        if [[ -n "$_fm_json" ]]; then
+            _fm_commit="$(jq -r '.mergeCommit.oid // empty' <<<"$_fm_json" 2>/dev/null || true)"
+            if [[ -n "$_fm_commit" ]] \
+               && git -C "$HAPI_PRIMARY" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1 \
+               && git -C "$HAPI_PRIMARY" cat-file -e "${_fm_commit}^{commit}" 2>/dev/null; then
+                if git -C "$HAPI_PRIMARY" merge-base --is-ancestor "$_fm_commit" refs/remotes/origin/main 2>/dev/null; then
+                    export PEC_MERGED_ON_BASE=1
+                elif git -C "$HAPI_PRIMARY" rev-parse --verify --quiet refs/heads/driver/integration >/dev/null 2>&1; then
+                    _fm_files="$(jq -r '.files[]?.path // empty' <<<"$_fm_json" 2>/dev/null || true)"
+                    if [[ -n "$_fm_files" ]]; then
+                        _fm_only_on_soup=0
+                        while IFS= read -r _p; do
+                            [[ -n "$_p" ]] || continue
+                            if ! git -C "$HAPI_PRIMARY" cat-file -e "origin/main:$_p" 2>/dev/null \
+                               && git -C "$HAPI_PRIMARY" cat-file -e "refs/heads/driver/integration:$_p" 2>/dev/null; then
+                                _fm_only_on_soup=1; break
+                            fi
+                        done <<<"$_fm_files"
+                        if [[ "$_fm_only_on_soup" -eq 1 ]]; then
+                            export PEC_MERGED_ON_BASE=0
+                        else
+                            export PEC_MERGED_ON_BASE=1
+                        fi
+                    fi
+                fi
+            fi
+        fi
         decided="$(pec_decide_emoji 1 1 0 1 0 1 0 1 0 0 0 0)"
+        unset PEC_MERGED_ON_BASE
         local related_refs branch_hints
         related_refs="$(_gate_a_related_refs "$n" "$pr_title")"
         branch_hints="$(_gate_a_branch_hints "$head_ref" "$pr_body")"
