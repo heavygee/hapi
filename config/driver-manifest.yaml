@@ -2035,14 +2035,14 @@ layers:
     sentinel_path: web/src/lib/sessionListSearch.ts
 
   # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
-  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ dcb11db05
-  # (+2 commits / ~23 files). Registers hapi museai + shared AgentFlavor museai.
+  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ debc6f013
+  # (+4 commits / ~26 files). Registers hapi museai + shared AgentFlavor museai.
   # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
-  # Tip-unique: createMuseaiBackend
+  # Tip-unique: createMuseaiBackend; MuseIcon + modes.json museai entry.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
-  # Session: PR: museai ACP flavor (museai-acp) / peer 0475fb28
-  # Re-thin after dogfood bump.
+  # Session: PR: museai ACP flavor (museai-acp) / peer 1b9a8b42
+  # Re-tip: Muse brand SVG + modes catalog after Meta web suite fails.
   - branch: driver/museai-acp-flavor
     sentinel: createMuseaiBackend
     sentinel_path: cli/src/museai/utils/museaiAcpBackend.ts
