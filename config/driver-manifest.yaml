@@ -2048,3 +2048,12 @@ layers:
   - branch: driver/museai-acp-flavor
     sentinel: createMuseaiBackend
     sentinel_path: cli/src/museai/utils/museaiAcpBackend.ts
+
+  # 2026-12-10 heavygee/hapi#384 — session-row density.
+  # Thin tip on soup HEAD 3b64855be: driver/384-session-row-density @ c7a1d654e
+  # (1 commit / 11 files). Web-only: remat --build-web.
+  # Tip-unique: session-row-ref-stack; SESSION_ROW_TITLE_MIN_SHARE.
+  # Worktree: ~/coding/hapi/worktrees/session-row-density
+  - branch: driver/384-session-row-density
+    sentinel: SESSION_ROW_TITLE_MIN_SHARE
+    sentinel_path: web/src/lib/sessionRowDensity.ts
