@@ -2037,17 +2037,18 @@ layers:
     sentinel_path: web/src/lib/sessionListSearch.ts
 
   # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
-  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ debc6f013
-  # (+4 commits / ~26 files). Registers hapi museai + shared AgentFlavor museai.
+  # Retip on current driver HEAD 8b101db2f: driver/museai-acp-flavor @ 186088ddb
+  # (1 commit / 85 files). Adds resume via museaiSessionId, side-chat matching,
+  # artifact ferry, cloud_muse default, and composer mode controls.
   # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
-  # Tip-unique: createMuseaiBackend; MuseIcon + modes.json museai entry.
+  # Tip-unique: museaiSideChatId. 85 files exceeds the 40-file thin gate, so
+  # absorb needs HAPI_REMAT_ABSORB_FAT=1 unless the gate is raised for this layer.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
-  # Session: PR: museai ACP flavor (museai-acp) / peer 1b9a8b42
-  # Re-tip: Muse brand SVG + modes catalog after Meta web suite fails.
+  # Re-tip: finished flavor after archive/reopen and side-chat matching.
   - branch: driver/museai-acp-flavor
-    sentinel: createMuseaiBackend
-    sentinel_path: cli/src/museai/utils/museaiAcpBackend.ts
+    sentinel: museaiSideChatId
+    sentinel_path: cli/src/museai/session.ts
 
   # 2026-12-10 heavygee/hapi#384 — session-row density.
   # Thin tip on soup HEAD 3b64855be: driver/384-session-row-density @ c7a1d654e
