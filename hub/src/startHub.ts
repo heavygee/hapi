@@ -623,10 +623,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Layer A: optional upstream seal subscriber (standalone hubs). When
     // HAPI_UPSTREAM_SEAL_URL / HAPI_UPSTREAM_SEAL_TAG is set, poll remote
     // fleet-latest manifest, digest-compare, materialize into local
-    // soup-artifacts when hub policy is auto (#358) — then existing offer +
-    // per-machine keepalive policy apply to runners. alert fires the pluggable
-    // external notify hook (HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL consumer).
-    // Foundry (oos) leaves this unset. No companion process.
+    // soup-artifacts when hub policy is auto (#358). After materialize, fork
+    // #383 forceAlert push-upgrades THIS hub's runners (seal-adoption lane;
+    // kitchen tip thrash is remat-only). Soft keepalive is reconnect backup.
+    // alert (no materialize) fires the pluggable external notify hook.
+    // Foundry (oos) leaves UPSTREAM_SEAL unset. No companion process.
     disposeFleetUpgradeAlertWebhook = registerEnvFleetUpgradeAlertWebhook(process.env)
     if (disposeFleetUpgradeAlertWebhook) {
         console.log('[Hub] fleet upgrade alert webhook: HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL set')
@@ -654,6 +655,41 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                         `[Hub] upstream seal materialized ${result.tag} `
                         + `(sha256 ${result.remoteSha256?.slice(0, 12)}…)`,
                     )
+                    // Fork #383: this hub just adopted a sealed tip — forceAlert
+                    // push ITS runners. Kitchen tip thrash is a separate remat lane.
+                    // Soft keepalive remains reconnect backup.
+                    if (process.env.HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE !== '1') {
+                        const engine = syncEngine
+                        if (engine) {
+                            const machineIds = engine
+                                .getOnlineMachinesByNamespace('default')
+                                .map((m) => m.id)
+                            if (machineIds.length > 0) {
+                                void engine
+                                    .pushFleetUpgrade({
+                                        namespace: 'default',
+                                        machineIds,
+                                        forceAlert: true,
+                                    })
+                                    .then(({ results }) => {
+                                        const upgraded = results.filter((r) => r.action === 'upgraded').length
+                                        const already = results.filter((r) => r.action === 'already-current').length
+                                        const errors = results.filter((r) => r.action === 'error').length
+                                        console.log(
+                                            `[Hub] upstream seal push-upgrade: `
+                                            + `upgraded=${upgraded} already=${already} errors=${errors} `
+                                            + `(tag ${result.tag})`,
+                                        )
+                                    })
+                                    .catch((err) => {
+                                        console.warn(
+                                            '[Hub] upstream seal push-upgrade failed:',
+                                            err instanceof Error ? err.message : err,
+                                        )
+                                    })
+                            }
+                        }
+                    }
                 } else if (result.action === 'new') {
                     console.log(
                         `[Hub] upstream seal newer (${result.tag}) but apply skipped: `
