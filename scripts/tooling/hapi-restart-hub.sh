@@ -14,12 +14,28 @@
 #   idle (default: no auto-timeout). Only --impatient yanks mid-turn.
 #   See docs/plans/2026-07-20-patient-drain-v2-restart-queued.md.
 #
-# Self-exempt (auto)
-#   When invoked from inside a Cursor agent session (CURSOR_AGENT=1), the
-#   caller is itself a WORKING session and patient-mode would deadlock
-#   forever waiting on its own tool call. We subtract 1 from the WORKING
-#   count to account for the caller. If WORKING==1, skip drain entirely.
+# Self-exempt (auto) — FLAVOUR-AGNOSTIC since 2026-11-09, not Cursor-only
+#   An agent session that starts a patient drain is itself WORKING, so without
+#   an exemption it would wait forever on its own tool call. The caller is
+#   exempted when ANY of these holds (see the SELF_EXEMPT block below):
+#     - Cursor:  CURSOR_AGENT=1 or CURSOR_INVOKED_AS=agent
+#     - Claude:  CLAUDECODE set, or CLAUDE_CODE_SESSION_ID set
+#     - any HAPI session with no controlling terminal (HAPI_SESSION_ID + ! -t 0)
 #   Disable: --patient-include-self  /  HAPI_RESTART_INCLUDE_SELF=1
+#
+#   THIS COMMENT SAID "Cursor agent session (CURSOR_AGENT=1)" UNTIL 2026-12-10,
+#   a year after the code stopped being Cursor-only. It cost real time: the
+#   tooling/meta seat read it, concluded a drain started from a Claude session
+#   would deadlock on itself, and told the operator and a waiting peer that a
+#   restart could not be started — when CLAUDECODE=1 makes the exemption fire
+#   normally. A stale comment next to correct code is worse than no comment,
+#   because it is read instead of the code.
+#
+#   The exclusion is by IDENTITY where possible (drop our own `sid` from the
+#   WORKING list) rather than a blind subtract-1. Blind arithmetic is wrong in
+#   both directions: it under-counts when the caller is idle, which lets a drain
+#   proceed while someone else is mid-turn, and over-counts when no exemption
+#   matched. See count_other_working().
 #
 # Bypass
 #   --impatient            restart immediately, kill live sessions
@@ -210,6 +226,8 @@ fi
 # If so, the caller is one of the WORKING sessions and patient-mode would
 # wait forever on itself unless we exempt it from the count.
 SELF_EXEMPT=0
+SELF_EXEMPT_MODE=""
+OTHER_WORKING=0
 # Self-exempt any wrapped agent session, not just Cursor. The caller is itself
 # a WORKING row, so counting it deadlocks patient mode forever — it waits for
 # its own tool call to finish, which cannot happen while it is the one waiting.
@@ -265,7 +283,48 @@ if [[ "${HAPI_SKIP_DRIVER_LOCK:-}" != "1" ]]; then
     trap 'driver_status_end switch 130; exit 130' INT TERM
 fi
 
-# Subtract 1 from $1 when SELF_EXEMPT is set, but never go below 0.
+# Count WORKING sessions OTHER than this one.
+#
+# Prefers identity (exclude our own `sid`) and falls back to the historical
+# blind subtract-1 only when we cannot identify ourselves. The blind form is
+# wrong in BOTH directions and that is why identity is preferred:
+#   - caller NOT working  -> subtract-1 UNDER-counts, so the drain can proceed
+#     while another session is genuinely mid-turn. That is the direction that
+#     yanks someone, and it is silent.
+#   - caller working, no exemption matched -> OVER-counts, and the drain waits
+#     forever on its own tool call (the 2026-11-09 Claude deadlock).
+# Identity has neither failure: our own row is removed because it is ours, not
+# because of arithmetic.
+# Sets globals OTHER_WORKING and SELF_EXEMPT_MODE. Deliberately does NOT echo
+# the count: callers used to do `working="$(count_other_working ...)"`, and a
+# command substitution runs in a subshell, so any global the function set was
+# discarded and the operator-facing message printed "unknown". Caught by my own
+# unit test of this change before it shipped.
+count_other_working() {
+    local json="$1" raw others
+    raw="$(jq -r '[.sessions[]? | select(.status == "WORKING")] | length' <<<"$json" 2>/dev/null || echo 0)"
+    if [[ "$SELF_EXEMPT" -eq 1 && -n "${HAPI_SESSION_ID:-}" ]]; then
+        others="$(jq -r --arg self "${HAPI_SESSION_ID}" \
+            '[.sessions[]? | select(.status == "WORKING")
+              | select(((.sid // "") != $self) and ((.agentSessionId // "") != $self))] | length' \
+            <<<"$json" 2>/dev/null || echo "")"
+        if [[ -n "$others" ]]; then
+            SELF_EXEMPT_MODE="identity (excluded sid ${HAPI_SESSION_ID:0:8})"
+            OTHER_WORKING="$others"
+            return 0
+        fi
+    fi
+    # Fallback: blind subtract-1, never below 0.
+    if [[ "$SELF_EXEMPT" -eq 1 && "$raw" -gt 0 ]]; then
+        SELF_EXEMPT_MODE="blind subtract-1 (could not identify own sid)"
+        OTHER_WORKING=$((raw - 1))
+    else
+        SELF_EXEMPT_MODE="none"
+        OTHER_WORKING="$raw"
+    fi
+}
+
+# Back-compat shim: older call sites pass a raw count, not the JSON.
 adjust_for_self() {
     local raw="$1"
     if [[ "$SELF_EXEMPT" -eq 1 && "$raw" -gt 0 ]]; then
@@ -281,12 +340,14 @@ patient_drain() {
         echo "patient: WARN $HEALTH_SCRIPT not executable -- skipping drain" >&2
         return 0
     fi
-    local raw working start elapsed
-    raw="$("$HEALTH_SCRIPT" --json 2>/dev/null | jq -r '[.sessions[]? | select(.status == "WORKING")] | length' 2>/dev/null || echo 0)"
-    working="$(adjust_for_self "$raw")"
+    local raw working start elapsed health_json
+    health_json="$("$HEALTH_SCRIPT" --json 2>/dev/null || echo '{}')"
+    raw="$(jq -r '[.sessions[]? | select(.status == "WORKING")] | length' <<<"$health_json" 2>/dev/null || echo 0)"
+    count_other_working "$health_json"   # no $( ): sets OTHER_WORKING + SELF_EXEMPT_MODE
+    working="$OTHER_WORKING"
     if [[ "$SELF_EXEMPT" -eq 1 ]]; then
-        echo "patient: caller is a wrapped agent session ($SELF_EXEMPT_WHY); subtracting 1 from WORKING count to avoid self-deadlock. Override: --patient-include-self / HAPI_RESTART_INCLUDE_SELF=1"
-        echo "patient: WORKING raw=$raw effective=$working (effective = others in flight after self-exempt)"
+        echo "patient: caller is a wrapped agent session ($SELF_EXEMPT_WHY); excluding it from the WORKING count to avoid self-deadlock. Override: --patient-include-self / HAPI_RESTART_INCLUDE_SELF=1"
+        echo "patient: WORKING raw=$raw effective=$working via ${SELF_EXEMPT_MODE:-unknown} (effective = others in flight)"
     fi
     if [[ "$working" -gt 0 ]]; then
         echo "patient: other WORKING session(s):"
