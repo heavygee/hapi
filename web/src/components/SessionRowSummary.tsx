@@ -7,7 +7,7 @@ import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds 
 import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
 import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsUnread } from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
-import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
+import { formatAbsoluteDateTime, formatSessionRowRelativeTime } from '@/lib/relativeTime'
 import { getStoppedSessionTime } from '@/lib/sessionListOrder'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
@@ -69,12 +69,12 @@ function formatCodexImportedRelativeTime(
     const delta = Date.now() - ms
     if (delta < 60_000) return { label: t('session.time.importedFromCodex.justNow'), named: true }
     const minutes = Math.floor(delta / 60_000)
-    if (minutes < 60) return { label: t('session.time.importedFromCodex.minutesAgo', { n: minutes }), named: true }
+    if (minutes < 60) return { label: t('session.time.compact.imported.minutes', { n: minutes }), named: true }
     const hours = Math.floor(minutes / 60)
-    if (hours < 24) return { label: t('session.time.importedFromCodex.hoursAgo', { n: hours }), named: true }
+    if (hours < 24) return { label: t('session.time.compact.imported.hours', { n: hours }), named: true }
     const days = Math.floor(hours / 24)
-    if (days < 7) return { label: t('session.time.importedFromCodex.daysAgo', { n: days }), named: true }
-    const fallback = formatRelativeTime(value, t)
+    if (days < 7) return { label: t('session.time.compact.imported.days', { n: days }), named: true }
+    const fallback = formatSessionRowRelativeTime(value, t)
     return fallback ? { label: fallback, named: false } : null
 }
 
@@ -96,7 +96,7 @@ function getSessionTimeLabel(
     // In a list ordering stopped sessions by stop time (Active first), a stopped
     // row shows that time: its stop time when later than its last update.
     const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
-    const label = formatRelativeTime(time, t)
+    const label = formatSessionRowRelativeTime(time, t)
     return label ? { label, importAgeAlreadyNamed: false } : null
 }
 
@@ -283,14 +283,6 @@ export function SessionRowSummary(props: {
             referent: timeReferent,
             relativeLabel: timeLabel,
             importAgeAlreadyNamed: timeLabelParts?.importAgeAlreadyNamed ?? false,
-            blockedAge: (() => {
-                if (!blocked) return null
-                const blockedAge = formatRelativeTime(blocked.at, t)
-                // Same rounded age as the row clock: repeating it spends width
-                // without naming a different instant.
-                if (!blockedAge || blockedAge === timeLabel) return null
-                return blockedAge
-            })(),
             t,
         })
         : null
