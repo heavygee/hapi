@@ -33,6 +33,7 @@ export function resolveAgentSessionIdFromMetadata(
         case 'copilot': return metadata.copilotSessionId ?? undefined
         case 'pi': return metadata.piSessionId ?? undefined
         case 'dsh': return metadata.dshSessionId ?? undefined
+        case 'museai': return metadata.museaiSessionId ?? undefined
         default: return metadata.claudeSessionId ?? undefined
     }
 }

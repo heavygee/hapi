@@ -24,6 +24,7 @@ agent's integration; their supported syntax varies by agent.
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
+| Muse.ai | `hapi museai` | ACP (`museai-acp`, community adapter) | — | ✓ | Bridged ACP `request_permission` (spawn pins `MUSEAI_APPROVAL_MODE=ask`) | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
@@ -44,6 +45,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
 | DeepSeek Harness | — | — | — | — | — |
+| Muse.ai | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
 | Pi | ✓ | ✓ | Probed | — | ✓ |
 
@@ -57,7 +59,7 @@ Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavo
 
 ### ACP
 
-Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, and DeepSeek Harness remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
+Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, DeepSeek Harness, and Muse.ai remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
 
 ### Permission modes
 
@@ -361,6 +363,27 @@ HAPI also exposes Grok's common slash commands, discovers skills from `.grok/ski
 - Grok subscription, credit, and model availability are controlled by xAI.
 
 If a remote session reports authentication failure, run `grok login --device-auth` on the runner machine and retry.
+
+## Muse.ai
+
+`hapi museai` wraps the community ACP adapter [`museai-acp`](https://github.com/ana52070/museai-acp)
+(Meta **muse.ai personal agent** — not BrokkAi/muse-acp / Muse Code). Install a
+**pinned** release (prefer GitHub `v0.2.1` / `uv tool install git+https://github.com/ana52070/museai-acp@v0.2.1`
+when npm lags), then log in once with `museai-acp login` on the runner host.
+
+```bash
+hapi museai
+# offline protocol dogfood (no account):
+HAPI_MUSEAI_ACP_ARGS_JSON='["--mock"]' hapi museai
+```
+
+Override the binary with `HAPI_MUSEAI_ACP_PATH`. Spawn always pins
+`MUSEAI_APPROVAL_MODE=ask` and `MUSEAI_ALLOW_OUTSIDE_CWD=false` unless those env
+vars are already set. Local tool calls still go through HAPI's standard
+`session/request_permission` UI. In-session `/mode local_coding|cloud_muse`
+switches Muse modes. Image/audio prompt attachments are not supported
+(`promptCapabilities.image/audio` are false). Personal single-account use only —
+do not run parallel Muse sessions against one quota.
 
 ## DeepSeek Harness
 

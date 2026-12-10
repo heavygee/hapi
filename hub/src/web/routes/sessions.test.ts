@@ -3692,11 +3692,11 @@ describe('per-flavor model and effort config gates', () => {
         effort: { effort: 'high' }
     }
     const FLAVORS = [
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+        'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor',
         'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
     ] as const
     const MODEL_CHANGE = new Set<string | null>([
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
+        'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
     ])
     const EFFORT = new Set<string | null>([
         'agy', 'claude', 'copilot', 'grok', 'kimi', 'pi', null
