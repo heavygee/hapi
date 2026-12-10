@@ -36,7 +36,7 @@ describe('flavor registry', () => {
     // The agent selectors list flavors in this order.
     test('AGENT_FLAVORS keeps its order', () => {
         expect([...AGENT_FLAVORS]).toEqual([
-            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+            'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
         ])
     })
 
@@ -80,6 +80,7 @@ describe('auto-approve mode', () => {
     test('a flavor with modes but no auto-approve mode has none, and a flavor without modes has none', () => {
         expect(getPermissionModesForFlavor('claude')).not.toContain('yolo')
         expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
+        expect(resolveHapiYoloPermissionMode('museai')).toBeNull()
         expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
     })
 
@@ -91,7 +92,7 @@ describe('auto-approve mode', () => {
 
 describe('new-session form mode source', () => {
     test('a flavor without modes is managed: no native select and no shared state', () => {
-        for (const flavor of ['dsh', 'pi'] as const) {
+        for (const flavor of ['dsh', 'museai', 'pi'] as const) {
             expect(usesNativePermissionSelect(flavor)).toBe(false)
             expect(usesSharedPermissionModeState(flavor)).toBe(false)
         }

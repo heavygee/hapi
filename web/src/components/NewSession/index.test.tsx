@@ -19,8 +19,8 @@ const mocks = vi.hoisted(() => ({
     notification: vi.fn(),
     checkPathsExists: vi.fn(),
     availableAgents: [
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
-    ].map((agent) => ({ agent, available: true })),
+        'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
+    ].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[],
     codexModelsLoading: false,
     agyModelsLoading: false,
     agyModels: [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }],
@@ -368,8 +368,8 @@ describe('NewSession launch preferences', () => {
         mocks.availableAgents.splice(
             0,
             mocks.availableAgents.length,
-            ...['agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi']
-                .map((agent) => ({ agent, available: true }))
+            ...['agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi']
+                .map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
         )
         mocks.codexModelsLoading = false
         mocks.agyModelsLoading = false
