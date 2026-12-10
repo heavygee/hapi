@@ -461,6 +461,37 @@ html:has(.chat-scroll-y) #root {
     }
 }
 
+/* Session-row width budget (#384): the title keeps a readable floor, and
+   ornaments compete for the remainder. On sidebar / Quest widths the title
+   takes the first line so chips, attention, and age wrap instead of crushing it. */
+.session-list-row {
+    container-type: inline-size;
+    container-name: session-row;
+}
+.session-row-title {
+    flex-basis: 55%;
+}
+@container session-row (max-width: 32rem) {
+    .session-row-control {
+        flex-basis: 100%;
+        min-width: 0;
+    }
+    .session-row-title-cluster {
+        flex: 1 0 100%;
+        min-width: 0;
+    }
+    .session-row-title {
+        flex: 1 0 100%;
+        min-width: min(100%, 12rem);
+        max-width: 100%;
+    }
+    .session-list-row > span:has([data-testid="issue-ref-chip"]),
+    .session-list-row > [data-testid="session-pr-chip-wrap"],
+    .session-list-row > [data-testid="session-row-ref-stack"] {
+        margin-left: auto;
+    }
+}
+
 /* Row quick actions (unpin, archive): replace the time/progress cluster on
    hover, and on keyboard focus (not a click or tap) so they stay reachable
    without a mouse. Touch devices keep the long-press menu instead.
@@ -489,7 +520,13 @@ html:has(.chat-scroll-y) #root {
 }
 .session-list-row:has(:focus-visible) .session-row-header,
 .session-list-row[data-quick-action-pending] .session-row-header {
-    grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+    flex-wrap: wrap;
+}
+@container session-row (max-width: 32rem) {
+    .session-list-row:has(:focus-visible) .session-row-title,
+    .session-list-row[data-quick-action-pending] .session-row-title {
+        padding-right: var(--session-row-action-span, 0px);
+    }
 }
 @media (hover: hover) and (pointer: fine) {
     .session-list-row:hover .session-row-quick-action {
@@ -500,7 +537,12 @@ html:has(.chat-scroll-y) #root {
         min-width: var(--session-row-action-reserve, 0px);
     }
     .session-list-row:hover .session-row-header {
-        grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+        flex-wrap: wrap;
+    }
+    @container session-row (max-width: 32rem) {
+        .session-list-row:hover .session-row-title {
+            padding-right: var(--session-row-action-span, 0px);
+        }
     }
 }
 
