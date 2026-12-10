@@ -1973,13 +1973,15 @@ layers:
     sentinel_path: shared/src/upgradeChannel.ts
 
   # 2026-12-10 tiann/hapi#2842 — session list search indexes primary GitHub PR.
-  # Thin tip on soup HEAD c4fdc5b1c: driver/session-search-pr-number @ 0222f6d6e
-  # (+2 files). Indexes N / #N / owner/repo#N at weight 3 (summary). Web-only →
-  # remat --build-web (SCHEMA_VERSION=39 unchanged; no hub restart).
+  # Thin tip on soup HEAD 49a60c53f: driver/session-search-pr-number @ d06eb4897
+  # (+2 files / 1 commit). Indexes N / #N / owner/repo#N at weight 6 (above
+  # worktreeLabel 5, below title 10). Web-only → remat --build-web
+  # (SCHEMA_VERSION=39 unchanged; no hub restart).
   # Tip-unique: collectPrimaryPrSearchValues
-  # Upstream PR branch: feat/session-search-pr-number
+  # Upstream PR branch: feat/session-search-pr-number @ 69f923ae1
   # Worktree: ~/coding/hapi/worktrees/session-search-pr (+ -soup)
-  # Measure vs soup tip: 2 files / 3 commits. Re-thin after dogfood bump.
+  # Measure vs soup tip 49a60c53f: 2 files / 1 commit. Re-thin after dogfood bump.
+  # 2026-12-10: operator asked pr to outrank generated worktree-label collisions.
   # 2026-12-10: retipped after remat caught full-file overlay wiping soup
   # active-first group tiebreak (SessionList.order.test).
   # Session: Peer #2842 session search PR numbers
