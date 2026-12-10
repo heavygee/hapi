@@ -1128,3 +1128,39 @@ Retraction: the previous entry says "the writer is unidentified. Do not assume i
 was the remat". That was correct caution with the evidence I had, and it is now
 wrong — it WAS the remat, in its publish stage, which is why no external writer
 was ever found.
+
+### A conflict resolution containing a TEMPORARY statement is a rerere landmine
+
+Flagging an unresolvable conflict instead of guessing is right — it is how the
+#358-vs-#383 contradiction reached its owner and got settled in code rather than
+by a merge decision. But if the resolution embeds a temporary statement
+("UNRECONCILED — owner to settle"), rerere records it as THE answer for that
+conflict and will replay it over the real answer once the owner writes one. No
+conflict is shown. Canon silently reverts to the placeholder.
+
+Observed 2026-12-10: the owner wrote the resolved semantics on fork main
+(`da3bcfd53`), while the soup tip still carried the placeholder banner, and
+rerere held a recorded postimage of it. The next remat would have merged their
+text into the tip, hit the same conflict hash, and auto-applied the placeholder.
+
+**Find it (read-only, no merge needed):**
+
+```
+grep -rl '<the placeholder text>' .git/rr-cache
+# -> .git/rr-cache/<conflict-id>/postimage
+ls -la .git/rr-cache/<conflict-id>/        # preimage + postimage, dated
+```
+
+`git rerere forget <path>` only works with the conflict in progress, which you
+will not have outside a remat — and a trial merge against the soup is
+guard-refused. Grepping rr-cache locates the entry without either.
+
+**Clear it:** back up the postimage, then remove the entry directory. The
+conflict then surfaces normally on the next remat and gets resolved against
+current reality. Deleting one entry is low-risk: it only means that single
+conflict is no longer auto-resolved.
+
+**So the rule:** when you flag rather than decide, the flag needs an expiry plan.
+"The owner will edit fork main" is not sufficient, because a merge cache
+outranks them. Either clear the rr-cache entry when the flag is resolved, or do
+not put a time-limited claim inside a recorded resolution.
