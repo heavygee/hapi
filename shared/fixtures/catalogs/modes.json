@@ -202,6 +202,7 @@
                 "tone": "danger"
             }
         ],
+        "museai": [],
         "opencode": [
             {
                 "label": "Default",
