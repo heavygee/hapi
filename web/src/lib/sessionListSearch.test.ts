@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import {
+    SESSION_SEARCH_BOUNDARY_BONUS,
     SESSION_SEARCH_FIELD_WEIGHTS,
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -334,6 +335,23 @@ describe('primary GitHub PR search (#2842)', () => {
         expect(index.matchedIds.has(idCollision.id)).toBe(true)
         expect(index.scores.get(withPr.id) ?? 0).toBeGreaterThan(index.scores.get(idCollision.id) ?? 0)
         expect(sortSessionsBySearchRelevance(corpus, index)[0]?.id).toBe(withPr.id)
+        // Pin scores: PR # form yields weight×boundary; UUID hyphens also
+        // boundary-match the digit run, but id weight still loses to pr.
+        expect(index.scores.get(withPr.id)).toBe(
+            SESSION_SEARCH_FIELD_WEIGHTS.pr * SESSION_SEARCH_BOUNDARY_BONUS
+        )
+        expect(index.scores.get(idCollision.id)).toBe(
+            SESSION_SEARCH_FIELD_WEIGHTS.id * SESSION_SEARCH_BOUNDARY_BONUS
+        )
+    })
+
+    it('keeps the # boundary bonus when querying #N', () => {
+        const withPr = sessionWithPrimaryPr('hash-query-session')
+        const index = buildSessionSearchScoreIndex([withPr], '#2831', () => 'oos')
+        expect(index.matchedIds.has(withPr.id)).toBe(true)
+        expect(index.scores.get(withPr.id)).toBe(
+            SESSION_SEARCH_FIELD_WEIGHTS.pr * SESSION_SEARCH_BOUNDARY_BONUS
+        )
     })
 
     it('ranks a primary-PR hit above a path that embeds the same digits', () => {
