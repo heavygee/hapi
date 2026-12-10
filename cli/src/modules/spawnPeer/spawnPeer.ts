@@ -18,7 +18,9 @@ import axios, { type AxiosInstance } from 'axios'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
+    getLaunchPermissionModesForFlavor,
     getPermissionModesForFlavor,
+    isSpawnPermissionModeAllowedForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol/modes'
@@ -595,7 +597,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // agent is omitted) — not a Claude preview before settings load.
     if (
         options.permissionMode
-        && !getPermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
+        && !isSpawnPermissionModeAllowedForFlavor(options.permissionMode, resolved.agent)
     ) {
         throw new SpawnPeerError(
             'bad_args',
@@ -608,9 +610,21 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         sessionType,
         agent: resolved.agent
     }
-    // Pi/DSH have empty launch-permission catalogs — omit permissionMode so the
-    // machine route does not 400 invalid_permission_mode on inherited default.
-    if (getPermissionModesForFlavor(resolved.agent).length > 0) {
+    // Pi has an empty spawn catalog — omit permissionMode so the machine
+    // route does not 400 invalid_permission_mode on inherited default.
+    // Launch-only flavors accept spawn-time modes even though the runtime
+    // switcher catalog is empty. Muse.ai is first-class, so omitted spawn
+    // also forwards the resolved launch mode. DSH keeps omitting when the
+    // caller did not name a mode, so New Session / default peer spawn do
+    // not pin DSH_PERMISSION_MODE.
+    const runtimeModes = getPermissionModesForFlavor(resolved.agent)
+    const launchModes = getLaunchPermissionModesForFlavor(resolved.agent)
+    if (runtimeModes.length > 0) {
+        spawnBody.permissionMode = resolved.permissionMode
+    } else if (
+        launchModes.length > 0
+        && (options.permissionMode || resolved.agent === 'museai')
+    ) {
         spawnBody.permissionMode = resolved.permissionMode
     }
     if (options.worktreeName) {

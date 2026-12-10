@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import {
+    CREATABLE_AGENT_FLAVORS,
     Flavors,
     getFlavorLabel,
+    getLaunchPermissionModesForFlavor,
     getPermissionModesForFlavor,
     getPermissionReplyStyle,
     getYoloToggleMigrationMode,
@@ -37,6 +39,13 @@ describe('flavor registry', () => {
 
     test.each(AGENT_FLAVORS)('%s is a known flavor', (flavor) => {
         expect(isKnownFlavor(flavor)).toBe(true)
+    })
+
+    test('museai is creatable so spawn-peer can launch it as a first-class flavor', () => {
+        expect(CREATABLE_AGENT_FLAVORS).toContain('museai')
+        expect([...getLaunchPermissionModesForFlavor('museai')]).toEqual([
+            'default', 'read-only', 'safe-yolo', 'yolo'
+        ])
     })
 
     test.each(UNREGISTERED)('%p is not a known flavor', (value) => {

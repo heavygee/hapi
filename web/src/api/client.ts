@@ -21,6 +21,7 @@ import type {
     ForkPreviewResponse,
     CodexCollaborationMode,
     CopilotAgentMode,
+    MuseaiOperatingMode,
     FileSearchResponse,
     MachinesResponse,
     MessageContextResponse,
@@ -1362,7 +1363,8 @@ export class ApiClient {
         serviceTier?: 'fast' | 'standard',
         collaborationMode?: CodexCollaborationMode,
         copilotAgentMode?: CopilotAgentMode,
-        startingMode?: 'remote' | 'pty'
+        startingMode?: 'remote' | 'pty',
+        museaiMode?: MuseaiOperatingMode
     ): Promise<SpawnResponse> {
         return await this.request<SpawnResponse>(`/api/machines/${encodeURIComponent(machineId)}/spawn`, {
             method: 'POST',
@@ -1379,6 +1381,7 @@ export class ApiClient {
                 serviceTier,
                 collaborationMode,
                 copilotAgentMode,
+                museaiMode,
                 startingMode
             })
         })
@@ -1513,6 +1516,13 @@ export class ApiClient {
 
     async setCopilotAgentMode(sessionId: string, mode: CopilotAgentMode): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/copilot-agent-mode`, {
+            method: 'POST',
+            body: JSON.stringify({ mode })
+        })
+    }
+
+    async setMuseaiMode(sessionId: string, mode: MuseaiOperatingMode): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/museai-mode`, {
             method: 'POST',
             body: JSON.stringify({ mode })
         })

@@ -142,6 +142,7 @@ export class AcpSdkBackend implements AgentBackend {
     private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private stderrLineHandler: ((line: string) => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
      * HAPI id per agent tool call lifetime. Agents may reuse their ids every
@@ -328,6 +329,9 @@ export class AcpSdkBackend implements AgentBackend {
 
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
+        });
+        this.transport.onStderrLine?.((line) => {
+            this.stderrLineHandler?.(line);
         });
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
@@ -1244,6 +1248,11 @@ export class AcpSdkBackend implements AgentBackend {
 
     onStderrError(handler: (error: AcpStderrError) => void): void {
         this.stderrErrorHandler = handler;
+    }
+
+    onStderrLine(handler: ((line: string) => void) | null): void {
+        this.stderrLineHandler = handler;
+        this.transport?.onStderrLine?.(handler);
     }
 
     /**

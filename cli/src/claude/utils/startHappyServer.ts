@@ -89,6 +89,12 @@ import {
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
 import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
+import {
+    FERRY_TOOL_DESCRIPTION,
+    FERRY_TOOL_NAMES,
+    handleFerryTool,
+    type FerryToolName,
+} from "@/museai/ferry/ferryMcp";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -102,7 +108,11 @@ export type HapiMcpToolName =
     | 'spawn_peer'
     | 'session_job'
     | 'session_waiting'
-    | 'skill_lookup';
+    | 'skill_lookup'
+    | 'ferry_list'
+    | 'ferry_export'
+    | 'ferry_import'
+    | 'ferry_deliver';
 
 type StartHappyServerOptions = {
     /**
@@ -135,6 +145,8 @@ type StartHappyServerOptions = {
         workingDirectory: string;
         flavor: string;
     };
+    /** Current session approval mode. Ferry uses this to decide whether a transfer must be confirmed. */
+    permissionMode?: string;
     /**
      * Restrict the server to an explicit subset of HAPI tools. Omit to keep
      * the historical behavior where launchers choose through the other flags.
@@ -167,7 +179,11 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    'ferry_list',
+    'ferry_export',
+    'ferry_import',
+    'ferry_deliver'
 ]);
 
 /**
@@ -197,7 +213,8 @@ function createHapiMcpServer(
     skillLookup: StartHappyServerOptions['skillLookup'],
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
-    onChangeTitle?: StartHappyServerOptions['onChangeTitle']
+    onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
+    permissionMode?: string
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -856,6 +873,35 @@ function createHapiMcpServer(
     }
 
 
+    const ferryInputSchema = z.object({
+        path: z.string().optional(),
+        spaceSlug: z.string().optional(),
+        dest: z.string().optional(),
+        source: z.string().optional(),
+        topic: z.string().optional(),
+        targetSessionId: z.string().optional(),
+        sourceSessionId: z.string().optional(),
+        host: z.string().optional(),
+        goalSlug: z.string().optional(),
+        projectSlug: z.string().optional(),
+        sender: z.string().optional(),
+        includeScreenshots: z.boolean().optional(),
+        confirm: z.boolean().optional(),
+        permissionMode: z.string().optional(),
+    });
+    for (const name of FERRY_TOOL_NAMES) {
+        registerTool(name, {
+            description: FERRY_TOOL_DESCRIPTION,
+            title: name,
+            inputSchema: ferryInputSchema,
+        }, async (args: Record<string, unknown>) => {
+            return await handleFerryTool(name as FerryToolName, args, {
+                workingDirectory: workingDirectory ?? skillLookup?.workingDirectory,
+                permissionMode,
+            });
+        });
+    }
+
     if (skillLookup) {
         registerTool('skill_lookup', {
             description: 'Load a HAPI skill by exact name. When a user message starts with $name, call this tool with that name before acting.',
@@ -940,6 +986,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
+    for (const name of FERRY_TOOL_NAMES) {
+        if (includeTool(name)) toolNames.push(name);
+    }
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');
     }
@@ -965,7 +1014,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             options.skillLookup,
             options.workingDirectory,
             enabledTools,
-            options.onChangeTitle
+            options.onChangeTitle,
+            options.permissionMode
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);

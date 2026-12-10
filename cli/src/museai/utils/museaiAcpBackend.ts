@@ -56,18 +56,25 @@ export function museaiApprovalModeEnvOverlay(
     if (env.MUSEAI_ALLOW_OUTSIDE_CWD === undefined || env.MUSEAI_ALLOW_OUTSIDE_CWD === '') {
         overlay.MUSEAI_ALLOW_OUTSIDE_CWD = 'false'
     }
+    if (!env.MUSEAI_MODE?.trim()) {
+        overlay.MUSEAI_MODE = 'cloud_muse'
+    }
     return overlay
 }
 
 export function createMuseaiBackend(
     env: NodeJS.ProcessEnv = process.env,
-    opts: { permissionMode?: string } = {}
+    opts: { permissionMode?: string; operatingMode?: string } = {}
 ): AcpSdkBackend {
     const { command, args } = resolveMuseaiAcpCommand(env)
+    const launchEnv = { ...env }
+    if (opts.operatingMode?.trim() && !env.MUSEAI_MODE?.trim()) {
+        launchEnv.MUSEAI_MODE = opts.operatingMode.trim()
+    }
     return new AcpSdkBackend({
         command,
         args,
-        env: filterEnv({ ...env, ...museaiApprovalModeEnvOverlay(opts.permissionMode, env) }),
+        env: filterEnv({ ...launchEnv, ...museaiApprovalModeEnvOverlay(opts.permissionMode, launchEnv) }),
         flavor: 'museai'
     })
 }

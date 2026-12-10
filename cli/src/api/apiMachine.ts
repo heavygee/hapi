@@ -222,6 +222,11 @@ export class ApiMachineClient {
             this.socket.emit('machine-agy-models-changed', { machineId: this.machine.id })
         })
 
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.FerryArtifact, async (params: unknown) => {
+            const { handleFerryRpc } = await import('@/museai/ferry/artifactFerry')
+            return await handleFerryRpc((params && typeof params === 'object' ? params : {}) as Record<string, unknown>)
+        })
+
         this.rpcHandlerManager.registerHandler<unknown, AgentAvailabilityResponse>(
             RPC_METHODS.AgentAvailability,
             async () => getAgentAvailabilityResponse()
@@ -640,7 +645,7 @@ export class ApiMachineClient {
             return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
-            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt } = params || {}
+            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, museaiMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt } = params || {}
 
             if (!directory) {
                 throw new Error('Directory is required')
@@ -674,6 +679,7 @@ export class ApiMachineClient {
                 serviceTier,
                 collaborationMode,
                 copilotAgentMode,
+                museaiMode,
                 token,
                 sessionType,
                 worktreeName,

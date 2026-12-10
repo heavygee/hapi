@@ -42,20 +42,31 @@ describe('museaiApprovalModeEnvOverlay', () => {
     it('pins ask + closed sandbox when unset', () => {
         expect(museaiApprovalModeEnvOverlay('default', {})).toEqual({
             MUSEAI_APPROVAL_MODE: 'ask',
-            MUSEAI_ALLOW_OUTSIDE_CWD: 'false'
+            MUSEAI_ALLOW_OUTSIDE_CWD: 'false',
+            MUSEAI_MODE: 'cloud_muse'
         })
     })
 
     it('leaves operator-provided values authoritative', () => {
         expect(museaiApprovalModeEnvOverlay('yolo', {
             MUSEAI_APPROVAL_MODE: 'auto',
-            MUSEAI_ALLOW_OUTSIDE_CWD: 'false'
+            MUSEAI_ALLOW_OUTSIDE_CWD: 'false',
+            MUSEAI_MODE: 'local_coding'
         })).toEqual({})
+    })
+
+    it('keeps an explicit local_coding mode', () => {
+        expect(museaiApprovalModeEnvOverlay('default', {
+            MUSEAI_MODE: 'local_coding'
+        })).toEqual({
+            MUSEAI_APPROVAL_MODE: 'ask',
+            MUSEAI_ALLOW_OUTSIDE_CWD: 'false'
+        })
     })
 })
 
 describe('createMuseaiBackend spawn configuration', () => {
-    it('builds an AcpSdkBackend with pinned safe env', () => {
+    it('builds an AcpSdkBackend with pinned safe env and cloud_muse default', () => {
         const backend = createMuseaiBackend({ PATH: '/usr/bin' }, { permissionMode: 'default' })
         expect(AcpSdkBackend).toHaveBeenCalled()
         const options = (backend as unknown as { options: {
@@ -69,5 +80,6 @@ describe('createMuseaiBackend spawn configuration', () => {
         expect(options.flavor).toBe('museai')
         expect(options.env.MUSEAI_APPROVAL_MODE).toBe('ask')
         expect(options.env.MUSEAI_ALLOW_OUTSIDE_CWD).toBe('false')
+        expect(options.env.MUSEAI_MODE).toBe('cloud_muse')
     })
 })

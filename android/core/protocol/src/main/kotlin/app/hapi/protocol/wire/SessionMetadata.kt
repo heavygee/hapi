@@ -48,6 +48,7 @@ data class SessionMetadata(
     val copilotSessionId: String? = null,
     val piSessionId: String? = null,
     val dshSessionId: String? = null,
+    val museaiSessionId: String? = null,
     /**
      * Hub-owned "translate my messages to English" toggle; written only via
      * `PATCH /api/sessions/:id {translateInput}`. Absent ⇒ off.

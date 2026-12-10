@@ -2,7 +2,7 @@ import { z } from 'zod'
 import {
     AgentFlavorSchema,
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getSpawnPermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from './modes'
@@ -57,7 +57,7 @@ export function resolvePermissionModeForFlavor(
     mode: PermissionMode,
     flavor: AgentFlavor
 ): PermissionMode {
-    const launchModes = getPermissionModesForFlavor(flavor)
+    const launchModes = getSpawnPermissionModesForFlavor(flavor)
     if (launchModes.includes(mode)) {
         return mode
     }
@@ -73,7 +73,7 @@ export function resolvePermissionModeForFlavor(
         }
     }
     if (launchModes.length === 0) {
-        // Pi/DSH: caller must omit permissionMode on the wire.
+        // Pi: caller must omit permissionMode on the wire.
         return 'default'
     }
     if (flavor === 'agy' && launchModes.includes('request-review')) {

@@ -1379,6 +1379,7 @@ if (isReconnect) {
             serviceTier?: string | null
             collaborationMode?: SessionCollaborationMode
             copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
+            museaiMode?: import('@hapi/protocol').MuseaiOperatingMode
         }
     ): void {
         this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }

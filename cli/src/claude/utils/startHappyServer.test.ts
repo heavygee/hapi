@@ -141,7 +141,11 @@ describe('startHappyServer skill_lookup', () => {
             'session_job',
             'session_waiting',
             'spawn_peer',
-        ])
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
+        ].sort())
     })
 
     it('invokes onChangeTitle when change_title succeeds', async () => {
@@ -499,11 +503,19 @@ describe('startHappyServer skill_lookup', () => {
             'spawn_peer',
             'session_job',
             'session_waiting',
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
         ])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
             'display_image',
             'display_media',
             'display_video',
+            'ferry_deliver',
+            'ferry_export',
+            'ferry_import',
+            'ferry_list',
             'inspect_peer',
             'list_peers',
             'ping_peer',
@@ -1305,6 +1317,10 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_media',
             'session_job',
             'session_waiting',
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)

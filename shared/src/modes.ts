@@ -7,9 +7,12 @@ export {
     CREATABLE_AGENT_FLAVORS,
     Flavors,
     STEERING_SUPPORTED_FLAVORS,
+    getLaunchPermissionModesForFlavor,
     getPermissionModesForFlavor,
+    getSpawnPermissionModesForFlavor,
     hasActiveSteeringTurn,
     isPermissionModeAllowedForFlavor,
+    isSpawnPermissionModeAllowedForFlavor,
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession
 } from './flavors'

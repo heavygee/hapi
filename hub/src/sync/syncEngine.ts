@@ -19,7 +19,7 @@ import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, MuseaiOperatingMode, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
@@ -4531,6 +4531,7 @@ export class SyncEngine {
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
             copilotAgentMode?: CopilotAgentMode
+            museaiMode?: MuseaiOperatingMode
             autoBridgeTransientModelErrors?: boolean
         }
     ): Promise<void> {
@@ -4558,6 +4559,7 @@ export class SyncEngine {
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
                 copilotAgentMode?: Session['copilotAgentMode']
+                museaiMode?: Session['museaiMode']
             }
         }
         if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
@@ -4601,7 +4603,8 @@ export class SyncEngine {
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
         /** Leader of the group the new session joins (spawn_peer). */
-        groupLeaderId?: string
+        groupLeaderId?: string,
+        museaiMode?: MuseaiOperatingMode
     ): ReturnType<RpcGateway['spawnSession']> {
         // Fresh machine spawns historically omitted existingSessionId, so
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
@@ -4658,7 +4661,8 @@ export class SyncEngine {
                 startingMode,
                 undefined,
                 preallocated ? allocatedSessionId : undefined,
-                resumeSessionAt
+                resumeSessionAt,
+                museaiMode
             )
         } catch (error) {
             // Ambiguous post-dispatch failure — keep the stub (child may exist).
@@ -5173,6 +5177,7 @@ export class SyncEngine {
         // Current DSH ACP profiles resume persisted sessions through their
         // `session/resume` method. Never fall through to a stale cross-flavor id.
         if (flavor === 'dsh') return metadata.dshSessionId ?? null
+        if (flavor === 'museai') return metadata.museaiSessionId ?? null
 
         return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
     }
@@ -5226,7 +5231,8 @@ export class SyncEngine {
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
                 collaborationMode: session.collaborationMode,
-                copilotAgentMode: session.copilotAgentMode
+                copilotAgentMode: session.copilotAgentMode,
+                museaiMode: session.museaiMode
             }
         }
     }
@@ -5253,6 +5259,7 @@ export class SyncEngine {
                     permissionMode: target.permissionMode,
                     collaborationMode: target.collaborationMode,
                     copilotAgentMode: target.copilotAgentMode,
+                    museaiMode: target.museaiMode,
                     updatedAt: session?.updatedAt ?? 0,
                     name: session?.metadata?.name,
                     summary: session?.metadata?.summary?.text,
@@ -5738,7 +5745,7 @@ export class SyncEngine {
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -5882,7 +5889,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                session.museaiMode ?? session.metadata?.preferredMuseaiMode
             )
 
             if (spawnResult.type !== 'success') {
@@ -6881,6 +6892,10 @@ export class SyncEngine {
 
     async getAgentQuotas(machineId: string, options?: { refresh?: boolean }): ReturnType<RpcGateway['getAgentQuotas']> {
         return await this.rpcGateway.getAgentQuotas(machineId, options)
+    }
+
+    async ferryArtifact(machineId: string, params: Record<string, unknown>): Promise<unknown> {
+        return await this.rpcGateway.ferryArtifact(machineId, params)
     }
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {

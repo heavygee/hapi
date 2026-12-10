@@ -13,6 +13,8 @@ export type MuseaiMode = {
      * keeps the first item's mode, so an image message must never merge
      * into a batch whose mode would silently drop its images. */
     imageAttachments?: MuseaiImageAttachment[]
+    /** Every attachment on the turn, delivered into a place the Muse session can read. */
+    attachments?: MuseaiImageAttachment[]
 }
 
 /** Image attachment metadata traveling with a queued turn. The file is read

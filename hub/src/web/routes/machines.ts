@@ -13,7 +13,11 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import {
+    getLaunchPermissionModesForFlavor,
+    getPermissionModesForFlavor,
+    isSpawnPermissionModeAllowedForFlavor
+} from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -270,7 +274,7 @@ export function createMachinesRoutes(
         // Validate startingMode against the resolved agent (hub default may be
         // AGY/DSH even when the request omitted agent).
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'museai')
             && startingMode
             && startingMode !== 'remote'
         ) {
@@ -278,7 +282,7 @@ export function createMachinesRoutes(
         }
         if (
             parsed.data.permissionMode !== undefined
-            && !getPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
+            && !isSpawnPermissionModeAllowedForFlavor(parsed.data.permissionMode, effectiveAgent)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -296,13 +300,22 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // Pi has an empty spawn catalog and must omit permissionMode.
+        // Launch-only flavors accept an explicit spawn-time mode. Muse.ai
+        // also keeps the resolved launch mode when the caller omitted one.
+        const runtimeModes = getPermissionModesForFlavor(resolved.agent)
+        const launchModes = getLaunchPermissionModesForFlavor(resolved.agent)
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
-                : getPermissionModesForFlavor(resolved.agent).length === 0
-                    ? undefined
-                    : resolved.permissionMode
+                : runtimeModes.length > 0
+                    ? resolved.permissionMode
+                    : parsed.data.permissionMode !== undefined
+                        && launchModes.includes(parsed.data.permissionMode)
+                        ? resolved.permissionMode
+                        : resolved.agent === 'museai' && launchModes.length > 0
+                            ? resolved.permissionMode
+                            : undefined
 
         // Apply hub model only when the caller omitted agent+model (full defaults
         // path). An explicit agent with model omitted means native Default —
@@ -347,7 +360,8 @@ export function createMachinesRoutes(
             startingMode,
             namespace,
             undefined, // resumeSessionAt
-            groupLeaderId
+            groupLeaderId,
+            parsed.data.museaiMode
         )
         return c.json(result)
     })

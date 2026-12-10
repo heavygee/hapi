@@ -88,6 +88,8 @@ export class AcpStdioTransport {
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private stderrLineHandler: ((line: string) => void) | null = null;
+    private stderrLineBuffer = '';
     private buffer = '';
     private recentStderr = '';
     private stderrParseBuffer = '';
@@ -190,6 +192,7 @@ export class AcpStdioTransport {
             }
             const text = raw.trim();
             logger.debug(`[ACP][stderr] ${text}`);
+            this.emitStderrLines(raw);
             this.parseStderrRecords(raw);
             this.flushActionableStderrTail();
             this.stderrParseBuffer = this.stderrParseBuffer.slice(-AcpStdioTransport.RECENT_STDERR_WINDOW);
@@ -266,6 +269,20 @@ export class AcpStdioTransport {
 
     onStderrError(handler: ((error: AcpStderrError) => void) | null): void {
         this.stderrErrorHandler = handler;
+    }
+
+    onStderrLine(handler: ((line: string) => void) | null): void {
+        this.stderrLineHandler = handler;
+    }
+
+    private emitStderrLines(raw: string): void {
+        if (!this.stderrLineHandler || !raw) return;
+        const parts = (this.stderrLineBuffer + raw).split(/\r?\n/);
+        this.stderrLineBuffer = parts.pop() ?? '';
+        for (const line of parts) {
+            const trimmed = line.trim();
+            if (trimmed) this.stderrLineHandler(trimmed);
+        }
     }
 
     registerRequestHandler(method: string, handler: RequestHandler): void {
