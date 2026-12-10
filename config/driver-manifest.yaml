@@ -2054,6 +2054,8 @@ layers:
   # (1 commit / 11 files). Web-only: remat --build-web.
   # Retip after visible age labels: bb2a385a0 on soup HEAD f04ccffec
   # (1 commit / 10 files vs that tip). Re-thin after dogfood bump.
+  # Retip after two-line rows: 9444623d8, cut from previously landed bb2a385a0,
+  # which is in tip 56fe90066 (1 commit / 7 files vs merge-base bb2a385a0).
   # Tip-unique: session-row-ref-stack; SESSION_ROW_TITLE_MIN_SHARE.
   # Worktree: ~/coding/hapi/worktrees/session-row-density
   - branch: driver/384-session-row-density
