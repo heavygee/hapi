@@ -68,14 +68,20 @@ build_web_atomic() {
 
     # shellcheck source=build-web-preflight.sh
     source "$(dirname "${BASH_SOURCE[0]}")/build-web-preflight.sh"
-    # Capture without `if !` collapsing $? to 0.
-    set +e
-    build_web_preflight
-    _pf_rc=$?
-    set -e
-    if [[ "$_pf_rc" -ne 0 ]]; then
-        return "$_pf_rc"
-    fi
+    # Capture refuse codes without toggling `set -e`.
+    #
+    # `set -e` / `set +e` are shell-GLOBAL. A prior revision did
+    # `set +e; cmd; rc=$?; set -e; return $rc` here. The inner `set -e`
+    # re-armed errexit for the whole shell before `return 75`, so the
+    # caller's `set +e; build_web_atomic; _web_rc=$?` never ran — the
+    # script exited from the failed function invocation, skipped
+    # remat_rollback_live_tip, and left tip advanced with a stale
+    # web/dist (measured 2026-12-09 remat-queue-4: memory_pressure →
+    # REMAT_EXIT=75 → lease released → tip c4fdc5b1c kept, stamp still
+    # 8de3a3a1d). `cmd || rc=$?` stays safe under either errexit mode.
+    _pf_rc=0
+    build_web_preflight || _pf_rc=$?
+    [[ "$_pf_rc" -eq 0 ]] || return "$_pf_rc"
 
     rm -rf "$next"
     if ! (cd "$web" && "$bun" x vite build --outDir dist.next); then

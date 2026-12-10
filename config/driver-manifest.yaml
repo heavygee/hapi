@@ -1982,3 +1982,78 @@ layers:
   - branch: driver/2857-cross-platform-generation-trail
     sentinel: soupArtifactGenerationsMatch
     sentinel_path: shared/src/upgradeChannel.ts
+
+  # 2026-12-10 tiann/hapi#2842 — session list search indexes primary GitHub PR.
+  # Thin tip on soup HEAD c4fdc5b1c: driver/session-search-pr-number @ 0222f6d6e
+  # (+2 files). Indexes N / #N / owner/repo#N at weight 3 (summary). Web-only →
+  # remat --build-web (SCHEMA_VERSION=39 unchanged; no hub restart).
+  # Tip-unique: collectPrimaryPrSearchValues
+  # Upstream PR branch: feat/session-search-pr-number
+  # Worktree: ~/coding/hapi/worktrees/session-search-pr (+ -soup)
+  # Measure vs soup tip: 2 files / 3 commits. Re-thin after dogfood bump.
+  # 2026-12-10: retipped after remat caught full-file overlay wiping soup
+  # active-first group tiebreak (SessionList.order.test).
+  # Session: Peer #2842 session search PR numbers
+  # PARKED 2026-12-10 by tooling/meta (cbd1073e) — fails the suite, so leaving it
+  # enabled blocks EVERY other layer. Re-enable by uncommenting once fixed; the
+  # branch and sentinel are untouched and the sentinel preflighted clean.
+  #
+  #     FAIL web/src/components/SessionList.order.test.tsx
+  #          > keeps the default project order for equally relevant search results
+  #     expected ['liveOlder','archivedNewer'], got ['archivedNewer','liveOlder']
+  #
+  # Cause, from the layer's own diff: it removed the active-first tiebreak and
+  # replaced it with `return compareSessionsByOrderKeyDesc(a, b)` under the comment
+  # "groups is already in stable list order; stable sort preserves it". But the tie
+  # is no longer a tie — returning a recency comparison makes the sort actively
+  # reorder, so a newer ARCHIVED row overtakes a live one. A stable sort preserves
+  # input order only when the comparator returns 0.
+  #
+  # The failing test predates both this layer and museai, and its own comment says
+  # active-first is deliberate. So this is an intent regression the suite caught,
+  # not a flaky test. Owner notified with two remedies (return 0 on tie, or keep
+  # active-first before the order-key fallback).
+  #
+  # Parked rather than healed: a soup-heal would hide a live UX regression behind
+  # tooling, and the fix belongs in the layer. Precedent today:
+  # driver/hub-backed-cold-resume was pulled the same way and re-enabled within
+  # hours once its owner fixed it.
+  #
+  # UN-PARKED 2026-12-10, retipped to 0222f6d6e. Owner restored the active-first
+  # tiebreak explicitly (hasActiveSession compared before the order-key fallback —
+  # verified present at the new tip) and reports 22/22 locally across
+  # sessionListSearch.test.ts and SessionList.order.test.tsx.
+  #
+  # Their root cause is sharper than my diagnosis and worth keeping: a full-file
+  # checkout from the upstream feat tip OVERWROTE the soup's
+  # rankSessionGroupsBySearchRelevance, which already carried the pinned/active/
+  # recency tiebreak. So this was not a deliberate behaviour change — it was soup
+  # work silently reverted by taking a whole file from a tree that never had it.
+  # That is the wholesale-overwrite class, and it is why "graft the intent, do not
+  # copy the file" is the rule for anything that exists on both sides.
+  #
+  # Also correcting MY advice: I offered "return 0 on tie and let the stable sort
+  # preserve input order" as an option. That would NOT have worked — the input
+  # order was already archived-first, so preserving it preserves the bug. Only the
+  # explicit active-first comparison fixes it. Note for next time: "let the stable
+  # sort preserve it" is only a fix when the input order is already correct, and I
+  # did not check that before suggesting it.
+  #
+  # Upstream feat/session-search-pr-number intentionally differs — its test expects
+  # the opposite order, which is correct for that tree. Do not reconcile them.
+  - branch: driver/session-search-pr-number
+    sentinel: collectPrimaryPrSearchValues
+    sentinel_path: web/src/lib/sessionListSearch.ts
+
+  # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
+  # Thin tip on soup HEAD c4fdc5b1c: driver/museai-acp-flavor @ debc6f013
+  # (+4 commits / ~26 files). Registers hapi museai + shared AgentFlavor museai.
+  # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
+  # Tip-unique: createMuseaiBackend; MuseIcon + modes.json museai entry.
+  # Upstream PR branch: feat/museai-acp-flavor
+  # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
+  # Session: PR: museai ACP flavor (museai-acp) / peer 1b9a8b42
+  # Re-tip: Muse brand SVG + modes catalog after Meta web suite fails.
+  - branch: driver/museai-acp-flavor
+    sentinel: createMuseaiBackend
+    sentinel_path: cli/src/museai/utils/museaiAcpBackend.ts
