@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AGENT_FLAVORS, getPermissionModesForFlavor } from './flavors'
+import { AGENT_FLAVORS, getLaunchPermissionModesForFlavor as getFlavorLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from './flavors'
 
 // Re-exported for importers of '@hapi/protocol/modes'.
 export {
@@ -8,8 +8,10 @@ export {
     Flavors,
     STEERING_SUPPORTED_FLAVORS,
     getPermissionModesForFlavor,
+    getSpawnPermissionModesForFlavor,
     hasActiveSteeringTurn,
     isPermissionModeAllowedForFlavor,
+    isSpawnPermissionModeAllowedForFlavor,
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession
 } from './flavors'
@@ -150,5 +152,8 @@ export type SteeringCapability = {
  * New Codex sessions use the native shared runtime, without HAPI Safe Yolo.
  */
 export function getLaunchPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    if (flavor === 'museai') {
+        return getFlavorLaunchPermissionModesForFlavor(flavor)
+    }
     return getPermissionModesForFlavor(flavor).filter(mode => flavor !== 'codex' || mode !== 'safe-yolo')
 }

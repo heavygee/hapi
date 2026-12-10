@@ -202,6 +202,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'session_job',
                 'session_waiting',
                 'spawn_peer',
+                'ferry_list',
+                'ferry_export',
+                'ferry_import',
+                'ferry_deliver',
             ].sort())
         expect(harness.tools.has('link_pr')).toBe(false)
     })
@@ -428,6 +432,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'session_job',
                 'session_waiting',
                 'spawn_peer',
+                'ferry_list',
+                'ferry_export',
+                'ferry_import',
+                'ferry_deliver',
             ].sort())
 
         harness.tools.clear()
@@ -457,6 +465,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'search_content',
                 'session_job',
                 'session_waiting',
+                'ferry_list',
+                'ferry_export',
+                'ferry_import',
+                'ferry_deliver',
             ].sort())
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS

@@ -1,6 +1,7 @@
 import type {
     CodexCollaborationMode,
     CopilotAgentMode,
+    MuseaiOperatingMode,
     DecryptedMessage as ProtocolDecryptedMessage,
     Machine,
     Metadata,
@@ -115,6 +116,7 @@ export type {
     GithubPrOpenState,
     CopilotAgentMode,
     GithubPrStatus,
+    MuseaiOperatingMode,
     Metadata,
     PermissionMode,
     Machine,

@@ -198,6 +198,13 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    for (const name of ['ferry_list', 'ferry_export', 'ferry_import', 'ferry_deliver'] as const) {
+        if (enabledTools.has(name)) {
+            tools[name] = {
+                approval_mode: 'prompt'
+            };
+        }
+    }
 
     return {
         server: {

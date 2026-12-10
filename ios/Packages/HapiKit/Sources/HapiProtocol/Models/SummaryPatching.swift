@@ -119,6 +119,7 @@ public enum SummaryPatching {
             case .claude: flavorSessionId = metadata.claudeSessionId
             case .codex: flavorSessionId = metadata.codexSessionId
             case .dsh: flavorSessionId = nil
+            case .museai: flavorSessionId = metadata.museaiSessionId
             case .gemini: flavorSessionId = metadata.geminiSessionId
             case .opencode: flavorSessionId = metadata.opencodeSessionId
             case .grok: flavorSessionId = metadata.grokSessionId
@@ -144,6 +145,7 @@ public enum SummaryPatching {
             metadata.cursorSessionId,
             metadata.kimiSessionId,
             metadata.copilotSessionId,
+            metadata.museaiSessionId,
         ]
         return legacyFallbacks.compactMap { $0 }.first
     }

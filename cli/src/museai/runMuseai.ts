@@ -4,7 +4,8 @@ import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler'
 import { registerLocalHandoffHandler } from '@/agent/localHandoff'
 import { createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle'
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory'
-import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { normalizeMuseaiOperatingMode } from '@hapi/protocol'
+import { resolveSessionConfigPermissionMode } from '@/agent/sessionConfigRpc'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
 import type { AgentState, SessionPermissionMode } from '@/api/types'
@@ -12,6 +13,7 @@ import { MuseaiRemoteLauncher } from './museaiRemoteLauncher'
 import { MuseaiSession } from './session'
 import { museaiModeForPreference, type MuseaiMode } from './types'
 import { museaiImageAttachmentsFor, formatMuseaiUserMessage } from './utils/museaiPromptContent'
+import { museaiAttachmentsFor } from './utils/museaiAttachmentFerry'
 
 export async function runMuseai(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -26,6 +28,7 @@ export async function runMuseai(opts: {
      * MUSEAI_APPROVAL_MODE (read-only / danger-full-access); dsh reads it only
      * at spawn and has no runtime mode RPC. */
     permissionMode?: string
+    museaiMode?: string
     workingDirectory?: string
 } = {}): Promise<void> {
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd()
@@ -116,24 +119,57 @@ export async function runMuseai(opts: {
             {
                 ...museaiModeForPreference(currentModel),
                 ...(currentReasoningEffort !== undefined ? { modelReasoningEffort: currentReasoningEffort } : {}),
-                ...museaiImageAttachmentsFor(message.content.attachments)
+                ...museaiImageAttachmentsFor(message.content.attachments),
+                ...(museaiAttachmentsFor(message.content.attachments).length > 0
+                    ? { attachments: museaiAttachmentsFor(message.content.attachments) }
+                    : {})
             },
             localId
         )
     })
     session.onCancelQueuedMessage((localId) => queue.cancelByLocalId(localId))
 
-    registerSessionConfigRpc({
-        rpcHandlerManager: session.rpcHandlerManager,
-        flavor: 'museai',
-        modelMode: 'nullable',
-        modelReasoningEffortMode: 'nullable',
-        effortMode: 'ignore',
-        onApply: (config) => {
-            if (config.model !== undefined) currentModel = config.model
-            if (config.modelReasoningEffort !== undefined) currentReasoningEffort = config.modelReasoningEffort
-        },
-        onAfterApply: syncSessionMode
+    session.rpcHandlerManager.registerHandler('set-session-config', async (payload: unknown) => {
+        if (!payload || typeof payload !== 'object') {
+            throw new Error('Invalid session config payload')
+        }
+        const config = payload as {
+            permissionMode?: unknown
+            model?: unknown
+            modelReasoningEffort?: unknown
+            museaiMode?: unknown
+        }
+        const applied: Record<string, unknown> = {}
+        if (config.permissionMode !== undefined) {
+            applied.permissionMode = resolveSessionConfigPermissionMode(config.permissionMode, 'museai')
+        }
+        if (config.model !== undefined) {
+            if (config.model !== null && (typeof config.model !== 'string' || config.model.trim().length === 0)) {
+                throw new Error('Invalid model')
+            }
+            currentModel = config.model === null ? null : String(config.model).trim()
+            applied.model = currentModel
+        }
+        if (config.modelReasoningEffort !== undefined) {
+            if (config.modelReasoningEffort !== null && (typeof config.modelReasoningEffort !== 'string' || config.modelReasoningEffort.trim().length === 0)) {
+                throw new Error('Invalid model reasoning effort')
+            }
+            currentReasoningEffort = config.modelReasoningEffort === null ? null : String(config.modelReasoningEffort).trim()
+            applied.modelReasoningEffort = currentReasoningEffort
+        }
+        if (config.museaiMode !== undefined) {
+            if (config.museaiMode !== 'cloud_muse' && config.museaiMode !== 'local_coding') {
+                throw new Error('Invalid Muse.ai mode')
+            }
+            const launcher = launcherRef.current
+            if (!launcher) {
+                throw new Error('Muse.ai session is not ready for mode switching')
+            }
+            await launcher.applyOperatingMode(config.museaiMode)
+            applied.museaiMode = config.museaiMode
+        }
+        syncSessionMode()
+        return { applied }
     })
 
     const lifecycle = createRunnerLifecycle({
@@ -160,8 +196,13 @@ export async function runMuseai(opts: {
         machineId: bootstrap.machineId,
         canConfirmNativeId
     })
+    const preferredMode = normalizeMuseaiOperatingMode(
+        opts.museaiMode ?? session.getMetadata()?.preferredMuseaiMode ?? 'cloud_muse'
+    )
+    museaiSession.setOperatingMode(preferredMode)
     const launcher = new MuseaiRemoteLauncher(museaiSession, {
         model: opts.model,
+        operatingMode: preferredMode,
         // Spawn-time sandbox preset only: read-only pins
         // MUSEAI_APPROVAL_MODE=read-only and yolo danger-full-access on the
         // child env; default/safe-yolo leave it unset (server default

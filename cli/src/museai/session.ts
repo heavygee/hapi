@@ -2,11 +2,13 @@ import { ApiClient, ApiSessionClient } from '@/lib'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
 import type { Metadata, SessionModelReasoningEffort, SessionPermissionMode } from '@/api/types'
+import type { MuseaiOperatingMode } from '@hapi/protocol'
 import type { MuseaiMode } from './types'
 
 /** Remote-only HAPI session wrapper for the museai-acp ACP server. */
 export class MuseaiSession extends AgentSessionBase<MuseaiMode> {
     readonly startedBy: 'runner' | 'terminal'
+    private operatingMode: MuseaiOperatingMode = 'cloud_muse'
 
     constructor(opts: {
         api: ApiClient
@@ -59,6 +61,40 @@ export class MuseaiSession extends AgentSessionBase<MuseaiMode> {
     setModel = (model: string | null): void => {
         this.model = model;
     };
+
+    setOperatingMode = (mode: MuseaiOperatingMode): void => {
+        this.operatingMode = mode
+    }
+
+    recordSideChat = (sideChatId: string, title: string | null): void => {
+        this.client.updateMetadata((metadata) => {
+            const previous = metadata.museaiSideChatId
+            return {
+                ...metadata,
+                museaiSideChatId: sideChatId,
+                ...(title ? { museaiSideChatTitle: title } : {}),
+                ...(previous && previous !== sideChatId ? { museaiPreviousSideChatId: previous } : {})
+            }
+        })
+    }
+
+    getOperatingMode = (): MuseaiOperatingMode => this.operatingMode
+
+    protected override getKeepAliveRuntime() {
+        return {
+            ...(super.getKeepAliveRuntime() ?? {}),
+            museaiMode: this.operatingMode
+        }
+    }
+
+    pushKeepAlive = (): void => {
+        this.client.keepAlive(this.thinking, this.mode, {
+            ...(this.getKeepAliveRuntime() ?? {}),
+            permissionMode: this.getPermissionMode(),
+            model: this.getModel(),
+            museaiMode: this.operatingMode
+        })
+    }
 
     /** Runtime/rollback updates for the reasoning-effort preference: writes
      * the inherited field so the keepalive runtime (which the hub picker

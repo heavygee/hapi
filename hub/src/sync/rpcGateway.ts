@@ -1,4 +1,4 @@
-import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
+import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
     UsageQueryResultSchema,
@@ -243,6 +243,7 @@ export class RpcGateway {
             modelReasoningEffort?: string | null
             effort?: string | null
             collaborationMode?: CodexCollaborationMode
+            museaiMode?: MuseaiOperatingMode
             autoBridgeTransientModelErrors?: boolean
             copilotAgentMode?: CopilotAgentMode
         }
@@ -352,7 +353,8 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        museaiMode?: MuseaiOperatingMode
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -393,6 +395,7 @@ export class RpcGateway {
                     sessionId: reservedSessionId ?? existingSessionId,
                     collaborationMode,
                     copilotAgentMode,
+                    museaiMode,
                     startingMode,
                     forkSession: forkSession === true,
                     resumeSessionAt,
@@ -452,6 +455,10 @@ export class RpcGateway {
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
+    }
+
+    async ferryArtifact(machineId: string, params: Record<string, unknown>): Promise<unknown> {
+        return await this.machineRpc(machineId, RPC_METHODS.FerryArtifact, params, 180_000)
     }
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {

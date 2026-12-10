@@ -1,6 +1,7 @@
 import type { ClientToServerEvents, CopilotAgentMode, SessionEndReason } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
+import type { MuseaiOperatingMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
 import {
     getReasoningStreamId,
@@ -80,6 +81,7 @@ type SessionAlivePayload = {
     serviceTier?: string | null
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
+    museaiMode?: MuseaiOperatingMode
 }
 
 type SessionEndPayload = {
