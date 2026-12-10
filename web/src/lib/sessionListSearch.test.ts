@@ -301,11 +301,22 @@ describe('primary GitHub PR search (#2842)', () => {
         })
     }
 
-    it('weights pr above path and id (near summary)', () => {
-        // Regression guard on the design contract — not a repro of the gap alone.
-        expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBe(SESSION_SEARCH_FIELD_WEIGHTS.summary)
+    it('weights pr above worktreeLabel, path, and id, and below title', () => {
+        // Regression guard: deliberate PR searches outrank generated worktree labels.
+        expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.worktreeLabel)
         expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.path)
         expect(SESSION_SEARCH_FIELD_WEIGHTS.pr).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.id)
+        expect(SESSION_SEARCH_FIELD_WEIGHTS.title).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.pr)
+        // Boundary PR hit must beat a boundary worktree-label digit collision.
+        expect(
+            SESSION_SEARCH_FIELD_WEIGHTS.pr * SESSION_SEARCH_BOUNDARY_BONUS
+        ).toBeGreaterThan(
+            SESSION_SEARCH_FIELD_WEIGHTS.worktreeLabel * SESSION_SEARCH_BOUNDARY_BONUS
+        )
+        // Mid-token worktree label must also lose to a boundary PR hit.
+        expect(
+            SESSION_SEARCH_FIELD_WEIGHTS.pr * SESSION_SEARCH_BOUNDARY_BONUS
+        ).toBeGreaterThan(SESSION_SEARCH_FIELD_WEIGHTS.worktreeLabel)
     })
 
     it('matches bare number, #number, and owner/repo#number', () => {
@@ -367,5 +378,47 @@ describe('primary GitHub PR search (#2842)', () => {
         const index = buildSessionSearchScoreIndex([pathCollision, withPr], '2831', () => 'oos')
         expect(index.scores.get(withPr.id) ?? 0).toBeGreaterThan(index.scores.get(pathCollision.id) ?? 0)
         expect(sortSessionsBySearchRelevance([pathCollision, withPr], index)[0]?.id).toBe(withPr.id)
+    })
+
+    it('ranks a primary-PR hit above a worktree label that contains the same digits', () => {
+        // Generated labels like 1207-2831 are incidental; a real PR attach must win.
+        const withPr = sessionWithPrimaryPr('pr-over-worktree', 100)
+        const worktreeCollision = makeSession({
+            id: 'wt-label-digits',
+            updatedAt: 99_000,
+            metadata: {
+                path: '/work/coding/hapi/worktrees/1207-2831',
+                name: 'generated worktree session',
+                worktree: {
+                    basePath: '/work/coding/hapi',
+                    branch: 'feat/other',
+                    name: '1207-2831',
+                    worktreePath: '/work/coding/hapi/worktrees/1207-2831',
+                },
+            },
+        })
+        const corpus = [worktreeCollision, withPr]
+        const index = buildSessionSearchScoreIndex(corpus, '2831', () => 'oos')
+        expect(index.matchedIds.has(withPr.id)).toBe(true)
+        expect(index.matchedIds.has(worktreeCollision.id)).toBe(true)
+        expect(index.scores.get(withPr.id) ?? 0).toBeGreaterThan(
+            index.scores.get(worktreeCollision.id) ?? 0
+        )
+        expect(sortSessionsBySearchRelevance(corpus, index)[0]?.id).toBe(withPr.id)
+    })
+
+    it('keeps a boundary title match above a primary-PR hit on another session', () => {
+        const withPr = sessionWithPrimaryPr('pr-under-title', 100)
+        const titled = makeSession({
+            id: 'title-has-number',
+            updatedAt: 50,
+            metadata: {
+                path: '/work/other',
+                name: 'PR 2831 follow-up',
+            },
+        })
+        const index = buildSessionSearchScoreIndex([withPr, titled], '2831', () => 'oos')
+        expect(index.scores.get(titled.id) ?? 0).toBeGreaterThan(index.scores.get(withPr.id) ?? 0)
+        expect(sortSessionsBySearchRelevance([withPr, titled], index)[0]?.id).toBe(titled.id)
     })
 })

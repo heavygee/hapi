@@ -15,13 +15,14 @@ import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
  * match and cannot change relative order).
  *
  * `pr` indexes the primary GitHub PR as N / #N / owner/repo#N so digit queries
- * get the # boundary bonus and outrank incidental path/id digit runs (#2842).
+ * get the # boundary bonus. Weight 6 keeps a boundary PR hit (10.50) above
+ * worktree labels (8.75) and below a boundary title hit (17.50) (#2842).
  */
 export const SESSION_SEARCH_FIELD_WEIGHTS = {
     title: 10,
     worktreeLabel: 5,
     summary: 3,
-    pr: 3,
+    pr: 6,
     flavor: 2,
     machine: 2,
     path: 1,
