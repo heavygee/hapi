@@ -551,6 +551,24 @@ export function getPermissionModesForFlavor(flavor?: string | null): readonly Pe
     return traitsOf(flavor).permissionModes
 }
 
+export function getLaunchPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    return traitsOf(flavor).launchPermissionModes
+}
+
+/** Runtime modes when the flavor has a switcher; otherwise spawn-time launch modes. */
+export function getSpawnPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    const runtime = getPermissionModesForFlavor(flavor)
+    return runtime.length > 0 ? runtime : getLaunchPermissionModesForFlavor(flavor)
+}
+
+export function isSpawnPermissionModeAllowedForFlavor(
+    mode: PermissionMode,
+    flavor?: string | null
+): boolean {
+    return getPermissionModesForFlavor(flavor).includes(mode)
+        || getLaunchPermissionModesForFlavor(flavor).includes(mode)
+}
+
 export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {
     return getPermissionModesForFlavor(flavor).includes(mode)
 }

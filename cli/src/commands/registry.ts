@@ -57,6 +57,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     // Dropping it costs a served CLI command while still typechecking.
     ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
+    ['ferry', async () => (await import('./ferry')).ferryCommand],
     ['job', async () => (await import('./job')).jobCommand],
     ['usage', async () => (await import('./usage')).usageCommand],
     // Fork-only commands. Upstream's lazy-map rewrite has no entries for these,

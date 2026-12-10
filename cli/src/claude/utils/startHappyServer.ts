@@ -69,6 +69,12 @@ import {
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
+import {
+    FERRY_TOOL_DESCRIPTION,
+    FERRY_TOOL_NAMES,
+    handleFerryTool,
+    type FerryToolName,
+} from "@/museai/ferry/ferryMcp";
 
 const SEARCH_CONTENT_DESCRIPTION =
     'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
@@ -96,7 +102,11 @@ export type HapiMcpToolName =
     | 'archive_peer'
     | 'session_job'
     | 'session_waiting'
-    | 'skill_lookup';
+    | 'skill_lookup'
+    | 'ferry_list'
+    | 'ferry_export'
+    | 'ferry_import'
+    | 'ferry_deliver';
 
 type StartHappyServerOptions = {
     /** Upstream #2312: restrict registration to an explicit allowlist. */
@@ -130,6 +140,8 @@ type StartHappyServerOptions = {
         workingDirectory: string;
         flavor: string;
     };
+    /** Current session approval mode. Ferry uses this to decide whether a transfer must be confirmed. */
+    permissionMode?: string;
 };
 
 function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
@@ -175,7 +187,11 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     // hapi#2147) — link_issue is exactly as unconditionally-registered as
     // link_pr, so it needs the same exclusion (bot review, hapi#2147, follow-up).
     'link_pr',
-    'link_issue'
+    'link_issue',
+    'ferry_list',
+    'ferry_export',
+    'ferry_import',
+    'ferry_deliver'
 ]);
 
 /**
@@ -231,7 +247,8 @@ function createHapiMcpServer(
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
-    onChangeTitle?: StartHappyServerOptions['onChangeTitle']
+    onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
+    permissionMode?: string
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -1109,6 +1126,35 @@ registerTool('spawn_peer', {
     });
 
 
+    const ferryInputSchema = z.object({
+        path: z.string().optional(),
+        spaceSlug: z.string().optional(),
+        dest: z.string().optional(),
+        source: z.string().optional(),
+        topic: z.string().optional(),
+        targetSessionId: z.string().optional(),
+        sourceSessionId: z.string().optional(),
+        host: z.string().optional(),
+        goalSlug: z.string().optional(),
+        projectSlug: z.string().optional(),
+        sender: z.string().optional(),
+        includeScreenshots: z.boolean().optional(),
+        confirm: z.boolean().optional(),
+        permissionMode: z.string().optional(),
+    });
+    for (const name of FERRY_TOOL_NAMES) {
+        registerTool(name, {
+            description: FERRY_TOOL_DESCRIPTION,
+            title: name,
+            inputSchema: ferryInputSchema,
+        }, async (args: Record<string, unknown>) => {
+            return await handleFerryTool(name as FerryToolName, args, {
+                workingDirectory: workingDirectory ?? skillLookup?.workingDirectory,
+                permissionMode,
+            });
+        });
+    }
+
     if (skillLookup) {
         registerTool('skill_lookup', {
             description: 'Load a HAPI skill by exact name. When a user message starts with $name, call this tool with that name before acting.',
@@ -1327,6 +1373,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
+    for (const name of FERRY_TOOL_NAMES) {
+        if (includeTool(name)) toolNames.push(name);
+    }
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');
     }
@@ -1353,7 +1402,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
-            options.onChangeTitle
+            options.onChangeTitle,
+            options.permissionMode
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);

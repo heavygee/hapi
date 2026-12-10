@@ -73,6 +73,10 @@ const DEFAULT_TOOL_NAMES = [
   SESSION_JOB_TOOL_NAME,
   SESSION_WAITING_TOOL_NAME,
   'archive_peer',
+  'ferry_list',
+  'ferry_export',
+  'ferry_import',
+  'ferry_deliver',
 ];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
@@ -702,6 +706,48 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     const skillLookupInputSchema: z.ZodTypeAny = z.object({
       name: z.string().trim().min(1).max(128).describe('Exact skill name shown by HAPI skill autocomplete'),
     });
+
+    const ferryInputSchema: z.ZodTypeAny = z.object({
+      path: z.string().optional(),
+      spaceSlug: z.string().optional(),
+      dest: z.string().optional(),
+      source: z.string().optional(),
+      topic: z.string().optional(),
+      targetSessionId: z.string().optional(),
+      sourceSessionId: z.string().optional(),
+      host: z.string().optional(),
+      goalSlug: z.string().optional(),
+      projectSlug: z.string().optional(),
+      sender: z.string().optional(),
+      includeScreenshots: z.boolean().optional(),
+      confirm: z.boolean().optional(),
+      permissionMode: z.string().optional(),
+    });
+    for (const name of ['ferry_list', 'ferry_export', 'ferry_import', 'ferry_deliver'] as const) {
+      if (!toolNames.has(name)) continue;
+      server.registerTool<any, any>(
+        name,
+        {
+          description: 'Move named Muse workspace files through the HAPI artifact ferry. Default mode asks first; call again with confirm true after reading the named files.',
+          title: name,
+          inputSchema: ferryInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            const response = await client.callTool({ name, arguments: args });
+            return response as any;
+          } catch (error) {
+            return {
+              content: [
+                { type: 'text' as const, text: `Ferry ${name} failed: ${error instanceof Error ? error.message : String(error)}` },
+              ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
 
     if (toolNames.has('skill_lookup')) {
       server.registerTool<any, any>(

@@ -89,7 +89,8 @@ export const RPC_METHODS = {
     ClearConversation: 'clear-conversation',
     ImplementCodexPlan: 'implement-codex-plan',
     BridgeModelError: 'bridge-model-error',
-RunnerSelfUpgrade: 'runner-self-upgrade',
+    RunnerSelfUpgrade: 'runner-self-upgrade',
+    FerryArtifact: 'ferry-artifact',
 } as const
 
 export const RPC_TARGET_MISSING_ERROR_CODE = 'rpc_target_missing' as const

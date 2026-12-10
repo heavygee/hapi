@@ -155,7 +155,11 @@ describe('startHappyServer skill_lookup', () => {
             'session_waiting',
             'set_voice_mode',
             'spawn_peer',
-        ])
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
+        ].sort())
     })
 
     it('invokes onChangeTitle when change_title succeeds', async () => {
@@ -535,6 +539,10 @@ describe('startHappyServer skill_lookup', () => {
             'archive_peer',
             'session_job',
             'session_waiting',
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
         ])
         // Same fork tools as the catalog above, and the two lists now agree —
         // which is the point of asserting both: the served set is what a client
@@ -544,6 +552,10 @@ describe('startHappyServer skill_lookup', () => {
             'display_image',
             'display_media',
             'display_video',
+            'ferry_deliver',
+            'ferry_export',
+            'ferry_import',
+            'ferry_list',
             'inspect_peer',
             'link_issue',
             'list_peers',
@@ -1816,6 +1828,10 @@ describe('startHappyServer peer tools kill switch', () => {
             'search_content',
             'session_job',
             'session_waiting',
+            'ferry_list',
+            'ferry_export',
+            'ferry_import',
+            'ferry_deliver',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)

@@ -41,6 +41,7 @@ import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQ
 import { upsertExternalRef, type SteerQueuedMessageResponse, MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
+import type { MuseaiOperatingMode } from '@hapi/protocol/types'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
 import type { StoredMessage } from '../store/types'
 import type {
@@ -5981,6 +5982,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
+            museaiMode?: MuseaiOperatingMode
             autoBridgeTransientModelErrors?: boolean
             copilotAgentMode?: CopilotAgentMode
         }
@@ -6009,6 +6011,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
                 copilotAgentMode?: Session['copilotAgentMode']
+                museaiMode?: Session['museaiMode']
             }
         }
         if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
@@ -6052,7 +6055,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
         /** Leader of the group the new session joins (spawn_peer). */
-        groupLeaderId?: string
+        groupLeaderId?: string,
+        museaiMode?: MuseaiOperatingMode
     ): ReturnType<RpcGateway['spawnSession']> {
         // Fresh machine spawns historically omitted existingSessionId, so
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
@@ -6109,7 +6113,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 startingMode,
                 undefined,
                 preallocated ? allocatedSessionId : undefined,
-                resumeSessionAt
+                resumeSessionAt,
+                museaiMode
             )
         } catch (error) {
             // Ambiguous post-dispatch failure — keep the stub (child may exist).
@@ -6628,6 +6633,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // not against DSH resume — and adds the native resume the fork's
         // `return null` silently refused.
         if (flavor === 'dsh') return metadata.dshSessionId ?? null
+        if (flavor === 'museai') return metadata.museaiSessionId ?? null
 
         return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
     }
@@ -6681,7 +6687,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
                 collaborationMode: session.collaborationMode,
-                copilotAgentMode: session.copilotAgentMode
+                copilotAgentMode: session.copilotAgentMode,
+                museaiMode: session.museaiMode
             }
         }
     }
@@ -6708,6 +6715,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     permissionMode: target.permissionMode,
                     collaborationMode: target.collaborationMode,
                     copilotAgentMode: target.copilotAgentMode,
+                    museaiMode: target.museaiMode,
                     updatedAt: session?.updatedAt ?? 0,
                     name: session?.metadata?.name,
                     summary: session?.metadata?.summary?.text,
@@ -7207,7 +7215,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     // minted it; opencode and dsh need the same pinning pi has,
                     // or the resume lands on a same-host machine that never saw
                     // that session.
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -7409,7 +7417,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 resumedStartingMode,
                 undefined,
                 undefined,
-                resumePeerMintNonce
+                resumePeerMintNonce,
+                session.museaiMode ?? session.metadata?.preferredMuseaiMode
             )
 
             if (spawnResult.type !== 'success') {
@@ -8414,6 +8423,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
     async getAgentQuotas(machineId: string, options?: { refresh?: boolean }): ReturnType<RpcGateway['getAgentQuotas']> {
         return await this.rpcGateway.getAgentQuotas(machineId, options)
+    }
+
+    async ferryArtifact(machineId: string, params: Record<string, unknown>): Promise<unknown> {
+        return await this.rpcGateway.ferryArtifact(machineId, params)
     }
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {

@@ -13,6 +13,15 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createMuseaiBackend } from './utils/museaiAcpBackend'
 import { buildMuseaiPromptContent } from './utils/museaiPromptContent'
+import { ferryMuseaiAttachments, formatMuseaiDeliveredAttachments } from './utils/museaiAttachmentFerry'
+import {
+    listMuseaiSideChats,
+    lookupMuseaiSideChat,
+    museaiSideChatTitle,
+    parseMuseaiSideChatBinding,
+    pickMuseaiSideChatAfterTurn,
+    renameMuseaiSideChat
+} from './utils/museaiSideChat'
 import type { MuseaiSession } from './session'
 
 /**
@@ -63,6 +72,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * mid-prep batch checks must drop instead of requeueing. */
     private terminalAbortCount = 0
     private currentBackendModel: string | null = null
+    private currentOperatingMode: string | null = null
     /** Live reasoning-effort preference ('' = Provider default); re-applied on respawn. */
     private currentReasoningEffort: string | null = null
     /** Server default captured at session creation, before any override. */
@@ -70,6 +80,9 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     /** ACP session id on the CURRENT backend — swapped by every respawn so
      * the main loop, abort path, and catalog RPC never act on a stale one. */
     private acpSessionId: string | null = null
+    private readonly sideChatBindings = new Map<string, string>()
+    private boundSideChatId: string | null = null
+    private sideChatBindChain: Promise<void> = Promise.resolve()
     private modelsReadiness: MuseaiModelsReadiness | null = null
     /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
     private respawnInProgress = false
@@ -87,6 +100,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
              * MUSEAI_APPROVAL_MODE (read-only / danger-full-access); the dsh
              * server reads it only at spawn and has no runtime mode RPC. */
             permissionMode?: string
+            operatingMode?: string
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
             /** A reasoning-effort switch failed (or the model exposes no
@@ -270,30 +284,9 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 const terminalAbortsBeforeRespawn = this.terminalAbortCount
                 let resumed = false
                 try {
-                    if (this.session.sessionId && backend.supportsSessionResume()) {
-                        try {
-                            acpSessionId = await backend.resumeSession({
-                                sessionId: this.session.sessionId,
-                                cwd: this.session.path,
-                                // Same cwd as the original establishment: dsh
-                                // compares the resume cwd by realpath and rejects
-                                // mismatches terminally (invalidParams).
-                                mcpServers: this.acpMcpServers
-                            })
-                            resumed = true
-                        } catch (error) {
-                            // Mirror the startup path: a stale on-disk session must
-                            // not strand the HAPI session.
-                            const message = error instanceof Error ? error.message : String(error)
-                            logger.warn('[museai-acp] session/resume after abort failed; starting a fresh session', { message })
-                        }
-                    }
-                    if (!resumed) {
-                        acpSessionId = await backend.newSession({
-                            cwd: this.session.path,
-                            mcpServers: this.acpMcpServers
-                        })
-                    }
+                    const restored = await this.restoreStoredMuseaiSession(backend)
+                    acpSessionId = restored.id
+                    resumed = restored.resumed
                 } catch (error) {
                     // The backend itself died inside the recovery window
                     // (child exit, closed transport): every RPC on it now
@@ -328,6 +321,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     continue
                 }
                 this.acpSessionId = acpSessionId
+                await this.applyStoredOperatingMode(backend, acpSessionId)
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // museaiSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
@@ -503,6 +497,30 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 logger.warn('[museai-acp] prompt preparation failed', { message })
                 prompt = [{ type: 'text', text: batch.message }]
             }
+            const pendingAttachments = batch.mode.attachments ?? []
+            if (pendingAttachments.length > 0) {
+                try {
+                    const delivered = await ferryMuseaiAttachments({
+                        attachments: pendingAttachments,
+                        sessionId: this.session.client.sessionId,
+                        operatingMode: this.session.getOperatingMode(),
+                        sessionPath: this.session.path,
+                        onNotice: (message) => this.session.sendSessionEvent({ type: 'message', message })
+                    })
+                    if (delivered.length > 0 && prompt[0]?.type === 'text') {
+                        prompt = [
+                            { type: 'text', text: formatMuseaiDeliveredAttachments(prompt[0].text, delivered) },
+                            ...prompt.slice(1)
+                        ]
+                    }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    this.session.sendSessionEvent({
+                        type: 'message',
+                        message: `Could not deliver attachments into the Muse workspace: ${message}`
+                    })
+                }
+            }
             if (generationAtDequeue !== this.abortGeneration) {
                 // A user stop landed while the prompt content was being
                 // prepared (image reads await). A terminal abort reset the
@@ -532,8 +550,10 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
 
             this.messageBuffer.addMessage(batch.message, 'user')
             let failureMessage: string | null = null
+            const turnStartedAt = Date.now()
             try {
                 await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                await this.rematchSideChatAfterTurn(turnStartedAt)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[museai-acp] prompt failed', { message })
@@ -613,6 +633,120 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private watchSideChats(backend: ReturnType<typeof createMuseaiBackend>): void {
+        backend.onStderrLine((line) => {
+            const binding = parseMuseaiSideChatBinding(line)
+            if (!binding) return
+            this.sideChatBindings.set(binding.acpSessionId, binding.sideChatId)
+            if (!this.acpSessionId || this.acpSessionId === binding.acpSessionId) {
+                this.queueSideChatBind(binding.sideChatId)
+            }
+        })
+    }
+
+    private queueSideChatBind(sideChatId: string): void {
+        this.sideChatBindChain = this.sideChatBindChain
+            .then(() => this.bindSideChat(sideChatId))
+            .catch((error) => {
+                const message = error instanceof Error ? error.message : String(error)
+                logger.warn('[museai-acp] side chat bind failed', { message })
+            })
+    }
+
+    private async bindSideChat(sideChatId: string): Promise<void> {
+        let title: string | null = null
+        try {
+            const found = await lookupMuseaiSideChat(sideChatId)
+            title = found?.title ?? null
+            const label = this.session.client.getMetadata()?.name
+                ?? this.session.client.getMetadata()?.promptTitle
+                ?? null
+            if (title) {
+                const nextTitle = museaiSideChatTitle(title, label)
+                if (nextTitle !== title) {
+                    await renameMuseaiSideChat(sideChatId, nextTitle)
+                    title = nextTitle
+                }
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat lookup failed', { message })
+        }
+        const changed = this.boundSideChatId !== sideChatId
+        this.boundSideChatId = sideChatId
+        this.session.recordSideChat(sideChatId, title)
+        if (changed) {
+            const named = title ? `${title} (${sideChatId})` : sideChatId
+            this.messageBuffer.addMessage(`Muse side chat: ${named}`, 'status')
+        }
+    }
+
+    private async rematchSideChatAfterTurn(turnStartedAt: number): Promise<void> {
+        try {
+            const chats = await listMuseaiSideChats()
+            const picked = pickMuseaiSideChatAfterTurn(chats, this.boundSideChatId, turnStartedAt - 1000)
+            if (picked && picked.id !== this.boundSideChatId) {
+                await this.bindSideChat(picked.id)
+            } else if (picked && !this.boundSideChatId) {
+                await this.bindSideChat(picked.id)
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat rematch failed', { message })
+        }
+    }
+
+    private async restoreStoredMuseaiSession(
+        backend: ReturnType<typeof createMuseaiBackend>
+    ): Promise<{ id: string; resumed: boolean; attempted: boolean }> {
+        const resumeSessionId = this.session.sessionId
+        if (resumeSessionId && backend.supportsLoadSession()) {
+            try {
+                const id = await backend.loadSession({
+                    sessionId: resumeSessionId,
+                    cwd: this.session.path,
+                    mcpServers: this.acpMcpServers
+                })
+                this.messageBuffer.addMessage('Muse.ai session resumed', 'status')
+                return { id, resumed: true, attempted: true }
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logger.warn('[museai-acp] session/load failed; starting a fresh session', { message })
+                const id = await backend.newSession({
+                    cwd: this.session.path,
+                    mcpServers: this.acpMcpServers
+                })
+                this.messageBuffer.addMessage('Muse.ai resume failed; started a fresh session', 'status')
+                return { id, resumed: false, attempted: true }
+            }
+        }
+        if (resumeSessionId && backend.supportsSessionResume()) {
+            try {
+                const id = await backend.resumeSession({
+                    sessionId: resumeSessionId,
+                    cwd: this.session.path,
+                    mcpServers: this.acpMcpServers
+                })
+                this.messageBuffer.addMessage('Muse.ai session resumed', 'status')
+                return { id, resumed: true, attempted: true }
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logger.warn('[museai-acp] session/resume failed; starting a fresh session', { message })
+                const id = await backend.newSession({
+                    cwd: this.session.path,
+                    mcpServers: this.acpMcpServers
+                })
+                this.messageBuffer.addMessage('Muse.ai resume failed; started a fresh session', 'status')
+                return { id, resumed: false, attempted: true }
+            }
+        }
+        const id = await backend.newSession({
+            cwd: this.session.path,
+            mcpServers: this.acpMcpServers
+        })
+        return { id, resumed: false, attempted: false }
+    }
+
     /**
      * Create a museai backend and drive it to a live, fully configured ACP
      * session: initialize → resume-or-new session → pin + flush
@@ -625,7 +759,11 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
-        const backend = createMuseaiBackend(process.env, { permissionMode: this.opts.permissionMode })
+        const backend = createMuseaiBackend(process.env, {
+            permissionMode: this.opts.permissionMode,
+            operatingMode: this.currentOperatingMode ?? this.opts.operatingMode
+        })
+        this.watchSideChats(backend)
         this.backend = backend
         this.acpSessionId = null
         backend.onStderrError((error) => {
@@ -648,37 +786,12 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         let acpSessionId: string
         try {
             await backend.initialize()
-            const resumeSessionId = this.session.sessionId
-            if (resumeSessionId && backend.supportsSessionResume()) {
-                try {
-                    acpSessionId = await backend.resumeSession({
-                        sessionId: resumeSessionId,
-                        cwd: this.session.path,
-                        // museai compares the resume cwd by realpath and rejects
-                        // mismatches terminally: this is the SAME cwd the
-                        // session was originally created with (session.path),
-                        // so a respawn after a child death resumes cleanly.
-                        mcpServers: this.acpMcpServers
-                    })
-                    this.messageBuffer.addMessage('Muse.ai session resumed', 'status')
-                } catch (error) {
-                    // The on-disk museai session may be gone (cleaned ~/.museai-acp, version
-                    // migration): start fresh instead of stranding the HAPI session.
-                    const message = error instanceof Error ? error.message : String(error)
-                    logger.warn('[museai-acp] session/resume failed; starting a fresh session', { message })
-                    acpSessionId = await backend.newSession({
-                        cwd: this.session.path,
-                        mcpServers: this.acpMcpServers
-                    })
-                    this.messageBuffer.addMessage('Muse.ai resume failed; started a fresh session', 'status')
-                }
-            } else {
-                acpSessionId = await backend.newSession({
-                    cwd: this.session.path,
-                    mcpServers: this.acpMcpServers
-                })
-            }
+            const restored = await this.restoreStoredMuseaiSession(backend)
+            acpSessionId = restored.id
             this.acpSessionId = acpSessionId
+            const bound = this.sideChatBindings.get(acpSessionId)
+            if (bound) this.queueSideChatBind(bound)
+            await this.applyStoredOperatingMode(backend, acpSessionId)
             // The (re)established session is live: an implicit session end
             // flagged on a previous session does not apply to this one.
             this.acpSessionEnded = false
@@ -943,6 +1056,39 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * Returns the applied model, or null when the switch failed (caller keeps
      * the previous model).
      */
+    private async applyStoredOperatingMode(
+        backend: ReturnType<typeof createMuseaiBackend>,
+        acpSessionId: string
+    ): Promise<void> {
+        const mode = this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
+        this.currentOperatingMode = mode
+        if (mode === 'cloud_muse' || mode === 'local_coding') {
+            this.session.setOperatingMode(mode)
+        }
+        if (mode !== 'cloud_muse') {
+            try {
+                await backend.setMode(acpSessionId, mode)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logger.warn('[museai-acp] operating mode apply failed', { message })
+            }
+        }
+        this.session.pushKeepAlive()
+    }
+
+    async applyOperatingMode(mode: string): Promise<void> {
+        if (mode !== 'cloud_muse' && mode !== 'local_coding') {
+            throw new Error('Invalid Muse.ai mode')
+        }
+        if (!this.backend || !this.acpSessionId) {
+            throw new Error('Muse.ai session is not ready for mode switching')
+        }
+        await this.backend.setMode(this.acpSessionId, mode)
+        this.currentOperatingMode = mode
+        this.session.setOperatingMode(mode)
+        this.session.pushKeepAlive()
+    }
+
     private async applyModelSwitch(
         backend: ReturnType<typeof createMuseaiBackend>,
         acpSessionId: string,
