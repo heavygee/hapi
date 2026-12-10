@@ -1,5 +1,9 @@
 import type { SessionSummary } from '@/types/api'
-import { isWildcardSearch, matchesSearchQuery } from '@hapi/protocol'
+import {
+    getPrimaryGithubPrRef,
+    isWildcardSearch,
+    matchesSearchQuery,
+} from '@hapi/protocol'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 
@@ -8,11 +12,15 @@ import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
  * Path stays fully searchable; ranking relies on field weight + boundary/phrase
  * bonuses (not corpus IDF — a single-term IDF multiplier is identical for every
  * match and cannot change relative order).
+ *
+ * `pr` indexes the primary GitHub PR as N / #N / owner/repo#N so digit queries
+ * get the # boundary bonus and outrank incidental path/id digit runs (#2842).
  */
 export const SESSION_SEARCH_FIELD_WEIGHTS = {
     title: 10,
     worktreeLabel: 5,
     summary: 3,
+    pr: 3,
     flavor: 2,
     machine: 2,
     path: 1,
@@ -55,6 +63,13 @@ export function tokenizeSearchQuery(query: string): string[] {
         .filter(Boolean)
 }
 
+function collectPrimaryPrSearchValues(session: SessionSummary): string[] {
+    const pr = getPrimaryGithubPrRef(session.metadata?.externalRefs)
+    if (!pr) return []
+    const number = String(pr.number)
+    return [number, `#${number}`, `${pr.repo}#${number}`]
+}
+
 export function collectSessionSearchFields(
     session: SessionSummary,
     machineLabel: string
@@ -69,6 +84,7 @@ export function collectSessionSearchFields(
         title: [getSessionTitle(session)].filter(Boolean),
         worktreeLabel: [getWorktreeSessionLabel(session) ?? ''].filter(Boolean),
         summary: [session.metadata?.summary?.text ?? ''].filter(Boolean),
+        pr: collectPrimaryPrSearchValues(session),
         flavor: [session.metadata?.flavor ?? ''].filter(Boolean),
         machine: [machineLabel].filter(Boolean),
         path: pathParts,
