@@ -71,11 +71,6 @@
                 "tone": "warning"
             },
             {
-                "label": "Safe Yolo",
-                "mode": "safe-yolo",
-                "tone": "warning"
-            },
-            {
                 "label": "Auto",
                 "mode": "autoReview",
                 "tone": "warning"
@@ -207,6 +202,7 @@
                 "tone": "danger"
             }
         ],
+        "museai": [],
         "opencode": [
             {
                 "label": "Default",
