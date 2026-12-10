@@ -73,6 +73,77 @@ describe('SessionRowSummary density', () => {
         const age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'stoppedAt')
         expect(age.getAttribute('title') ?? '').toMatch(/Stopped/)
+        expect(age.textContent ?? '').toMatch(/^stopped /)
+        expect(age.textContent ?? '').toMatch(/23h ago/)
+    })
+
+    it('keeps last-activity ages bare on an active row', () => {
+        render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary({ thinking: false, active: true })} />
+            </I18nProvider>
+        )
+        expect(screen.getByTestId('session-row-age').textContent).toBe('23h ago')
+    })
+
+    it('names import age in the visible text when the import label would otherwise be bare', () => {
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        metadata: {
+                            path: '/demo/status',
+                            name: 'upstream issue/pr discovery with a long title',
+                            flavor: 'codex',
+                            codexImportedAt: Date.now() - 20 * 24 * 60 * 60_000,
+                        },
+                    })}
+                />
+            </I18nProvider>
+        )
+        const age = screen.getByTestId('session-row-age')
+        expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
+        expect(age.textContent ?? '').toMatch(/^imported /)
+    })
+
+    it('names blocked-since in the visible age on a blocked row', () => {
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        lastNotify: {
+                            status: 'blocked',
+                            at: Date.now() - 4 * 60 * 60_000,
+                            note: 'stuck',
+                        },
+                    })}
+                />
+            </I18nProvider>
+        )
+        const age = screen.getByTestId('session-row-age')
+        expect(age.textContent ?? '').toMatch(/23h ago/)
+        expect(age.textContent ?? '').toMatch(/blocked 4h ago/)
+    })
+
+    it('does not repeat blocked-since when it rounds to the same age as the row clock', () => {
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        updatedAt: Date.now() - 23 * 60 * 60_000,
+                        lastNotify: {
+                            status: 'blocked',
+                            at: Date.now() - 23 * 60 * 60_000,
+                            note: 'stuck',
+                        },
+                    })}
+                />
+            </I18nProvider>
+        )
+        expect(screen.getByTestId('session-row-age').textContent).toBe('23h ago')
     })
 
     it('hides the age while a turn is running unless unread', () => {

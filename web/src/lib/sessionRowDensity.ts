@@ -46,6 +46,29 @@ export function shouldShowSessionRowAge(opts: {
     return true
 }
 
+/**
+ * Visible age text names its referent when that referent is not last activity.
+ * Last activity stays bare (`23h ago`). Hover titles remain the detail layer.
+ */
+export function sessionRowVisibleAge(opts: {
+    referent: SessionRowTimeReferent
+    relativeLabel: string
+    importAgeAlreadyNamed: boolean
+    blockedAge: string | null
+    t: (key: string, params?: Record<string, string | number>) => string
+}): string {
+    let label = opts.relativeLabel
+    if (opts.referent === 'stoppedAt') {
+        label = opts.t('session.time.visible.stopped', { time: opts.relativeLabel })
+    } else if (opts.referent === 'importedFromCodex' && !opts.importAgeAlreadyNamed) {
+        label = opts.t('session.time.visible.imported', { time: opts.relativeLabel })
+    }
+    if (opts.blockedAge) {
+        label = `${label} · ${opts.t('session.time.visible.blocked', { time: opts.blockedAge })}`
+    }
+    return label
+}
+
 export function sessionRowTimeTitle(
     referent: SessionRowTimeReferent,
     absolute: string | null,

@@ -7,6 +7,7 @@ import {
     SESSION_ROW_TITLE_MIN_REM,
     SESSION_ROW_TITLE_MIN_SHARE,
     sessionRowTimeReferent,
+    sessionRowVisibleAge,
     shouldShowSessionRowAge,
     shouldStackIssueAndPr,
 } from './sessionRowDensity'
@@ -66,6 +67,50 @@ describe('sessionRowDensity relative time', () => {
             showStoppedTime: false,
             active: true,
         })).toBe('importedFromCodex')
+    })
+
+    it('keeps last-activity ages bare and names stop and import ages in the visible text', () => {
+        const t = (key: string, params?: Record<string, string | number>) => {
+            if (key === 'session.time.visible.stopped') return `stopped ${params?.time}`
+            if (key === 'session.time.visible.imported') return `imported ${params?.time}`
+            if (key === 'session.time.visible.blocked') return `blocked ${params?.time}`
+            return key
+        }
+        expect(sessionRowVisibleAge({
+            referent: 'lastActivity',
+            relativeLabel: '23h ago',
+            importAgeAlreadyNamed: false,
+            blockedAge: null,
+            t,
+        })).toBe('23h ago')
+        expect(sessionRowVisibleAge({
+            referent: 'stoppedAt',
+            relativeLabel: '23h ago',
+            importAgeAlreadyNamed: false,
+            blockedAge: null,
+            t,
+        })).toBe('stopped 23h ago')
+        expect(sessionRowVisibleAge({
+            referent: 'importedFromCodex',
+            relativeLabel: 'imported from Codex 3h ago',
+            importAgeAlreadyNamed: true,
+            blockedAge: null,
+            t,
+        })).toBe('imported from Codex 3h ago')
+        expect(sessionRowVisibleAge({
+            referent: 'importedFromCodex',
+            relativeLabel: '2w ago',
+            importAgeAlreadyNamed: false,
+            blockedAge: null,
+            t,
+        })).toBe('imported 2w ago')
+        expect(sessionRowVisibleAge({
+            referent: 'lastActivity',
+            relativeLabel: '23h ago',
+            importAgeAlreadyNamed: false,
+            blockedAge: '4h ago',
+            t,
+        })).toBe('23h ago · blocked 4h ago')
     })
 
     it('hides the age while a turn is running unless the row is unread', () => {
