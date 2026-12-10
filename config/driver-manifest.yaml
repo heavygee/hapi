@@ -1447,6 +1447,13 @@ layers:
   # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
   - branch: driver/358-fleet-upgrade-policy-wiring
 
+  # heavygee/hapi#383 — after Layer A seal materialize, forceAlert push this hub's runners
+  # (FORK-ONLY). Kitchen tip thrash stays remat tooling (#382). Soft keepalive = reconnect backup.
+  # Worktree: ~/coding/hapi/worktrees/383-seal-materialize-push
+  # Thin tip on soup HEAD 8b101db2f: driver/383-seal-materialize-push @ ed5f22beb
+  # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
+  - branch: driver/383-seal-materialize-push
+
   # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
   # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
   # upstream/main; keeping the layer would double-apply / conflict.
