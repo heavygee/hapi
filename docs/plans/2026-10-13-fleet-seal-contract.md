@@ -200,7 +200,7 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 | Layer | What | Scope |
 |-------|------|-------|
-| **A - discover + hub-local push** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` → **forceAlert `pushFleetUpgrade` on this hub's runners** (#383). Soft #251 keepalive = reconnect backup. | Landed discover (#255); post-materialize push (#383). GH channel (#256) unblocks public/pet claim. |
+| **A - discover + hub-local push** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` **only when policy is `auto`** (#358) → **forceAlert `pushFleetUpgrade` on this hub's runners** (#383, only after materialize). Soft #251 keepalive = reconnect backup. | Landed discover (#255); post-materialize push (#383). GH channel (#256) unblocks public/pet claim. |
 | **B - hub process apply** | Swap hub's own binary + patient drain / systemd restart | Follow-on; reuse runner swap primitives. |
 
 **What "I am SoT" means today:** offer URLs are relative `/cli/upgrade/cli-artifact?…` served by this hub; policy targets registered machines. Correct subscriber model: **materialize remote seal locally first**, then this hub remains SoT for *its* runners. Do not leave offer URLs pointed at oos while standalone personal hub runners download through a proxy forever.
@@ -214,10 +214,32 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 ## Apply sequence (standalone hub - Layer A)
 
-1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/`.
-2. Point local offer tip pointer → that tip.
-3. **ForceAlert `pushFleetUpgrade` on this hub's active machines** (#383) — same hammer as soup-kitchen tip lane, scoped to *this* hub because it just adopted the sealed tip. Soft #251 keepalive remains reconnect backup.
+Resolved interaction of #358 and #383 (code on `driver/383-seal-materialize-push`
+@ `ed5f22beb`): **#383 does not override the #358 materialize gate.** The
+forceAlert push runs only from `onResult` when `result.materialized` is true.
+Materialize itself still requires hub `fleetUpgradePolicy=auto` (and
+`HAPI_UPSTREAM_SEAL_APPLY` not killed). `alert` / `silent` hubs do not
+materialize, so they never reach the push.
+
+1. Digest-new tip is discovered. Materialize into local
+   `{HAPI_HOME}/soup-artifacts/<tag>/` **only when hub policy is `auto`**
+   (#358). Under `alert`/`silent`, skip materialize; `alert` may fire the
+   external notify hook.
+2. Point local offer tip pointer → that tip (when materialized).
+3. **Then** forceAlert `pushFleetUpgrade` on this hub's online machines (#383).
+   Same hammer as the kitchen tip lane, scoped to *this* hub. `forceAlert` is
+   per-machine apply after the hub already adopted the tip: alert-policy pets
+   on an `auto` hub still take the binary. Soft #251 keepalive remains
+   reconnect backup. Opt out: `HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE=1`.
 4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
+
+### Materialize vs runner apply (do not conflate)
+
+| Gate | What it controls | Source of truth |
+|------|------------------|-----------------|
+| Layer A `config.apply` | Download/stage tip into local `soup-artifacts` | Hub-default `fleetUpgradePolicy` + env kill-switch (#358) |
+| Post-materialize push (#383) | Runner self-upgrade after this hub adopted the tip | Fires only if step 1 materialized; `forceAlert: true` |
+| Soft keepalive | Reconnect backup | Per-machine effective policy |
 
 ## Operator seal action
 

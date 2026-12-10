@@ -49,9 +49,10 @@ Spoken only: `fleet seal` / `good enough for fleet` / `seal tip <tag>`.
    hub (`forceAlert`). Legacy override: `HAPI_FLEET_PUSH_URL` +
    `HAPI_FLEET_PUSH_MACHINE_IDS`.
 3. **Standalone Layer A:** subscriber polls seal manifest → digest-new →
-   materialize into local `soup-artifacts/` → **that hub**
-   `pushFleetUpgrade({ forceAlert: true })` for its active machines
-   ([heavygee/hapi#383](https://github.com/heavygee/hapi/issues/383)).
+   materialize into local `soup-artifacts/` **only when hub policy is `auto`**
+   (#358) → **that hub** `pushFleetUpgrade({ forceAlert: true })` for its
+   online machines ([heavygee/hapi#383](https://github.com/heavygee/hapi/issues/383)).
+   The push is downstream of materialize; it does not override the #358 gate.
    Opt out: `HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE=1`.
 4. Foundry (oos) leaves `HAPI_UPSTREAM_SEAL_URL` unset (ouroboros).
 
