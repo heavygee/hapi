@@ -29,6 +29,27 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
+
+import { findMonorepoRoot, defaultHubPackageRoot, resolveUpgradeOffer, setConfiguredUpgradeTargetVersion } from './upgrade/resolveUpgradeOffer'
+import { ensureCliArtifact, isTransientArtifactBuildFailure, resolveArtifactSourceFingerprint, retainArtifactOffer } from './upgrade/cliArtifact'
+import {
+    ensureSoupCliArtifact,
+    preferPublishedSoupTip,
+    readPublishedSoupTip,
+    readSoupReleaseNotes,
+    soupTipGeneration,
+    soupTipToUpgradeOffer,
+} from './upgrade/soupArtifact'
+import {
+    resolveUpstreamSealConfig,
+    startUpstreamSealSubscriber,
+    type UpstreamSealSubscriber,
+} from './upgrade/upstreamSeal'
+import { readSettings } from './config/settings'
+import { getFleetUpgradePolicy, initFleetUpgradePolicy } from './upgrade/fleetUpgradePolicy'
+import { registerEnvFleetUpgradeAlertWebhook } from './upgrade/fleetUpgradeNotify'
+import { initFleetUpgradeCurrency } from './upgrade/fleetUpgradeCurrency'
+import { tickHubLocalLayerBSchedule } from './upgrade/hubLayerBRuntime'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -108,6 +129,8 @@ export interface HubInstance {
 
 export interface StartHubOptions {
     args?: string[]
+    /** CLI package version for fleet upgrade offers. */
+    cliVersion?: string
 }
 
 export async function startHub(options: StartHubOptions = {}): Promise<HubInstance> {
@@ -121,11 +144,110 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let notificationHub: NotificationHub | null = null
     let tunnelManager: TunnelManager | null = null
 
+    let upstreamSealSubscriber: UpstreamSealSubscriber | null = null
+    let disposeFleetUpgradeAlertWebhook: (() => void) | null = null
+    let cachedUpgradeOffer: {
+        at: number
+        platform: string
+        arch: string
+        offer: ReturnType<typeof resolveUpgradeOffer>
+    } | null = null
+    const UPGRADE_OFFER_TTL_MS = 30_000
+    const resolveCurrentUpgradeOffer = (
+        platform: string = process.platform,
+        arch: string = process.arch,
+    ) => {
+        const now = Date.now()
+        if (
+            cachedUpgradeOffer
+            && now - cachedUpgradeOffer.at < UPGRADE_OFFER_TTL_MS
+            && cachedUpgradeOffer.platform === platform
+            && cachedUpgradeOffer.arch === arch
+        ) {
+            const cached = cachedUpgradeOffer.offer
+            if (!cached.releaseNotes?.trim() && preferPublishedSoupTip()) {
+                const tipNow = readPublishedSoupTip()
+                if (tipNow?.releaseNotes?.trim()) {
+                    cachedUpgradeOffer = null
+                } else {
+                    return cached
+                }
+            } else {
+                return cached
+            }
+        }
+        const offer = resolveUpgradeOffer({
+            hubPackageRoot: defaultHubPackageRoot(),
+            execPath: process.execPath,
+            targetVersion: options.cliVersion,
+        })
+        if (offer.channel === 'off') {
+            cachedUpgradeOffer = { at: now, platform, arch, offer }
+            return offer
+        }
+        if (preferPublishedSoupTip()) {
+            const tip = readPublishedSoupTip()
+            if (tip) {
+                const soupOffer = soupTipToUpgradeOffer(tip, platform, arch, offer)
+                if (soupOffer?.artifact) {
+                    cachedUpgradeOffer = { at: now, platform, arch, offer: soupOffer }
+                    return soupOffer
+                }
+                if (soupOffer && !soupOffer.artifact) {
+                    console.warn(
+                        `[fleet-upgrade] soup tip ${tip.tag} has no binary for `
+                        + `${platform}/${arch}`,
+                    )
+                    cachedUpgradeOffer = { at: now, platform, arch, offer: soupOffer }
+                    return soupOffer
+                }
+            }
+        }
+        if (platform !== process.platform || arch !== process.arch) {
+            const cross: ReturnType<typeof resolveUpgradeOffer> = {
+                ...offer,
+                artifact: undefined,
+            }
+            cachedUpgradeOffer = { at: now, platform, arch, offer: cross }
+            return cross
+        }
+        if (offer.channel === 'hub-artifact' && !offer.targetGeneration) {
+            const monorepoRoot = findMonorepoRoot(defaultHubPackageRoot())
+            if (monorepoRoot) {
+                try {
+                    offer.targetGeneration = resolveArtifactSourceFingerprint(monorepoRoot)
+                } catch (error) {
+                    if (!isTransientArtifactBuildFailure(error)) {
+                        throw error
+                    }
+                    console.warn('[fleet-upgrade] source is changing; deferring generation fingerprint')
+                }
+            }
+        }
+        cachedUpgradeOffer = { at: now, platform, arch, offer }
+        return offer
+    }
+    const rememberUpgradeOffer = (
+        offer: ReturnType<typeof resolveUpgradeOffer>,
+        platform: string = process.platform,
+        arch: string = process.arch,
+    ): void => {
+        cachedUpgradeOffer = { at: Date.now(), platform, arch, offer }
+    }
+    setConfiguredUpgradeTargetVersion(options.cliVersion)
+
     // Load configuration (async - loads from env/file with persistence)
     const relayApiDomain = process.env.HAPI_RELAY_API || 'relay.hapi.run'
     const relayFlag = resolveRelayFlag(options.args ?? process.argv)
     const officialWebUrl = process.env.HAPI_OFFICIAL_WEB_URL || 'https://app.hapi.run'
     const config = await createConfiguration()
+    const persistedSettings = await readSettings(config.settingsFile)
+    initFleetUpgradePolicy({
+        dataDir: config.dataDir,
+        persisted: persistedSettings?.fleetUpgradePolicy,
+        persistedMachinePolicies: persistedSettings?.fleetUpgradeMachinePolicies,
+    })
+    initFleetUpgradeCurrency({ dataDir: config.dataDir })
     const baseCorsOrigins = normalizeOrigins(config.corsOrigins)
     const relayCorsOrigin = normalizeOrigin(officialWebUrl)
     const corsOrigins = relayFlag.enabled
@@ -221,7 +343,56 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
-    syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
+    syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager, {
+        getUpgradeOffer: (platform, arch) => resolveCurrentUpgradeOffer(
+            platform ?? process.platform,
+            arch ?? process.arch,
+        ),
+        prepareArtifactOffer: async (offer, platform, arch) => {
+            const tip = preferPublishedSoupTip()
+                && offer.targetVersion.startsWith('hapi-soup-v')
+                ? readPublishedSoupTip()
+                : null
+            const meta = tip && tip.tag === offer.targetVersion
+                ? ensureSoupCliArtifact({
+                    tip,
+                    platform,
+                    arch,
+                    dataDir: config.dataDir,
+                })
+                : await ensureCliArtifact({
+                    version: offer.targetVersion,
+                    platform,
+                    arch,
+                    dataDir: config.dataDir,
+                    hubPackageRoot: defaultHubPackageRoot(),
+                })
+            retainArtifactOffer(meta.sha256)
+            const tipNotes = tip
+                ? (tip.releaseNotes ?? readSoupReleaseNotes(tip.root))
+                : undefined
+            const prepared = {
+                ...offer,
+                ...(tipNotes?.trim() ? { releaseNotes: tipNotes } : {}),
+                targetGeneration: tip
+                    ? soupTipGeneration(tip.tag, meta.sha256)
+                    : meta.sourceFingerprint,
+                artifact: {
+                    url: `/cli/upgrade/cli-artifact?sha256=${encodeURIComponent(meta.sha256)}`,
+                    sha256: meta.sha256,
+                    platform: meta.platform,
+                    arch: meta.arch,
+                    sizeBytes: meta.sizeBytes,
+                },
+            }
+            rememberUpgradeOffer(prepared, platform, arch)
+            return prepared
+        },
+    })
+    {
+        const offer = resolveCurrentUpgradeOffer()
+        console.log(`[Hub] fleet upgrade channel=${offer.channel} target=${offer.targetVersion}`)
+    }
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
     // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome
@@ -430,8 +601,77 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     console.log('')
     console.log('HAPI Hub is ready!')
 
+
+    disposeFleetUpgradeAlertWebhook = registerEnvFleetUpgradeAlertWebhook(process.env)
+    if (disposeFleetUpgradeAlertWebhook) {
+        console.log('[Hub] fleet upgrade alert webhook: HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL set')
+    }
+    const upstreamSealConfig = resolveUpstreamSealConfig(process.env, {
+        execPath: process.execPath,
+        policy: getFleetUpgradePolicy(),
+    })
+    if (upstreamSealConfig) {
+        console.log(
+            `[Hub] upstream seal: ${upstreamSealConfig.manifestUrl} `
+            + `(poll ${Math.round(upstreamSealConfig.pollIntervalMs / 1000)}s; `
+            + `${upstreamSealConfig.applyReason})`,
+        )
+        upstreamSealSubscriber = startUpstreamSealSubscriber({
+            config: upstreamSealConfig,
+            getPolicy: () => getFleetUpgradePolicy(),
+            invalidateOfferCache: () => {
+                cachedUpgradeOffer = null
+            },
+            onResult: (result) => {
+                if (result.materialized) {
+                    console.log(
+                        `[Hub] upstream seal materialized ${result.tag} `
+                        + `(sha256 ${result.remoteSha256?.slice(0, 12)}…)`,
+                    )
+                } else if (result.action === 'new') {
+                    console.log(
+                        `[Hub] upstream seal newer (${result.tag}) but apply skipped: `
+                        + result.reason,
+                    )
+                }
+                void tickHubLocalLayerBSchedule(Date.now(), {
+                    isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+                }).catch((err) => {
+                    console.warn(
+                        '[Hub] hub-local Layer B schedule failed:',
+                        err instanceof Error ? err.message : err,
+                    )
+                })
+            },
+            onError: (error) => {
+                console.warn(
+                    '[Hub] upstream seal check failed:',
+                    error instanceof Error ? error.message : error,
+                )
+            },
+        })
+    }
+
+    const hubLayerBIntervalMs = Number(process.env.HAPI_LAYER_B_TICK_MS) || 60_000
+    const hubLayerBTimer = setInterval(() => {
+        void tickHubLocalLayerBSchedule(Date.now(), {
+            isWorking: syncEngine?.hasAnyWorkingSessions() ?? false,
+        }).catch((err) => {
+            console.warn(
+                '[Hub] hub-local Layer B tick failed:',
+                err instanceof Error ? err.message : err,
+            )
+        })
+    }, Math.max(15_000, hubLayerBIntervalMs))
+    hubLayerBTimer.unref?.()
+
     return {
         stop: async () => {
+            clearInterval(hubLayerBTimer)
+            upstreamSealSubscriber?.stop()
+            upstreamSealSubscriber = null
+            disposeFleetUpgradeAlertWebhook?.()
+            disposeFleetUpgradeAlertWebhook = null
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()
