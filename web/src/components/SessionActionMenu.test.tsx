@@ -52,6 +52,22 @@ it('offers archive on a disconnected live lifecycle without hiding inactive-row 
     expect(props.onArchive).toHaveBeenCalledOnce()
 })
 
+it('keeps shared Archive and Mark as read icons sized when only a colour class is passed (#355)', () => {
+    // createIcon used to drop its default h-4 w-4 whenever className was set,
+    // so colour-only callers ballooned to the menu row width (~150px).
+    renderMenu({
+        sessionActive: true,
+        canArchive: true,
+        readTarget: { id: 'icon-size', contentRevision: 1 },
+    })
+    const archiveSvg = screen.getByRole('menuitem', { name: 'Archive' }).querySelector('svg')
+    const markReadSvg = screen.getByRole('menuitem', { name: 'Mark as read' }).querySelector('svg')
+    for (const className of [archiveSvg?.getAttribute('class') ?? '', markReadSvg?.getAttribute('class') ?? '']) {
+        expect(className).toMatch(/(?:^|\s)h-(?:4|\[18px\])(?:\s|$)/)
+        expect(className).toMatch(/(?:^|\s)w-(?:4|\[18px\])(?:\s|$)/)
+    }
+})
+
 describe('SessionActionMenu - Pin action', () => {
     it('renders project and global pin actions', () => {
         const onSetPinMode = vi.fn()

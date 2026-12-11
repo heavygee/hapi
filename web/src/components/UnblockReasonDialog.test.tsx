@@ -79,4 +79,15 @@ describe('UnblockReasonDialog (#1717)', () => {
 
         expect(onConfirm).not.toHaveBeenCalled()
     })
+
+    it('uses paired button theme tokens so dark appearance stays readable (#356)', () => {
+        // bg-[var(--app-link)] + text-white is white-on-white when dark
+        // --app-link is #fff. Same footgun #1340 already fixed elsewhere.
+        renderDialog({ onConfirm: vi.fn(() => Promise.resolve()) })
+        const confirm = screen.getByTestId('unblock-confirm')
+        expect(confirm).toHaveClass('bg-[var(--app-button)]')
+        expect(confirm).toHaveClass('text-[var(--app-button-text)]')
+        expect(confirm).not.toHaveClass('bg-[var(--app-link)]')
+        expect(confirm.className.split(/\s+/)).not.toContain('text-white')
+    })
 })
