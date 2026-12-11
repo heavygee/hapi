@@ -284,7 +284,6 @@ export const SESSION_CITATION_DISABLED_STEER =
 export function buildSessionCitationSteerInstruction(tools: SessionCitationSteerTools): string {
     let text = `${SESSION_CITATION_STEER}: read it with ${tools.inspectTool}. ${PEER_CONTACT_SUMMARY}`
     if (tools.pingTool) {
-    if (tools.pingTool) {
         text += ` Call "${tools.pingTool}" with sessionIdPrefix=<id> and a message to nudge or hand off.`
     }
     if (tools.listPeersTool) {
