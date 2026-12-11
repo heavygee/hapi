@@ -2066,6 +2066,11 @@ layers:
   # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
   # Tip-unique: museaiSideChatId stays in cli/src/museai/session.ts.
   # New behavior marker: promptAndRunPeerTools in cli/src/museai/museaiRemoteLauncher.ts.
+  # Retip after side-chat subscription (tiann/hapi#2877): 29db3c1b5 on driver HEAD fa695c546
+  # (1 commit / 9 files vs merge-base fa695c546). Holds chat.subscribe on the bound
+  # side chat while the session is active, recovers truncated peer-tool tags, and
+  # sets MUSEAI_WARM_POOL_SIZE=0 unless the operator already set it.
+  # Behavior marker: startMuseaiSideChatSubscription in cli/src/museai/utils/museaiSideChatSubscribe.ts.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
