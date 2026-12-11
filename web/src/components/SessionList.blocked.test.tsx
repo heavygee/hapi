@@ -182,6 +182,47 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelectorAll('[data-session-id="busy-one"]')).toHaveLength(1)
     })
 
+    it('renders no index and no jump pill with the setting off, while the real row keeps its chip (tiann/hapi#2730 amendment, cold review Major 4)', () => {
+        // Every other test in this file renders through `renderList`, which
+        // hardcodes `blockedSectionEnabled` on — none of them can tell apart
+        // "the gate works" from "the gate was never wired in". Render
+        // directly instead, with the prop left off entirely so the
+        // component's own default (false) is what's under test.
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+        })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[blocked('stuck-one'), makeSession({ id: 'fine-one' })]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        expect(screen.queryByTestId('blocked-section')).toBeNull()
+        expect(screen.queryByTestId('blocked-jump-pill')).toBeNull()
+
+        // Dropping the `blockedSectionEnabled &&` guard anywhere would pass
+        // every assertion above (there would just be nothing to find) — the
+        // real row's own chip is what actually proves the gate ran rather
+        // than nothing having rendered at all.
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+        const rowWrapper = document.querySelector('[data-session-row-id="stuck-one"]') as HTMLElement
+        const button = rowWrapper.querySelector('[data-session-id="stuck-one"]')
+        expect(button?.getAttribute('data-session-blocked')).toBe('active')
+        expect(within(rowWrapper).getAllByTestId('session-blocked-chip')).toHaveLength(1)
+    })
+
     it('counts all blocked work in the header pill', () => {
         renderList([blocked('stuck-one'), blocked('stuck-two'), makeSession({ id: 'fine-one' })])
 

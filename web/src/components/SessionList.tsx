@@ -532,8 +532,9 @@ function BlockedReferenceRow(props: {
     projectLabel: string
     machineLabel?: string
     selected: boolean
-    /** True briefly after `jumpToNextBlocked` lands here — this row's OWN
-     *  flash, not the real row's (that one is driven by `onReveal`, below). */
+    /** True briefly after `jumpToNextBlocked` lands here — driven by the
+     *  same `flashBlockedSessionId` state as the real row's flash, so a
+     *  reveal flashes both at once. */
     flashHighlight?: boolean
     onReveal: (sessionId: string) => void
 }) {
@@ -552,6 +553,12 @@ function BlockedReferenceRow(props: {
             // two elements when the index is on. Code or a test that means
             // "the real row" should add `:not([data-blocked-reference])`.
             data-blocked-reference=""
+            // Cold review Major 3: this is the one element guaranteed
+            // mounted at a known position per blocker when the index is on
+            // — a blocked member nested in a collapsed directory group or
+            // folded member list has no other mounted row for the jump
+            // pill's `measureOffscreenBlockers` to find.
+            data-session-blocked={blocked.stale ? 'stale' : 'active'}
             onClick={() => onReveal(s.id)}
             aria-current={props.selected ? 'true' : undefined}
             className={cn(
@@ -970,7 +977,7 @@ export function chooseBlockedJumpTarget(options: {
  */
 export function collectOffscreenBlockers(options: {
     bounds: { top: number; bottom: number }
-    mounted: Array<{ id: string; top: number; bottom: number; height: number; collapsed: boolean }>
+    mounted: Array<{ id: string; top: number; bottom: number; height: number; collapsed: boolean; isReference?: boolean }>
     collapsedSections: Array<{ ids: string[]; headerRect: { top: number; bottom: number } | null }>
 }): { above: string[]; below: string[] } {
     // Collected into ONE position-ordered list before splitting into
@@ -983,12 +990,24 @@ export function collectOffscreenBlockers(options: {
     // over Blocked's, even though Blocked's mounted rows sit CLOSER to the
     // viewport than Pinned's collapsed header.
     const seen = new Set<string>()
-    const positioned: Array<{ id: string; top: number; bottom: number }> = []
+    const byId = new Map<string, { top: number; bottom: number; isReference?: boolean }>()
     for (const row of options.mounted) {
         if (row.collapsed) continue
         if (row.height <= 0) continue
-        seen.add(row.id)
-        positioned.push({ id: row.id, top: row.top, bottom: row.bottom })
+        // A session's Blocked-index reference row and its one real row can
+        // both be mounted at once (index open, its own directory also
+        // expanded) — both now carry `data-session-blocked` (tiann/hapi#2730
+        // amendment, cold review Major 3). Without this, the same id is
+        // pushed twice and can land in both `above` and `below` at once.
+        // The real row's position wins when both exist.
+        const existing = byId.get(row.id)
+        if (existing && existing.isReference === false) continue
+        byId.set(row.id, { top: row.top, bottom: row.bottom, isReference: row.isReference })
+    }
+    const positioned: Array<{ id: string; top: number; bottom: number }> = []
+    for (const [id, pos] of byId) {
+        seen.add(id)
+        positioned.push({ id, top: pos.top, bottom: pos.bottom })
     }
     for (const section of options.collapsedSections) {
         const rect = section.headerRect
@@ -3495,10 +3514,20 @@ export function SessionList(props: {
         [previewIsUnread, groupMembersByLeader]
     )
     // A member waiting on the operator keeps its leader's row in the preview,
-    // as the member's own row did before it was nested.
+    // as the member's own row did before it was nested. Also keeps a row
+    // whose OWN session is blocked (tiann/hapi#2730 amendment, cold review
+    // Major 2) — with the index off, a notify-footer blocker that is
+    // inactive and already read is otherwise trimmed past the preview cap
+    // with no signal anywhere: it fails the built-in keep-rule (which only
+    // looks at live pending requests) and an expanded group's attention dot
+    // only covers collapsed groups.
     const rowHasWaitingMember = useCallback(
-        (session: SessionSummary) => groupMembersByLeader.get(session.id)
-            ?.some(member => member.active && member.pendingRequestsCount > 0) ?? false,
+        (session: SessionSummary) => {
+            const now = Date.now()
+            return sessionIsBlocked(session, { now })
+                || (groupMembersByLeader.get(session.id)
+                    ?.some(member => (member.active && member.pendingRequestsCount > 0) || sessionIsBlocked(member, { now })) ?? false)
+        },
         [groupMembersByLeader]
     )
     // Search ranks a leader, and through it its folder, by its best member.
@@ -4963,7 +4992,8 @@ export function SessionList(props: {
                 // mounted at full size, so a height check would read them as
                 // visible. Afterwards they are gone entirely, which is why the
                 // section lists below exist.
-                collapsed: panel !== null && !panel.hasAttribute('data-open')
+                collapsed: panel !== null && !panel.hasAttribute('data-open'),
+                isReference: row.hasAttribute('data-blocked-reference')
             }]
         })
         const headerRect = (testid: string) => container
@@ -5435,7 +5465,7 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady

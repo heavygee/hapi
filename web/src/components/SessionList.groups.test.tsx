@@ -372,21 +372,17 @@ describe('SessionList session groups', () => {
         expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 
-    it('raises the directory preview limit when revealing a blocked row beyond it (tiann/hapi#2730 amendment)', () => {
-        // Expanding a collapsed directory is not the same as the target
-        // being VISIBLE in it: the group caps how many of its own rows
-        // render, and a notify-footer blocker — unlike a live pending
-        // request — is not one of the reasons `getVisibleSessionPreview`
-        // keeps a row past that cap on its own.
-        //
-        // The row existing in the DOM and the row having been REVEALED
-        // (scrolled to, flash-highlighted) are different claims — the
-        // component's general re-render can seat the row independently of
-        // the reveal effect ever re-running, which previously let this test
-        // pass even when the effect's dependency array was missing the
-        // state `revealSessionContainer` itself writes (cold review,
-        // tiann/hapi#386). Assert the effect's own side effects, not mere
-        // presence.
+    it('keeps a blocked row visible past the directory preview limit, and still scrolls/flashes it on reveal (tiann/hapi#2730 amendment)', () => {
+        // Cold review Major 2 (heavygee/hapi#386): with the index off, a
+        // notify-footer blocker past a directory group's preview cap had NO
+        // signal anywhere — `rowHasWaitingMember` (the group's `isRequired`
+        // predicate) only covered a live waiting MEMBER, not the session's
+        // own blocked state. It now also checks `sessionIsBlocked`, so a
+        // blocked row is never trimmed by the cap in the first place —
+        // unlike this test's previous premise ("beyond the cap until
+        // revealed"), which the fix below made structurally impossible for
+        // every real reveal target (every target of this pathway IS a
+        // blocked session).
         const scrollIntoViewMock = vi.fn()
         Element.prototype.scrollIntoView = scrollIntoViewMock
         localStorage.setItem('hapi-session-preview-limit', '1')
@@ -401,12 +397,13 @@ describe('SessionList session groups', () => {
             }),
         ])
 
-        // Scoped past `data-session-row-id`, which only ever lands on the
-        // real row — the index reference below carries the same visible
-        // text, so an unscoped query would match it instead and the
-        // assertion would pass for the wrong reason.
-        expect(document.querySelector('[data-session-row-id="older-blocked"]')).toBeNull()
+        // Already present, with no click and no reveal — the preview cap
+        // (limit 1, two sessions in the group) never trims it.
+        expect(document.querySelector('[data-session-row-id="older-blocked"]')).not.toBeNull()
 
+        // The row existing and the row having been REVEALED (scrolled to,
+        // flash-highlighted) are different claims — assert the effect's own
+        // side effects fire too, not just that the row was already there.
         fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
 
         const row = document.querySelector('[data-session-row-id="older-blocked"]')
