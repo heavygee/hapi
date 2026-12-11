@@ -65,15 +65,29 @@ jobs:
           # $HAPI_STATE_DIR/remat-owner.lease (production default path).
           printf '%s\n' '{"schema":1,"active":false}' >"$HAPI_REMAT_HOLD_FILE"
 
-          # hapi-meta-daily.test.sh hangs indefinitely as of 2026-10-01 (confirmed:
-          # reproduces standalone, prints its hapi-hold-ack lines then never
-          # returns) - pre-existing, unrelated to this workflow. Excluded rather
-          # than silently masked; needs its own fix, tracked separately.
+          # hapi-meta-daily.test.sh is excluded - but NOT because it hangs.
+          #
+          # This comment said "hangs indefinitely ... never returns" from
+          # 2026-10-01 until 2026-12-11. Measured twice on the runner host that
+          # night, it COMPLETED both times: 1616s and 1583s, exit 1, with 13
+          # identical failing cases. It is ~26 minutes long, so against the
+          # `timeout 60` below it dies at 60s looking exactly like a hang. The
+          # diagnosis was a timeout misread, and for two months it kept anyone
+          # from looking at the 13 real failures underneath it.
+          #
+          # Still skipped here: un-skipping needs a timeout ~30x this one, and
+          # it would (correctly) turn this workflow red until those 13 cases are
+          # fixed - which is a decision for whoever owns the daily, not a side
+          # effect of correcting a comment. The failures span wave dispatch,
+          # emit-window payloads, blockedUpstream rouse and #300 ping handling;
+          # they are NOT state leakage (all ten HAPI_META_*_BIN injections are
+          # honoured) and NOT caused by the 2026-12-11 dogfood-renderer change
+          # (pre-change baseline produced a byte-identical failure set).
           SKIP='scripts/tooling/hapi-meta-daily.test.sh'
           fail=0
           while IFS= read -r -d '' f; do
             if [[ "$f" == "$SKIP" ]]; then
-              echo "::group::$f (SKIPPED - known hang, see comment above)"
+              echo "::group::$f (SKIPPED - ~26min + 13 known failures, see comment above)"
               echo "::endgroup::"
               continue
             fi
