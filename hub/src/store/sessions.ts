@@ -97,7 +97,9 @@ const HUB_OWNED_METADATA_FIELDS = [
     'translateInput',
     'forkedFrom',
     'groupLeaderId',
-    'conversationBranch'
+    'conversationBranch',
+    // Durable OpenCode child running/settled ids (#2668).
+    'childToolWork',
 ] as const
 
 const CONTRIBUTION_FIELDS = ['externalRefs'] as const

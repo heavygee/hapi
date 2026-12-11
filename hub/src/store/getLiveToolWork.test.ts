@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { getToolCallId } from '@hapi/protocol/messages'
 import { Store } from './index'
@@ -225,5 +228,277 @@ describe('getLiveToolWork', () => {
         ))
         expect(store.messages.getLiveToolWork(session.id)).toBe(false)
         store.close()
+    })
+
+    it('rebuilds open child work from durable rows after a hub restart (#2668)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-live-work-'))
+        const dbPath = join(dir, 'hub.db')
+        try {
+            const store = new Store(dbPath)
+            const session = makeSession(store, 'live-work-child-restart')
+            const sessionId = session.id
+            store.messages.upsertToolCallMessage(sessionId, {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'child-restart',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                        childSessionId: 'ses_child',
+                    },
+                },
+            }, 'child-restart')
+            for (let i = 0; i < 210; i += 1) {
+                store.messages.addMessage(sessionId, agentMessageContent(`filler-${i}`))
+            }
+            store.close()
+
+            // New process / hub restart: cold WeakMap, same durable DB.
+            const restarted = new Store(dbPath)
+            expect(restarted.messages.getLiveToolWork(sessionId)).toBe(true)
+            restarted.close()
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('keeps Archive clear when rewind drops a terminal but durable settlement remembers it', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'live-work-rewind-settle',
+            { path: '/tmp/live-work-rewind-settle', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_child',
+                    childStatus: 'running',
+                },
+            },
+        })
+        const boundary = store.messages.addMessage(session.id, {
+            role: 'user',
+            content: { type: 'text', text: 'rewind here' },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'completed',
+                    childSessionId: 'ses_child',
+                    childStatus: 'completed',
+                },
+            },
+        })
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+
+        store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)
+        // Durable hub child-work ledger survives the rewindable transcript cut:
+        // verified completion is not forgotten when only the running marker remains.
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('keeps Archive clear when rewind drops a tool result but durable settlement remembers the call', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'live-work-rewind-tool-settle',
+            { path: '/tmp/live-work-rewind-tool-settle', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        store.messages.upsertToolCallMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'child-tool-1',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                        childSessionId: 'ses_child',
+                    },
+                },
+            },
+            'child-tool-1',
+        )
+        const boundary = store.messages.addMessage(session.id, {
+            role: 'user',
+            content: { type: 'text', text: 'rewind here' },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'tool-call-result', callId: 'child-tool-1', output: 'done' },
+            },
+        })
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+
+        store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('does not clobber durable settled children when a new status arrives before rebuild', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'live-work-durable-seed',
+            { path: '/tmp/durable-seed', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_a',
+                    childStatus: 'running',
+                },
+            },
+        })
+        const boundary = store.messages.addMessage(session.id, {
+            role: 'user',
+            content: { type: 'text', text: 'rewind here' },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'completed',
+                    childSessionId: 'ses_a',
+                    childStatus: 'completed',
+                },
+            },
+        })
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)
+
+        // Before the next live-work read, a new child status arrives. Writing
+        // must seed durable settled(ses_a) first or it would clobber A.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_b',
+                    childStatus: 'running',
+                },
+            },
+        })
+        // ses_b is live; ses_a must stay settled (not resurrected).
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'completed',
+                    childSessionId: 'ses_b',
+                    childStatus: 'completed',
+                },
+            },
+        })
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('still blocks Archive when rewind retains a running child that never completed', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'live-work-rewind-still-running',
+            { path: '/tmp/live-work-rewind-still-running', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_live',
+                    childStatus: 'running',
+                },
+            },
+        })
+        const boundary = store.messages.addMessage(session.id, {
+            role: 'user',
+            content: { type: 'text', text: 'rewind before more work' },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'message', message: 'later text' },
+            },
+        })
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+
+        store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+        store.close()
+    })
+
+    it('skips durable childToolWork seeding for non-OpenCode cold rebuilds', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-live-work-claude-skip-'))
+        const path = join(dir, 'hub.db')
+        try {
+            const store = new Store(path)
+            const session = store.sessions.getOrCreateSession(
+                'claude-skip-rebuild',
+                { path: '/tmp/claude-skip', flavor: 'claude' },
+                null,
+                'default',
+            )
+            for (let i = 0; i < 50; i += 1) {
+                store.messages.addMessage(session.id, claudeAssistantContent([
+                    { type: 'text', text: `filler-${i}` },
+                ]))
+            }
+            expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+            store.close()
+
+            // Non-OpenCode cold path must not seed childToolWork (that seed is
+            // the OpenCode full-replay side effect). Lookback still answers
+            // Claude live-work without decoding the whole history.
+            const restarted = new Store(path)
+            expect(restarted.messages.getLiveToolWork(session.id)).toBe(false)
+            const meta = restarted.sessions.getSession(session.id)?.metadata as
+                | { childToolWork?: unknown }
+                | undefined
+            expect(meta?.childToolWork).toBeUndefined()
+            restarted.close()
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 })

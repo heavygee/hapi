@@ -10,6 +10,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
+import { safeJsonParse } from './json'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -240,6 +241,8 @@ export function addMessage(
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
         updateLiveTailAfterAppend(db, sessionId, row.id, row.seq, canonicalContent)
+        noteChildToolCallOpenState(db, sessionId, canonicalContent)
+        noteToolCallSettlements(db, sessionId, canonicalContent)
         return toStoredMessage(row)
     })()
 }
@@ -569,14 +572,25 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
 
 /** Whether a Claude assistant passthrough row holds a `tool_use` block whose
  *  result has not settled yet (work the agent is still waiting on). */
-function claudeAssistantHasOpenToolUse(data: Record<string, unknown>, settledToolUseIds: Set<string>): boolean {
+function claudeAssistantHasOpenToolUse(
+    data: Record<string, unknown>,
+    settledToolUseIds: Set<string>,
+    settledAcpCallIds: Set<string> = settledToolUseIds,
+    durableSettledCallIds: Set<string> = settledToolUseIds,
+): boolean {
     const blocks = claudeMessageBlocks(data)
     if (!blocks) return false
     for (const block of blocks) {
         if (!isRecord(block) || block.type !== 'tool_use') continue
-        if (typeof block.id === 'string' && block.id.length > 0 && !settledToolUseIds.has(block.id)) {
-            return true
-        }
+        if (typeof block.id !== 'string' || block.id.length === 0) continue
+        // Membership only — never copy durable settled into a new Set per
+        // assistant row on the periodic sweep (#2668).
+        if (
+            settledToolUseIds.has(block.id)
+            || settledAcpCallIds.has(block.id)
+            || durableSettledCallIds.has(block.id)
+        ) continue
+        return true
     }
     return false
 }
@@ -590,6 +604,453 @@ function isTerminalToolCallRow(value: unknown): boolean {
     const data = isRecord(record.content.data) ? record.content.data : null
     if (!data || data.type !== 'tool-call') return false
     return toolCallStatusRank(data.status) === TOOL_CALL_STATUS_RANK.completed
+}
+
+/** ACP turn-end marker (`turn_complete` from the CLI converter). Carries the
+ *  specific call ids retired by that prompt — never a blanket "settle all
+ *  older rows", so an OpenCode parent cancel cannot hide a still-open child. */
+function acpTurnCompleteSettledCallIds(value: unknown): string[] {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return []
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return []
+    const data = isRecord(record.content.data) ? record.content.data : null
+    if (!data || data.type !== 'turn-complete') return []
+    if (!Array.isArray(data.settledCallIds)) return []
+    return data.settledCallIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/** OpenCode child alive/terminal marker on a turn-complete row (#2668). */
+function acpTurnCompleteChildStatus(value: unknown): { childSessionId: string; status: string } | null {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return null
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return null
+    const data = isRecord(record.content.data) ? record.content.data : null
+    if (!data || data.type !== 'turn-complete') return null
+    const childSessionId = data.childSessionId
+    const status = data.childStatus
+    if (typeof childSessionId !== 'string' || childSessionId.trim().length === 0) return null
+    if (typeof status !== 'string' || status.trim().length === 0) return null
+    return { childSessionId, status }
+}
+
+/** Child session ids retired with a worker-exited turn-complete (#2668). */
+function acpTurnCompleteRetiredChildSessionIds(value: unknown): string[] {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return []
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return []
+    const data = isRecord(record.content.data) ? record.content.data : null
+    if (!data || data.type !== 'turn-complete') return []
+    if (!Array.isArray(data.retiredChildSessionIds)) return []
+    return data.retiredChildSessionIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/** OpenCode v2 child (background subagent) tool traffic outlives parent turns. */
+function isChildScopedAcpToolCall(value: unknown): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return false
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return false
+    const data = isRecord(record.content.data) ? record.content.data : null
+    if (!data || (data.type !== 'tool-call' && data.type !== 'tool-call-result')) return false
+    return typeof data.childSessionId === 'string' && data.childSessionId.trim().length > 0
+}
+
+/** Whether the session tail still holds tool work that started but never
+ *  settled — the transcript-derived "the agent is demonstrably working"
+ *  signal for the hub's work-scoped liveness sweep.
+ *
+ *  Scans the same bounded tail window as `findLiveToolCallRow` and shares its
+ *  liveness contract (which the toolCallRowCache also keys on): a settled
+ *  call is closed by a later result row, and every live call of the session
+ *  is closed by a later human turn. Walking newest-first:
+ *
+ *  - ACP flavors: an unsettled, non-terminal `tool-call` row means open work
+ *    inside the lookback window. OpenCode `childSessionId` calls are also
+ *    tracked in an unbounded open-child registry (lookback cannot answer
+ *    "is a long-running child still working?"). `turn-complete.settledCallIds`
+ *    clears both the scan and that registry.
+ *  - Claude passthrough: an assistant `tool_use` block with no later user
+ *    `tool_result` for its id means open work. Tool-result carriers do NOT
+ *    close the turn (the agent loop continues through them); a user row with
+ *    no tool_result is a human prompt and does.
+ *
+ *  Anything older than the window reads as no work — the same err-closed
+ *  bias the upsert scan uses for ancient rows. */
+
+/**
+ * OpenCode child tool calls can outlive the parent transcript lookback.
+ * A bounded scan cannot answer "is any child still working?" — track open
+ * child call ids explicitly and clear them only on settlement (#2668).
+ *
+ * State is rebuilt from durable messages on first access after a hub restart
+ * so Archive cannot fail open when the in-memory WeakMap is cold. Settled ids
+ * stay latched: a late nonterminal snapshot with the same callId must not
+ * reopen work after a result or scoped turn-complete.
+ */
+type ChildToolCallState = {
+    open: Set<string>
+    settled: Set<string>
+    /** OpenCode children that reported running/created with no open tool yet. */
+    runningChildren: Set<string>
+    /** Child session ids the hub has observed complete/fail/interrupt. */
+    settledChildren: Set<string>
+    rebuilt: boolean
+    /**
+     * Durable metadata overlay applied once on a cold WeakMap entry. Must not
+     * re-run after an incremental transition (e.g. settled→running) or the
+     * write path would restore the stale settled entry (#2668).
+     */
+    durableSeeded: boolean
+}
+
+type DurableChildToolWork = {
+    running: string[]
+    settled: string[]
+    settledCallIds: string[]
+}
+
+const childToolCallsByDb = new WeakMap<Database, Map<string, ChildToolCallState>>()
+
+function childToolCallState(db: Database, sessionId: string): ChildToolCallState {
+    let bySession = childToolCallsByDb.get(db)
+    if (!bySession) {
+        bySession = new Map()
+        childToolCallsByDb.set(db, bySession)
+    }
+    let state = bySession.get(sessionId)
+    if (!state) {
+        state = {
+            open: new Set(),
+            settled: new Set(),
+            runningChildren: new Set(),
+            settledChildren: new Set(),
+            rebuilt: false,
+            durableSeeded: false,
+        }
+        bySession.set(sessionId, state)
+    }
+    return state
+}
+
+function readSessionFlavor(db: Database, sessionId: string): string | null {
+    const row = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as
+        | { metadata: string | null }
+        | undefined
+    const metadata = safeJsonParse(row?.metadata ?? null)
+    if (!isRecord(metadata)) return null
+    return typeof metadata.flavor === 'string' ? metadata.flavor : null
+}
+
+function readDurableChildToolWork(db: Database, sessionId: string): DurableChildToolWork | null {
+    const row = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as
+        | { metadata: string | null }
+        | undefined
+    const metadata = safeJsonParse(row?.metadata ?? null)
+    if (!isRecord(metadata) || !isRecord(metadata.childToolWork)) return null
+    const work = metadata.childToolWork
+    const running = Array.isArray(work.running)
+        ? work.running.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : []
+    const settled = Array.isArray(work.settled)
+        ? work.settled.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : []
+    const settledCallIds = Array.isArray(work.settledCallIds)
+        ? work.settledCallIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : []
+    return { running, settled, settledCallIds }
+}
+
+/**
+ * Seed in-memory state from durable metadata when the WeakMap is cold
+ * (post-rewind / post-restart) so an incremental status write cannot clobber
+ * verified settlements that exist only in metadata (#2668).
+ * Callers must seed *before* applying an incoming transition; writeDurable
+ * must not re-seed after that transition (#2668 tip Major).
+ */
+function seedDurableChildToolWorkIfNeeded(db: Database, sessionId: string, state: ChildToolCallState): void {
+    if (state.rebuilt || state.durableSeeded) return
+    applyDurableChildToolWork(state, readDurableChildToolWork(db, sessionId))
+    state.durableSeeded = true
+}
+
+/** Dual-write running/settled child session ids + settled ACP call ids. */
+function writeDurableChildToolWork(db: Database, sessionId: string, state: ChildToolCallState): void {
+    // Do not seed here — note*/rebuild seed before applying transitions so a
+    // live running status can clear a durable settled entry (#2668).
+    const flavor = readSessionFlavor(db, sessionId)
+    const row = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as
+        | { metadata: string | null }
+        | undefined
+    if (!row) return
+    const prior = safeJsonParse(row.metadata)
+    const metadata = isRecord(prior) ? { ...prior } : {}
+    const existing = isRecord(metadata.childToolWork) ? metadata.childToolWork : null
+    const priorRunning = Array.isArray(existing?.running) ? existing.running : []
+    const priorSettled = Array.isArray(existing?.settled) ? existing.settled : []
+    const priorSettledCalls = Array.isArray(existing?.settledCallIds)
+        ? existing.settledCallIds.filter((id): id is string => typeof id === 'string')
+        : []
+    // settledCallIds are an OpenCode rewind latch (null flavor uses the same
+    // full-rebuild path). Named non-OpenCode flavors still settle in memory
+    // but must not grow metadata on every foreground tool result (#2668 Minor).
+    let settledCallIds: string[]
+    if (flavor === null || flavor === 'opencode') {
+        const priorSet = new Set(priorSettledCalls)
+        settledCallIds = [...priorSettledCalls]
+        for (const id of state.settled) {
+            if (!priorSet.has(id)) settledCallIds.push(id)
+        }
+    } else {
+        settledCallIds = priorSettledCalls
+    }
+    const next: DurableChildToolWork = {
+        running: [...state.runningChildren].sort(),
+        settled: [...state.settledChildren].sort(),
+        settledCallIds,
+    }
+    if (
+        priorRunning.length === next.running.length
+        && priorSettled.length === next.settled.length
+        && priorSettledCalls.length === next.settledCallIds.length
+        && priorRunning.every((id, i) => id === next.running[i])
+        && priorSettled.every((id, i) => id === next.settled[i])
+        && priorSettledCalls.every((id, i) => id === next.settledCallIds[i])
+    ) {
+        return
+    }
+    metadata.childToolWork = next
+    prepareCached(db, `
+        UPDATE sessions
+        SET metadata = ?, metadata_version = metadata_version + 1, seq = seq + 1
+        WHERE id = ?
+    `).run(JSON.stringify(metadata), sessionId)
+}
+
+function applyDurableChildToolWork(state: ChildToolCallState, durable: DurableChildToolWork | null): void {
+    if (!durable) return
+    for (const id of durable.settledCallIds) {
+        state.settled.add(id)
+        state.open.delete(id)
+    }
+    for (const id of durable.settled) {
+        state.settledChildren.add(id)
+        state.runningChildren.delete(id)
+    }
+    for (const id of durable.running) {
+        if (state.settledChildren.has(id)) continue
+        state.runningChildren.add(id)
+    }
+}
+
+function applyChildToolCallContent(state: ChildToolCallState, content: unknown): void {
+    const resultCallId = toolCallResultCallId(content)
+    if (resultCallId !== null) {
+        state.open.delete(resultCallId)
+        state.settled.add(resultCallId)
+    }
+    for (const callId of acpTurnCompleteSettledCallIds(content)) {
+        state.open.delete(callId)
+        state.settled.add(callId)
+    }
+    for (const childSessionId of acpTurnCompleteRetiredChildSessionIds(content)) {
+        state.runningChildren.delete(childSessionId)
+        state.settledChildren.add(childSessionId)
+    }
+    const childStatus = acpTurnCompleteChildStatus(content)
+    if (childStatus) {
+        if (childStatus.status === 'running' || childStatus.status === 'created') {
+            state.runningChildren.add(childStatus.childSessionId)
+            state.settledChildren.delete(childStatus.childSessionId)
+        } else {
+            state.runningChildren.delete(childStatus.childSessionId)
+            state.settledChildren.add(childStatus.childSessionId)
+        }
+    }
+    const callId = getToolCallId(content)
+    if (!callId || !isChildScopedAcpToolCall(content)) return
+    if (isTerminalToolCallRow(content) || state.settled.has(callId)) {
+        state.open.delete(callId)
+        state.settled.add(callId)
+        return
+    }
+    state.open.add(callId)
+}
+
+/**
+ * Rebuild open/settled child ids once per session per process. Hub restart
+ * clears the WeakMap; archive must still see a lookback-evicted open child.
+ *
+ * OpenCode child running/settled also dual-writes to hub-owned metadata so a
+ * rewind that drops a terminal marker cannot forget verified completion
+ * (#2668). Non-OpenCode flavors skip the full transcript replay — they have
+ * no child registry traffic, and the periodic derived-work sweep must not
+ * decode every session history on cold start.
+ *
+ * Full replay stays off the ingestion hot path — only archive / live-work
+ * evaluation and worker-exit retirement call this (#2668).
+ */
+function ensureChildToolCallStateRebuilt(db: Database, sessionId: string): ChildToolCallState {
+    const state = childToolCallState(db, sessionId)
+    if (state.rebuilt) return state
+
+    const durable = readDurableChildToolWork(db, sessionId)
+    const flavor = readSessionFlavor(db, sessionId)
+    // Child registry is an OpenCode concern. Other flavors still get durable
+    // overlay (no-op when absent) without decoding the full transcript —
+    // and without wiping incremental notes already applied this process
+    // (upsert/addMessage may have opened child-scoped calls before the
+    // first live-work check).
+    if (flavor !== null && flavor !== 'opencode') {
+        applyDurableChildToolWork(state, durable)
+        state.durableSeeded = true
+        state.rebuilt = true
+        return state
+    }
+
+    state.open.clear()
+    state.settled.clear()
+    state.runningChildren.clear()
+    state.settledChildren.clear()
+    const rows = prepareCached(db, `
+        SELECT content FROM messages
+        WHERE session_id = ?
+        ORDER BY seq ASC
+    `).all(sessionId) as Array<Pick<DbMessageRow, 'content'>>
+    for (const row of rows) {
+        applyChildToolCallContent(state, decodeMessageContent(row.content))
+    }
+    // Durable settled wins over a transcript that lost its terminal marker
+    // (OpenCode rewind). Running overlays only for ids not yet settled.
+    applyDurableChildToolWork(state, durable)
+    state.durableSeeded = true
+    state.rebuilt = true
+    writeDurableChildToolWork(db, sessionId, state)
+    return state
+}
+
+/** Incremental update only — never full-scan the transcript on ingest. */
+function noteChildToolCallOpenState(db: Database, sessionId: string, content: unknown): void {
+    const state = childToolCallState(db, sessionId)
+    seedDurableChildToolWorkIfNeeded(db, sessionId, state)
+    applyChildToolCallContent(state, content)
+    if (
+        acpTurnCompleteChildStatus(content)
+        || acpTurnCompleteRetiredChildSessionIds(content).length > 0
+        || toolCallResultCallId(content) !== null
+        || isChildScopedAcpToolCall(content)
+        || acpTurnCompleteSettledCallIds(content).length > 0
+    ) {
+        writeDurableChildToolWork(db, sessionId, state)
+    }
+}
+
+/** Incremental update only — never full-scan the transcript on ingest. */
+function noteToolCallSettlements(db: Database, sessionId: string, content: unknown): void {
+    const state = childToolCallState(db, sessionId)
+    seedDurableChildToolWorkIfNeeded(db, sessionId, state)
+    applyChildToolCallContent(state, content)
+    if (
+        acpTurnCompleteChildStatus(content)
+        || acpTurnCompleteRetiredChildSessionIds(content).length > 0
+        || toolCallResultCallId(content) !== null
+        || isChildScopedAcpToolCall(content)
+        || acpTurnCompleteSettledCallIds(content).length > 0
+    ) {
+        writeDurableChildToolWork(db, sessionId, state)
+    }
+}
+
+/**
+ * Retire open tool / running-child work when its worker generation exits or is
+ * replaced. Covers:
+ *   - child-scoped ACP registry entries + runningChildren
+ *   - foreground ACP `tool-call` rows in the lookback
+ *   - Claude passthrough `tool_use` ids still open in the lookback
+ * A dead worker cannot settle them; the replacement idle session must stay
+ * archivable (#2668).
+ */
+export function retireOpenChildToolWork(db: Database, sessionId: string): boolean {
+    const state = ensureChildToolCallStateRebuilt(db, sessionId)
+    const settledCallIds = new Set<string>(state.open)
+    const retiredChildSessionIds = [...state.runningChildren]
+
+    const rows = prepareCached(db, `
+        SELECT content, invoked_at FROM messages
+        WHERE session_id = ?
+        ORDER BY seq DESC
+        LIMIT ?
+    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'content' | 'invoked_at'>>
+    const settledInWindow = new Set<string>()
+    const settledClaudeToolUseIds = new Set<string>()
+    let claudeTurnClosed = false
+    for (const row of rows) {
+        const decoded = decodeMessageContent(row.content)
+        for (const callId of acpTurnCompleteSettledCallIds(decoded)) {
+            settledInWindow.add(callId)
+            settledClaudeToolUseIds.add(callId)
+        }
+        const resultCallId = toolCallResultCallId(decoded)
+        if (resultCallId !== null) settledInWindow.add(resultCallId)
+        const callId = getToolCallId(decoded)
+        if (
+            callId !== null
+            && !settledInWindow.has(callId)
+            && !state.settled.has(callId)
+            && !isTerminalToolCallRow(decoded)
+        ) {
+            settledCallIds.add(callId)
+        }
+
+        // Claude passthrough: collect open tool_use ids the ACP path cannot see.
+        if (isUserMessageRow(decoded) && row.invoked_at != null) {
+            claudeTurnClosed = true
+            continue
+        }
+        const claudeData = claudeOutputData(decoded)
+        if (claudeData === null || isHiddenClaudeOutput(claudeData)) continue
+        if (claudeData.type === 'result') {
+            claudeTurnClosed = true
+            continue
+        }
+        if (claudeData.type === 'user') {
+            if (!collectClaudeToolResultIds(claudeData, settledClaudeToolUseIds)) {
+                claudeTurnClosed = true
+            }
+            continue
+        }
+        if (claudeData.type === 'assistant' && !claudeTurnClosed) {
+            const blocks = claudeMessageBlocks(claudeData)
+            if (!blocks) continue
+            for (const block of blocks) {
+                if (!isRecord(block) || block.type !== 'tool_use') continue
+                if (typeof block.id !== 'string' || block.id.trim().length === 0) continue
+                if (settledClaudeToolUseIds.has(block.id) || state.settled.has(block.id)) continue
+                settledCallIds.add(block.id)
+            }
+        }
+    }
+
+    if (settledCallIds.size === 0 && retiredChildSessionIds.length === 0) return false
+    state.open.clear()
+    for (const childSessionId of retiredChildSessionIds) {
+        state.settledChildren.add(childSessionId)
+    }
+    state.runningChildren.clear()
+    for (const callId of settledCallIds) state.settled.add(callId)
+    writeDurableChildToolWork(db, sessionId, state)
+    const settledList = [...settledCallIds]
+    addMessage(db, sessionId, {
+        role: 'agent',
+        content: {
+            type: AGENT_MESSAGE_PAYLOAD_TYPE,
+            data: {
+                type: 'turn-complete',
+                stopReason: 'worker-exited',
+                ...(settledList.length > 0 ? { settledCallIds: settledList } : {}),
+                ...(retiredChildSessionIds.length > 0 ? { retiredChildSessionIds } : {}),
+            },
+        },
+    })
+    return true
 }
 
 /** Whether the session tail still holds tool work that started but never
@@ -609,21 +1070,72 @@ function isTerminalToolCallRow(value: unknown): boolean {
  *
  *  Anything older than the window reads as no work — the same err-closed
  *  bias the upsert scan uses for ancient rows. */
+/** Whether the session tail still holds tool work that started but never
+ *  settled — the transcript-derived "the agent is demonstrably working"
+ *  signal for the hub's work-scoped liveness sweep.
+ *
+ *  Scans the same bounded tail window as `findLiveToolCallRow` and shares its
+ *  liveness contract (which the toolCallRowCache also keys on): a settled
+ *  call is closed by a later result row, and every live call of the session
+ *  is closed by a later human turn. Walking newest-first:
+ *
+ *  - ACP flavors: an unsettled, non-terminal `tool-call` row means open work
+ *    inside the lookback window. OpenCode `childSessionId` calls are also
+ *    tracked in an unbounded open-child registry (lookback cannot answer
+ *    "is a long-running child still working?"). `turn-complete.settledCallIds`
+ *    clears both the scan and that registry.
+ *  - Claude passthrough: an assistant `tool_use` block with no later user
+ *    `tool_result` for its id means open work. Tool-result carriers do NOT
+ *    close the turn (the agent loop continues through them); a user row with
+ *    no tool_result is a human prompt and does.
+ *
+ *  Anything older than the window reads as no work — the same err-closed
+ *  bias the upsert scan uses for ancient rows. */
 export function getLiveToolWork(db: Database, sessionId: string): boolean {
+    // Child work is tracked out-of-band: a lookback scan cannot see a child
+    // call older than TOOL_CALL_UPSERT_LOOKBACK, and must not fail open.
+    // Settled ids are latched across restarts so a late nonterminal snapshot
+    // with the same callId cannot reopen work in the scan either (#2668).
+    //
+    // Open tool-call ids OR a child that reported running/created without an
+    // open tool yet. "Between tools" is live work — Runner-verified cleanup
+    // only proves the process died, not that it was idle. Prefer stranding a
+    // finished-but-flagged child over archiving a busy one (#2668 Meta).
+    // Child running is ACP-published status. Verified completion dual-writes
+    // to hub-owned metadata so rewind that drops a terminal cannot orphan a
+    // running marker (#2668).
+    const childState = ensureChildToolCallStateRebuilt(db, sessionId)
+    if (childState.open.size > 0 || childState.runningChildren.size > 0) return true
+
     const rows = prepareCached(db, `
-        SELECT id, content FROM messages
+        SELECT id, content, scheduled_at, invoked_at FROM messages
         WHERE session_id = ?
         ORDER BY seq DESC
         LIMIT ?
-    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'id' | 'content'>>
+    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'id' | 'content' | 'scheduled_at' | 'invoked_at'>>
 
+    // Lookback-local settled set only — do not copy the unbounded lifetime
+    // latch into every derived-work scan. Latched ids are membership-checked
+    // below (#2668 ingestion/scan cost).
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
     for (const row of rows) {
         const decoded = decodeMessageContent(row.content)
-        // A human turn (web prompt, native user row) starts a new round and
-        // closes every tool call older than it — stop, nothing is open.
-        if (isUserMessageRow(decoded)) return false
+        // A human turn closes parent-scope work in the lookback window. Child
+        // work is handled by the open-child registry above, not this scan.
+        // Undispatched scheduled / queued prompts are not turn boundaries.
+        if (isUserMessageRow(decoded)) {
+            if (row.invoked_at == null) continue
+            return false
+        }
+
+        // ACP scoped settlement (cancelled prompts): mark those call ids
+        // settled and keep scanning.
+        const turnCompleteSettled = acpTurnCompleteSettledCallIds(decoded)
+        if (turnCompleteSettled.length > 0) {
+            for (const callId of turnCompleteSettled) settledAcpCallIds.add(callId)
+            continue
+        }
 
         const claudeData = claudeOutputData(decoded)
         if (claudeData !== null) {
@@ -638,9 +1150,12 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
                 // here, which keeps the sweep's every-tick scan to one row.
                 return false
             }
-            if (claudeData.type === 'assistant'
-                && claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds)) {
-                return true
+            if (claudeData.type === 'assistant') {
+                // Membership only — never copy childState.settled into a new
+                // Set per assistant row on the periodic sweep (#2668).
+                if (claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds, settledAcpCallIds, childState.settled)) {
+                    return true
+                }
             }
             continue
         }
@@ -651,7 +1166,14 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
             continue
         }
         const callId = getToolCallId(decoded)
-        if (callId !== null && !settledAcpCallIds.has(callId) && !isTerminalToolCallRow(decoded)) {
+        if (
+            callId !== null
+            && !settledAcpCallIds.has(callId)
+            && !childState.settled.has(callId)
+            && !isTerminalToolCallRow(decoded)
+        ) {
+            // Child-scoped rows are already covered by the registry; still
+            // report them from the scan while they remain in-window.
             return true
         }
     }
@@ -696,13 +1218,16 @@ export function upsertToolCallMessage(
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+            const created = addMessage(db, sessionId, content, localId, undefined, createdAt)
+            // addMessage already notes; keep explicit for upsert-created path clarity
+            return { message: created, updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
         // A re-emitted tick that changes nothing must not rewrite the row:
         // only observable content changes touch the database.
         if (isDeepStrictEqual(mergedContent, storedContent)) {
+            noteChildToolCallOpenState(db, sessionId, mergedContent)
             return { message: toStoredMessage(existing), updated: true }
         }
         const encoded = encodeMessageContent(mergedContent)
@@ -711,6 +1236,7 @@ export function upsertToolCallMessage(
         prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to update tool-call message')
+        noteChildToolCallOpenState(db, sessionId, mergedContent)
         return { message: toStoredMessage(row), updated: true }
     })()
 }
@@ -2041,6 +2567,16 @@ export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSe
         `).run(sessionId, target.position_at, target.position_at, target.seq)
         invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
         for (const row of deletedRows) removeMessageContentSearchIndex(db, row.id)
+        // Drop in-memory child-work state. Next live-work check rebuilds from
+        // the remaining transcript plus hub-owned childToolWork metadata, so a
+        // verified completion rewind deleted is not forgotten (#2668).
+        const childState = childToolCallState(db, sessionId)
+        childState.rebuilt = false
+        childState.durableSeeded = false
+        childState.open.clear()
+        childState.settled.clear()
+        childState.runningChildren.clear()
+        childState.settledChildren.clear()
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, read_state_version = read_state_version + 1
             WHERE id = ? AND read_revision < content_revision AND NOT EXISTS (
                 SELECT 1 FROM messages WHERE session_id = sessions.id AND content_revision > sessions.read_revision
@@ -2095,6 +2631,16 @@ export function truncateMessagesFromLocalId(
         `).run(sessionId, upToSeq, target.position_at, target.position_at, target.seq)
         invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
         for (const row of deletedRows) removeMessageContentSearchIndex(db, row.id)
+        // Drop in-memory child-work state. Next live-work check rebuilds from
+        // the remaining transcript plus hub-owned childToolWork metadata, so a
+        // verified completion rewind deleted is not forgotten (#2668).
+        const childState = childToolCallState(db, sessionId)
+        childState.rebuilt = false
+        childState.durableSeeded = false
+        childState.open.clear()
+        childState.settled.clear()
+        childState.runningChildren.clear()
+        childState.settledChildren.clear()
 
         let inserted = 0
         for (const message of replacement) {
