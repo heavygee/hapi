@@ -43,7 +43,8 @@ describe('museaiApprovalModeEnvOverlay', () => {
         expect(museaiApprovalModeEnvOverlay('default', {})).toEqual({
             MUSEAI_APPROVAL_MODE: 'ask',
             MUSEAI_ALLOW_OUTSIDE_CWD: 'false',
-            MUSEAI_MODE: 'cloud_muse'
+            MUSEAI_MODE: 'cloud_muse',
+            MUSEAI_WARM_POOL_SIZE: '0'
         })
     })
 
@@ -52,7 +53,9 @@ describe('museaiApprovalModeEnvOverlay', () => {
             MUSEAI_APPROVAL_MODE: 'auto',
             MUSEAI_ALLOW_OUTSIDE_CWD: 'false',
             MUSEAI_MODE: 'local_coding'
-        })).toEqual({})
+        })).toEqual({
+            MUSEAI_WARM_POOL_SIZE: '0'
+        })
     })
 
     it('keeps an explicit local_coding mode', () => {
@@ -60,7 +63,8 @@ describe('museaiApprovalModeEnvOverlay', () => {
             MUSEAI_MODE: 'local_coding'
         })).toEqual({
             MUSEAI_APPROVAL_MODE: 'ask',
-            MUSEAI_ALLOW_OUTSIDE_CWD: 'false'
+            MUSEAI_ALLOW_OUTSIDE_CWD: 'false',
+            MUSEAI_WARM_POOL_SIZE: '0'
         })
     })
 })

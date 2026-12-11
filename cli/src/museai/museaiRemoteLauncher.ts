@@ -15,6 +15,7 @@ import { createMuseaiBackend } from './utils/museaiAcpBackend'
 import { buildMuseaiPromptContent } from './utils/museaiPromptContent'
 import { ferryMuseaiAttachments, formatMuseaiDeliveredAttachments } from './utils/museaiAttachmentFerry'
 import {
+    chooseMuseaiPeerToolText,
     createMuseaiPeerToolRuntime,
     formatMuseaiPeerToolResults,
     MUSEAI_PEER_TOOL_ROUND_LIMIT,
@@ -28,8 +29,17 @@ import {
     museaiSideChatTitle,
     parseMuseaiSideChatBinding,
     pickMuseaiSideChatAfterTurn,
+    readMuseaiSideChatLatestSeq,
+    readMuseaiSideChatTurnText,
     renameMuseaiSideChat
 } from './utils/museaiSideChat'
+import {
+    parseMuseaiSubscribeRecord,
+    shouldRunMuseaiSubscribedPeerTools,
+    startMuseaiSideChatSubscription,
+    type MuseaiSideChatSubscription,
+    type MuseaiSubscribeMessage
+} from './utils/museaiSideChatSubscribe'
 import type { MuseaiSession } from './session'
 
 /**
@@ -91,6 +101,14 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private readonly sideChatBindings = new Map<string, string>()
     private boundSideChatId: string | null = null
     private sideChatBindChain: Promise<void> = Promise.resolve()
+    private sideChatSubscription: MuseaiSideChatSubscription | null = null
+    private subscribedSideChatId: string | null = null
+    private subscribeBaselineSeq = 0
+    private readonly handledSubscribeSeqs = new Set<number>()
+    private readonly handledSubscribeTexts = new Set<string>()
+    private readonly pendingSubscribeMessages: MuseaiSubscribeMessage[] = []
+    private promptInFlight = false
+    private subscribeChain: Promise<void> = Promise.resolve()
     private modelsReadiness: MuseaiModelsReadiness | null = null
     /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
     private respawnInProgress = false
@@ -694,6 +712,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         const changed = this.boundSideChatId !== sideChatId
         this.boundSideChatId = sideChatId
         this.session.recordSideChat(sideChatId, title)
+        void this.ensureSideChatSubscription(sideChatId)
         if (changed) {
             const named = title ? `${title} (${sideChatId})` : sideChatId
             this.messageBuffer.addMessage(`Muse side chat: ${named}`, 'status')
@@ -1006,6 +1025,9 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.sideChatSubscription?.stop()
+        this.sideChatSubscription = null
+        this.subscribedSideChatId = null
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
@@ -1022,12 +1044,29 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         acpSessionId: string,
         prompt: PromptContent[]
     ): Promise<void> {
+        this.promptInFlight = true
+        try {
+            await this.runPromptAndPeerTools(backend, acpSessionId, prompt)
+        } finally {
+            this.promptInFlight = false
+            this.drainPendingSubscribeMessages()
+        }
+    }
+
+    private async runPromptAndPeerTools(
+        backend: ReturnType<typeof createMuseaiBackend>,
+        acpSessionId: string,
+        prompt: PromptContent[]
+    ): Promise<void> {
         this.turnAssistantText = ''
         await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
         if (this.session.getOperatingMode() !== 'cloud_muse') return
 
         for (let round = 0; round < MUSEAI_PEER_TOOL_ROUND_LIMIT; round++) {
-            const calls = parseMuseaiPeerToolCalls(this.turnAssistantText)
+            const toolText = await this.peerToolTextForTurn()
+            this.rememberHandledPeerText(toolText)
+            this.rememberHandledPeerText(this.turnAssistantText)
+            const calls = parseMuseaiPeerToolCalls(toolText)
             if (calls.length === 0) return
             const results = await runMuseaiPeerToolCalls(calls, createMuseaiPeerToolRuntime({
                 permissionMode: this.session.getPermissionMode(),
@@ -1058,11 +1097,166 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 (message) => this.handleAgentMessage(message)
             )
         }
-        if (parseMuseaiPeerToolCalls(this.turnAssistantText).length > 0) {
+        if (parseMuseaiPeerToolCalls(await this.peerToolTextForTurn()).length > 0) {
             this.session.sendSessionEvent({
                 type: 'message',
                 message: 'Stopped after the Muse peer-tool round limit. Send a follow-up if more peer calls are needed.'
             })
+        }
+    }
+
+    private async peerToolTextForTurn(): Promise<string> {
+        const streamed = this.turnAssistantText
+        if (parseMuseaiPeerToolCalls(streamed).length > 0 || !this.boundSideChatId) {
+            return streamed
+        }
+        try {
+            await this.sideChatBindChain
+            let historyText = await readMuseaiSideChatTurnText(this.boundSideChatId)
+            if (
+                streamed.includes('<muse_tool')
+                && parseMuseaiPeerToolCalls(historyText).length === 0
+            ) {
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    await new Promise((resolve) => setTimeout(resolve, 400))
+                    historyText = await readMuseaiSideChatTurnText(this.boundSideChatId)
+                    if (parseMuseaiPeerToolCalls(historyText).length > 0) break
+                }
+            }
+            return chooseMuseaiPeerToolText(streamed, historyText)
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat history lookup failed', { message })
+            return streamed
+        }
+    }
+
+    private rememberHandledPeerText(text: string): void {
+        const trimmed = text.trim()
+        if (trimmed) this.handledSubscribeTexts.add(trimmed)
+    }
+
+    private async ensureSideChatSubscription(sideChatId: string): Promise<void> {
+        if (this.subscribedSideChatId === sideChatId && this.sideChatSubscription) return
+        this.sideChatSubscription?.stop()
+        this.sideChatSubscription = null
+        this.subscribedSideChatId = sideChatId
+        this.pendingSubscribeMessages.length = 0
+        try {
+            this.subscribeBaselineSeq = await readMuseaiSideChatLatestSeq(sideChatId)
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat subscription baseline failed', { message })
+            this.subscribeBaselineSeq = 0
+        }
+        if (this.subscribedSideChatId !== sideChatId) return
+        this.sideChatSubscription = startMuseaiSideChatSubscription(
+            sideChatId,
+            (record) => this.onSideChatSubscribeRecord(record),
+            (message) => logger.warn('[museai-acp] side chat subscription', { message })
+        )
+    }
+
+    private onSideChatSubscribeRecord(record: unknown): void {
+        const message = parseMuseaiSubscribeRecord(record)
+        if (!message) return
+        if (message.sessionId && this.boundSideChatId && message.sessionId !== this.boundSideChatId) return
+        if (message.seq <= this.subscribeBaselineSeq) return
+        if (!message.final) return
+        if (message.role === 'user') {
+            if (!this.promptInFlight) {
+                this.session.sendSessionEvent({
+                    type: 'message',
+                    message: `Muse side chat: ${message.text}`
+                })
+            }
+            return
+        }
+        if (this.promptInFlight) {
+            this.pendingSubscribeMessages.push(message)
+            return
+        }
+        this.queueSubscribeMessage(message)
+    }
+
+    private drainPendingSubscribeMessages(): void {
+        const pending = this.pendingSubscribeMessages.splice(0)
+        for (const message of pending) this.queueSubscribeMessage(message)
+    }
+
+    private queueSubscribeMessage(message: MuseaiSubscribeMessage): void {
+        this.subscribeChain = this.subscribeChain
+            .then(() => this.handleSubscribedAssistantMessage(message))
+            .catch((error) => {
+                const text = error instanceof Error ? error.message : String(error)
+                logger.warn('[museai-acp] side chat subscription handler failed', { message: text })
+            })
+    }
+
+    private async handleSubscribedAssistantMessage(message: MuseaiSubscribeMessage): Promise<void> {
+        if (this.handledSubscribeSeqs.has(message.seq)) return
+        this.handledSubscribeSeqs.add(message.seq)
+        if (!this.promptInFlight && !this.handledSubscribeTexts.has(message.text.trim())) {
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: message.text
+            })
+        }
+        if (!shouldRunMuseaiSubscribedPeerTools({
+            message,
+            baselineSeq: this.subscribeBaselineSeq,
+            handledSeqs: new Set(),
+            handledTexts: this.handledSubscribeTexts,
+            promptInFlight: this.promptInFlight,
+            boundSideChatId: this.boundSideChatId
+        })) {
+            return
+        }
+        const backend = this.backend
+        const acpSessionId = this.acpSessionId
+        if (!backend || !acpSessionId) return
+        this.rememberHandledPeerText(message.text)
+        this.promptInFlight = true
+        try {
+            let text = message.text
+            for (let round = 0; round < MUSEAI_PEER_TOOL_ROUND_LIMIT; round++) {
+                const calls = parseMuseaiPeerToolCalls(text)
+                if (calls.length === 0) return
+                const results = await runMuseaiPeerToolCalls(calls, createMuseaiPeerToolRuntime({
+                    permissionMode: this.session.getPermissionMode(),
+                    callerSessionId: this.session.client.sessionId,
+                    approve: async (toolName, args) => {
+                        if (!this.permissionHandler) return false
+                        const answer = await this.permissionHandler.askUser(
+                            `museai-peer-sub-${Date.now()}-${round}`,
+                            toolName,
+                            args
+                        )
+                        return answer.decision === 'approved' || answer.decision === 'approved_for_session'
+                    }
+                }))
+                for (const result of results) {
+                    this.session.sendSessionEvent({
+                        type: 'message',
+                        message: `${result.ok ? 'Peer tool' : 'Peer tool failed'}: ${result.name}`
+                    })
+                }
+                this.turnAssistantText = ''
+                await backend.prompt(
+                    acpSessionId,
+                    [{
+                        type: 'text',
+                        text: prependMuseaiPeerToolInstructions('cloud_muse', formatMuseaiPeerToolResults(results))
+                    }],
+                    (agentMessage) => this.handleAgentMessage(agentMessage)
+                )
+                text = await this.peerToolTextForTurn()
+                this.rememberHandledPeerText(text)
+                this.rememberHandledPeerText(this.turnAssistantText)
+            }
+        } finally {
+            this.promptInFlight = false
+            this.drainPendingSubscribeMessages()
         }
     }
 
