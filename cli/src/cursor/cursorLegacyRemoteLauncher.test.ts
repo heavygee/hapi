@@ -589,13 +589,31 @@ describe('cursorLegacyRemoteLauncher', () => {
             await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1));
             await new Promise((resolve) => setTimeout(resolve, 30));
 
+            child1.emitStdout(JSON.stringify({
+                type: 'tool_call',
+                subtype: 'started',
+                call_id: 'legacy-unconfirmed',
+                tool_call: { name: 'Shell', arguments: { command: 'sleep 999' } },
+                session_id: 'legacy-id',
+            }));
+            await vi.waitFor(() =>
+                expect(client.sendAgentMessage.mock.calls.some(
+                    ([msg]) => (msg as { callId?: string }).callId === 'legacy-unconfirmed'
+                )).toBe(true)
+            );
+
             // Unconfirmed kill + open pipe must still finish Switch via drain bound
             // (no closeChild) — previously drain stayed disarmed and hung.
+            // Must NOT invent tool settlements while the tree may still run.
             const switchPromise = (client.rpcHandlerManager.handlers.get('switch')! as () => Promise<void>)();
             await expect(launchPromise).resolves.toBe('switch');
             await switchPromise;
             expect(killMock.mock.calls.length).toBeGreaterThanOrEqual(1);
             expect(killMock.mock.calls.some((call) => call[1] === true)).toBe(true);
+            expect(client.sendAgentMessage.mock.calls.some(
+                ([message]) => (message as { type?: string }).type === 'turn-complete'
+                    && Array.isArray((message as { settledCallIds?: string[] }).settledCallIds)
+            )).toBe(false);
             killMock.mockResolvedValue(true);
         } finally {
             if (prevDrain === undefined) delete process.env.HAPI_CURSOR_STOP_DRAIN_MS;

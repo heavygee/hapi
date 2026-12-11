@@ -1639,7 +1639,9 @@ export class AcpSdkBackend implements AgentBackend {
             }
             if (status === 'completed' || status === 'failed' || status === 'interrupted') {
                 const scope = childToolCallScope(childSessionId);
-                if (status === 'interrupted') this.toolCallLifetimes.cancel(scope);
+                // failed children often die without a final tool_result — cancel
+                // open lifetimes so Archive cannot stick on state.open (#2668).
+                if (status === 'interrupted' || status === 'failed') this.toolCallLifetimes.cancel(scope);
                 const settledCallIds = this.toolCallLifetimes.settleCancelled(scope);
                 this.toolCallLifetimes.beginGeneration(scope);
                 this.liveChildSessionIds.delete(childSessionId);

@@ -501,4 +501,42 @@ describe('getLiveToolWork', () => {
             rmSync(dir, { recursive: true, force: true })
         }
     })
+
+    it('rebuilds destination child-work after mergeSessionMessages moves a running child (#2668)', () => {
+        const store = makeStore()
+        const source = store.sessions.getOrCreateSession(
+            'live-work-merge-src',
+            { path: '/tmp/live-work-merge-src', flavor: 'opencode' },
+            null,
+            'default',
+        )
+        const dest = store.sessions.getOrCreateSession(
+            'live-work-merge-dst',
+            { path: '/tmp/live-work-merge-dst', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        // Rebuild dest while empty so its WeakMap cache is warm.
+        expect(store.messages.getLiveToolWork(dest.id)).toBe(false)
+
+        store.messages.addMessage(source.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_moved',
+                    childStatus: 'running',
+                },
+            },
+        })
+        expect(store.messages.getLiveToolWork(source.id)).toBe(true)
+
+        store.messages.mergeSessionMessages(source.id, dest.id)
+        // Destination must see the moved running child — not keep the empty rebuild.
+        expect(store.messages.getLiveToolWork(dest.id)).toBe(true)
+        store.close()
+    })
 })

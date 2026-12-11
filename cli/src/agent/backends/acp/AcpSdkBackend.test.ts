@@ -3127,6 +3127,45 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
         ]));
     });
 
+    it('settles open child tool calls when the child reports failed (#2668)', async () => {
+        useFastDrains();
+        const { backend, internal } = makeBackend();
+        const messages: AgentMessage[] = [];
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m));
+
+        notify(internal, {
+            method: 'opencode/session/child_update',
+            params: {
+                rootSessionId: 'session-1',
+                childSessionId: 'ses_fail',
+                parentSessionId: 'session-1',
+                depth: 1,
+                type: 'update',
+                update: {
+                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                    toolCallId: 'child-tool-fail',
+                    title: 'Shell',
+                    kind: 'execute',
+                    status: 'in_progress',
+                },
+            },
+        });
+        await sleep(40);
+        notify(internal, childStatus('ses_fail', 'failed'));
+        await sleep(60);
+
+        expect(messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: 'turn_complete',
+                childSessionId: 'ses_fail',
+                childStatus: 'failed',
+                settledCallIds: expect.arrayContaining([
+                    expect.stringMatching(/^child-tool-fail#/),
+                ]),
+            }),
+        ]));
+    });
+
     it('ignores child updates for a foreign root session', async () => {
         useFastDrains();
         const { backend, internal } = makeBackend();
