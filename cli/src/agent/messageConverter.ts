@@ -33,12 +33,14 @@ export type CodexMessage =
         nativeTitle?: string;
         nativeKind?: string;
         progress?: unknown;
+        childSessionId?: string;
     }
     | {
         type: 'tool-call-result';
         callId: string;
         output: unknown;
         is_error?: boolean;
+        childSessionId?: string;
     }
     | { type: 'plan'; entries: PlanItem[] }
     | { type: 'error'; message: string }
@@ -127,14 +129,16 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
                 status: message.status,
                 ...(message.title ? { nativeTitle: message.title } : {}),
                 ...(message.kind ? { nativeKind: message.kind } : {}),
-                ...(message.progress !== undefined ? { progress: message.progress } : {})
+                ...(message.progress !== undefined ? { progress: message.progress } : {}),
+                ...(message.childSessionId ? { childSessionId: message.childSessionId } : {}),
             };
         case 'tool_result':
             return {
                 type: 'tool-call-result',
                 callId: message.id,
                 output: message.output,
-                is_error: message.status === 'failed'
+                is_error: message.status === 'failed',
+                ...(message.childSessionId ? { childSessionId: message.childSessionId } : {}),
             };
         case 'plan':
             return {

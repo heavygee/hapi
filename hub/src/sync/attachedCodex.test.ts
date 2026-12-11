@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Metadata } from '@hapi/protocol/types'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -42,6 +43,38 @@ describe('external Codex binding safety', () => {
         for (const session of [owned, first, second]) {
             expect(cache.getSession(session.id)).toBeDefined()
             expect(store.messages.getMessages(session.id, 100)).toHaveLength(1)
+        }
+    })
+
+    it('does not retire open tool work when an attached Codex bridge disconnects (#2668)', () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession(
+                'attached-bridge',
+                { ...metadata, hostPid: 4242, hostStartMarker: 'boot', codexRuntime: attached() },
+                null,
+                'default',
+            )
+            store.messages.upsertToolCallMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'native-tool-1',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            }, 'native-tool-1')
+            expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+
+            engine.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+            expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+        } finally {
+            engine.stop()
         }
     })
 });

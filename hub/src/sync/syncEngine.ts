@@ -2135,6 +2135,12 @@ export class SyncEngine {
         this.sessionCache.clearQueuedThinkingGrace(sessionId)
     }
 
+    /** Attached Codex bridges exit without stopping the external engine — do
+     *  not invent worker-exited settlement for tools that keep running there. */
+    private isAttachedCodexBridge(metadata: Session['metadata'] | undefined): boolean {
+        return metadata?.codexRuntime?.kind === 'attached'
+    }
+
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
         if (!before || !current || current.flavor !== before.flavor || !after?.id) return
@@ -2147,8 +2153,11 @@ export class SyncEngine {
         // Open tool rows (child + foreground) belonged to the previous worker.
         // Retire for every flavor — Cursor ACP misses handleSessionEnd when
         // heartbeat expiry flips inactive before the exit notice arrives.
-        this.store.messages.retireOpenChildToolWork(after.id)
-        this.sessionCache.noteDerivedWork(after.id, this.store.messages.getLiveToolWork(after.id))
+        // Attached Codex: hostPid churn is the bridge worker, not the engine.
+        if (!this.isAttachedCodexBridge(before) && !this.isAttachedCodexBridge(current)) {
+            this.store.messages.retireOpenChildToolWork(after.id)
+            this.sessionCache.noteDerivedWork(after.id, this.store.messages.getLiveToolWork(after.id))
+        }
         // Steer admission ownership is OpenCode/Claude only; Cursor/Codex keep
         // their separate delivery owner (see steerDeliveryLifecycle tests).
         if (before.flavor === 'opencode' || before.flavor === 'claude') {
@@ -2170,7 +2179,11 @@ export class SyncEngine {
         const before = this.sessionCache.getSession(payload.sid)
         // Worker is gone — retire open child work so a later resume does not
         // inherit sticky live-work from the dead generation (#2668).
-        this.store.messages.retireOpenChildToolWork(payload.sid)
+        // Attached Codex: session-end is bridge disconnect; the external engine
+        // keeps native tools running and reattachment reuses projection ids.
+        if (!this.isAttachedCodexBridge(before?.metadata)) {
+            this.store.messages.retireOpenChildToolWork(payload.sid)
+        }
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
             if (this.transitionClearOperation(payload.sid, before.namespace, operation, 'abort-needed')) {
@@ -2275,8 +2288,11 @@ export class SyncEngine {
             // Heartbeat expiry can flip inactive before this exit notice
             // arrives. Still retire sticky tool work so a later Cursor/ACP
             // resume does not inherit archive-session-working (#2668).
-            this.store.messages.retireOpenChildToolWork(session.id)
-            this.sessionCache.noteDerivedWork(session.id, false)
+            // Attached Codex bridge exit is not execution-owner termination.
+            if (!this.isAttachedCodexBridge(session.metadata)) {
+                this.store.messages.retireOpenChildToolWork(session.id)
+                this.sessionCache.noteDerivedWork(session.id, false)
+            }
             return false
         }
 
