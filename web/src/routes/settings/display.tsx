@@ -20,19 +20,7 @@ import { useSessionHeaderMetadata, type SessionHeaderMetadataKey } from '@/hooks
 import { useAppBadgePreference } from '@/hooks/useAppBadgePreference'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
-
-function getNamespace(token: string | null): string | null {
-    if (!token) return null
-    try {
-        const payload = token.split('.')[1]
-        if (!payload) return null
-        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '=')
-        const decoded = JSON.parse(atob(base64)) as { ns?: unknown }
-        return typeof decoded.ns === 'string' ? decoded.ns : null
-    } catch {
-        return null
-    }
-}
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 
 function MinusIcon() {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true"><path d="M5 12h14" /></svg>
@@ -156,7 +144,7 @@ export default function SettingsDisplayPage() {
     const { t } = useTranslation()
     const { api, token } = useAppContext()
     const queryClient = useQueryClient()
-    const isOwner = getNamespace(token) === 'default'
+    const isOwner = Boolean(token) && getNamespaceFromToken(token) === 'default'
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
         queryFn: async () => {

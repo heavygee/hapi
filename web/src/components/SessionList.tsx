@@ -3563,11 +3563,6 @@ export function SessionList(props: {
             .filter((session) => sessionIsBlocked(session, { now }))
             .map((session) => session.id)
     }, [globalPinnedSessions])
-    const blockedSectionIds = useMemo(
-        () => new Set(blockedSectionSessions.map(session => session.id)),
-        [blockedSectionSessions]
-    )
-
     const runningSessions = useMemo(() => {
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
             if (rowSearchScoreIndex && hasTextQuery) {
@@ -3578,8 +3573,8 @@ export function SessionList(props: {
         // A blocked session renders exactly where it would if it weren't
         // blocked (tiann/hapi#2730 amendment): the Blocked section is an
         // opt-in INDEX of references into this same rendering, never a
-        // second location. No exclusion here — `blockedSectionIds` only
-        // drives what the index points at, never what this bucket contains.
+        // second location. No exclusion here — blocked state never drives
+        // what this bucket contains, only what the index points at.
         return bucketRunningGroups(topLevelSessions, groupMembersByLeader, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
     }, [api, listClockTick, topLevelSessions, groupMembersByLeader, effectivePinInProgressMode, rowSearchScoreIndex, hasTextQuery, listComparator])
     // Stopped rows show their stop time only where the list orders them by it:
@@ -4145,15 +4140,23 @@ export function SessionList(props: {
         let totalSessionCount = 0
         let hasAttention = false
         let hasUnread = false
+        // tiann/hapi#2730 amendment: relocation no longer guarantees a
+        // blocked session leaves a collapsed folder (it stays nested right
+        // here), so this dot — the only signal a collapsed, non-leader,
+        // non-member-list row gets with the opt-in index off — must cover
+        // the full `sessionIsBlocked` surface, not just a live pending
+        // request. `now` computed once per render, matching the ad-hoc
+        // pattern SessionItem itself already uses for the same check.
+        const attentionNow = Date.now()
         for (const session of group.sessions) {
             totalSessionCount += 1
-            if (session.active && (session.pendingRequestsCount ?? 0) > 0) hasAttention = true
+            if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
             if (isSessionUnread(session)) hasUnread = true
             const members = groupMembersByLeader.get(session.id)
             if (members) {
                 for (const member of members) {
                     totalSessionCount += 1
-                    if (member.active && (member.pendingRequestsCount ?? 0) > 0) hasAttention = true
+                    if ((member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
                     if (isSessionUnread(member)) hasUnread = true
                 }
             }
@@ -4707,17 +4710,26 @@ export function SessionList(props: {
             setPinnedSectionCollapsed(false)
             return
         }
-        const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
-            .some((session) => session.id === sessionId)
-        if (inRunning) {
-            setRunningSectionCollapsed(false)
-            return
-        }
+        // `bucketRunningGroups` only ever pushes a LEADER into a running
+        // bucket, never a member directly — checking `sessionId` itself
+        // here missed every member whose leader sits in a collapsed
+        // Running section entirely (the reveal silently did nothing).
         const leaderId = sessionGroupLayout.leaderIdByMember.get(sessionId)
         const revealId = leaderId ?? sessionId
+        // A member's own fold is independent of where its LEADER ends up
+        // (running bucket or directory group both nest members the same
+        // way), so open it unconditionally before deciding the leader's
+        // container — returning early on `inRunning` before this would
+        // reveal the leader's row but leave the member still folded under it.
         if (leaderId && !isMemberListOpen(leaderId, groupMembersByLeader.get(leaderId) ?? [])) {
             const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
             setOverrides((prev) => new Map(prev).set(leaderId, true))
+        }
+        const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
+            .some((session) => session.id === revealId)
+        if (inRunning) {
+            setRunningSectionCollapsed(false)
+            return
         }
         const targetGroup = groups.find((group) => group.sessions.some((session) => session.id === revealId))
         if (targetGroup && isGroupCollapsed(targetGroup)) {

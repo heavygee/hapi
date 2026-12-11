@@ -11,6 +11,7 @@ const PROJECT_PATH = '/work/proj'
 afterEach(() => {
     cleanup()
     localStorage.clear()
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
 })
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -328,6 +329,47 @@ describe('SessionList session groups', () => {
         const toggle = pinned.getByRole('button', { name: /2 members\b/ })
         expect(toggle).toHaveTextContent(/blocked/)
         expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
+    })
+
+    it('reveals a blocked member whose leader sits in a collapsed Running section (tiann/hapi#2730 amendment)', () => {
+        // `bucketRunningGroups` only ever pushes a LEADER into a running
+        // bucket, never a member directly — a reveal that checked the
+        // MEMBER's own id against that bucket never found it, so clicking
+        // the member's Blocked-index reference silently did nothing.
+        // jsdom ships no `scrollIntoView` at all.
+        Element.prototype.scrollIntoView = vi.fn()
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: true,
+                thinking: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // Collapse Running (open by default) so the reveal has something to
+        // do. `.collapsible-panel` only unmounts its children once a CSS
+        // transition settles (not simulated in jsdom), so `aria-expanded`
+        // on the section header is the collapsed signal here — same
+        // convention as the other toggle tests in this file.
+        const runningHeader = screen.getByTitle('In progress')
+        fireEvent.click(runningHeader)
+        expect(runningHeader).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        expect(runningHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 })
 
