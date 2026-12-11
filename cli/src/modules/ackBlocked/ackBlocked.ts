@@ -7,11 +7,19 @@
  * stalled / failed / ...) had no way to clear it itself once resolved.
  *
  * Same hub JWT flow as ping-peer / session-job (`POST /api/auth` with
- * CLI_API_TOKEN, then the authenticated call). Own-session only: there is
- * no `sessionIdPrefix` option here, because an agent dismissing a
- * DIFFERENT session's blocker is a different, unreviewed capability this
- * issue never asked for — it only asked for self-clear parity with the web
- * client.
+ * CLI_API_TOKEN, then the authenticated call). No `sessionIdPrefix` option
+ * here, because an agent dismissing a DIFFERENT session's blocker is a
+ * different, unreviewed capability this issue never asked for — it only
+ * asked for self-clear parity with the web client.
+ *
+ * "Own-session only" holds structurally for the MCP tool (no `sessionId` in
+ * its schema at all) but NOT for the CLI command, which reads its target
+ * from `process.env.HAPI_SESSION_ID` (cold review, heavygee/hapi#386) — an
+ * agent that shells out with `HAPI_SESSION_ID=<other-id> hapi ack-blocked
+ * "…"` targets that other session instead. This is not a new privilege: the
+ * same `CLI_API_TOKEN` this process already holds reaches the REST route
+ * directly with any session id. But do not read this module's doc as a
+ * guarantee the CLI enforces self-targeting — only the MCP surface does.
  *
  * Safety: never weakens the hub's key-matching contract
  * (`BlockedAckMissingKeyError` in `hub/src/sync/sessionCache.ts`). This
@@ -117,6 +125,7 @@ function authHeaders(jwt: string): Record<string, string> {
 type SessionSnapshot = {
     id: string
     lastNotify?: SessionNotifySignal | null
+    blockedAck?: { at: number; reason: string; keys?: string[] | null } | null
 }
 
 async function getSession(
@@ -200,6 +209,23 @@ export async function acknowledgeSessionBlocked(
 
     // Exactly the blocker just observed — never a bare watermark. See module doc.
     const observedKey = notifyBlockerKey(notify.at)
+
+    // Idempotency guard (cold review Minor 10, heavygee/hapi#386): the hub
+    // does not clear `lastNotify` on ack, so a second call with an
+    // unchanged footer would otherwise pass the `not_blocked` check above
+    // and PUT again, emitting a second `operator_unblock` work-graph event
+    // for the same blocker. A human clicking a dialog once does not hit
+    // this; an agent that retries blindly does.
+    if (session.blockedAck?.keys?.includes(observedKey)) {
+        return {
+            sessionId,
+            at: session.blockedAck.at,
+            reason: session.blockedAck.reason,
+            clearedStatus: notify.status,
+            observedKey
+        }
+    }
+
     const response = await http.put(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`,
         { reason, observedAt: notify.at, observedKey, source: 'agent' },
