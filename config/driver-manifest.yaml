@@ -1485,6 +1485,16 @@ layers:
   # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
   - branch: driver/383-seal-materialize-push
 
+  # heavygee/hapi#388 — alert Layer A stages offered tip (notes + bytes) without
+  # auto-apply; notify still fires once per tag after staging (must not keep
+  # !materialized). #383 forceAlert push gated to hub policy auto only.
+  # FORK-ONLY; no feat/ upstream counterpart (fleetUpgradePolicy absent from
+  # upstream/main and fork main). Sibling of #335 (running-build fetch).
+  # Worktree: ~/coding/hapi/worktrees/alert-offered-tip-stage
+  # Thin tip on soup HEAD 651d38e41: driver/alert-offered-tip-stage @ 44eae23b5
+  # Hub+shared → remat --build-web --verify + hapi-restart-hub. Re-thin after dogfood bump.
+  - branch: driver/alert-offered-tip-stage
+
   # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
   # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
   # upstream/main; keeping the layer would double-apply / conflict.
