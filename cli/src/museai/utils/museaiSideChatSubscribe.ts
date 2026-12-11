@@ -47,6 +47,110 @@ export function parseMuseaiSubscribeRecord(raw: unknown): MuseaiSubscribeMessage
     }
 }
 
+function eventName(event: Record<string, unknown>): string {
+    return typeof event.event === 'string'
+        ? event.event
+        : typeof event.event_name === 'string'
+            ? event.event_name
+            : ''
+}
+
+function finiteNumber(value: unknown): number | null {
+    const seq = typeof value === 'number' ? value : Number(value)
+    return Number.isFinite(seq) ? seq : null
+}
+
+function transcriptText(payload: Record<string, unknown>): string {
+    const transcript = asRecord(payload.transcript)
+    const messages = Array.isArray(transcript?.messages) ? transcript.messages : []
+    const parts: string[] = []
+    for (const message of messages) {
+        const row = asRecord(message)
+        if (!row || row.role !== 'assistant') continue
+        const content = row.content
+        if (typeof content === 'string') {
+            parts.push(content)
+            continue
+        }
+        if (!Array.isArray(content)) continue
+        for (const item of content) {
+            if (typeof item === 'string') {
+                parts.push(item)
+                continue
+            }
+            const block = asRecord(item)
+            if (!block) continue
+            const text = block.text ?? block.display_text ?? block.content
+            if (typeof text === 'string') parts.push(text)
+        }
+    }
+    return parts.join('')
+}
+
+export function createMuseaiSubscribeAssembler(): {
+    push: (raw: unknown) => MuseaiSubscribeMessage | null
+} {
+    const drafts = new Map<string, { seq: number; sessionId: string | null; text: string }>()
+
+    const draftFor = (payload: Record<string, unknown>, event: Record<string, unknown>) => {
+        const messageId = typeof payload.message_id === 'string' ? payload.message_id : ''
+        if (!messageId) return null
+        const existing = drafts.get(messageId)
+        if (existing) return existing
+        const seq = finiteNumber(payload.message_seq) ?? finiteNumber(event.seq) ?? 0
+        const sessionId = typeof payload.session_id === 'string'
+            ? payload.session_id
+            : typeof event.session_id === 'string'
+                ? event.session_id
+                : null
+        const created = { seq, sessionId, text: '' }
+        drafts.set(messageId, created)
+        return created
+    }
+
+    return {
+        push(raw: unknown): MuseaiSubscribeMessage | null {
+            const parsed = parseMuseaiSubscribeRecord(raw)
+            if (parsed) return parsed
+            const event = asRecord(raw)
+            if (!event) return null
+            const name = eventName(event)
+            const payload = asRecord(event.payload) ?? {}
+            if (name === 'delta.message_start' || name === 'delta.text_append') {
+                const draft = draftFor(payload, event)
+                if (!draft) return null
+                if (name === 'delta.text_append' && typeof payload.text === 'string') {
+                    draft.text += payload.text
+                }
+                const seq = finiteNumber(payload.message_seq)
+                if (seq !== null) draft.seq = seq
+                if (typeof payload.session_id === 'string') draft.sessionId = payload.session_id
+                return null
+            }
+            if (name !== 'delta.message_done') return null
+            const draft = draftFor(payload, event)
+            const messageId = typeof payload.message_id === 'string' ? payload.message_id : ''
+            if (messageId) drafts.delete(messageId)
+            const status = typeof payload.status === 'string' ? payload.status : ''
+            if (status && status !== 'completed' && status !== 'done') return null
+            const text = (draft?.text || transcriptText(payload)).trim() ? (draft?.text || transcriptText(payload)) : ''
+            if (!text.trim()) return null
+            const seq = finiteNumber(payload.message_seq) ?? draft?.seq ?? finiteNumber(event.seq)
+            if (seq === null) return null
+            const sessionId = typeof payload.session_id === 'string'
+                ? payload.session_id
+                : draft?.sessionId ?? null
+            return {
+                seq,
+                role: 'assistant',
+                text,
+                final: true,
+                sessionId
+            }
+        }
+    }
+}
+
 export function shouldRunMuseaiSubscribedPeerTools(input: {
     message: MuseaiSubscribeMessage
     baselineSeq: number
