@@ -2583,6 +2583,63 @@ function sameGroupSummary(previous?: SessionGroupRowSummary, next?: SessionGroup
     return shallowEqualExcept(previous, next)
 }
 
+/**
+ * A group leader's second line: how many members are folded under it and what
+ * they are doing. A sibling of the row button (not nested inside it), aligned
+ * with the title column, so it toggles the member list on its own.
+ */
+function GroupSummaryLine(props: {
+    leaderId: string
+    summary: SessionGroupRowSummary
+    onToggle?: (leaderId: string, open: boolean) => void
+}) {
+    const { t } = useTranslation()
+    const { leaderId, summary, onToggle } = props
+    const countLabel = summary.memberCount === 1
+        ? t('sessions.members.countOne')
+        : t('sessions.members.count', { n: summary.memberCount })
+    const content = (
+        <>
+            <span className="truncate">{countLabel}</span>
+            {summary.waiting > 0 ? (
+                <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                    · {t('sessions.members.waiting', { n: summary.waiting })}
+                </span>
+            ) : null}
+            {summary.working > 0 ? (
+                <span className="shrink-0 text-[var(--app-badge-success-text)]">
+                    · {t('sessions.members.working', { n: summary.working })}
+                </span>
+            ) : null}
+            {summary.unread > 0 ? (
+                <span className="shrink-0 text-[var(--app-link)]">
+                    · {t('sessions.members.unread', { n: summary.unread })}
+                </span>
+            ) : null}
+        </>
+    )
+    // Indented past the agent icon (row padding + icon + gap) to the title column.
+    return (
+        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+            {summary.open === null ? (
+                <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
+                    {content}
+                </span>
+            ) : (
+                <button
+                    type="button"
+                    aria-expanded={summary.open}
+                    onClick={() => onToggle?.(leaderId, summary.open === true)}
+                    className="-mx-1 flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left text-xs text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    {content}
+                    <ChevronIcon className="h-3 w-3 shrink-0" collapsed={!summary.open} />
+                </button>
+            )}
+        </div>
+    )
+}
+
 function shallowEqualExcept<T extends object>(previous: T, next: T, ...ignored: Array<keyof T>): boolean {
     if (previous === next) return true
     const keys = Object.keys(previous) as Array<keyof T>
@@ -3152,6 +3209,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     </div>
                 ) : null}
             </div>
+                {groupSummary ? (
+                    <GroupSummaryLine
+                        leaderId={s.id}
+                        summary={groupSummary}
+                        onToggle={onToggleGroup}
+                    />
+                ) : null}
+
 
             <SessionActionMenu
                 isOpen={menuOpen}
@@ -5755,21 +5820,10 @@ export function SessionList(props: {
                                     return measured > 0 ? measured : fallback
                                 }
                                 const definedSlots: Array<ToolbarShedSlot & { node: ReactNode }> = []
-                                if (blockedCount > 0) {
-                                    definedSlots.push({
-                                        id: 'blocked',
-                                        keep: 2,
-                                        widthPx: slotWidth('blocked', 72),
-                                        node: (
-                                            <BlockedJumpPill
-                                                count={blockedCount}
-                                                direction={blockedDirection}
-                                                alerting={blockedAlerting}
-                                                onJump={jumpToNextBlocked}
-                                            />
-                                        )
-                                    })
-                                }
+                                // The pill is no longer a shedding toolbar slot: upstream moved it into
+                                // its own measured box (blockedControlsRef / blockedPx subtracted from
+                                // the shed budget), so pushing it here too rendered a second visible
+                                // node carrying the same blocked-jump-pill test id.
                                 definedSlots.push({
                                     id: 'view',
                                     keep: 5,

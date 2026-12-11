@@ -37,6 +37,8 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:message-window:v2:',
     // Transient UI state and filters
     'hapi.closed-projects.v1:',
+    'hapi.open-session-groups.v1:',
+    'hapi.dissolve-unconfirmed.v1:',
     'hapi-dir-scroll-',
     'hapi-dir-expanded-',
     'hapi-file-candidate',
@@ -65,7 +67,6 @@ const NOT_SETTINGS_KEYS = new Set([
     // show-agent-contract spellings. Moving them into SETTINGS_STORAGE_KEYS is a
     // product call about what a settings export should contain, so it is flagged
     // here rather than taken.
-    'hapi-blocked-alert-mode',
     'hapi-fixed-session-order',
     'hapi-show-agent-contract',
     'hapi:show-agent-contract',
