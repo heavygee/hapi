@@ -165,6 +165,7 @@ describe('SessionRowSummary density', () => {
         )
         const meta = container.querySelector('.session-row-meta')
         expect(meta).not.toBeNull()
+        expect(meta).toHaveAttribute('data-parent-affordance-rem', '1.75')
         expect(meta?.querySelector('[data-testid="session-row-age"]')).toBeNull()
         expect(meta?.textContent ?? '').toContain('0/1')
         expect(meta?.querySelector('[data-testid="session-blocked-chip"]')).not.toBeNull()

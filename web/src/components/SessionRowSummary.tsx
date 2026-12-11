@@ -27,6 +27,7 @@ import {
 } from '@/lib/attachedJob'
 import { hasUrgentModelError } from '@/components/ModelErrorBanner'
 import {
+    SESSION_ROW_PARENT_AFFORDANCE_REM,
     sessionRowTimeReferent,
     sessionRowTimeTitle,
     sessionRowVisibleAge,
@@ -528,7 +529,13 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                 ) : null}
-                <div className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs">
+                {/* Later flat-mode parent chip belongs on this line.
+                    Budget: SESSION_ROW_PARENT_AFFORDANCE_REM. Do not reserve
+                    that width until the chip exists. */}
+                <div
+                    className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
+                    data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
+                >
                     {blocked && blockedLabel ? (
                         <span
                             data-testid="session-blocked-chip"
