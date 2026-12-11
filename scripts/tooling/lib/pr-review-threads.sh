@@ -57,7 +57,17 @@ query(\$cursor: String) {
 
         printf '%s' "$resp" | jq -e '.data.repository.pullRequest.reviewThreads' >/dev/null 2>&1 || return 1
         page="$(printf '%s' "$resp" | jq -c '.data.repository.pullRequest.reviewThreads.nodes // []')" || return 1
-        acc="$(jq -cn --argjson a "$acc" --argjson b "$page" '$a + $b')" || return 1
+        # Pass the accumulator and page through stdin (process substitution),
+        # never as a --argjson CLI argument: a PR with a long review history
+        # (368 threads on tiann/hapi#2520, each node carrying a comment body)
+        # accumulates past ARG_MAX, and jq dies with "Argument list too long".
+        # Observed effect was NOT a false-clean 0: `return 1` here propagates
+        # through the caller's `VAR=$(fetch | count_blocking)` under
+        # `set -euo pipefail`, so the whole merge-gate script dies silently
+        # mid-run with no BLOCK line — which reads as "the gate crashed,
+        # route around it" to whoever hits it, the exact anti-pattern this
+        # file elsewhere warns against normalizing.
+        acc="$(jq -s 'add' <(printf '%s' "$acc") <(printf '%s' "$page"))" || return 1
 
         has_next="$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')"
         cursor="$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // empty')"

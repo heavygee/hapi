@@ -1,4 +1,5 @@
 import { createConfiguration, type ConfigSource } from './configuration'
+import { clearNameOnceTitleLocks } from './config/clearNameOnceTitleLocks'
 import { Store } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
@@ -367,7 +368,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
         onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),
-        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId)
+        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId),
+        onPromptDelivered: (sessionId, deliveredAt) =>
+            syncEngine?.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt),
+        onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager, {
@@ -433,12 +437,28 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // until every agent speaks again. Deferred off the startup path — it is a
     // bounded catch-up scan, not something the first request should wait on.
     setTimeout(() => {
-        try {
-            syncEngine?.backfillRecentNotifySignals()
-        } catch (error) {
+        syncEngine?.backfillRecentNotifySignals().catch((error) => {
             console.error('[notify-backfill] failed', error)
-        }
+        })
     }, 0)
+    // Reconcile leftover name_once padlocks after an interrupted allow_rename switch (#2831).
+    if (agentTitlePolicy === 'allow_rename') {
+        const cleared = await clearNameOnceTitleLocks(
+            syncEngine.getSessions(),
+            async (sessionId) => {
+                const live = syncEngine!.getSession(sessionId)?.metadata as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                } | null | undefined
+                if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                    await syncEngine!.renameSession(sessionId, undefined, false)
+                }
+            }
+        )
+        if (cleared > 0) {
+            console.log(`[Hub] Cleared ${cleared} stale name_once title lock(s)`)
+        }
+    }
 
     const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []

@@ -26,11 +26,31 @@ export function UnblockReasonDialog(props: {
     isPending?: boolean
     onClose: () => void
     onConfirm: (reason: string) => Promise<unknown>
+    /** Where keyboard focus returns on Escape / Cancel / confirm. Passed in
+     *  because reading `document.activeElement` here races the action menu
+     *  closing and the textarea's own autoFocus — cleanup then tried to focus
+     *  the textarea as it unmounted, leaving the user with no focus at all. */
+    returnFocusTo?: () => HTMLElement | null
 }) {
     const { t } = useTranslation()
     const [reason, setReason] = useState('')
     const [error, setError] = useState<string | null>(null)
     const inputRef = useRef<HTMLTextAreaElement>(null)
+    const dialogRef = useRef<HTMLDivElement>(null)
+    // Synchronous in-flight latch; see `submit`.
+    const inFlightRef = useRef(false)
+    // Restore focus to the caller-named target, so dismissing returns the
+    // keyboard user to the session row rather than the top of the document.
+    // Deliberately NOT keyed on the callback identity. SessionItem passes a
+    // fresh closure every render, so including it re-ran cleanup whenever the
+    // mutation went pending — focusing the row while the dialog was still
+    // open, which put keyboard input behind the focus trap.
+    const returnFocusRef = useRef(props.returnFocusTo)
+    returnFocusRef.current = props.returnFocusTo
+    useEffect(() => {
+        if (!props.isOpen) return
+        return () => returnFocusRef.current?.()?.focus?.()
+    }, [props.isOpen])
 
     useEffect(() => {
         if (props.isOpen) {
@@ -44,16 +64,28 @@ export function UnblockReasonDialog(props: {
     const trimmed = reason.trim()
 
     const submit = async () => {
+        // One guard for BOTH activations. The Confirm button disables itself
+        // while the mutation runs, but Ctrl/Cmd+Enter in the textarea reaches
+        // this directly, so a second press mid-flight sent a second dismissal
+        // and appended a duplicate `operator_unblock` for one decision.
+        // `inFlightRef`, not `props.isPending`: that arrives via a re-render,
+        // which is too late for two keystrokes in the same tick.
+        if (inFlightRef.current || props.isPending) return
         if (trimmed.length === 0) {
             setError(t('sessions.unblock.reasonRequired'))
             inputRef.current?.focus()
             return
         }
+        inFlightRef.current = true
         try {
             await props.onConfirm(trimmed.slice(0, BLOCKED_ACK_REASON_MAX_CHARS))
             props.onClose()
         } catch (err) {
             setError(err instanceof Error ? err.message : t('dialog.error.default'))
+        } finally {
+            // Released on failure so the operator can retry; on success the
+            // dialog has already closed.
+            inFlightRef.current = false
         }
     }
 
@@ -64,12 +96,39 @@ export function UnblockReasonDialog(props: {
             onClick={props.onClose}
         >
             <div
+                ref={dialogRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label={t('sessions.unblock.title')}
                 data-testid="unblock-reason-dialog"
                 className="w-full max-w-md rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-4 shadow-lg"
                 onClick={(event) => event.stopPropagation()}
+                // `aria-modal` promises the background is inert, but nothing
+                // enforced it: tabbing past Confirm reached the session
+                // controls underneath, which stayed actionable. Trap the ring
+                // and honour Escape so the promise is real.
+                onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                        event.stopPropagation()
+                        props.onClose()
+                        return
+                    }
+                    if (event.key !== 'Tab') return
+                    const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
+                        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+                    )
+                    if (!focusables || focusables.length === 0) return
+                    const first = focusables[0]!
+                    const last = focusables[focusables.length - 1]!
+                    const active = document.activeElement
+                    if (!event.shiftKey && active === last) {
+                        event.preventDefault()
+                        first.focus()
+                    } else if (event.shiftKey && active === first) {
+                        event.preventDefault()
+                        last.focus()
+                    }
+                }}
             >
                 <div className="text-sm font-semibold text-[var(--app-fg)]">
                     {t('sessions.unblock.title')}

@@ -1,7 +1,8 @@
-import { mergeClaudeSessionIdHistory, SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, mergeReadState } from '@hapi/protocol'
-import { MAX_EXTERNAL_REFS, reconcileExternalRefs, trimExternalRefsToCap, upsertExternalRef, toValidExternalRefs, ExternalRefsSchema, type ExternalRef, AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
-import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
+import { randomUUID } from 'node:crypto'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey } from '@hapi/protocol'
+import { AgentStateSchema, ExternalRefsSchema, MAX_EXTERNAL_REFS, MetadataSchema, SessionPatchSchema, TeamStateSchema, reconcileExternalRefs, toValidExternalRefs, trimExternalRefsToCap, upsertExternalRef } from '@hapi/protocol/schemas'
+import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, MuseaiOperatingMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 
 // A turn the hub closed when it restarted is picked up again if the agent
 // carries on with it this soon after the restart, instead of starting a new one.
@@ -15,7 +16,24 @@ import { ExternalRefsMergeCapExceededError, InvalidExternalRefsError } from './e
 export { ExternalRefsMergeCapExceededError, InvalidExternalRefsError } from './externalRefErrors'
 
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
+import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt } from './workGraphNotifyIngest'
 
+/** Transcript window scanned for a newer operator reply when merging a
+ *  notify signal (#1717). Matches the startup backfill's scan depth. */
+
+
+/** A blocked-ack request with no observed key, once the session already has
+ *  a keyed dismissal on record (#1717 cold-review round 37). There is no
+ *  honest way to infer what a keyless request means at that point: reusing
+ *  the stale key set keeps the ack scoped to blockers that no longer exist,
+ *  silently leaving a genuinely new one undismissed while the endpoint
+ *  reports success. Thrown instead of guessed; the route maps this to 400. */
+export class BlockedAckMissingKeyError extends Error {
+    constructor(sessionId: string) {
+        super(`Blocked-ack request for session ${sessionId} is missing a key, and this session already has a keyed dismissal — a key is required to dismiss a specific blocker rather than guessing at one.`)
+        this.name = 'BlockedAckMissingKeyError'
+    }
+}
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
@@ -364,8 +382,35 @@ export class SessionCache {
      * the agent reports thinking before the hub sees it idle or a new prompt
      * arrives; see `recordTurn`.
      */
+    private readonly maintenanceTurnSessionIds = new Set<string>()
+    /**
+     * Sessions currently inside a maintenance turn's full duration, not just
+     * its rising edge (#1717 cold-review round 23). `maintenanceTurnSessionIds`
+     * is consumed once, on the first `thinking` tick, so it cannot by itself
+     * keep a LATER tick of the same turn (e.g. OpenCode's /compact reporting
+     * `thinking: true` more than once while it runs) from confirming the
+     * turn and hiding the stored footer the maintenance exemption already
+     * protects from being cleared.
+     */
+    private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
+    /**
+     * One value per hub process, identifying the generation `thinkingRevision`
+     * resets within (#1717 cold-review round 29).
+     *
+     * `thinkingRevision` lives only in this cache's memory — a restart resets
+     * every session's counter to 0, closing the common case (an idle tab's
+     * cached revision is always higher than a fresh 0). But if ANY session's
+     * counter advances past 0 before a reconnecting tab's first post-restart
+     * list GET lands, that GET reports a small positive number which can
+     * still lose to the tab's stale, much higher pre-restart value — the
+     * zero-exception only ever covers the exact instant nothing has ticked
+     * yet. `hubGeneration` lets a client detect "this response came from a
+     * DIFFERENT process than the one my cached revision describes" and
+     * discard that cached revision outright, regardless of its number.
+     */
+    readonly hubGeneration: string = randomUUID()
 
     constructor(
         private readonly store: Store,
@@ -538,6 +583,7 @@ export class SessionCache {
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
+            this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
             if (existed) {
@@ -588,6 +634,12 @@ export class SessionCache {
 
         const session: Session = {
             hasConversationContent: this.store.messages.hasConversationContent(sessionId),
+            // Always THIS process's generation, never inherited from
+            // `existing` — unlike `thinkingRevision`, there is nothing to
+            // carry forward across a refresh within one process's lifetime,
+            // and the whole point is that it must change across a restart
+            // (#1717 cold-review round 30).
+            hubGeneration: this.hubGeneration,
             id: stored.id,
             namespace: stored.namespace,
             seq: stored.seq,
@@ -617,6 +669,8 @@ export class SessionCache {
             // Turn boundary is in-memory only — dropping it on metadata refresh
             // makes findLatestCompletedBoundaryId treat mid-turn output as
             // completed (Fork chrome) after updateAutomaticTitleTurn (#360 P2).
+            thinkingRevision: existing?.thinkingRevision ?? 0,
+            thinkingConfirmed: existing?.thinkingConfirmed,
             activeTurnStartedAt: existing?.activeTurnStartedAt ?? null,
             backgroundTaskCount: existing?.backgroundTaskCount ?? 0,
             backgroundTasks: existing?.backgroundTasks ?? [],
@@ -627,8 +681,16 @@ export class SessionCache {
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
             teamStateUpdatedAt: stored.teamStateUpdatedAt ?? 0,
             blockedAck: stored.blockedAckAt !== null
-                ? { at: stored.blockedAckAt, reason: stored.blockedAckReason ?? '' }
+                ? {
+                    at: stored.blockedAckAt,
+                    reason: stored.blockedAckReason ?? '',
+                    // Dropping this made a restart or merge fall back to
+                    // timestamp-cutoff semantics, which is exactly what the
+                    // identity exists to replace.
+                    keys: stored.blockedAckKeys
+                }
                 : null,
+            notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
                     status: stored.lastNotifyStatus,
@@ -684,10 +746,39 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null }
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
+        // `clearSessionLastNotify` nulls `last_notify_at`, so the store's
+        // timestamp-monotonic check has nothing left to compare against — and
+        // Claude replays keep their original transcript timestamps. Without a
+        // boundary, a delayed footer from before the operator's reply walks
+        // straight back in and the row reappears as blocked.
+        //
+        // The boundary is persisted (`last_notify_cleared_at`) rather than read
+        // from `activeTurnStartedAt`: that field resets when the agent goes
+        // idle, so a footer arriving after the reply turn *ended* found both it
+        // and `last_notify_at` null and was accepted. The persisted watermark
+        // also survives a restart. The store enforces the same rules in SQL;
+        // this is the in-memory fast path, and the two must agree.
+        //
+        // Each comparison stays inside ONE clock: the footer's hub arrival
+        // against the delivery boundary (both hub), and the footer's author
+        // time against the author time of the footer that delivery superseded
+        // (both this runner).
+        const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+        const clearedAt = stored?.lastNotifyClearedAt ?? null
+        if (signal.receivedAt != null && clearedAt !== null && signal.receivedAt < clearedAt) {
+            return
+        }
+        if (signal.receivedAt == null && clearedAt !== null && signal.at < clearedAt) {
+            return
+        }
+        const clearedAuthorAt = stored?.lastNotifyClearedAuthorAt ?? null
+        if (clearedAuthorAt !== null && signal.at <= clearedAuthorAt) {
+            return
+        }
         // Unchanged status for the same turn: skip the write + SSE fan-out.
         // The list only renders status/note, so a repeated footer is a no-op.
         if (session.lastNotify
@@ -705,20 +796,84 @@ export class SessionCache {
     /**
      * Record the operator's manual unblock (#1717). Returns the stored ack so
      * the caller can put the same values in the ledger event.
+     *
+     * @throws {BlockedAckMissingKeyError} when no key is supplied and the
+     * session already has an existing keyed dismissal — see that class for
+     * why this must reject rather than guess at the caller's intent.
      */
-    setSessionBlockedAck(sessionId: string, reason: string, at: number = Date.now()): {
+    setSessionBlockedAck(
+        sessionId: string,
+        reason: string,
+        at: number = Date.now(),
+        key?: string
+    ): {
         at: number
         reason: string
+        keys?: string[] | null
     } | null {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
-        const ack = { at, reason }
-        if (!this.store.sessions.setSessionBlockedAck(sessionId, ack, session.namespace)) {
+        // Merge, never replace: dismissing a second prompt must not un-dismiss
+        // the first. Deduped and bounded by the store.
+        const existingKeys = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+            ?.blockedAckKeys ?? []
+        // A reason-only call with no existing keys legitimately means the
+        // old watermark semantics (dismiss everything up to `at`) — that
+        // path is untouched below. But a reason-only call once keyed
+        // dismissals already exist cannot be resolved by guessing: reusing
+        // the stale key set silently keeps the ack in SCOPED mode, so a
+        // genuinely new blocker (whose key is not in that set) stays
+        // undismissed while the endpoint reports success (#1717 cold-review
+        // round 37). Reject rather than silently reinterpret.
+        if (!key && existingKeys.length > 0) {
+            throw new BlockedAckMissingKeyError(sessionId)
+        }
+        const keys = key
+            ? Array.from(new Set([...existingKeys, key]))
+            : null
+        // Keys the store's retention bound must never evict even if 64 newer
+        // dismissals pile up: the current footer and every request the agent
+        // is still parked on. Anything else is resolved or superseded and is
+        // safe to drop first (cold-review round 21).
+        const livePendingKeys = new Set<string>()
+        if (session.lastNotify) {
+            livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
+        }
+        for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
+            livePendingKeys.add(requestBlockerKey(requestId))
+        }
+        if (!this.store.sessions.setSessionBlockedAck(
+            sessionId,
+            { at, reason, keys, livePendingKeys },
+            session.namespace
+        )) {
             return null
         }
+        // Read the WHOLE acknowledgement back from the row, not just its
+        // revision. SQLite bounds the key set; a long-lived session keeps
+        // dismissal keys after their prompts resolve, so the 65th distinct
+        // dismissal was trimmed to 64 in storage while the broadcast carried
+        // all 65 — and the web rejected that session wholesale against the
+        // 64-key schema limit, so other tabs silently missed the dismissal.
+        // Publishing what was persisted keeps the wire inside its own schema
+        // and keeps every tab agreeing with the row.
+        const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+        const ack = stored?.blockedAckAt !== null && stored?.blockedAckAt !== undefined
+            ? {
+                at: stored.blockedAckAt,
+                reason: stored.blockedAckReason ?? reason,
+                keys: stored.blockedAckKeys ?? null
+            }
+            : { at, reason, keys }
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
+        // Read the revision BACK from the row rather than inventing one from
+        // hub-now. SQLite versions the write using the blocker's observed
+        // timestamp; broadcasting a now-based revision made a later refresh
+        // look older than the SSE patch, and the browser rejected a dismissal
+        // a merge had legitimately transferred.
+        session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return ack
     }
@@ -727,13 +882,76 @@ export class SessionCache {
      * Forget the stored footer — a new turn started, so the agent's last
      * self-report no longer describes the present.
      */
-    clearSessionLastNotify(sessionId: string): void {
+    /**
+     * Replace the notify signal and its clear boundary in one write.
+     *
+     * Only for post-truncation reconciliation: after a rewind the retained
+     * transcript is the truth, so this bypasses the monotonic and boundary
+     * guards that protect the live path from out-of-order arrivals.
+     */
+    /**
+     * True when the destination holds a blocker older than `ackAt` that its own
+     * acknowledgement does not already cover — i.e. one a transferred watermark
+     * would silence without the operator ever having seen it.
+     */
+    private hasUnacknowledgedBlockerBefore(
+        stored: StoredSession,
+        ackAt: number,
+        namespace: string
+    ): boolean {
+        const ownAckAt = stored.blockedAckAt ?? null
+        const covered = (at: number): boolean => ownAckAt !== null && at <= ownAckAt
+        const notifyAt = stored.lastNotifyAt
+        if (stored.lastNotifyStatus !== null && notifyAt !== null
+            && notifyAt < ackAt && !covered(notifyAt)) {
+            return true
+        }
+        const session = this.sessions.get(stored.id)
+        const requests = session?.agentState?.requests
+        if (!requests) return false
+        for (const request of Object.values(requests)) {
+            const since = typeof request.createdAt === 'number' ? request.createdAt : null
+            if (since !== null && since < ackAt && !covered(since)) return true
+        }
+        return false
+    }
+
+    replaceNotifyAfterTruncate(
+        sessionId: string,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        boundaryAt: number = Date.now(),
+        boundaryAuthorAt: number | null = null
+    ): void {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) return
+        if (this.store.sessions.replaceNotifyAfterTruncate(
+            sessionId,
+            session.namespace,
+            signal,
+            boundaryAt,
+            boundaryAuthorAt
+        )) {
+            this.applyLastNotifyToCache(session, signal)
+        }
+    }
+
+    clearSessionLastNotify(sessionId: string, boundaryAt: number = Date.now()): void {
         const session = this.sessions.get(sessionId)
-        // Guard on the cached value so the common (nothing stored) case costs
-        // no SQL: this runs on every thinking transition.
-        if (!session?.lastNotify) return
-        if (this.store.sessions.clearSessionLastNotify(sessionId, session.namespace)) {
+        if (!session) return
+        // The boundary advances even when no footer is cached. A turn that
+        // starts BEFORE the previous footer reaches the hub would otherwise
+        // skip the write entirely, and that delayed pre-reply footer could
+        // then arrive after the reply turn ended and be accepted — reviving a
+        // blocker the operator had already answered.
+        const cleared = this.store.sessions.clearSessionLastNotify(
+            sessionId,
+            session.namespace,
+            boundaryAt
+        )
+        if (session.lastNotify && cleared) {
             this.applyLastNotifyToCache(session, null)
+        } else if (cleared) {
+            session.notifyUpdatedAt = this.readNotifyRevision(session)
         }
     }
 
@@ -755,7 +973,151 @@ export class SessionCache {
         signal: { status: string; at: number; note: string | null } | null
     ): void {
         session.lastNotify = signal
+        // Bumped on every write INCLUDING a clear: without an ordering key a
+        // delayed snapshot on the other SSE stream re-applies the pre-clear
+        // state and the row flips back to blocked.
+        //
+        // Read BACK from the row, for the same reason the acknowledgement path
+        // does. SQLite versions a clear off the *boundary* timestamp — which is
+        // the answering message's clock, usually well in the past — so a
+        // now-based revision invented here outruns the row. A merge clears the
+        // footer, then transfers the dismissal, then re-emits from a refresh:
+        // with a now-based revision that final, correct payload looked OLDER
+        // than this patch and the browser rejected it, keeping the pre-merge
+        // acknowledgement and re-blocking a row the operator had dismissed.
+        session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+    }
+
+    /**
+     * Carry a dismissal from one session onto another (#1717).
+     *
+     * Public because more than one path merges sessions: the resume-id rotation
+     * in `mergeSessionData`, and the Codex Desktop duplicate reconciliation,
+     * which copies messages across and then deletes the source. That one did
+     * not transfer the acknowledgement, so a dismissed footer copied into the
+     * canonical session became its latest signal and showed up in Blocked
+     * again — a dismissal the operator had already made, undone by a merge
+     * they did not ask for. One implementation rather than two, because an
+     * ack-merge rule duplicated is an ack-merge rule that drifts.
+     */
+    transferBlockedAck(
+        fromSessionId: string,
+        toSessionId: string,
+        namespace: string,
+        notifyKeyRemap?: ReadonlyMap<string, string>,
+        // A caller committing this AFTER `fromSessionId` has already been
+        // deleted (#1717 cold-review round 36) has nothing left to read
+        // live — it must snapshot the source's ack before deletion and
+        // pass it through here instead.
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+    ): void {
+        const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
+        const sourceAckAt = source?.blockedAckAt ?? null
+        if (!source || sourceAckAt === null) return
+        const target = this.store.sessions.getSessionByNamespace(toSessionId, namespace)
+        if (!target) return
+        const targetAckAt = target.blockedAckAt ?? null
+        // UNION the dismissal sets. Skipping the source entirely whenever the
+        // destination had its own keyed acknowledgement meant each row having
+        // dismissed a DIFFERENT request made the source's request block again
+        // on the merged row — the merge unions the requests, so it has to
+        // union what dismissed them.
+        //
+        // A source footer key is remapped to the SURVIVING occurrence's own
+        // key first (#1717 cold-review round 25): an untimestamped Codex
+        // footer can carry a different `createdAt` in two projections of the
+        // same thread, so when the merge deduplicates it against an existing
+        // canonical row, the raw source key no longer matches anything live
+        // and the dismissal silently stops applying — the message-matching
+        // caller (this function has no visibility into which row matched
+        // which) is the only place that knows the remap.
+        const remappedSourceKeys = (source.blockedAckKeys ?? [])
+            .map((key) => notifyKeyRemap?.get(key) ?? key)
+        const mergedKeys = Array.from(new Set([
+            ...(target.blockedAckKeys ?? []),
+            ...remappedSourceKeys
+        ]))
+        // Keyless acknowledgements (written before identities existed) still
+        // carry across on the old watermark rule, so an upgrade does not
+        // resurrect work the operator already dismissed.
+        const transferKeyless = mergedKeys.length === 0
+            && (targetAckAt === null || sourceAckAt > targetAckAt)
+        if (mergedKeys.length === 0 && !transferKeyless) return
+        const targetSession = this.sessions.get(toSessionId)
+        const livePendingKeys = new Set<string>()
+        if (targetSession?.lastNotify) {
+            livePendingKeys.add(notifyBlockerKey(targetSession.lastNotify.at))
+        }
+        for (const requestId of Object.keys(targetSession?.agentState?.requests ?? {})) {
+            livePendingKeys.add(requestBlockerKey(requestId))
+        }
+        this.store.sessions.setSessionBlockedAck(
+            toSessionId,
+            {
+                at: Math.max(sourceAckAt, targetAckAt ?? 0),
+                reason: (targetAckAt !== null && targetAckAt >= sourceAckAt)
+                    ? (target.blockedAckReason ?? '')
+                    : (source.blockedAckReason ?? ''),
+                keys: mergedKeys.length > 0 ? mergedKeys : null,
+                livePendingKeys
+            },
+            namespace
+        )
+    }
+
+    /**
+     * Did this delivered reply arrive after the footer it might answer (#1717)?
+     *
+     * Both sides are hub stamps: the reply's delivery time against the footer's
+     * hub ARRIVAL. The footer's own timestamp is the runner's clock, and mixing
+     * the two meant a runner running 30 seconds behind could have a merge or
+     * rewind treat a turn's own initiating prompt as the answer to the footer
+     * that turn ended on, removing a blocker still plainly visible in the
+     * transcript. A position cannot serve either — see `messageReceivedAt`.
+     */
+    private replyAnswersFooter(reply: StoredMessage, footerReceivedAt: number): boolean {
+        return operatorReplyDeliveredAt(reply) > footerReceivedAt
+    }
+
+    /**
+     * The most recently delivered operator reply on a session, or null (#1717).
+     *
+     * Ordered by delivery time, which is the same key `replyAnswersFooter`
+     * then compares against. Selecting on anything else let the two disagree:
+     * a merge renumbers the destination's positions, so the highest `seq` is
+     * not the latest reply, and the one picked as "latest" could be the one
+     * that answers least. Scans every delivered row rather than a recency
+     * window, because after a merge a bounded window can hold only destination
+     * rows and miss the source reply that answered the blocker.
+     */
+    private latestDeliveredOperatorReply(sessionId: string): StoredMessage | null {
+        let newest: StoredMessage | null = null
+        for (const message of this.store.messages.getInvokedMessages(sessionId)) {
+            if (!isDeliveredOperatorReply(message)) continue
+            // Selected by the same key `replyAnswersFooter` then compares, and
+            // by the same rule the transcript derivation uses — the two having
+            // their own copies is how the merge path kept comparing a LOCAL
+            // reply's runner clock against a footer's hub arrival (#1717).
+            if (newest === null
+                || operatorReplyDeliveredAt(message) > operatorReplyDeliveredAt(newest)) {
+                newest = message
+            }
+        }
+        return newest
+    }
+
+    /**
+     * The notify revision as SQLite computed it — the single source of truth.
+     *
+     * Every in-memory broadcast must carry the row's value, or two independent
+     * counters drift and the browser's ordering guard starts rejecting good
+     * payloads. Falls back to a local bump only if the row vanished mid-merge.
+     */
+    private readNotifyRevision(session: Session): number {
+        return this.store.sessions
+            .getSessionByNamespace(session.id, session.namespace)?.lastNotifyUpdatedAt
+            ?? ((session.notifyUpdatedAt ?? 0) + 1)
     }
 
     markSessionActive(sessionId: string, time: number = Date.now()): void {
@@ -775,7 +1137,10 @@ export class SessionCache {
             data: {
                 active: true,
                 activeAt: session.activeAt,
-                thinking: session.thinking
+                thinking: session.thinking,
+                thinkingAt: session.thinkingAt,
+                thinkingRevision: session.thinkingRevision,
+                hubGeneration: this.hubGeneration
             } satisfies SessionPatch
         })
 
@@ -832,7 +1197,26 @@ export class SessionCache {
         const wasThinking = session.thinking
 
         if (patch.active !== undefined) session.active = patch.active
+        if (patch.thinking !== undefined || patch.thinkingConfirmed !== undefined) {
+            this.bumpThinkingRevision(session)
+        }
         if (patch.thinking !== undefined) session.thinking = patch.thinking
+        if (patch.thinkingConfirmed !== undefined) {
+            session.thinkingConfirmed = patch.thinkingConfirmed
+        } else if (patch.thinking) {
+            // No existing caller of this generic patch path sends
+            // `thinkingConfirmed` explicitly, so without this a session
+            // queued via `markMessageQueued` (thinkingConfirmed: false) and
+            // then genuinely confirmed ONLY through this path — never through
+            // `handleSessionAlive` — would stay unconfirmed forever. Same
+            // maintenance exemption as the clear below (#1717 cold-review
+            // round 23): a caller that never learned about this field must
+            // not confirm a maintenance turn either.
+            if (!wasThinking && this.maintenanceTurnSessionIds.has(session.id)) {
+                this.activeMaintenanceTurnSessionIds.add(session.id)
+            }
+            session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
+        }
         if (patch.activeAt !== undefined) session.activeAt = patch.activeAt
         if (patch.contentRevision !== undefined) session.contentRevision = Math.max(session.contentRevision ?? 0, patch.contentRevision)
         if (patch.readState) session.readState = mergeReadState(session.readState, patch.readState)
@@ -865,16 +1249,41 @@ export class SessionCache {
             session.agentState = patch.agentState.value
             session.agentStateVersion = patch.agentState.version
         }
-            if (patch.thinking === false) this.forgetInterruptedTurn(session.id)
-            this.recordTurn(session, wasThinking, Date.now(), 'patch', 'idle')
+        if (patch.thinking === false) {
+            this.forgetInterruptedTurn(session.id)
+            this.activeMaintenanceTurnSessionIds.delete(session.id)
+        }
+        this.recordTurn(session, wasThinking, Date.now(), 'patch', 'idle')
 
         // #1717: last, because clearing re-seats the cached Session object and
         // would strand the in-place mutations above.
         if (!wasThinking && session.thinking) {
-            this.clearSessionLastNotify(session.id)
+            // …unless this turn is maintenance. OpenCode can reach an idle
+            // session with a scheduled /compact and then send thinking=true
+            // before compaction starts: the maintenance acknowledgement
+            // correctly preserved the footer, and this keepalive deleted it
+            // anyway — so when compaction ended without a new status summary
+            // the session stayed out of Blocked with nothing having answered
+            // it. A turn the operator did not prompt does not invalidate the
+            // agent's last self-report. Consumed once, so the NEXT genuine
+            // prompt turn clears normally (#1717).
+            if (!this.maintenanceTurnSessionIds.delete(session.id)) {
+                this.clearSessionLastNotify(session.id)
+            }
         }
 
         return true
+    }
+
+    // Monotonic, not wall-clock (#1717 cold-review round 27): `thinkingAt` is
+    // the CLI's own clamped alive-report time, so two transitions processed
+    // within the same clamped-to-"now" millisecond — a reconnect replaying
+    // buffered ticks, clock skew, plain bad luck — can carry the identical
+    // value, defeating a strict `>` ordering check on it. This counter
+    // cannot collide: every call increments it regardless of what wall-clock
+    // time reads.
+    private bumpThinkingRevision(session: Session): void {
+        session.thinkingRevision = (session.thinkingRevision ?? 0) + 1
     }
 
     handleSessionAlive(payload: {
@@ -899,6 +1308,8 @@ export class SessionCache {
 
         const wasActive = session.active
         const wasThinking = session.thinking
+        const previousActiveTurnStartedAt = session.activeTurnStartedAt
+        const previousThinkingConfirmed = session.thinkingConfirmed
         const previousPermissionMode = session.permissionMode
         const previousModel = session.model
         const previousModelReasoningEffort = session.modelReasoningEffort
@@ -911,23 +1322,43 @@ export class SessionCache {
         const requestedThinking = Boolean(payload.thinking)
         const hubNow = Date.now()
         const preserveQueuedThinking = !requestedThinking && pendingThinkingUntil > hubNow
-        const previousActiveTurnStartedAt = session.activeTurnStartedAt
+        const hasUnconsumedPrompt = preserveQueuedThinking
+            && this.store.messages.getImmediateQueuedLocalMessages(session.id).length > 0
 
         session.active = true
         session.activeAt = Math.max(session.activeAt, hubNow)
         session.thinking = requestedThinking || preserveQueuedThinking
         session.thinkingAt = t
-        if (preserveQueuedThinking && t < (session.activeTurnStartedAt ?? 0)) {
-            // Client heartbeat time can lag the hub clock; keep the queued-turn
-            // boundary on hub time so grace expiry and UI stay coherent.
+        this.bumpThinkingRevision(session)
+        // A rising edge within a maintenance turn's one-shot exemption window
+        // stays marked for the turn's whole duration, not just this tick —
+        // OpenCode's /compact can report `thinking: true` more than once
+        // while it runs, and `maintenanceTurnSessionIds` itself is consumed
+        // (deleted) on the first tick below (#1717 cold-review round 23).
+        if (!wasThinking && session.thinking && this.maintenanceTurnSessionIds.has(session.id)) {
+            this.activeMaintenanceTurnSessionIds.add(session.id)
+        }
+        // The CLI's OWN report, not the hub's queue-grace override, is what
+        // confirms a turn actually started (#1717 cold-review round 22) —
+        // UNLESS this is a maintenance turn: the clear-exemption below already
+        // keeps the stored footer from being cleared for one, so confirming
+        // it here hid the footer anyway, and ending compaction made the SAME
+        // unanswered blocker look newly arrived (#1717 cold-review round 23).
+        if (requestedThinking) {
+            session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
+        }
+        if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
             session.activeTurnStartedAt = hubNow
+        } else if (wasThinking && !session.thinking) {
+            session.activeTurnStartedAt = null
+            this.activeMaintenanceTurnSessionIds.delete(session.id)
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
         }
         // The agent says it's idle: whatever it does next is a new turn.
         if (!requestedThinking) this.forgetInterruptedTurn(session.id)
-        this.recordTurn(session, wasThinking, hubNow, 'agent', 'idle')
+        const resumedInterruptedTurn = this.recordTurn(session, wasThinking, hubNow, 'agent', 'idle')
         if (payload.permissionMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'permissionMode', t)) {
             session.permissionMode = payload.permissionMode
             this.persistPreferredPermissionMode(session, payload.permissionMode)
@@ -986,9 +1417,12 @@ export class SessionCache {
             || previousCollaborationMode !== session.collaborationMode
             || previousCopilotAgentMode !== session.copilotAgentMode
             || previousMuseaiMode !== session.museaiMode
+        const turnBoundaryChanged = previousActiveTurnStartedAt !== session.activeTurnStartedAt
+        const thinkingConfirmedChanged = previousThinkingConfirmed !== session.thinkingConfirmed
         const shouldBroadcast = (!wasActive && session.active)
             || (wasThinking !== session.thinking)
-            || (previousActiveTurnStartedAt !== session.activeTurnStartedAt)
+            || turnBoundaryChanged
+            || thinkingConfirmedChanged
             || modeChanged
             || (now - lastBroadcastAt > 60_000)
 
@@ -1001,6 +1435,10 @@ export class SessionCache {
                     active: true,
                     activeAt: session.activeAt,
                     thinking: session.thinking,
+                    thinkingAt: session.thinkingAt,
+                    thinkingRevision: session.thinkingRevision,
+                    hubGeneration: this.hubGeneration,
+                    thinkingConfirmed: session.thinkingConfirmed,
                     activeTurnStartedAt: session.activeTurnStartedAt,
                     permissionMode: session.permissionMode,
                     model: session.model,
@@ -1018,9 +1456,49 @@ export class SessionCache {
         // it said it was blocked on, it is now working. Done last because
         // `clearSessionLastNotify` re-seats the cached Session object, which
         // would strand the in-place mutations above.
-        if (!wasThinking && session.thinking) {
-            this.clearSessionLastNotify(session.id)
+        if (
+            !wasThinking && session.thinking
+            // The agent resuming a turn a hub restart left open is not a
+            // NEW turn (#1717 cold-review round 32) — `recordTurn` just
+            // above already recognized this exact rising edge as that
+            // resume, not a fresh prompt, so nothing it reports should
+            // invalidate whatever the session reported before the restart.
+            && !resumedInterruptedTurn
+        ) {
+            // Same maintenance exemption as `applySessionPatch`: whichever
+            // rising edge arrives first consumes the mark, so one maintenance
+            // turn is protected and the next genuine prompt clears (#1717).
+            if (!this.maintenanceTurnSessionIds.delete(session.id)) {
+                this.clearSessionLastNotify(session.id)
+            }
         }
+    }
+
+    /**
+     * The next turn on this session is maintenance, not an answer (#1717).
+     *
+     * Set when the CLI acknowledges consuming a command rather than
+     * delivering a prompt — OpenCode's /compact does this at dequeue time.
+     * Consumed by the next thinking rising edge, so it protects exactly that
+     * one turn and a genuine prompt afterwards still clears the footer.
+     */
+    markMaintenanceTurn(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        // Sending a command like /compact through the ordinary queue path
+        // (`markMessageQueued`) already flips `thinking` true, with no
+        // rising edge left for the usual one-shot-mark consumption to catch
+        // once this CLI acknowledgement arrives after it. Mark the turn as
+        // maintenance immediately in that case and retroactively
+        // un-confirm, or the next keepalive confirms the turn and hides the
+        // footer the maintenance exemption exists to protect (#1717
+        // cold-review round 24).
+        if (session?.thinking) {
+            this.activeMaintenanceTurnSessionIds.add(sessionId)
+            session.thinkingConfirmed = false
+            this.bumpThinkingRevision(session)
+            return
+        }
+        this.maintenanceTurnSessionIds.add(sessionId)
     }
 
     /**
@@ -1054,7 +1532,16 @@ export class SessionCache {
 
         session.thinking = true
         session.thinkingAt = nextTime
-        if (!wasThinking) session.activeTurnStartedAt = activeTurnStartedAt
+        this.bumpThinkingRevision(session)
+        if (!wasThinking) {
+            session.activeTurnStartedAt = activeTurnStartedAt
+            // This turn has only been QUEUED, not confirmed by the CLI — a
+            // cancel before delivery never reaches a running agent at all
+            // (#1717 cold-review round 22). Only stamped on the transition
+            // into thinking: a reply queued mid-turn must not demote an
+            // already-confirmed turn back to unconfirmed.
+            session.thinkingConfirmed = false
+        }
         this.recordTurn(session, wasThinking, session.activeTurnStartedAt ?? nextTime, 'hub_prompt', 'idle')
         session.updatedAt = Math.max(session.updatedAt, nextTime)
         this.pendingThinkingUntilBySessionId.set(session.id, nextTime + QUEUED_MESSAGE_THINKING_GRACE_MS)
@@ -1067,17 +1554,76 @@ export class SessionCache {
                 sessionId: session.id,
                 data: {
                     thinking: true,
+                    thinkingAt: session.thinkingAt,
+                    thinkingRevision: session.thinkingRevision,
+                    hubGeneration: this.hubGeneration,
+                    thinkingConfirmed: session.thinkingConfirmed,
                     activeTurnStartedAt: session.activeTurnStartedAt,
                     updatedAt: session.updatedAt
                 } satisfies SessionPatch
             })
         }
 
-        // #1717: this is the operator-answered-a-blocked-agent path, and it
-        // sets `thinking` before any CLI keep-alive lands — so the rising edge
-        // in `handleSessionAlive` would never see one.
-        if (!wasThinking) {
-            this.clearSessionLastNotify(session.id)
+        // #1717: the clear lives on CONFIRMED delivery
+        // (`clearSessionLastNotifyOnDelivery`), not here. Queueing is
+        // optimistic: an idempotent retry of an already-consumed message
+        // reuses its row and starts no turn, and a prompt can be cancelled
+        // before the agent ever sees it — both erased a live blocker from
+        // here. The boundary still advances so a delayed footer cannot slip
+        // in behind the reply.
+        // The boundary is NOT advanced here any more. Queueing is optimistic:
+        // a reply cancelled before delivery would otherwise leave a boundary
+        // that rejects a footer the agent generated before the send, and the
+        // unanswered blocker never reappears. Both the clear and the boundary
+        // now move together on confirmed delivery.
+    }
+
+    /**
+     * Persists a change of `thinking` as the start or end of a turn, so how
+     * long agents worked survives a hub restart. Never throws: losing a turn
+     * row must not break the keepalive path.
+     *
+     * Returns whether THIS transition was recognized as the agent resuming
+     * a turn a hub restart left open, rather than starting a new one
+     * (#1717 cold-review round 32) — callers that clear the session's
+     * self-report on a rising edge need this: a turn resuming is not a
+     * new turn, so nothing it already reported is invalidated by it.
+     */
+    private recordTurn(
+        session: Session,
+        wasThinking: boolean,
+        at: number,
+        trigger: SessionTurnTrigger,
+        reason: SessionTurnEndReason
+    ): boolean {
+        if (wasThinking === session.thinking) return false
+        try {
+            if (session.thinking) {
+                // Only the agent itself carrying on continues an interrupted
+                // turn; a new prompt starts a new one.
+                const resumed = trigger === 'agent'
+                    && this.interruptedTurnSessionIds.has(session.id)
+                    && this.store.turns.resumeInterrupted(session.id, at)
+                this.forgetInterruptedTurn(session.id)
+                if (!resumed) {
+                    this.store.turns.open(session.id, session.namespace, at, trigger)
+                }
+                return resumed
+            }
+            this.store.turns.close(session.id, at, reason)
+        } catch (error) {
+            console.warn('[SessionCache] Failed to record turn', { sessionId: session.id, error })
+        }
+        return false
+    }
+
+    /** The turn a restart interrupted can no longer continue. */
+    private forgetInterruptedTurn(sessionId: string): void {
+        if (!this.interruptedTurnSessionIds.delete(sessionId)) return
+        try {
+            this.store.turns.abandonRecovery(sessionId)
+        } catch (error) {
+            console.warn('[SessionCache] Failed to drop turn recovery', { sessionId, error })
         }
     }
 
@@ -1527,12 +2073,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.store.sessions.setSessionActive(session.id, false, session.activeAt, session.namespace)
         session.thinking = false
         session.thinkingAt = t
+        this.bumpThinkingRevision(session)
         session.activeTurnStartedAt = null
         this.recordTurn(session, wasThinking, t, 'agent', 'session_end')
         session.backgroundTaskCount = 0
         session.backgroundTasks = []
         session.derivedToolWork = false
         this.pendingThinkingUntilBySessionId.delete(session.id)
+        this.activeMaintenanceTurnSessionIds.delete(session.id)
 
         this.publisher.emit({
             type: 'session-updated',
@@ -1541,6 +2089,9 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 active: false,
                 activeAt: session.activeAt,
                 thinking: false,
+                thinkingAt: session.thinkingAt,
+                thinkingRevision: session.thinkingRevision,
+                hubGeneration: this.hubGeneration,
                 activeTurnStartedAt: null,
                 backgroundTaskCount: 0,
                 backgroundTasks: [],
@@ -1569,6 +2120,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // same stop time, or stopped rows reorder after a hub restart.
             this.store.sessions.setSessionActive(session.id, false, session.activeAt, session.namespace)
             session.thinking = false
+            this.bumpThinkingRevision(session)
             session.activeTurnStartedAt = null
             // The keepalive died, not the tasks: reset the transient work
             // state like handleSessionEnd does, or a session that expired
@@ -1581,6 +2133,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
             this.pendingThinkingUntilBySessionId.delete(session.id)
+            this.activeMaintenanceTurnSessionIds.delete(session.id)
             expired.push(session.id)
             this.publisher.emit({
                 type: 'session-updated',
@@ -1588,6 +2141,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 data: {
                     active: false,
                     thinking: false,
+                    thinkingRevision: session.thinkingRevision,
+                    hubGeneration: this.hubGeneration,
                     activeTurnStartedAt: null,
                     // The last keepalive: when the session stopped, for clients
                     // that only saw an older activeAt.
@@ -2336,6 +2891,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+        this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
 
@@ -2779,6 +3335,76 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 )
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot
+            }
+        }
+
+        // #1717: the acknowledgement has to follow the requests it silences.
+        // The merge above moves the source's pending requests onto the target
+        // with their original `createdAt`, so without the watermark a prompt
+        // the operator already dismissed reads as newer-than-nothing and goes
+        // straight back to blocking. Keep the later of the two acks, so a
+        // genuinely newer request on either side still blocks.
+        // The acknowledgement now carries the identity of the blocker it
+        // covered, so a merge can transfer it without it swallowing anything
+        // else: a destination ack cannot hide an incoming source footer, and a
+        // source ack cannot hide an unanswered destination prompt. That is what
+        // the previous timestamp-only watermark could not express, and why a
+        // one-directional guard here was never going to be enough.
+        //
+        // Keyless acks (written before the identity existed) keep the old
+        // watermark semantics, so the later of the two still wins for them.
+        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
+
+        // The footer has to follow its transcript. `mergeSessionMessages` moves
+        // the blocked turn onto the destination but replays no `message-added`,
+        // so nothing re-derives the signal there — the conversation would keep
+        // the unanswered footer in its history while dropping out of the
+        // Blocked section entirely. Newest wins, matching the monotonic rule
+        // the live writes use.
+        // A source with NO footer is not "nothing to say": it may hold a
+        // delivered reply that answered its own footer and, once merged, also
+        // answers the destination's older one. Skipping reconciliation there
+        // left the destination showing a blocker the combined transcript
+        // answers.
+        if (oldStored.lastNotifyStatus === null || oldStored.lastNotifyAt === null) {
+            const target = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+            const targetAt = target?.lastNotifyAt ?? null
+            if (target && target.lastNotifyStatus !== null && targetAt !== null) {
+                const newest = this.latestDeliveredOperatorReply(newSessionId)
+                // Measured against the footer's HUB ARRIVAL, not its runner
+                // timestamp and not a position: after the merge renumbering,
+                // an EARLIER destination reply sits above every source row and
+                // read as proof it had answered a later source footer.
+                const targetReceivedAt = target.lastNotifyReceivedAt ?? targetAt
+                if (newest !== null && this.replyAnswersFooter(newest, targetReceivedAt)) {
+                    this.clearSessionLastNotify(newSessionId, operatorReplyDeliveredAt(newest))
+                }
+            }
+        }
+
+        const oldNotifyAt = oldStored.lastNotifyAt
+        if (oldStored.lastNotifyStatus !== null && oldNotifyAt !== null) {
+            const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+            const targetNotifyAt = latest?.lastNotifyAt ?? null
+            // A null on the destination is ambiguous: it can mean "never had a
+            // footer", or "the operator already answered and markMessageQueued
+            // cleared it". Copying in that second case resurrects a blocker
+            // that was dealt with, so check the (already merged) transcript for
+            // a delivered reply newer than the footer before carrying it over.
+            // Mirrors the operator-reply boundary the startup backfill applies.
+            const newestReply = this.latestDeliveredOperatorReply(newSessionId)
+            const oldReceivedAt = oldStored.lastNotifyReceivedAt ?? oldNotifyAt
+            const answeredSince = newestReply !== null
+                && this.replyAnswersFooter(newestReply, oldReceivedAt)
+            // Footer vs footer is a same-runner-clock comparison, so `at` is
+            // the right key here even though the reply comparison above is not.
+            if (latest && !answeredSince && (targetNotifyAt === null || oldNotifyAt > targetNotifyAt)) {
+                this.setSessionLastNotify(newSessionId, {
+                    status: oldStored.lastNotifyStatus,
+                    at: oldNotifyAt,
+                    note: oldStored.lastNotifyNote,
+                    receivedAt: oldStored.lastNotifyReceivedAt
+                })
             }
         }
 
@@ -3508,41 +4134,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
     }
 
-    private recordTurn(
-        session: Session,
-        wasThinking: boolean,
-        at: number,
-        trigger: SessionTurnTrigger,
-        reason: SessionTurnEndReason
-    ): void {
-        if (wasThinking === session.thinking) return
-        try {
-            if (session.thinking) {
-                // Only the agent itself carrying on continues an interrupted
-                // turn; a new prompt starts a new one.
-                const resumed = trigger === 'agent'
-                    && this.interruptedTurnSessionIds.has(session.id)
-                    && this.store.turns.resumeInterrupted(session.id, at)
-                this.forgetInterruptedTurn(session.id)
-                if (!resumed) {
-                    this.store.turns.open(session.id, session.namespace, at, trigger)
-                }
-            } else {
-                this.store.turns.close(session.id, at, reason)
-            }
-        } catch (error) {
-            console.warn('[SessionCache] Failed to record turn', { sessionId: session.id, error })
-        }
-    }
 
-    private forgetInterruptedTurn(sessionId: string): void {
-        if (!this.interruptedTurnSessionIds.delete(sessionId)) return
-        try {
-            this.store.turns.abandonRecovery(sessionId)
-        } catch (error) {
-            console.warn('[SessionCache] Failed to drop turn recovery', { sessionId, error })
-        }
-    }
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>

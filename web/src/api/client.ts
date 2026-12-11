@@ -1781,13 +1781,24 @@ export class ApiClient {
     }
 
     /** #1717: manually mark a blocked session as not blocked, with a rationale. */
-    async acknowledgeSessionBlocked(sessionId: string, reason: string): Promise<void> {
+    // Upstream's reviewed signature (#2520): a bare timestamp watermark cannot
+    // tell two blockers apart, so the ack carries the blocker's identity.
+    async acknowledgeSessionBlocked(
+        sessionId: string,
+        reason: string,
+        observed?: { at: number; key: string }
+    ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
             method: 'PUT',
-            body: JSON.stringify({ reason })
+            body: JSON.stringify(observed === undefined
+                ? { reason }
+                : { reason, observedAt: observed.at, observedKey: observed.key })
         })
     }
 
+    // Fork keeps the wider signature: `requireArchived` is a superset upstream's
+    // one-arg callers still satisfy. The conflict hunk cut through both methods,
+    // so taking either side wholesale silently deleted one of them.
     async deleteSession(sessionId: string, options?: { requireArchived?: boolean }): Promise<void> {
         const params = new URLSearchParams()
         if (options?.requireArchived) params.set('requireArchived', '1')

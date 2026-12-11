@@ -20,11 +20,11 @@ const NOW = Date.now()
 const HOUR = 60 * 60 * 1000
 
 const PROJECTS = [
-    'hapi', 'server-setup', 'mapsnatch', 'lockhouse', 'newman',
-    'local-llm-server', 'skills', 'jessica', 'overseer', 'atlas',
+    'hapi', 'cli', 'hub', 'web', 'shared',
     'relay', 'runner', 'protocol', 'website', 'docs',
     'android', 'ios', 'telemetry', 'billing', 'infra',
-    'scratch', 'sandbox', 'bench', 'archive'
+    'scratch', 'sandbox', 'bench', 'archive', 'tooling',
+    'gateway', 'scheduler', 'importer', 'search'
 ]
 
 function base(id: string, index: number, project: string): SessionSummary {

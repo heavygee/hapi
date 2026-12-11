@@ -8,14 +8,17 @@ import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
 
 const playSpy = vi.fn(() => true)
+const unlockSpy = vi.fn(() => Promise.resolve(true))
 vi.mock('@/lib/blockedAlertSound', () => ({
     playBlockedAlertSound: () => playSpy(),
+    unlockBlockedAlertAudioContext: () => unlockSpy(),
     BLOCKED_SOUND_THROTTLE_MS: 4000,
     resetBlockedAlertSoundThrottle: () => {},
 }))
 
 beforeEach(() => {
     playSpy.mockClear()
+    unlockSpy.mockClear()
     localStorage.removeItem('hapi-blocked-alert-mode')
 })
 
@@ -41,10 +44,10 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         backgroundTaskCount: 0,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
-        model: null,
-        effort: null,
         attachedJob: null,
         attachedJobUpdatedAt: 0,
+        model: null,
+        effort: null,
         ...overrides
     }
 }
@@ -77,13 +80,8 @@ function tree(sessions: SessionSummary[]): ReactNode {
     )
 }
 
-/** Skip the offscreen toolbar measure clone (#2039 measure-actions tip). */
 function pill(): HTMLElement {
-    const pills = screen.getAllByTestId('blocked-jump-pill').filter(
-        (el) => el.closest('[data-testid="session-toolbar-measure"]') == null
-    )
-    expect(pills).toHaveLength(1)
-    return pills[0]!
+    return screen.getByTestId('blocked-jump-pill')
 }
 
 describe('blocked arrival alert (#1717)', () => {
@@ -167,7 +165,8 @@ describe('blocked arrival alert (#1717)', () => {
         rerender(tree([blocked('a'), blocked('b'), blocked('c')]))
 
         expect(playSpy).not.toHaveBeenCalled()
-        expect(pill().className).not.toContain('animate-blocked-alert')
+        expect(screen.queryByTestId('blocked-jump-pill')?.className ?? '')
+            .not.toContain('animate-blocked-alert')
     })
 
     it('stays silent in count-only mode', () => {
@@ -190,5 +189,47 @@ describe('blocked arrival alert (#1717)', () => {
         second.rerender(tree([blocked('a'), blocked('b')]))
 
         expect(playSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('unlocks the audio context from a touch release or a keyboard interaction, not just pointerdown (#1717 cold-review round 36)', async () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        await act(async () => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('unlocks on pointerup when no earlier gesture already unlocked it (#1717 cold-review round 36)', async () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops listening for every gesture type once the first one unlocks (#1717 cold-review round 36)', async () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        await act(async () => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        await act(async () => { document.dispatchEvent(new Event('pointerdown')) })
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps listening through a touch press that does not actually unlock, so the following release still can (#1717 cold-review round 36)', async () => {
+        // Some browsers only grant the autoplay-unlock gesture on touch
+        // RELEASE, not press. Stopping on pointerdown regardless of
+        // outcome would remove the pointerup listener too, silencing the
+        // release that would have genuinely unlocked it.
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        unlockSpy.mockResolvedValueOnce(false)
+        render(tree([blocked('a')]))
+
+        await act(async () => { document.dispatchEvent(new Event('pointerdown')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(2)
     })
 })

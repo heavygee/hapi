@@ -5,7 +5,13 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
-import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsUnread } from '@/lib/sessionAttention'
+import {
+    classifySessionAttention,
+    getSessionBlockedLabelKey,
+    getSessionBlockedState,
+    sessionBlockedIsError,
+    sessionIsUnread
+} from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
 import { formatAbsoluteDateTime, formatSessionRowRelativeTime } from '@/lib/relativeTime'
 import { getStoppedSessionTime } from '@/lib/sessionListOrder'
@@ -423,6 +429,11 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
+                        {/* Fork keeps its own trailing block (heavygee/hapi#384 row density).
+                            Upstream's version of this region re-renders todoProgress, the
+                            pending count and SessionPrChip, all of which this row already
+                            renders elsewhere — taking it duplicated all three and dropped
+                            the session-row-age test id the density work measures. */}
                     {(showAge && visibleAge) || trailingClassName ? (
                         <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (

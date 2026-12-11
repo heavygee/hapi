@@ -109,11 +109,38 @@ export const BLOCKED_ACK_REASON_MAX_CHARS = 500
  *
  * `reason` is mandatory by design. Replying to an agent carries the rationale
  * implicitly (it is right there in the transcript); dismissing silently would
- * leave the overseer's event log with a state change and no "why".
+ * leave the event log with a state change and no "why".
  */
 export type SessionBlockedAck = {
     at: number
     reason: string
+    /**
+     * Identity of the blocker the operator actually dismissed.
+     *
+     * A bare timestamp watermark cannot tell two blockers apart, so it
+     * suppressed everything older than itself — including a blocker belonging
+     * to the other session in a merge, or one that arrived while the dialog
+     * was open. `notify:<at>` for a self-reported footer, `request:<id>` for a
+     * prompt. Absent on rows written before this existed, which fall back to
+     * the old watermark behaviour.
+     *
+     * A SET, not one value: a session can hold several prompts at once, and
+     * dismissing the newer one then the older one must leave both dismissed.
+     * With a single slot the second dismissal overwrote the first — and,
+     * because the write was timestamp-monotonic, dismissing the older prompt
+     * failed outright.
+     */
+    keys?: string[] | null
+}
+
+/** Stable identity for a self-reported footer. */
+export function notifyBlockerKey(at: number): string {
+    return `notify:${at}`
+}
+
+/** Stable identity for a prompt the agent is parked on. */
+export function requestBlockerKey(requestId: string): string {
+    return `request:${requestId}`
 }
 
 /** Last `AGENT_NOTIFY_SUMMARY` footer seen for a session. */
