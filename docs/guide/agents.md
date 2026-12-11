@@ -383,7 +383,11 @@ vars are already set. New sessions start in `cloud_muse` unless `MUSEAI_MODE`
 or `--museai-mode` chooses `local_coding`. The new-session form and the composer
 settings sheet can switch between `cloud_muse` and `local_coding`. In-session
 `/mode local_coding|cloud_muse` still works. Local tool calls still go through
-HAPI's standard `session/request_permission` UI. Image/audio prompt attachments
+HAPI's standard `session/request_permission` UI. In `cloud_muse`, a turn driven
+by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. `ping_peer` and
+`inspect_peer` ask first unless the session permission mode auto-approves them.
+`spawn_peer` and `archive_peer` are not offered on that path. A ping counts as
+delivered only when the tool result says the hub accepted it. Image/audio prompt attachments
 are not supported (`promptCapabilities.image/audio` are false). A file attached
 to a Muse message is copied into a place that session can read: `cloud_muse`
 receives it under `workspace/handoffs/inbound/hapi-attachments/`, and
