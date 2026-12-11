@@ -3863,15 +3863,18 @@ export function SessionList(props: {
         // session pinned into "In progress" gets no signal at all once
         // this header collapses — the pulse dot is generic activity, not
         // attention, and the jump pill is disabled along with the index
-        // (cold review pass 3, tiann/hapi#386). Same check as a collapsed
-        // directory group's attention dot.
+        // (cold review pass 3, tiann/hapi#386). Same combined condition as
+        // a collapsed directory group's attention dot (a live pending
+        // request OR sessionIsBlocked) — not blocked-only, so a session
+        // that is merely waiting on the operator still gets a signal here
+        // too, exactly as it already does in a directory group.
         const attentionNow = Date.now()
         let hasAttention = false
         for (const bucketKey of bucketKeys) {
             for (const session of runningSessions[bucketKey]) {
-                if (sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
+                if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
                 for (const member of groupMembersByLeader.get(session.id) ?? []) {
-                    if (sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
+                    if ((member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
                 }
             }
         }
@@ -5526,11 +5529,21 @@ export function SessionList(props: {
                             <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
                                 {globalPinnedSessions.length}
                             </span>
-                            {pinnedSectionCollapsed && !isFiltering && (
-                                pinnedBlockedIds.length > 0
-                                || globalPinnedSessions.some((session) => (groupMembersByLeader.get(session.id) ?? [])
-                                    .some((member) => sessionIsBlocked(member, { now: Date.now() })))
-                            ) ? (
+                            {pinnedSectionCollapsed && !isFiltering && (() => {
+                                // Same combined condition as a collapsed
+                                // directory group's attention dot (cold
+                                // review, tiann/hapi#386): a live pending
+                                // request OR sessionIsBlocked, not
+                                // blocked-only — `pinnedBlockedIds` alone
+                                // would miss a pinned leader merely waiting
+                                // on the operator.
+                                const now = Date.now()
+                                return globalPinnedSessions.some((session) => {
+                                    if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now })) return true
+                                    return (groupMembersByLeader.get(session.id) ?? [])
+                                        .some((member) => (member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now }))
+                                })
+                            })() ? (
                                 <span
                                     data-testid="pinned-section-attention-dot"
                                     className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-badge-warning-text)]"

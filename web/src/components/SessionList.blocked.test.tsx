@@ -256,6 +256,47 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(screen.getByTestId('pinned-section-attention-dot')).toBeTruthy()
     })
 
+    // A plain live pending request already satisfies `sessionIsBlocked`
+    // itself (its own pending-request branch) — these two tests would pass
+    // even without the combined-condition fix below, since `sessionIsBlocked`
+    // alone already covers that case. The one case it does NOT cover is a
+    // pending request the operator already acknowledged: `blockedAck`
+    // suppresses it from `sessionIsBlocked`, but `pendingRequestsCount` stays
+    // > 0 and the directory-group dot (the sibling this is matching) still
+    // fires on the raw count regardless of acknowledgement. That is the
+    // actual, narrow case the combined condition exists for.
+    it('surfaces an attention dot for an acknowledged-but-still-pending request, same as a collapsed directory group (cold review round 4, tiann/hapi#386)', () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderListFlagOff([makeSession({
+            id: 'waiting-one',
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'waiting-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }],
+            blockedAck: { at: Date.now(), reason: 'seen', keys: ['request:waiting-one-r1'] }
+        })])
+
+        expect(screen.queryByTestId('running-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('In progress'))
+        expect(screen.getByTestId('running-section-attention-dot')).toBeTruthy()
+    })
+
+    it('surfaces an attention dot on the collapsed Pinned header for an acknowledged-but-still-pending request (cold review round 4, tiann/hapi#386)', () => {
+        renderListFlagOff([makeSession({
+            id: 'waiting-one',
+            globalPinned: true,
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'waiting-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }],
+            blockedAck: { at: Date.now(), reason: 'seen', keys: ['request:waiting-one-r1'] }
+        })])
+
+        expect(screen.queryByTestId('pinned-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('Pinned sessions'))
+        expect(screen.getByTestId('pinned-section-attention-dot')).toBeTruthy()
+    })
+
     it('counts all blocked work in the header pill', () => {
         renderList([blocked('stuck-one'), blocked('stuck-two'), makeSession({ id: 'fine-one' })])
 
