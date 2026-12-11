@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+    createMuseaiSubscribeAssembler,
     parseMuseaiSubscribeRecord,
     shouldRunMuseaiSubscribedPeerTools
 } from './museaiSideChatSubscribe'
@@ -42,6 +43,71 @@ describe('parseMuseaiSubscribeRecord', () => {
             seq: 15520,
             payload: { status: 'idle' }
         })).toBeNull()
+    })
+
+    it('assembles a finished assistant reply from live delta events', () => {
+        const assembler = createMuseaiSubscribeAssembler()
+        const sessionId = 'cf533206-fdd8-40aa-b9cc-94bbaf68a3d0'
+        const messageId = 'assistant-msg-01a265b1-b713-78a0-be7f-ad00dd8d242c'
+        expect(assembler.push({
+            event: 'delta.message_start',
+            seq: 24221,
+            payload: { message_id: messageId, message_seq: 15943, session_id: sessionId }
+        })).toBeNull()
+        expect(assembler.push({
+            event: 'delta.text_append',
+            seq: 24222,
+            payload: {
+                message_id: messageId,
+                message_seq: 15943,
+                session_id: sessionId,
+                text: '<muse_tool name="mcp__hapi__list_peers">'
+            }
+        })).toBeNull()
+        expect(assembler.push({
+            event: 'delta.text_append',
+            seq: 24223,
+            payload: {
+                message_id: messageId,
+                message_seq: 15943,
+                session_id: sessionId,
+                text: '{"limit":5}</muse_tool>'
+            }
+        })).toBeNull()
+        expect(assembler.push({
+            event: 'delta.message_done',
+            seq: 24224,
+            payload: {
+                message_id: messageId,
+                message_seq: 15943,
+                session_id: sessionId,
+                status: 'completed'
+            }
+        })).toEqual({
+            seq: 15943,
+            role: 'assistant',
+            text: '<muse_tool name="mcp__hapi__list_peers">{"limit":5}</muse_tool>',
+            final: true,
+            sessionId
+        })
+    })
+
+    it('still copies a live user message while assembling assistant deltas', () => {
+        const assembler = createMuseaiSubscribeAssembler()
+        expect(assembler.push({
+            event: 'message.user',
+            seq: 15942,
+            payload: {
+                display_text: 'Reply with the single word ready.',
+                session_id: 'cf533206-fdd8-40aa-b9cc-94bbaf68a3d0'
+            }
+        })).toEqual({
+            seq: 15942,
+            role: 'user',
+            text: 'Reply with the single word ready.',
+            final: true,
+            sessionId: 'cf533206-fdd8-40aa-b9cc-94bbaf68a3d0'
+        })
     })
 })
 

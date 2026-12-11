@@ -34,7 +34,7 @@ import {
     renameMuseaiSideChat
 } from './utils/museaiSideChat'
 import {
-    parseMuseaiSubscribeRecord,
+    createMuseaiSubscribeAssembler,
     shouldRunMuseaiSubscribedPeerTools,
     startMuseaiSideChatSubscription,
     type MuseaiSideChatSubscription,
@@ -109,6 +109,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private readonly pendingSubscribeMessages: MuseaiSubscribeMessage[] = []
     private promptInFlight = false
     private subscribeChain: Promise<void> = Promise.resolve()
+    private subscribeAssembler = createMuseaiSubscribeAssembler()
     private modelsReadiness: MuseaiModelsReadiness | null = null
     /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
     private respawnInProgress = false
@@ -1142,6 +1143,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         this.sideChatSubscription = null
         this.subscribedSideChatId = sideChatId
         this.pendingSubscribeMessages.length = 0
+        this.subscribeAssembler = createMuseaiSubscribeAssembler()
         try {
             this.subscribeBaselineSeq = await readMuseaiSideChatLatestSeq(sideChatId)
         } catch (error) {
@@ -1158,7 +1160,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     }
 
     private onSideChatSubscribeRecord(record: unknown): void {
-        const message = parseMuseaiSubscribeRecord(record)
+        const message = this.subscribeAssembler.push(record)
         if (!message) return
         if (message.sessionId && this.boundSideChatId && message.sessionId !== this.boundSideChatId) return
         if (message.seq <= this.subscribeBaselineSeq) return
