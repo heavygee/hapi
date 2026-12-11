@@ -31,6 +31,7 @@ ${chalk.bold('Sessions / peers:')}
   hapi ping-peer         Message another session (prefer MCP ping_peer in-session)
   hapi inspect-peer      Read another session (no resume)
   hapi set-mode          Change a session's permission mode
+  hapi ack-blocked       Clear this session's own self-reported block
   hapi spawn-peer        Create a peer session and deliver a remit
   hapi job               Attach outliving process work to a session
   hapi mcp               MCP stdio bridge

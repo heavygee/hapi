@@ -138,6 +138,7 @@ describe('startHappyServer skill_lookup', () => {
         // array no matter what the server registered.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
             'archive_peer',
+            'ack_blocked',
             'change_title',
             'display_image',
             'display_media',
@@ -543,12 +544,14 @@ describe('startHappyServer skill_lookup', () => {
             'ferry_export',
             'ferry_import',
             'ferry_deliver',
+            'ack_blocked',
         ])
         // Same fork tools as the catalog above, and the two lists now agree —
         // which is the point of asserting both: the served set is what a client
         // can actually call, the catalog is what we advertise.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
             'archive_peer',
+            'ack_blocked',
             'display_image',
             'display_media',
             'display_video',
@@ -1832,6 +1835,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'ferry_export',
             'ferry_import',
             'ferry_deliver',
+            'ack_blocked',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
