@@ -12,13 +12,18 @@
  * (GH named seal → …/releases/download/<tag>/manifest.json).
  * Digest-only newness → local soup-artifacts materialize → existing offer/#251.
  *
- * Materialize ("apply" on this path) is gated by hub fleetUpgradePolicy
- * (heavygee/hapi#358). Precedence — deliberate, do not flip casually:
+ * Materialize ("apply" on this path = stage tip into soup-artifacts) is gated
+ * by hub fleetUpgradePolicy (#358, refined for offered-tip notes under alert).
+ * Precedence — deliberate, do not flip casually:
  *   1. HAPI_UPSTREAM_SEAL_APPLY=0|false|off|no → never materialize (ops kill-switch)
- *   2. else hub policy `auto` → materialize
- *   3. else `alert`/`silent` → do not materialize; `alert` fires the pluggable
- *      external notify hook (see fleetUpgradeNotify.ts)
+ *   2. else hub policy `auto` → materialize (keepalive may then auto-apply runners)
+ *   3. else `alert` → materialize so the offer carries soupTag+releaseNotes, but
+ *      do NOT auto-apply runners; fire the pluggable external notify hook once
+ *      per tag (see fleetUpgradeNotify.ts)
+ *   4. else `silent` → do not materialize
  * Pre-#358 default was APPLY unset → materialize always. That ignored Settings.
+ * #358 equated materialize with apply and blocked alert staging — too coarse
+ * for "see offered tip notes before Upgrade".
  *
  * Not Layer B. Not a companion process. Foundry (oos) leaves URL unset.
  */
@@ -77,10 +82,15 @@ export type UpstreamSealApplyDecision = {
 }
 
 /**
- * Decide whether Layer A may materialize a digest-new tip.
+ * Decide whether Layer A may materialize (stage) a digest-new tip.
  *
  * Env kill-switch wins over policy so operators can freeze materialize without
  * flipping Settings. Unset env no longer means "always apply" — policy decides.
+ *
+ * `apply` here means **stage tip bytes + NOTES into soup-artifacts**, not
+ * runner self-upgrade. Keepalive / push still require effective policy `auto`.
+ * Under `alert`, staging is required so the upgrade offer shows the offered
+ * tip's release notes before a human hits Upgrade.
  */
 export function resolveUpstreamSealApplyDecision(options: {
     env?: NodeJS.ProcessEnv
@@ -108,9 +118,16 @@ export function resolveUpstreamSealApplyDecision(options: {
             policy,
         }
     }
+    if (policy === 'alert') {
+        return {
+            apply: true,
+            reason: 'fleetUpgradePolicy=alert (stage tip for offer; no auto-apply)',
+            policy,
+        }
+    }
     return {
         apply: false,
-        reason: `fleetUpgradePolicy=${policy} (materialize only when auto)`,
+        reason: `fleetUpgradePolicy=${policy} (materialize only when auto or alert)`,
         policy,
     }
 }
@@ -847,10 +864,10 @@ export function startUpstreamSealSubscriber(options: {
             if (result.materialized) {
                 options.invalidateOfferCache?.()
             }
-            // alert: digest-new, not materialized — tell external consumers once per tag
+            // alert: digest-new — tell external consumers once per tag even when
+            // the tip was staged (staging is for offer notes, not silence).
             if (
                 result.action === 'new'
-                && !result.materialized
                 && config.policy === 'alert'
                 && result.tag
                 && result.tag !== lastAlertedTag

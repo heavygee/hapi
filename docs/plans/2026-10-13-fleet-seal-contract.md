@@ -214,23 +214,26 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 ## Apply sequence (standalone hub - Layer A)
 
-Resolved interaction of #358 and #383 (code on `driver/383-seal-materialize-push`
-@ `ed5f22beb`): **#383 does not override the #358 materialize gate.** The
-forceAlert push runs only from `onResult` when `result.materialized` is true.
-Materialize itself still requires hub `fleetUpgradePolicy=auto` (and
-`HAPI_UPSTREAM_SEAL_APPLY` not killed). `alert` / `silent` hubs do not
-materialize, so they never reach the push.
+Resolved interaction of #358 / #383 / #388: **#383 does not override the
+materialize gate, and alert staging is not seal-adoption apply.** The forceAlert
+push runs from `onResult` only when `result.materialized` **and** hub policy is
+`auto` (and `HAPI_UPSTREAM_SEAL_APPLY` not killed). Under `alert`, Layer A still
+stages the tip so the offer carries notes (#388) and fires external notify, but
+does **not** forceAlert-push runners. `silent` does not materialize.
 
 1. Digest-new tip is discovered. Materialize into local
-   `{HAPI_HOME}/soup-artifacts/<tag>/` **only when hub policy is `auto`**
-   (#358). Under `alert`/`silent`, skip materialize; `alert` may fire the
-   external notify hook.
-2. Point local offer tip pointer → that tip (when materialized).
-3. **Then** forceAlert `pushFleetUpgrade` on this hub's online machines (#383).
-   Same hammer as the kitchen tip lane, scoped to *this* hub. `forceAlert` is
-   per-machine apply after the hub already adopted the tip: alert-policy pets
-   on an `auto` hub still take the binary. Soft #251 keepalive remains
-   reconnect backup. Opt out: `HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE=1`.
+   `{HAPI_HOME}/soup-artifacts/<tag>/` when hub policy is `auto` **or** `alert`
+   (#358/#388). Under `silent`, skip materialize. `alert` fires the external
+   notify hook once per tag even after staging (do not condition on
+   `!materialized`).
+2. Point local offer tip pointer → that tip (when materialized) so the offer
+   carries `soupTag` + `releaseNotes` before a human Upgrade under `alert`.
+3. **Then**, only when hub policy is `auto`, forceAlert `pushFleetUpgrade` on
+   this hub's online machines (#383). Same hammer as the kitchen tip lane,
+   scoped to *this* hub. `forceAlert` is per-machine apply after the hub already
+   adopted the tip for apply intent: alert-policy pets on an `auto` hub still
+   take the binary. Soft #251 keepalive remains reconnect backup. Opt out:
+   `HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE=1`.
 4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
 
 ### Materialize vs runner apply (do not conflate)
@@ -238,10 +241,10 @@ materialize, so they never reach the push.
 | Gate | What it controls | Source of truth |
 |------|------------------|-----------------|
 | Layer A `config.apply` | Download/stage tip into local `soup-artifacts` | Hub-default `fleetUpgradePolicy` + env kill-switch (#358) |
-| Post-materialize push (#383) | Runner self-upgrade after this hub adopted the tip | Fires only if step 1 materialized; `forceAlert: true` |
+| Post-materialize push (#383) | Runner self-upgrade after this hub adopted the tip for apply | Fires only if step 1 materialized **and** hub policy is `auto`; `forceAlert: true`. Alert staging (#388) does not push. |
 | Soft keepalive | Reconnect backup | Per-machine effective policy |
 
-### `HAPI_UPSTREAM_SEAL_APPLY` precedence (#358)
+### `HAPI_UPSTREAM_SEAL_APPLY` precedence (#358 + offered-tip alert staging)
 
 > Grafted back during the 2026-12-10 soup merge by tooling/meta. The resolved
 > contract above is the owner's and is authoritative on the #358/#383 ordering —
@@ -255,11 +258,12 @@ materialize, so they never reach the push.
 Deliberate break from the pre-#358 default (`APPLY` unset → always materialize):
 
 1. `HAPI_UPSTREAM_SEAL_APPLY=0|false|off|no` → **never** materialize (ops freeze).
-2. Else hub policy `auto` → materialize.
-3. Else `alert` / `silent` → do not materialize.
-4. `alert` + digest-new → fire pluggable external notify
+2. Else hub policy `auto` → materialize (keepalive may auto-apply runners).
+3. Else hub policy `alert` → materialize so the offer shows offered-tip notes;
+   do **not** auto-apply runners; fire pluggable external notify once per tag
    (`registerFleetUpgradeAlertNotifier` / `HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL`).
    Generic JSON POST — Teams Adaptive Cards are a **consumer**, not the hub shape.
+4. Else `silent` → do not materialize.
 
 Unset `HAPI_UPSTREAM_SEAL_APPLY` no longer means apply-on. Settings policy is the
 steady-state control; the env var is the emergency brake only.
