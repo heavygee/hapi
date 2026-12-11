@@ -109,6 +109,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private readonly pendingSubscribeMessages: MuseaiSubscribeMessage[] = []
     private promptInFlight = false
     private subscribeChain: Promise<void> = Promise.resolve()
+    private subscribeStartChain: Promise<void> = Promise.resolve()
     private subscribeAssembler = createMuseaiSubscribeAssembler()
     private modelsReadiness: MuseaiModelsReadiness | null = null
     /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
@@ -1137,7 +1138,16 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         if (trimmed) this.handledSubscribeTexts.add(trimmed)
     }
 
-    private async ensureSideChatSubscription(sideChatId: string): Promise<void> {
+    private ensureSideChatSubscription(sideChatId: string): Promise<void> {
+        const run = this.subscribeStartChain.then(() => this.startSideChatSubscription(sideChatId))
+        this.subscribeStartChain = run.catch((error) => {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat subscription start failed', { message })
+        })
+        return run
+    }
+
+    private async startSideChatSubscription(sideChatId: string): Promise<void> {
         if (this.subscribedSideChatId === sideChatId && this.sideChatSubscription) return
         this.sideChatSubscription?.stop()
         this.sideChatSubscription = null
@@ -1166,6 +1176,8 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         if (message.seq <= this.subscribeBaselineSeq) return
         if (!message.final) return
         if (message.role === 'user') {
+            if (this.handledSubscribeSeqs.has(message.seq)) return
+            this.handledSubscribeSeqs.add(message.seq)
             if (!this.promptInFlight) {
                 this.session.sendSessionEvent({
                     type: 'message',

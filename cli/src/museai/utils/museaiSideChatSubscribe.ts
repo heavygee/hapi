@@ -108,11 +108,18 @@ export function createMuseaiSubscribeAssembler(): {
         return created
     }
 
+    const seenEventSeqs = new Set<number>()
+
     return {
         push(raw: unknown): MuseaiSubscribeMessage | null {
+            const event = asRecord(raw)
+            const eventSeq = event ? finiteNumber(event.seq) : null
+            if (eventSeq !== null) {
+                if (seenEventSeqs.has(eventSeq)) return null
+                seenEventSeqs.add(eventSeq)
+            }
             const parsed = parseMuseaiSubscribeRecord(raw)
             if (parsed) return parsed
-            const event = asRecord(raw)
             if (!event) return null
             const name = eventName(event)
             const payload = asRecord(event.payload) ?? {}
