@@ -2164,3 +2164,16 @@ layers:
   - branch: driver/384-session-row-density
     sentinel: data-parent-affordance-rem
     sentinel_path: web/src/components/SessionRowSummary.tsx
+
+  # 2026-12-11 heavygee/hapi#355+#356 — menu icon size + unblock confirm contrast.
+  # Thin tip on origin/main 3bf08a8f0: driver/fleet-blocked-triage @ c9fbfaae0
+  # (1 commit / 5 files vs merge-base). Web-only: remat --build-web.
+  # Upstream: tiann/hapi#2885 (CheckIcon size; Archive already sized upstream via #2520),
+  # tiann/hapi#2886 (button token reintro of #1340). Fork leave-open for Ian confirm.
+  # createIcon keeps default h-4 w-4 under colour-only className; unblock confirm
+  # uses --app-button / --app-button-text (not white-on-link).
+  # Worktree: ~/coding/hapi/worktrees/fleet-blocked-triage
+  # Session: Peer fleet blocked triage #355-357
+  - branch: driver/fleet-blocked-triage
+    sentinel: cn('h-4 w-4', props.className)
+    sentinel_path: web/src/components/icons.tsx
