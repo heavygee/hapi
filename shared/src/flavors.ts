@@ -242,10 +242,11 @@ const museai = defineFlavor({
     settingsFields: [],
     effort: null,
     permissionReplyStyle: 'generic',
-    // museai-acp owns local tool approval via ACP request_permission; HAPI
-    // still bridges those prompts through AcpPermissionHandler.
-    permissionModes: [],
-    launchPermissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    // Session permission mode drives HAPI auto-approval, including Yolo.
+    // museai-acp still raises ACP request_permission; HAPI bridges those
+    // prompts through AcpPermissionHandler and answers them from this mode.
+    permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
