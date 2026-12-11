@@ -59,6 +59,11 @@
 #   HAPI_STATUS_FILE   default $HAPI_STATE_DIR/driver-status.json
 #   HAPI_AGENT_LABEL   identifier written into started_by (default "operator")
 
+# shellcheck source=restart-drain-identity.sh
+if ! declare -F hapi_is_restart_drain >/dev/null 2>&1; then
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/restart-drain-identity.sh"
+fi
+
 HAPI_STATE_DIR="${HAPI_STATE_DIR:-$HOME/.hapi}"
 HAPI_LOCK_DIR="${HAPI_LOCK_DIR:-$HAPI_STATE_DIR/locks}"
 HAPI_STATUS_FILE="${HAPI_STATUS_FILE:-$HAPI_STATE_DIR/driver-status.json}"
@@ -170,14 +175,17 @@ driver_stack_autoclear_stale() {
         # caller acquire cleanly and start a SECOND drain behind the first —
         # three accumulated that way on 2026-11-09. Check process reality, not
         # just the recorded pid.
+        #
+        # "Live drain" is decided by lib/restart-drain-identity.sh, not by a
+        # substring of the cmdline. This loop used to match any process merely
+        # NAMING hapi-restart-hub, so two dogfood pollers with the script in a
+        # --wake-prompt made every genuinely stale switch status unhealable —
+        # the WARN below would fire forever and block remats.
         if [[ "$op" == "switch" ]] && command -v pgrep >/dev/null 2>&1; then
-            local _live=0 _p _c
+            local _live=0 _p
             for _p in $(pgrep -f "hapi-restart-hub" 2>/dev/null || true); do
                 [[ "$_p" == "$$" ]] && continue
-                [[ -r "/proc/$_p/cmdline" ]] || continue
-                _c="$({ tr '\0' ' ' < "/proc/$_p/cmdline"; } 2>/dev/null || true)"
-                [[ "$_c" == *"hapi-restart-hub"* ]] || continue
-                [[ "$_c" == *".test.sh"* || "$_c" == *"--cancel"* ]] && continue
+                hapi_is_restart_drain "$_p" || continue
                 _live=$((_live+1))
             done
             if [[ "$_live" -gt 0 ]]; then

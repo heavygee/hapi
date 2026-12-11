@@ -5,8 +5,27 @@
 # hub at all via the supported path.
 set -euo pipefail
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hapi-restart-hub.sh"
+IDLIB="$(dirname "$S")/lib/restart-drain-identity.sh"
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); }; bad(){ FAIL=$((FAIL+1)); echo "FAIL: $1" >&2; }
+skip(){ echo "SKIP: $1" >&2; }
+
+# Count real drains on this box, using the shipped predicate.
+#
+# This suite runs a REAL `--cancel`, and on 2026-12-11 that SIGTERMed the
+# seat's own patient hub restart (alive 918s, mid-wait on three sessions) to
+# assert that cancel is a clean no-op. A test must not destroy live state to
+# check a no-op, so the assertion below is now skipped when a drain exists.
+live_drains() {
+    local n=0 p
+    for p in $(pgrep -f 'hapi-restart-hub' 2>/dev/null || true); do
+        [[ "$p" == "$$" ]] && continue
+        if bash -c "source '$IDLIB'; hapi_is_restart_drain $p" 2>/dev/null; then
+            n=$((n+1))
+        fi
+    done
+    printf '%s' "$n"
+}
 
 # Extract the decision block and evaluate it in isolation, per flavour.
 decide() { # env assignments... -> prints SELF_EXEMPT
@@ -86,11 +105,16 @@ grep -q '_hrh_is_drain "\$pid" || continue' "$S" && ok || bad "cancel does not n
 # strip comments first: the script mentions SIGKILL and `kill -9` in prose, and
 # a check that matches commentary is not a check. Third time tonight.
 sed 's/#.*//' "$S" | grep -qE 'kill +-(9|KILL)' && bad "cancel escalates to SIGKILL — drains must exit via their EXIT trap" || ok
-# no-op when nothing is running (safe to call blind)
-out="$(bash "$S" --cancel 2>&1 || true)"
-printf '%s' "$out" | grep -q "no other hapi-restart-hub drain running" && ok || bad "cancel is not a clean no-op: $out"
-# and it must not print /proc race noise
-printf '%s' "$out" | grep -q "No such file or directory" && bad "cancel leaks /proc pid-race noise: $out" || ok
+# no-op when nothing is running (safe to call blind) — but never at the cost of
+# a live drain. See live_drains() above for what this cost once.
+if [[ "$(live_drains)" -gt 0 ]]; then
+    skip "a real drain is running; not calling --cancel to prove it is a no-op"
+else
+    out="$(bash "$S" --cancel 2>&1 || true)"
+    printf '%s' "$out" | grep -q "no other hapi-restart-hub drain running" && ok || bad "cancel is not a clean no-op: $out"
+    # and it must not print /proc race noise
+    printf '%s' "$out" | grep -q "No such file or directory" && bad "cancel leaks /proc pid-race noise: $out" || ok
+fi
 
 # --- must refuse to stack drains (the 2026-11-09 stray-drain cause) ---
 # Patient drains wait forever, so a second invocation queues rather than
@@ -133,9 +157,15 @@ grep -q '_hrh_is_ancestor "\$_pid" && continue' "$S" && ok || bad "startup guard
 # busy kitchen. --cancel shared the test, so the printed remedy would have
 # SIGTERMed both 48h dogfood windows.
 grep -q '_hrh_is_drain' "$S" && ok || bad "drain-identity helper is gone"
+# The definition lives in the lib because lib/driver-status.sh needs the same
+# answer for its stale-switch autoclear and used to carry its own broken copy.
+IDLIB="$(dirname "$S")/lib/restart-drain-identity.sh"
+[[ -f "$IDLIB" ]] && ok || bad "lib/restart-drain-identity.sh is missing"
+grep -q 'hapi_is_restart_drain' "$(dirname "$S")/lib/driver-status.sh" && ok \
+    || bad "driver-status.sh autoclear does not use the shared drain predicate"
 dh="$(mktemp)"
-{ sed -n '/^_hrh_is_drain()/,/^}/p' "$S"
-  echo '_hrh_is_drain "$1" && echo YES || echo NO'
+{ sed -n '/^hapi_is_restart_drain()/,/^}/p' "$IDLIB"
+  echo 'hapi_is_restart_drain "$1" && echo YES || echo NO'
 } > "$dh"
 isdrain() { bash "$dh" "$1" 2>/dev/null; }
 

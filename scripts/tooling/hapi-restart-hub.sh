@@ -113,37 +113,13 @@ _hrh_is_ancestor() {
 # would have SIGTERMed both 48h dogfood windows. A guard that misidentifies its
 # target turns its own advice into the damage.
 #
-# So the test is program IDENTITY, by basename: argv[0] is this script (the
-# ~/.local/bin symlink), or argv[0] is a shell and argv[1] is this script. A
-# basename comparison cannot be satisfied by prose the way a substring can —
-# `--wake-prompt=After any hapi-restart-hub: …` has no basename of its own.
-# Flags are compared as whole fields for the same reason: `--cancel` appears
-# inside peer instructions all over this estate.
-_hrh_is_drain() {
-    local pid="$1" i=0 f base f0="" prog=0
-    [[ -r "/proc/$pid/cmdline" ]] || return 1
-    while IFS= read -r -d '' f; do
-        base="${f##*/}"
-        case "$i" in
-            0)
-                f0="$base"
-                [[ "$base" == "hapi-restart-hub" || "$base" == "hapi-restart-hub.sh" ]] && prog=1
-                ;;
-            1)
-                # `bash /path/to/hapi-restart-hub.sh` — only when argv[0] is a shell
-                case "$f0" in
-                    bash|sh|dash|zsh|ksh)
-                        [[ "$base" == "hapi-restart-hub" || "$base" == "hapi-restart-hub.sh" ]] && prog=1
-                        ;;
-                esac
-                ;;
-        esac
-        [[ "$base" == "hapi-restart-hub.test.sh" ]] && return 1   # never the harness
-        [[ "$i" -ge 1 && "$f" == "--cancel" ]] && return 1
-        i=$((i+1))
-    done < "/proc/$pid/cmdline"
-    [[ "$prog" -eq 1 ]]
-}
+# So the test is program IDENTITY, by basename, and it lives in
+# lib/restart-drain-identity.sh because lib/driver-status.sh needs the same
+# answer for its stale-switch autoclear and carried the same broken substring
+# copy. One definition, two consumers.
+# shellcheck source=lib/restart-drain-identity.sh
+source "$TOOLING_LIB/restart-drain-identity.sh"
+_hrh_is_drain() { hapi_is_restart_drain "$1"; }
 
 # Refuse to stack drains. A patient drain waits forever, so starting a second
 # one does not replace the first — it queues behind it, and BOTH fire when the
