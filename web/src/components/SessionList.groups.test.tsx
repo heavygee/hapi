@@ -371,6 +371,69 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
         expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
+
+    it('raises the directory preview limit when revealing a blocked row beyond it (tiann/hapi#2730 amendment)', () => {
+        // Expanding a collapsed directory is not the same as the target
+        // being VISIBLE in it: the group caps how many of its own rows
+        // render, and a notify-footer blocker — unlike a live pending
+        // request — is not one of the reasons `getVisibleSessionPreview`
+        // keeps a row past that cap on its own.
+        Element.prototype.scrollIntoView = vi.fn()
+        localStorage.setItem('hapi-session-preview-limit', '1')
+        renderList([
+            makeSession({ id: 'newer', active: true, updatedAt: 900, metadata: { path: PROJECT_PATH, name: 'Newer row', flavor: 'claude' } }),
+            makeSession({
+                id: 'older-blocked',
+                active: false,
+                updatedAt: 100,
+                metadata: { path: PROJECT_PATH, name: 'Older blocked row', flavor: 'claude' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // Scoped past `data-session-row-id`, which only ever lands on the
+        // real row — the index reference below carries the same visible
+        // text, so an unscoped query would match it instead and the
+        // assertion would pass for the wrong reason.
+        expect(document.querySelector('[data-session-row-id="older-blocked"]')).toBeNull()
+
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        expect(document.querySelector('[data-session-row-id="older-blocked"]')).not.toBeNull()
+    })
+
+    it('expands Pinned when revealing a blocked member of a globally pinned leader (tiann/hapi#2730 amendment)', () => {
+        // The clicked session's OWN `globalPinned` flag is false for a
+        // normally nested member — only the leader carries it — so a
+        // reveal that checked only the clicked id never expanded Pinned.
+        Element.prototype.scrollIntoView = vi.fn()
+        renderList([
+            makeSession({
+                id: 'leader',
+                globalPinned: true,
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        const pinnedHeader = screen.getByTitle('Pinned sessions')
+        fireEvent.click(pinnedHeader)
+        expect(pinnedHeader).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        expect(pinnedHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(within(screen.getByTestId('pinned-section')).getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
 })
 
 function openLeaderMenu() {

@@ -4690,7 +4690,7 @@ export function SessionList(props: {
         // row that only has a lightweight index reference, with no action
         // menu of its own, would be a dead end; this makes the jump pill
         // land on the same interactive row a reference-row click does.
-        revealSessionContainer(target.id, target.globalPinned)
+        revealSessionContainer(target.id)
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4705,25 +4705,29 @@ export function SessionList(props: {
      * and a Blocked-index reference row's click handler (`onReveal` below) —
      * both ultimately want the same real row, just reached two different ways.
      */
-    const revealSessionContainer = (sessionId: string, isGloballyPinned?: boolean) => {
-        if (isGloballyPinned) {
-            setPinnedSectionCollapsed(false)
-            return
-        }
+    const revealSessionContainer = (sessionId: string) => {
         // `bucketRunningGroups` only ever pushes a LEADER into a running
         // bucket, never a member directly — checking `sessionId` itself
         // here missed every member whose leader sits in a collapsed
         // Running section entirely (the reveal silently did nothing).
+        // Resolved FIRST, not passed in by the caller: a caller checking
+        // only the clicked session's own `globalPinned` sees `false` for a
+        // perfectly ordinary member whose LEADER is globally pinned, and
+        // never expands Pinned at all (cold review, tiann/hapi#386).
         const leaderId = sessionGroupLayout.leaderIdByMember.get(sessionId)
         const revealId = leaderId ?? sessionId
         // A member's own fold is independent of where its LEADER ends up
-        // (running bucket or directory group both nest members the same
-        // way), so open it unconditionally before deciding the leader's
-        // container — returning early on `inRunning` before this would
-        // reveal the leader's row but leave the member still folded under it.
+        // (running bucket, directory group, and Pinned all nest members the
+        // same way), so open it unconditionally before deciding the
+        // leader's container — returning early before this would reveal
+        // the leader's row but leave the member still folded under it.
         if (leaderId && !isMemberListOpen(leaderId, groupMembersByLeader.get(leaderId) ?? [])) {
             const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
             setOverrides((prev) => new Map(prev).set(leaderId, true))
+        }
+        if (globalPinnedSessions.some((session) => session.id === revealId)) {
+            setPinnedSectionCollapsed(false)
+            return
         }
         const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
             .some((session) => session.id === revealId)
@@ -4732,9 +4736,32 @@ export function SessionList(props: {
             return
         }
         const targetGroup = groups.find((group) => group.sessions.some((session) => session.id === revealId))
-        if (targetGroup && isGroupCollapsed(targetGroup)) {
+        if (!targetGroup) return
+        if (isGroupCollapsed(targetGroup)) {
             const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
             setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
+        }
+        // Being in the group is not being VISIBLE in it: the group caps how
+        // many of its rows render, and a notify-footer blocker (unlike a
+        // live pending request) is not one of the reasons
+        // `getVisibleSessionPreview` keeps a row past that cap on its own
+        // (cold review, tiann/hapi#386) — raise it the same way the
+        // keyboard-unpin reveal effect already does below.
+        const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
+        if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
+            let neededLimit = targetIndex + 1
+            for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
+                const s = targetGroup.sessions[i]!
+                if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
+                    neededLimit += 1
+                }
+            }
+            setSessionVisibleCounts((prev) => {
+                if (neededLimit <= (prev.get(targetGroup.key) ?? sessionPreviewLimit)) return prev
+                const next = new Map(prev)
+                next.set(targetGroup.key, Math.min(neededLimit, targetGroup.sessions.length))
+                return next
+            })
         }
     }
 
@@ -4742,7 +4769,7 @@ export function SessionList(props: {
     const revealBlockedReference = (sessionId: string) => {
         const target = blockedSectionSessions.find((session) => session.id === sessionId)
         if (!target) return
-        revealSessionContainer(sessionId, target.globalPinned)
+        revealSessionContainer(sessionId)
         setPendingBlockedScrollId(sessionId)
     }
 
