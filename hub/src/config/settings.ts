@@ -67,6 +67,12 @@ export interface Settings {
      * `metadata.translateInput` follow it. Default off.
      */
     translateInputByDefault?: boolean
+    /**
+     * Opt-in Blocked index in the sidebar (tiann/hapi#2730 amendment).
+     * Default off. Renders references into sessions that stay exactly where
+     * they already live; never relocates anything.
+     */
+    blockedSectionEnabled?: boolean
     /** Hub-wide delivery for `deliveryMode: 'default'` messages sent during a turn. Default steer. */
     followUpDefault?: 'queue' | 'steer'
     /**

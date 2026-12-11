@@ -273,7 +273,13 @@ describe('session row hover unpin', () => {
         expect(document.activeElement).toBe(movedRowButton)
     })
 
-    it('expands a collapsed Blocked section and preserves focus when keyboard-unpinning a globally pinned blocker (cold-review round 25)', async () => {
+    it('expands the directory group and preserves focus when keyboard-unpinning a globally pinned blocker (tiann/hapi#2730 amendment)', async () => {
+        // Originally (cold-review round 25) a globally-pinned blocker that
+        // got unpinned moved into Blocked — a destination the focus effect
+        // did not know about. That destination is gone now: blocked state
+        // no longer relocates anything, so unpinning this row just drops it
+        // into its ordinary directory group, same as any other session —
+        // the pre-existing `targetGroup` branch this effect already had.
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
             finishUnpin = resolve
@@ -302,15 +308,15 @@ describe('session row hover unpin', () => {
             { client }
         )
 
-        // Collapse Blocked before the unpin, matching the finding's own
-        // framing ("When Blocked is collapsed..."). `.collapsible-panel`
-        // only unmounts its children once a CSS transition settles (not
-        // simulated in jsdom), so `data-open` is the collapsed signal here —
-        // same convention as the directory-group collapse tests.
-        const blockedHeader = screen.getByTitle('Blocked')
-        fireEvent.click(blockedHeader)
-        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
-        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+        // Both sessions share `/work/app`; collapsed by default (neither is
+        // active, pinned, or selected) until the unpinned row needs it.
+        // `data-open` is omitted entirely while collapsed (not set to
+        // "false"), so a `[data-open]` selector finds nothing in that
+        // state — select the content wrapper structurally instead.
+        const directoryHeader = screen.getByTitle('/work/app')
+        const directoryPanel = directoryHeader.closest('[data-session-scroll-anchor]')
+            ?.querySelector('.flex.flex-col') as HTMLElement
+        expect(directoryPanel.getAttribute('data-open')).toBeNull()
 
         const unpinButton = screen.getByRole('button', { name: 'Unpin' })
         unpinButton.focus()
@@ -335,7 +341,7 @@ describe('session row hover unpin', () => {
         ])
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
-        expect(blockedPanel.getAttribute('data-open')).toBe('true')
+        expect(directoryPanel.getAttribute('data-open')).toBe('true')
         const movedRowButton = screen.getByRole('button', { name: /Title global-pin-blocked/ })
         expect(document.activeElement).toBe(movedRowButton)
         expect(screen.getByRole('button', { name: /Title already-blocked/ })).toBeTruthy()

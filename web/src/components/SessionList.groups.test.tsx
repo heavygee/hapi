@@ -83,6 +83,7 @@ function renderList(sessions: SessionSummary[], selectedSessionId: string | null
                         isLoading={false}
                         renderHeader={false}
                         api={null}
+                        blockedSectionEnabled
                     />
                 </I18nProvider>
             </ToastProvider>
@@ -119,16 +120,22 @@ describe('SessionList session groups', () => {
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('floats a waiting member into Blocked instead of reporting it as waiting on the folded leader (#2730)', () => {
+    it('keeps a waiting member nested under its folded leader, with a roll-up badge and a Blocked index reference (tiann/hapi#2730 amendment)', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 
         // A pending permission request is one of the things sessionIsBlocked
-        // counts, so member-a is both a group member and blocked — it
-        // floats to Blocked with its own direct visibility there, rather
-        // than staying nested under the leader behind a "waiting" badge.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        // counts, so member-a is both a group member and blocked — nothing
+        // relocates it (reverted from the original #2730 fix): it stays
+        // nested under its leader exactly like any other member, the
+        // leader's roll-up shows "blocked" rather than the narrower
+        // "waiting" (a blocked member outranks a merely-waiting one in the
+        // same badge slot), and the index — if enabled — only references it.
+        const toggle = screen.getByRole('button', { name: /2 members\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         expect(toggle).not.toHaveTextContent(/waiting/)
+        fireEvent.click(toggle)
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
     it('keeps the leader as the container of a member that matches a search', () => {
@@ -183,7 +190,7 @@ describe('SessionList session groups', () => {
         expect(rows).toEqual(['leader', 'exact-member', 'weak-member', 'path-only'])
     })
 
-    it('keeps a quiet leader in the folder preview while a member waits on the operator, and surfaces the member in Blocked (#2730)', () => {
+    it('keeps a quiet leader in the folder preview while a blocked member stays nested, referenced from Blocked (tiann/hapi#2730 amendment)', () => {
         localStorage.setItem('hapi-session-preview-limit', '1')
         const waiting = { active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission' as const] }
         renderList([
@@ -193,12 +200,14 @@ describe('SessionList session groups', () => {
         ])
 
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        // The member is now blocked (a pending permission request), so it
-        // floats to Blocked with its own visibility instead of leaving a
-        // "waiting" badge nested under the leader — there is no fold toggle
-        // at all once its only member has floated away.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
+        // The member is blocked (a pending permission request) but nothing
+        // relocates it: it stays nested under the leader, foldable exactly
+        // like any other member, with the index only pointing at it.
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
+        fireEvent.click(toggle)
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
     it('opens the folder of an inactive leader whose member is active', () => {
@@ -230,7 +239,7 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 
-    it('keeps a blocked leader\'s non-blocked members reachable in the Blocked section (#2730)', () => {
+    it('keeps a blocked leader in its usual spot, with its non-blocked member still nested and an index reference alongside (tiann/hapi#2730 amendment)', () => {
         renderList([
             makeSession({
                 id: 'leader',
@@ -247,41 +256,46 @@ describe('SessionList session groups', () => {
             }),
         ])
 
-        // The leader floats to Blocked rather than rendering in its usual
-        // spot — but its own member is not blocked and must still be
-        // reachable, not silently dropped from the tree.
-        const blocked = within(screen.getByTestId('blocked-section'))
-        expect(blocked.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        const toggle = blocked.getByRole('button', { name: /1 member\b/ })
+        // Nothing relocates the leader any more: it renders in its usual
+        // directory spot, member-a stays nested under it exactly as before
+        // (the active member keeps the group open by default), and the
+        // Blocked index — if enabled — only points at the leader.
+        expect(screen.queryByTestId('blocked-section')).not.toBeNull()
+        const leaderRow = screen.getAllByRole('button', { name: /Release leader/ })
+        expect(leaderRow.length).toBeGreaterThanOrEqual(1)
+        fireEvent.click(screen.getByRole('button', { name: /1 member\b/ }))
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
+    })
+
+    it('keeps a blocked member nested under its non-blocked leader, roll-up badge and index reference alongside (tiann/hapi#2730 amendment)', () => {
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // The blocked member renders once, nested under its leader exactly
+        // like any other member — the leader's roll-up badge says so, and
+        // the index only adds a reference alongside, never a second copy.
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         fireEvent.click(toggle)
-        expect(blocked.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
-    it('excludes a blocked member from its non-blocked leader\'s nested list (#2730)', () => {
-        renderList([
-            makeSession({
-                id: 'leader',
-                active: true,
-                updatedAt: 300,
-                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
-            }),
-            makeSession({
-                id: 'member-a',
-                active: false,
-                updatedAt: 200,
-                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
-                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
-            }),
-        ])
-
-        // The blocked member renders once, in Blocked — not a second time
-        // nested under its leader, and the leader's own member count
-        // reflects only the member still actually nested there.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
-    })
-
-    it('excludes a blocked member from a globally-pinned leader\'s own member count (#2730)', () => {
+    it('counts a blocked member in a globally-pinned leader\'s own member roll-up, not excluded (tiann/hapi#2730 amendment)', () => {
         renderList([
             makeSession({
                 id: 'leader',
@@ -305,12 +319,14 @@ describe('SessionList session groups', () => {
             }),
         ])
 
-        // The leader lives in Pinned, a row this family's own leaf does not
-        // auto-merge coverage for — the blocked member's own exclusion must
-        // apply to a pinned leader's summary just as it does everywhere else.
+        // The leader lives in Pinned, unaffected. Both members stay nested
+        // — nothing excludes the blocked one any more — so the roll-up
+        // reports both and flags one as blocked, same as it would for any
+        // other leader's summary.
         const pinned = within(screen.getByTestId('pinned-section'))
         expect(pinned.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        expect(pinned.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
+        const toggle = pinned.getByRole('button', { name: /2 members\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
     })
 })
