@@ -890,12 +890,26 @@ layers:
   # tiann/hapi#1516 / PR #2741 — display_links re-cut (supersedes #1564).
   # Old driver/display-links-delta @ e5190a33c stayed DROPPED (2026-10-06 absorb
   # regression). Live driver still carried an older display_links blob, not tip
-  # 5931dd306. RE-ADD 2026-12-11 for honest :3006 dogfood during the dogfooded
-  # 48h window: feat/display-links-recut-1564 @ 5931dd306. Worktree:
-  # ~/coding/hapi/worktrees/display-links-1564. Tip-unique: doctor media success
-  # outside wrapped session / HAPI_MCP_OVERLAY_HOME configured-home path.
-  # Hub+cli+web → remat --build-web --verify + hapi-restart-hub.
-  - branch: feat/display-links-recut-1564
+  # 5931dd306. RE-ADD 2026-12-11 as OPTIONAL :3006 second observation:
+  # feat/display-links-recut-1564 @ 5931dd306. Gate (a)/a18 evidence for the
+  # dogfooded stamp came from isolated peer stack :3110, NOT :3006 — so this
+  # layer must NOT threaten the 48h window. Meta rule 2026-12-11: any absorb
+  # conflict is fork-side soup-heal ONLY — NEVER push to tip 5931dd306. If it
+  # cannot be healed fork-side, DROP this layer and proceed with #2739 alone.
+  # Tip-unique: doctor media success outside wrapped session /
+  # HAPI_MCP_OVERLAY_HOME. Hub+cli+web → remat --build-web --verify + restart.
+  # DROPPED FROM THIS COMPOSE 2026-12-11 (meta-soup), on the owner's own rule:
+  # display_links is OPTIONAL and droppable if absorbing it conflicts; #2739 is
+  # the must-have. Measured before dropping: 238 files / 103 commits / 142
+  # conflict hunks against the live tip, because this tip is cut from UPSTREAM
+  # main (merge-base f19bab0f8) and is 1963 commits behind fork main. That is a
+  # larger hand absorb than the #2520 adoption, for a layer whose own owner says
+  # the 48h dogfood window on 5931dd306 is worth more than a second :3006
+  # observation — and whose feature the PR watcher measured as INERT on an
+  # isolated :3110 stack (tool accepted, no card, no stored payload).
+  # Nothing was pushed to the PR tip. To revive: re-thin onto fork main as
+  # ADDITIONS (the feat/archive-peer-2020 pattern) and uncomment.
+  # - branch: feat/display-links-recut-1564
 
   # tiann/hapi#1594 — long-press the collapsed session-search chip to dictate
   # into the query (whichever transcription provider is configured), replacing
