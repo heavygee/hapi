@@ -2078,8 +2078,10 @@ layers:
   # which is in tip 56fe90066 (1 commit / 7 files vs merge-base bb2a385a0).
   # Retip after compact ages: 511c14c9e, cut from previously landed 9444623d8,
   # which is in tip 8b101db2f (1 commit / 12 files vs merge-base 9444623d8).
-  # Tip-unique: session.time.compact.minutes
+  # Retip after stopped-age tooltip: fda4f4b9c, cut from previously landed 511c14c9e,
+  # which is in tip 2c7e235c7 (2 commits / 6 files vs merge-base 511c14c9e).
+  # Tip-unique: data-parent-affordance-rem
   # Worktree: ~/coding/hapi/worktrees/session-row-density
   - branch: driver/384-session-row-density
-    sentinel: session.time.compact.minutes
-    sentinel_path: web/src/lib/locales/en.ts
+    sentinel: data-parent-affordance-rem
+    sentinel_path: web/src/components/SessionRowSummary.tsx
