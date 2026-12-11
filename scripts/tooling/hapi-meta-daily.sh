@@ -86,6 +86,8 @@ source "$SCRIPT_DIR/lib/pr-emoji-core.sh"
 source "$SCRIPT_DIR/lib/pr-hold-core.sh"
 # shellcheck source=lib/meta-wave.sh
 source "$SCRIPT_DIR/lib/meta-wave.sh"
+# shellcheck source=lib/dogfood-countdown.sh
+source "$SCRIPT_DIR/lib/dogfood-countdown.sh"
 # shellcheck source=lib/require-gh-version.sh
 source "$SCRIPT_DIR/lib/require-gh-version.sh"
 # shellcheck source=lib/hapi-manifest-path.sh
@@ -1799,7 +1801,7 @@ _print_queue() {
     _print_section "⏳ SKIPPED (⚠️ same-fp exponential backoff):" "${Q_SKIP_BACKOFF[@]:-}"
     _print_section "🟢 WAIT TIANN (✅ green, lane A - upstream maintainer merge):" "${Q_WAIT_TIANN[@]:-}"
     _print_section "🟢 WAIT META/OPERATOR (✅ green, fork PR - never tiann):" "${Q_WAIT_FORK[@]:-}"
-    _print_section "🟢 DOGFOODED COUNTDOWN (✅ green, 48h UTC opt-out; merge after window + laneb auth — discussions/2083):" "${Q_DOGFOOD[@]:-}"
+    _print_section "🟢 DOGFOODED COUNTDOWN (✅ green, $(dogfood_window_note)):" "${Q_DOGFOOD[@]:-}"
     _print_section "🟣 SELF-MERGE / META MAY MERGE (✅ green, lane B or fork promote):" "${Q_SELF_MERGE[@]:-}"
     echo ""
     echo "NEXT STEPS:"
@@ -1809,8 +1811,8 @@ _print_queue() {
     echo "  - Fork WAIT META/OPERATOR: heavygee/hapi chips — Meta/operator merges the"
     echo "    fork stack. Do NOT advise wait-on-tiann (no upstream PR)."
     echo "  - Lane B (SELF-MERGE, upstream): tests/docs auto or low-impact/dogfooded/allowlist."
-    echo "  - dogfooded: 48h UTC from label; gate blocks early; elapsed+labeled = lane-B auth"
-    echo "    (fire-and-forget — no second laneb). Merge quietly when ready+CLEAN."
+    echo "  - dogfooded: $(dogfood_authorisation_note)"
+    echo "    Merge quietly when ready+CLEAN."
     echo "    Agents still prepare-only (no auto merge yet)."
     echo "    Policy: ~/.hapi/pr-merge-policy.json (example: scripts/tooling/pr-merge-policy.example.json)."
     echo "  - Wave-clear unlock pings Meta tooling (HAPI_META_TOOLING_SESSION_ID) on"

@@ -229,18 +229,12 @@ _apply_merge_lane() {
     if dogfood_has_label "$labs"; then
         local df_status df_secs df_human
         IFS=$'\t' read -r df_status df_secs df_human <<<"$(dogfood_status_for_pr "$REPO" "$n" "$labs")"
+        # Action text comes from the lib — it is the only statement of what an
+        # elapsed window authorises. Do not inline a reworded copy here.
         case "$df_status" in
-            waiting)
+            waiting|ready|unknown)
                 lane="self_merge"
-                action="full green - dogfooded countdown (${df_human} left; merge after window + laneb auth)"
-                ;;
-            ready)
-                lane="self_merge"
-                action="full green - self-merge eligible (dogfooded; window elapsed — needs laneb auth)"
-                ;;
-            unknown)
-                lane="self_merge"
-                action="full green - dogfooded countdown (stamp unknown — check label events / PR comment)"
+                action="$(dogfood_chip_action "$df_status" "$df_human")"
                 ;;
         esac
     fi
