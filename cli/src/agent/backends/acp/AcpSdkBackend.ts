@@ -984,8 +984,10 @@ export class AcpSdkBackend implements AgentBackend {
             await this.sessionUpdateQueue;
             this.messageHandler?.drainBuffers();
             // A call cancelled in this prompt has had its tail; the agent
-            // starting that id again from now on is a new call.
-            this.toolCallLifetimes.settleCancelled();
+            // starting that id again from now on is a new call. Collect ids so
+            // Stop can publish scoped hub settlement even when the agent
+            // rejects the in-flight prompt without a stopReason (#2668).
+            const settledCallIds = this.toolCallLifetimes.settleCancelled();
             try {
                 const latestUsageUpdate = this.readLatestUsageUpdate();
                 if (promptUsage) {
@@ -1019,11 +1021,12 @@ export class AcpSdkBackend implements AgentBackend {
                         contextWindow: latestUsageUpdate.contextWindow
                     });
                 }
-                if (stopReason) {
+                if (stopReason || settledCallIds.length > 0) {
                     onUpdate({
                         type: 'turn_complete',
-                        stopReason,
-                        ...(numTurns !== undefined ? { numTurns } : {})
+                        stopReason: stopReason ?? 'cancelled',
+                        ...(numTurns !== undefined ? { numTurns } : {}),
+                        ...(settledCallIds.length > 0 ? { settledCallIds } : {}),
                     });
                 }
             } finally {
@@ -1051,6 +1054,15 @@ export class AcpSdkBackend implements AgentBackend {
         // The agent keeps waiting on an unanswered form until its request is
         // answered, so cancelling the prompt must settle the form too.
         this.settlePendingElicitations(sessionId);
+    }
+
+    /**
+     * Drain cancelled lifetimes into a scoped hub settlement list. Callers
+     * (AGY discardStoppedWakeup) publish these so ask_question and other
+     * non-command tools settle Archive on Stop (#2668).
+     */
+    takeCancelledSettlements(scope?: import('./toolCallLifetimes').ToolCallScope): string[] {
+        return this.toolCallLifetimes.settleCancelled(scope);
     }
 
     /**
