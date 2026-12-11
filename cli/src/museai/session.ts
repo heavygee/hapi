@@ -59,7 +59,7 @@ export class MuseaiSession extends AgentSessionBase<MuseaiMode> {
         this.startedBy = opts.startedBy
     }
 
-    setPermissionMode = (mode: PermissionMode): void => {
+    setPermissionMode(mode: PermissionMode): void {
         this.permissionMode = mode
     }
 
