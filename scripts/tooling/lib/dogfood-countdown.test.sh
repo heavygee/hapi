@@ -135,11 +135,19 @@ grep -q 'dogfoodState' "$TOOLING/hapi-pr-emoji-batch.sh" && ok \
     || bad "emoji-batch no longer emits the dogfoodState field"
 grep -q 'dogfoodState' "$TOOLING/hapi-meta-daily.sh" && ok \
     || bad "the daily no longer reads dogfoodState"
-grep -qE 'dogfood_state" == "waiting"' "$TOOLING/hapi-meta-daily.sh" && ok \
-    || bad "the daily queue split does not key on dogfood_state"
+grep -q 'meta_ok_queue_for' "$TOOLING/hapi-meta-daily.sh" && ok \
+    || bad "the daily queue split does not route through meta_ok_queue_for"
 # and the fallback must survive, or records from an older batch vanish silently
-grep -q "grep -q 'dogfooded countdown'" "$TOOLING/hapi-meta-daily.sh" && ok \
+grep -q '"dogfooded countdown"\*' "$TOOLING/hapi-meta-daily.sh" && ok \
     || bad "phrase fallback is gone — pre-field cache records would drop out of the queue"
+# The routing itself is covered behaviourally next door. These two greps are
+# wiring checks only: both broke the moment the router was extracted into a
+# function, which is what structural assertions do when the implementation
+# improves — so the real coverage must not live here.
+[[ -f "$TOOLING/hapi-meta-daily-queue.test.sh" ]] && ok \
+    || bad "hapi-meta-daily-queue.test.sh is gone — queue routing has no behavioural test"
+grep -q 'ready → SELF-MERGE' "$TOOLING/hapi-meta-daily-queue.test.sh" 2>/dev/null && ok \
+    || bad "the ready→SELF-MERGE case is gone; that branch first fires on a live window exit"
 
 # --- the consumers actually source the lib they render from -----------------
 for f in hapi-meta-daily.sh hapi-pr-emoji-batch.sh hapi-dogfood-fit-weekly.sh hapi-pr-merge-gate.sh; do

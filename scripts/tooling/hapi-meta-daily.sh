@@ -88,6 +88,39 @@ source "$SCRIPT_DIR/lib/pr-hold-core.sh"
 source "$SCRIPT_DIR/lib/meta-wave.sh"
 # shellcheck source=lib/dogfood-countdown.sh
 source "$SCRIPT_DIR/lib/dogfood-countdown.sh"
+
+# Which ✅ queue does a chip belong in? Pure — returns a name, appends nothing,
+# so it can be tested without running the daily.
+#
+# It was inline in main() until 2026-12-11, which meant the routing could only
+# be exercised through hapi-meta-daily.test.sh — a 26-minute suite with 13
+# pre-existing failures, skipped in CI. The practical effect: the `ready` branch
+# added that day had never executed, and would first run at the moment #2741's
+# 48h window elapsed, i.e. exactly when a real merge decision depended on it.
+# The Meta PR watcher caught that the disclosed gap had a deadline.
+#
+# Substring tests are bash patterns, not `printf | grep -q`. Under the
+# `set -euo pipefail` at the top of this file, grep -q can exit early enough to
+# SIGPIPE the printf, making the pipeline status 141 — so a MATCH can read as a
+# failure and route the chip to the wrong queue, intermittently.
+meta_ok_queue_for() {
+    local dogfood_state="$1" acts="$2"
+    # dogfoodState when present; the rendered phrase only as a fallback for
+    # cache records written before the field existed.
+    case "$dogfood_state" in
+        waiting|unknown) echo DOGFOOD;    return ;;
+        ready)           echo SELF_MERGE; return ;;
+    esac
+    if [[ "$acts" == *"dogfooded countdown"* ]]; then
+        echo DOGFOOD
+    elif [[ "$acts" == *"self-merge eligible"* || "$acts" == *"Meta/operator may merge"* ]]; then
+        echo SELF_MERGE
+    elif [[ "$acts" == *"wait on Meta/operator"* ]]; then
+        echo WAIT_FORK
+    else
+        echo WAIT_TIANN
+    fi
+}
 # shellcheck source=lib/require-gh-version.sh
 source "$SCRIPT_DIR/lib/require-gh-version.sh"
 # shellcheck source=lib/hapi-manifest-path.sh
@@ -1375,17 +1408,13 @@ main() {
                         break
                     fi
                 done
-                if [[ "$dogfood_state" == "waiting" || "$dogfood_state" == "unknown" ]] \
-                   || { [[ -z "$dogfood_state" ]] && printf '%s' "$acts" | grep -q 'dogfooded countdown'; }; then
-                    Q_DOGFOOD+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                elif [[ "$dogfood_state" == "ready" ]] \
-                     || printf '%s' "$acts" | grep -qE 'self-merge eligible|Meta/operator may merge'; then
-                    Q_SELF_MERGE+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                elif printf '%s' "$acts" | grep -q 'wait on Meta/operator'; then
-                    Q_WAIT_FORK+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                else
-                    Q_WAIT_TIANN+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                fi
+                _ok_entry="#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')"
+                case "$(meta_ok_queue_for "$dogfood_state" "$acts")" in
+                    DOGFOOD)    Q_DOGFOOD+=("$_ok_entry") ;;
+                    SELF_MERGE) Q_SELF_MERGE+=("$_ok_entry") ;;
+                    WAIT_FORK)  Q_WAIT_FORK+=("$_ok_entry") ;;
+                    *)          Q_WAIT_TIANN+=("$_ok_entry") ;;
+                esac
                 ;;
         esac
 
