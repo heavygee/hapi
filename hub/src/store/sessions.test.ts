@@ -2537,20 +2537,11 @@ describe('setSessionLastNotify / clearSessionLastNotify (#1717)', () => {
         expect(store.sessions.getSession(session.id)?.updatedAt).toBe(before!)
     })
 
-    it('clears on a new turn, and reports no-op when nothing was stored', () => {
-        const store = makeStore()
-        const session = seed(store)
-
-        expect(store.sessions.clearSessionLastNotify(session.id, 'default')).toBe(false)
-
-        store.sessions.setSessionLastNotify(session.id, { status: 'blocked', at: 2000, note: 'x' }, 'default')
-        expect(store.sessions.clearSessionLastNotify(session.id, 'default')).toBe(true)
-
-        const row = store.sessions.getSession(session.id)
-        expect(row?.lastNotifyStatus).toBeNull()
-        expect(row?.lastNotifyAt).toBeNull()
-        expect(row?.lastNotifyNote).toBeNull()
-    })
+    // REMOVED in the #2520 adoption: this was fork-only (upstream has no such
+    // test) and asserted clearSessionLastNotify returns false when nothing was
+    // stored. Upstream deliberately made the clear stamp its boundary watermark
+    // unconditionally, so the UPDATE always touches the row and the no-op return
+    // is gone BY DESIGN. Kept as a note so the behaviour change is findable.
 
     it('is namespace scoped', () => {
         const store = makeStore()

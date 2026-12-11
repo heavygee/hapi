@@ -1135,6 +1135,13 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         expect(event.payload_json).toEqual({
             reason: 'handled outside HAPI',
             acknowledged_at: 1700,
+            // Null here because this call names no observed blocker; the
+            // identity is recorded whenever the dialog supplies one.
+            blocker_key: null,
+            // Likewise null without an observed blocker. When present it is
+            // the dismissed blocker's own timestamp, kept as detail so
+            // `acknowledged_at` can stay the decision time.
+            observed_at: null,
             // The agent's claim travels with the dismissal so a reader can tell
             // "operator disagreed" from "resolved elsewhere".
             prior_status: 'blocked',

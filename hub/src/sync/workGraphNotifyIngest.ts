@@ -495,23 +495,32 @@ function warnOnNotifySummaryNearMiss(input: NotifyIngestInput, plainText: string
  * Ledger rows are append-only audit: deleting the related session does not
  * delete work_ad rows (cold review M1).
  */
-/**
- * Parse an agent message down to the compact signal the session list renders
- * (#1717 blocked chrome).
- *
- * Shares the agent-message gating and footer extraction with the work-graph
- * ingest below so both surfaces agree on what counts as a footer — the list
- * must never light up on something the ledger ignored, or vice versa.
- *
- * `note` is only carried for blocked statuses: it exists to give the row
- * tooltip something actionable, and storing it for every `done` footer would
- * grow the /sessions payload for nothing.
- */
 export function extractSessionNotifySignal(
     content: unknown,
     ts: number
 ): SessionNotifySignal | null {
     if (!isAgentMessageContent(content)) {
+        return null
+    }
+
+    // A subagent's footer describes the subagent, not the session. Both the
+    // local transcript scanner and the remote SDK converter forward sidechain
+    // assistant output, so without this a background subagent's `done` erases
+    // the main agent's unanswered blocker — or its `blocked` flags a parent
+    // that actually finished.
+    if (isSidechainOutput(content)) {
+        return null
+    }
+
+    // A live stream snapshot is a transient cumulative render of a message
+    // still being written, and the hub sweeps it from the transcript once the
+    // message settles. OpenCode emits them, so a snapshot can end on a valid
+    // footer while the settled message goes on to add prose after it and carry
+    // no valid footer at all — and the list kept the status derived from the
+    // snapshot, showing blocked once thinking ended. The work-graph ingest has
+    // skipped these all along; list status has to agree, and for the same
+    // reason: only settled output is the agent's actual self-report.
+    if (isLiveStreamSnapshot(content)) {
         return null
     }
 
