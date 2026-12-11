@@ -378,7 +378,17 @@ describe('SessionList session groups', () => {
         // render, and a notify-footer blocker — unlike a live pending
         // request — is not one of the reasons `getVisibleSessionPreview`
         // keeps a row past that cap on its own.
-        Element.prototype.scrollIntoView = vi.fn()
+        //
+        // The row existing in the DOM and the row having been REVEALED
+        // (scrolled to, flash-highlighted) are different claims — the
+        // component's general re-render can seat the row independently of
+        // the reveal effect ever re-running, which previously let this test
+        // pass even when the effect's dependency array was missing the
+        // state `revealSessionContainer` itself writes (cold review,
+        // tiann/hapi#386). Assert the effect's own side effects, not mere
+        // presence.
+        const scrollIntoViewMock = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoViewMock
         localStorage.setItem('hapi-session-preview-limit', '1')
         renderList([
             makeSession({ id: 'newer', active: true, updatedAt: 900, metadata: { path: PROJECT_PATH, name: 'Newer row', flavor: 'claude' } }),
@@ -399,7 +409,11 @@ describe('SessionList session groups', () => {
 
         fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
 
-        expect(document.querySelector('[data-session-row-id="older-blocked"]')).not.toBeNull()
+        const row = document.querySelector('[data-session-row-id="older-blocked"]')
+        expect(row).not.toBeNull()
+        expect(scrollIntoViewMock).toHaveBeenCalled()
+        const button = row?.querySelector('[data-session-id="older-blocked"]:not([data-blocked-reference])')
+        expect(button?.className).toMatch(/ring-2/)
     })
 
     it('expands Pinned when revealing a blocked member of a globally pinned leader (tiann/hapi#2730 amendment)', () => {

@@ -4845,7 +4845,16 @@ export function SessionList(props: {
         // actually lands and `groups` recomputes with the target back in
         // it (cold review, tiann/hapi#386).
         groups, runningSessions, globalPinnedSessions, sessionGroupLayout, groupMembersByLeader,
-        isFiltering, ephemeralFilter, folderSelectedId, rowHasWaitingMember, rowPreviewIsUnread, sessionPreviewLimit
+        isFiltering, ephemeralFilter, folderSelectedId, rowHasWaitingMember, rowPreviewIsUnread, sessionPreviewLimit,
+        // `revealSessionContainer` also WRITES this (raising the preview
+        // cap) — without it as a dependency too, the effect never re-runs
+        // once that write lands. The row still ends up visible either way
+        // (the surrounding re-render picks it up independently of this
+        // effect), but this effect never finds it to scroll/flash it
+        // (cold review, tiann/hapi#386) — "the row exists" and "the row
+        // got revealed" are different claims; a test must check the
+        // second, not just the first.
+        sessionVisibleCounts
     ])
 
     useEffect(() => {
