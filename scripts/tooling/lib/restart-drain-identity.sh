@@ -50,5 +50,19 @@ hapi_is_restart_drain() {
         [[ "$i" -ge 1 && "$f" == "--cancel" ]] && return 1
         i=$((i+1))
     done < "/proc/$pid/cmdline"
-    [[ "$prog" -eq 1 ]]
+    [[ "$prog" -eq 1 ]] || return 1
+
+    # A drain spawns subshells that share its argv, so counting them reports
+    # "2 drains running" for one drain and names a subshell pid. A peer polling
+    # that pid then sees it vanish and reads a dead drain. One level is enough:
+    # if the parent is also a drain, this is its subshell, not a second drain.
+    # An orphaned subshell reparents to init, so it still counts — which is
+    # correct, because then it IS the only thing left waiting.
+    local ppid pbase
+    ppid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null || echo 1)"
+    if [[ "$ppid" =~ ^[0-9]+$ && "$ppid" -gt 1 && -r "/proc/$ppid/cmdline" ]]; then
+        pbase="$({ tr '\0' '\n' < "/proc/$ppid/cmdline"; } 2>/dev/null | head -2 | sed 's|.*/||' | grep -cE '^hapi-restart-hub(\.sh)?$' || true)"
+        [[ "${pbase:-0}" -gt 0 ]] && return 1
+    fi
+    return 0
 }
