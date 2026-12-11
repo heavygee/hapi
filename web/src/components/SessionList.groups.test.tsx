@@ -11,6 +11,7 @@ const PROJECT_PATH = '/work/proj'
 afterEach(() => {
     cleanup()
     localStorage.clear()
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
 })
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -83,6 +84,7 @@ function renderList(sessions: SessionSummary[], selectedSessionId: string | null
                         isLoading={false}
                         renderHeader={false}
                         api={null}
+                        blockedSectionEnabled
                     />
                 </I18nProvider>
             </ToastProvider>
@@ -119,16 +121,22 @@ describe('SessionList session groups', () => {
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('floats a waiting member into Blocked instead of reporting it as waiting on the folded leader (#2730)', () => {
+    it('keeps a waiting member nested under its folded leader, with a roll-up badge and a Blocked index reference (tiann/hapi#2730 amendment)', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 
         // A pending permission request is one of the things sessionIsBlocked
-        // counts, so member-a is both a group member and blocked — it
-        // floats to Blocked with its own direct visibility there, rather
-        // than staying nested under the leader behind a "waiting" badge.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        // counts, so member-a is both a group member and blocked — nothing
+        // relocates it (reverted from the original #2730 fix): it stays
+        // nested under its leader exactly like any other member, the
+        // leader's roll-up shows "blocked" rather than the narrower
+        // "waiting" (a blocked member outranks a merely-waiting one in the
+        // same badge slot), and the index — if enabled — only references it.
+        const toggle = screen.getByRole('button', { name: /2 members\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         expect(toggle).not.toHaveTextContent(/waiting/)
+        fireEvent.click(toggle)
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
     it('keeps the leader as the container of a member that matches a search', () => {
@@ -183,7 +191,7 @@ describe('SessionList session groups', () => {
         expect(rows).toEqual(['leader', 'exact-member', 'weak-member', 'path-only'])
     })
 
-    it('keeps a quiet leader in the folder preview while a member waits on the operator, and surfaces the member in Blocked (#2730)', () => {
+    it('keeps a quiet leader in the folder preview while a blocked member stays nested, referenced from Blocked (tiann/hapi#2730 amendment)', () => {
         localStorage.setItem('hapi-session-preview-limit', '1')
         const waiting = { active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission' as const] }
         renderList([
@@ -193,12 +201,14 @@ describe('SessionList session groups', () => {
         ])
 
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        // The member is now blocked (a pending permission request), so it
-        // floats to Blocked with its own visibility instead of leaving a
-        // "waiting" badge nested under the leader — there is no fold toggle
-        // at all once its only member has floated away.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
+        // The member is blocked (a pending permission request) but nothing
+        // relocates it: it stays nested under the leader, foldable exactly
+        // like any other member, with the index only pointing at it.
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
+        fireEvent.click(toggle)
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
     it('opens the folder of an inactive leader whose member is active', () => {
@@ -230,7 +240,7 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 
-    it('keeps a blocked leader\'s non-blocked members reachable in the Blocked section (#2730)', () => {
+    it('keeps a blocked leader in its usual spot, with its non-blocked member still nested and an index reference alongside (tiann/hapi#2730 amendment)', () => {
         renderList([
             makeSession({
                 id: 'leader',
@@ -247,41 +257,46 @@ describe('SessionList session groups', () => {
             }),
         ])
 
-        // The leader floats to Blocked rather than rendering in its usual
-        // spot — but its own member is not blocked and must still be
-        // reachable, not silently dropped from the tree.
-        const blocked = within(screen.getByTestId('blocked-section'))
-        expect(blocked.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        const toggle = blocked.getByRole('button', { name: /1 member\b/ })
+        // Nothing relocates the leader any more: it renders in its usual
+        // directory spot, member-a stays nested under it exactly as before
+        // (the active member keeps the group open by default), and the
+        // Blocked index — if enabled — only points at the leader.
+        expect(screen.queryByTestId('blocked-section')).not.toBeNull()
+        const leaderRow = screen.getAllByRole('button', { name: /Release leader/ })
+        expect(leaderRow.length).toBeGreaterThanOrEqual(1)
+        fireEvent.click(screen.getByRole('button', { name: /1 member\b/ }))
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
+    })
+
+    it('keeps a blocked member nested under its non-blocked leader, roll-up badge and index reference alongside (tiann/hapi#2730 amendment)', () => {
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // The blocked member renders once, nested under its leader exactly
+        // like any other member — the leader's roll-up badge says so, and
+        // the index only adds a reference alongside, never a second copy.
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         fireEvent.click(toggle)
-        expect(blocked.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeInTheDocument()
     })
 
-    it('excludes a blocked member from its non-blocked leader\'s nested list (#2730)', () => {
-        renderList([
-            makeSession({
-                id: 'leader',
-                active: true,
-                updatedAt: 300,
-                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
-            }),
-            makeSession({
-                id: 'member-a',
-                active: false,
-                updatedAt: 200,
-                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
-                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
-            }),
-        ])
-
-        // The blocked member renders once, in Blocked — not a second time
-        // nested under its leader, and the leader's own member count
-        // reflects only the member still actually nested there.
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
-    })
-
-    it('excludes a blocked member from a globally-pinned leader\'s own member count (#2730)', () => {
+    it('counts a blocked member in a globally-pinned leader\'s own member roll-up, not excluded (tiann/hapi#2730 amendment)', () => {
         renderList([
             makeSession({
                 id: 'leader',
@@ -305,13 +320,158 @@ describe('SessionList session groups', () => {
             }),
         ])
 
-        // The leader lives in Pinned, a row this family's own leaf does not
-        // auto-merge coverage for — the blocked member's own exclusion must
-        // apply to a pinned leader's summary just as it does everywhere else.
+        // The leader lives in Pinned, unaffected. Both members stay nested
+        // — nothing excludes the blocked one any more — so the roll-up
+        // reports both and flags one as blocked, same as it would for any
+        // other leader's summary.
         const pinned = within(screen.getByTestId('pinned-section'))
         expect(pinned.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        expect(pinned.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
+        const toggle = pinned.getByRole('button', { name: /2 members\b/ })
+        expect(toggle).toHaveTextContent(/blocked/)
         expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
+    })
+
+    it('reveals a blocked member whose leader sits in a collapsed Running section (tiann/hapi#2730 amendment)', () => {
+        // `bucketRunningGroups` only ever pushes a LEADER into a running
+        // bucket, never a member directly — a reveal that checked the
+        // MEMBER's own id against that bucket never found it, so clicking
+        // the member's Blocked-index reference silently did nothing.
+        // jsdom ships no `scrollIntoView` at all.
+        Element.prototype.scrollIntoView = vi.fn()
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: true,
+                thinking: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // Collapse Running (open by default) so the reveal has something to
+        // do. `.collapsible-panel` only unmounts its children once a CSS
+        // transition settles (not simulated in jsdom), so `aria-expanded`
+        // on the section header is the collapsed signal here — same
+        // convention as the other toggle tests in this file.
+        const runningHeader = screen.getByTitle('In progress')
+        fireEvent.click(runningHeader)
+        expect(runningHeader).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        expect(runningHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
+
+    it('keeps a blocked row visible past the directory preview limit, and still scrolls/flashes it on reveal (tiann/hapi#2730 amendment)', () => {
+        // Cold review Major 2 (heavygee/hapi#386): with the index off, a
+        // notify-footer blocker past a directory group's preview cap had NO
+        // signal anywhere — `rowHasWaitingMember` (the group's `isRequired`
+        // predicate) only covered a live waiting MEMBER, not the session's
+        // own blocked state. It now also checks `sessionIsBlocked`, so a
+        // blocked row is never trimmed by the cap in the first place —
+        // unlike this test's previous premise ("beyond the cap until
+        // revealed"), which the fix below made structurally impossible for
+        // every real reveal target (every target of this pathway IS a
+        // blocked session).
+        const scrollIntoViewMock = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoViewMock
+        localStorage.setItem('hapi-session-preview-limit', '1')
+        renderList([
+            makeSession({ id: 'newer', active: true, updatedAt: 900, metadata: { path: PROJECT_PATH, name: 'Newer row', flavor: 'claude' } }),
+            makeSession({
+                id: 'older-blocked',
+                active: false,
+                updatedAt: 100,
+                metadata: { path: PROJECT_PATH, name: 'Older blocked row', flavor: 'claude' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // Already present, with no click and no reveal — the preview cap
+        // (limit 1, two sessions in the group) never trims it.
+        expect(document.querySelector('[data-session-row-id="older-blocked"]')).not.toBeNull()
+
+        // The row existing and the row having been REVEALED (scrolled to,
+        // flash-highlighted) are different claims — assert the effect's own
+        // side effects fire too, not just that the row was already there.
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        const row = document.querySelector('[data-session-row-id="older-blocked"]')
+        expect(row).not.toBeNull()
+        expect(scrollIntoViewMock).toHaveBeenCalled()
+        const button = row?.querySelector('[data-session-id="older-blocked"]:not([data-blocked-reference])')
+        expect(button?.className).toMatch(/ring-2/)
+    })
+
+    it('expands Pinned when revealing a blocked member of a globally pinned leader (tiann/hapi#2730 amendment)', () => {
+        // The clicked session's OWN `globalPinned` flag is false for a
+        // normally nested member — only the leader carries it — so a
+        // reveal that checked only the clicked id never expanded Pinned.
+        Element.prototype.scrollIntoView = vi.fn()
+        renderList([
+            makeSession({
+                id: 'leader',
+                globalPinned: true,
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        const pinnedHeader = screen.getByTitle('Pinned sessions')
+        fireEvent.click(pinnedHeader)
+        expect(pinnedHeader).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row'))
+
+        expect(pinnedHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(within(screen.getByTestId('pinned-section')).getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
+
+    it('reveals a blocked row the jump pill had to clear a search filter to reach (tiann/hapi#2730 amendment)', () => {
+        // `jumpToNextBlocked` clears the search query via a state setter,
+        // then (previously) called the reveal synchronously in the SAME
+        // call — but `groups` is a `useMemo` over THIS render's not-yet-
+        // cleared search state, so a target the search filtered out was
+        // also absent from `groups` on that exact call, and the reveal
+        // silently found nothing to expand.
+        Element.prototype.scrollIntoView = vi.fn()
+        renderList([
+            makeSession({ id: 'matches-search', active: true, updatedAt: 900, metadata: { path: '/work/other-proj', name: 'login helper', flavor: 'claude' } }),
+            makeSession({
+                id: 'filtered-out-blocked',
+                active: false,
+                updatedAt: 100,
+                metadata: { path: PROJECT_PATH, name: 'Totally unrelated name', flavor: 'claude' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(document.querySelector('[data-session-row-id="filtered-out-blocked"]')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'))
+
+        expect(document.querySelector('[data-session-row-id="filtered-out-blocked"]')).not.toBeNull()
     })
 })
 

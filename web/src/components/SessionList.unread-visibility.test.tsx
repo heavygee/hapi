@@ -148,14 +148,16 @@ describe('SessionList unread visibility', () => {
         fireEvent.click(unreadHeader)
         expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).toBeNull()
 
-        // A lone session with a pending permission request is blocked (#1717)
-        // and floats out of its directory group into the Blocked section on
-        // its own, so the project header behind it has nothing left to
-        // expand or flag — the attention signal already lives in Blocked.
+        // A lone session with a pending permission request stays in its own
+        // directory group (tiann/hapi#2730 amendment reverted the #1717
+        // relocation into Blocked). It's active, which already keeps the
+        // group open by default — so there's no dot to show (dots are a
+        // collapsed-only cue) and the row is directly visible, unchanged
+        // from pre-#1717 behaviour.
         const pendingHeader = screen.getByTitle('/work/pending-proj')
-        expect(pendingHeader).not.toHaveAttribute('aria-expanded')
+        expect(pendingHeader).toHaveAttribute('aria-expanded', 'true')
         expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).toBeNull()
-        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Pending row/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Pending row/ })).toBeInTheDocument()
     })
 })
 

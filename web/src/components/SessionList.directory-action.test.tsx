@@ -1360,12 +1360,13 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
-        // #1717 keeps this precedence but changes the destination: a pending
-        // operator prompt is a blocker, so the row floats to the Blocked
-        // section rather than the In-progress Jobs bucket. The thing this test
-        // guards — a waiting prompt outranking the Jobs meter — still holds.
-        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
-        expect(screen.queryByText(/^Jobs \(/i)).toBeNull()
+        // Pre-#1717 bucket precedence: a waiting prompt outranks the Jobs
+        // meter, so the row lands in the pending bucket, not Jobs. #1717
+        // originally changed the destination to float it to Blocked instead
+        // — that relocation is gone (tiann/hapi#2730 amendment), so this
+        // reverts to the original precedence this test has always guarded.
+        expect(screen.getByText(/^pending \(/i)).toBeInTheDocument()
+        expect(screen.queryByText(/^jobs \(/i)).toBeNull()
         expect(screen.getByRole('button', { name: /Needs approval/ })).toBeInTheDocument()
         expect(document.querySelectorAll('[data-session-id="session-job-and-pending"]')).toHaveLength(1)
     })
@@ -1414,9 +1415,10 @@ describe('SessionList collapse behavior', () => {
 
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
         expect(screen.getByText(/Running \(1\)/)).toBeInTheDocument()
-        // #1717: a session awaiting an operator prompt is a blocker, so it sits
-        // in the Blocked section rather than the In-progress pending bucket.
-        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
+        // A session awaiting an operator prompt stays in the In-progress
+        // pending bucket (tiann/hapi#2730 amendment reverted #1717's
+        // relocation out of it, restoring the original bucket precedence).
+        expect(screen.getByText(/^pending \(/i)).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Pending task/ })).toBeInTheDocument()
         expect(screen.queryByText(/Idle \(/)).toBeNull()
         // Quiet active stays under its project directory, not an Idle pin bucket.

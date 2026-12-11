@@ -8,6 +8,17 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
 
+/**
+ * The session's one real row's interactive button — never the Blocked
+ * index's reference row, which also carries `data-session-id` for the jump
+ * pill but has none of the real row's context menu / action wiring
+ * (tiann/hapi#2730 amendment). `data-session-row-id` only ever lands on the
+ * real row's wrapper, so scoping the lookup through it is unambiguous.
+ */
+function realRow(sessionId: string): HTMLElement | null {
+    return document.querySelector(`[data-session-row-id="${sessionId}"] [data-session-id="${sessionId}"]`)
+}
+
 afterEach(() => {
     cleanup()
     localStorage.removeItem('hapi-session-preview-limit')
@@ -75,6 +86,32 @@ function renderList(sessions: SessionSummary[]) {
     return render(wrapList(sessions, wrap))
 }
 
+// `blockedSectionEnabled` deliberately left off — `renderList` hardcodes it
+// on, which cannot tell apart "no signal because the gate works" from "no
+// signal because the gate was never wired in" (cold review Major 4).
+function renderListFlagOff(sessions: SessionSummary[]) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+    })
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        api={null}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
 function renderListWithApi(sessions: SessionSummary[], api: unknown) {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
@@ -91,6 +128,7 @@ function renderListWithApi(sessions: SessionSummary[], api: unknown) {
                         onRefresh={vi.fn()}
                         isLoading={false}
                         api={api as never}
+                        blockedSectionEnabled
                     />
                 </I18nProvider>
             </ToastProvider>
@@ -116,41 +154,147 @@ function wrapList(
             onRefresh={vi.fn()}
             isLoading={false}
             api={null}
+            blockedSectionEnabled
         />
     )
 }
 
 describe('SessionList blocked chrome (#1717)', () => {
-    it('floats blocked sessions into their own section with a rail and a chip', () => {
+    it('indexes a blocked session with a reference, and its real row keeps the rail and chip (tiann/hapi#2730 amendment)', () => {
         renderList([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
 
+        // Both sessions are inactive and share a directory, so the group
+        // starts collapsed (unrelated to this amendment) — expand it to
+        // reach the real row.
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        // The index itself: a pointer, not a second copy of the row.
         const section = screen.getByTestId('blocked-section')
         expect(section.querySelector('[role="button"]')?.getAttribute('title')).toBe('Blocked')
-        expect(within(section).getAllByTestId('session-blocked-chip')).toHaveLength(1)
+        expect(within(section).getAllByTestId('blocked-reference-row')).toHaveLength(1)
 
-        const row = document.querySelector('[data-session-id="stuck-one"]')
-        expect(row?.getAttribute('data-session-blocked')).toBe('active')
-        expect(row?.className).toContain('border-[var(--app-badge-warning-text)]')
+        // The real row stays in its own directory group, unaffected, and
+        // still carries the rail + chip exactly as before this amendment.
+        // `data-session-row-id` only ever lands on the real row — the
+        // reference row above carries `data-session-id` but not this — so
+        // it stays unambiguous without needing a `:not()` exclusion.
+        const rowWrapper = document.querySelector('[data-session-row-id="stuck-one"]') as HTMLElement
+        const button = rowWrapper.querySelector('[data-session-id="stuck-one"]')
+        expect(button?.getAttribute('data-session-blocked')).toBe('active')
+        expect(button?.className).toContain('border-[var(--app-badge-warning-text)]')
+        expect(within(rowWrapper).getAllByTestId('session-blocked-chip')).toHaveLength(1)
     })
 
-    it('does not leave a blocked-but-connected session duplicated in the in-progress pin', () => {
-        // The pre-#1717 failure mode: a blocked agent whose CLI is still
-        // connected sat silently in the quiet pinned in-progress bucket. The
-        // pin has to be on (`all` activity) or the duplication path is never
-        // exercised.
+    it('keeps a blocked-but-connected session in the in-progress pin, indexed but not relocated (tiann/hapi#2730 amendment)', () => {
+        // Pre-amendment, a blocked-but-connected agent was excluded from the
+        // pin and floated to Blocked instead — the exact relocation this PR
+        // removes. It now stays in In progress, its real row unaffected,
+        // with the Blocked index holding a reference alongside it.
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
         renderList([
             blocked('stuck-one', { active: true }),
             makeSession({ id: 'busy-one', active: true, thinking: true })
         ])
 
-        // The unblocked working session still populates In progress, proving
-        // the section renders and the blocked row was excluded from it rather
-        // than the whole section being absent.
         expect(screen.getByTitle('In progress')).toBeTruthy()
+        // One real row's chip ('stuck-one') — 'busy-one' is not blocked.
         expect(screen.getAllByTestId('session-blocked-chip')).toHaveLength(1)
-        expect(document.querySelectorAll('[data-session-id="stuck-one"]')).toHaveLength(1)
+        // Real row (In progress) + index reference (Blocked) — two nodes,
+        // not the duplication this test used to guard against: one is a
+        // pointer, not a second copy of the row.
+        expect(document.querySelectorAll('[data-session-id="stuck-one"]')).toHaveLength(2)
+        expect(document.querySelector('[data-session-row-id="stuck-one"]')).toBeTruthy()
+        expect(within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')).toBeTruthy()
         expect(document.querySelectorAll('[data-session-id="busy-one"]')).toHaveLength(1)
+    })
+
+    it('renders no index and no jump pill with the setting off, while the real row keeps its chip (tiann/hapi#2730 amendment, cold review Major 4)', () => {
+        // Every other test in this file renders through `renderList`, which
+        // hardcodes `blockedSectionEnabled` on — none of them can tell apart
+        // "the gate works" from "the gate was never wired in". Render
+        // directly instead, with the prop left off entirely so the
+        // component's own default (false) is what's under test.
+        renderListFlagOff([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
+
+        expect(screen.queryByTestId('blocked-section')).toBeNull()
+        expect(screen.queryByTestId('blocked-jump-pill')).toBeNull()
+
+        // Dropping the `blockedSectionEnabled &&` guard anywhere would pass
+        // every assertion above (there would just be nothing to find) — the
+        // real row's own chip is what actually proves the gate ran rather
+        // than nothing having rendered at all.
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+        const rowWrapper = document.querySelector('[data-session-row-id="stuck-one"]') as HTMLElement
+        const button = rowWrapper.querySelector('[data-session-id="stuck-one"]')
+        expect(button?.getAttribute('data-session-blocked')).toBe('active')
+        expect(within(rowWrapper).getAllByTestId('session-blocked-chip')).toHaveLength(1)
+    })
+
+    it('surfaces an attention dot on the collapsed In progress header when the index is off (cold review pass 3, tiann/hapi#386)', () => {
+        // With blockedSectionEnabled off, a blocked session pinned into
+        // in-progress has no other signal once this header's own row
+        // unmounts on collapse — the pulse dot is generic activity, not
+        // attention, and the jump pill is gone along with the index.
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderListFlagOff([blocked('stuck-one', {
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'stuck-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }]
+        })])
+
+        expect(screen.queryByTestId('running-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('In progress'))
+        expect(screen.getByTestId('running-section-attention-dot')).toBeTruthy()
+    })
+
+    it('surfaces an attention dot on the collapsed Pinned header when the index is off (cold review pass 3, tiann/hapi#386)', () => {
+        renderListFlagOff([blocked('stuck-one', { globalPinned: true })])
+
+        expect(screen.queryByTestId('pinned-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('Pinned sessions'))
+        expect(screen.getByTestId('pinned-section-attention-dot')).toBeTruthy()
+    })
+
+    // A plain live pending request already satisfies `sessionIsBlocked`
+    // itself (its own pending-request branch) — these two tests would pass
+    // even without the combined-condition fix below, since `sessionIsBlocked`
+    // alone already covers that case. The one case it does NOT cover is a
+    // pending request the operator already acknowledged: `blockedAck`
+    // suppresses it from `sessionIsBlocked`, but `pendingRequestsCount` stays
+    // > 0 and the directory-group dot (the sibling this is matching) still
+    // fires on the raw count regardless of acknowledgement. That is the
+    // actual, narrow case the combined condition exists for.
+    it('surfaces an attention dot for an acknowledged-but-still-pending request, same as a collapsed directory group (cold review round 4, tiann/hapi#386)', () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderListFlagOff([makeSession({
+            id: 'waiting-one',
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'waiting-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }],
+            blockedAck: { at: Date.now(), reason: 'seen', keys: ['request:waiting-one-r1'] }
+        })])
+
+        expect(screen.queryByTestId('running-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('In progress'))
+        expect(screen.getByTestId('running-section-attention-dot')).toBeTruthy()
+    })
+
+    it('surfaces an attention dot on the collapsed Pinned header for an acknowledged-but-still-pending request (cold review round 4, tiann/hapi#386)', () => {
+        renderListFlagOff([makeSession({
+            id: 'waiting-one',
+            globalPinned: true,
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'waiting-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }],
+            blockedAck: { at: Date.now(), reason: 'seen', keys: ['request:waiting-one-r1'] }
+        })])
+
+        expect(screen.queryByTestId('pinned-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('Pinned sessions'))
+        expect(screen.getByTestId('pinned-section-attention-dot')).toBeTruthy()
     })
 
     it('counts all blocked work in the header pill', () => {
@@ -188,7 +332,8 @@ describe('SessionList blocked chrome (#1717)', () => {
         const section = screen.getByTestId('blocked-section')
         expect(within(section).getByText('Permission')).toBeTruthy()
         expect(within(screen.getByTestId('blocked-jump-pill')).getByText('1')).toBeTruthy()
-        expect(document.querySelector('[data-session-id="awaiting-one"]')?.getAttribute('data-session-blocked'))
+        const rowWrapper = document.querySelector('[data-session-row-id="awaiting-one"]') as HTMLElement
+        expect(rowWrapper.querySelector('[data-session-id="awaiting-one"]')?.getAttribute('data-session-blocked'))
             .toBe('active')
     })
 
@@ -199,11 +344,14 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(screen.getAllByTestId('session-blocked-chip')).toHaveLength(2)
     })
 
-    it('does not strand a pending session in both Blocked and the pending bucket', () => {
+    it('keeps a pending session in the pending bucket, indexed but not relocated (tiann/hapi#2730 amendment)', () => {
         localStorage.setItem('hapi-pin-in-progress-sessions', 'true')
         renderList([pending('awaiting-one')])
 
-        expect(document.querySelectorAll('[data-session-id="awaiting-one"]')).toHaveLength(1)
+        // Real row (pending bucket) + index reference (Blocked) — a pointer,
+        // not the stranding-in-two-copies this test used to guard against.
+        expect(document.querySelectorAll('[data-session-id="awaiting-one"]')).toHaveLength(2)
+        expect(document.querySelectorAll('[data-session-row-id="awaiting-one"]')).toHaveLength(1)
     })
 
     it('drops the blocked flag once the prompt is answered', () => {
@@ -221,7 +369,12 @@ describe('SessionList blocked chrome (#1717)', () => {
     it('offers Mark unblocked only on blocked rows, and demands a reason', async () => {
         renderList([blocked('stuck-one')])
 
-        const row = document.querySelector('[data-session-id="stuck-one"]') as HTMLElement
+        // Inactive, unpinned, alone in its directory: the group starts
+        // collapsed (unrelated to this amendment) — expand it to reach the
+        // real row.
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        const row = realRow('stuck-one') as HTMLElement
         fireEvent.contextMenu(row)
 
         const item = await screen.findByTestId('session-action-mark-unblocked')
@@ -245,7 +398,9 @@ describe('SessionList blocked chrome (#1717)', () => {
         // outlives any row movement.
         const { rerender } = renderList([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
 
-        const row = document.querySelector('[data-session-id="stuck-one"]') as HTMLElement
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        const row = realRow('stuck-one') as HTMLElement
         fireEvent.contextMenu(row)
         fireEvent.click(await screen.findByTestId('session-action-mark-unblocked'))
         fireEvent.change(screen.getByRole('textbox'), {
@@ -267,7 +422,9 @@ describe('SessionList blocked chrome (#1717)', () => {
         // matched nothing and focus fell to the document body.
         renderList([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
 
-        const row = document.querySelector('[data-session-id="stuck-one"]') as HTMLElement
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        const row = realRow('stuck-one') as HTMLElement
         fireEvent.contextMenu(row)
         fireEvent.click(await screen.findByTestId('session-action-mark-unblocked'))
         expect(screen.getByTestId('unblock-reason-dialog')).toBeTruthy()
@@ -284,7 +441,9 @@ describe('SessionList blocked chrome (#1717)', () => {
         // the document body. The header row is always mounted.
         const { rerender } = renderList([blocked('stuck-one')])
 
-        const row = document.querySelector('[data-session-id="stuck-one"]') as HTMLElement
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        const row = realRow('stuck-one') as HTMLElement
         fireEvent.contextMenu(row)
         fireEvent.click(await screen.findByTestId('session-action-mark-unblocked'))
 
@@ -308,7 +467,9 @@ describe('SessionList blocked chrome (#1717)', () => {
             const at = Date.now()
             renderList([blocked('stuck-one', { lastNotify: { status: 'blocked', at, note: 'needs a key' } })])
 
-            const row = () => document.querySelector('[data-session-id="stuck-one"]')
+            fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+            const row = () => realRow('stuck-one')
             expect(row()?.getAttribute('data-session-blocked')).toBe('active')
 
             await act(async () => {
@@ -343,8 +504,10 @@ describe('SessionList blocked chrome (#1717)', () => {
         }
         renderListWithApi([blocked('stuck-one'), blocked('stuck-two')], api)
 
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
         const openFor = async (id: string) => {
-            const row = document.querySelector(`[data-session-id="${id}"]`) as HTMLElement
+            const row = realRow(id) as HTMLElement
             fireEvent.contextMenu(row)
             fireEvent.click(await screen.findByTestId('session-action-mark-unblocked'))
         }
@@ -621,7 +784,7 @@ describe('SessionList blocked chrome (#1717)', () => {
 
         fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
 
-        const row = document.querySelector('[data-session-id="stuck-one"]')
+        const row = realRow('stuck-one')
         expect(row).not.toBeNull()
         expect(document.activeElement).toBe(row)
     })
@@ -652,7 +815,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         vi.useFakeTimers()
         try {
             renderList([pending('stuck-one'), makeSession({ id: 'old-one' })])
-            const row = () => document.querySelector<HTMLElement>('[data-session-id="stuck-one"]')
+            const row = () => realRow('stuck-one')
             expect(row()).toBeNull()
 
             fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
@@ -693,7 +856,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         vi.useFakeTimers()
         try {
             renderList([pending('stuck-one'), makeSession({ id: 'old-one' })])
-            const row = () => document.querySelector<HTMLElement>('[data-session-id="stuck-one"]')
+            const row = () => realRow('stuck-one')
             expect(row()).toBeNull()
 
             fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })

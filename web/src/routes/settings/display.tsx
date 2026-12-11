@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
 import { useTranslation } from '@/lib/use-translation'
+import { useAppContext } from '@/lib/app-context'
+import { queryKeys } from '@/lib/query-keys'
 import { getAppearanceOptions, useAppearance } from '@/hooks/useTheme'
 import { getColorThemeOptions, getColorThemePreview, useColorTheme, type ColorThemePreset } from '@/hooks/useColorTheme'
 import { getFontScaleOptions, useFontScale } from '@/hooks/useFontScale'
@@ -16,6 +20,7 @@ import { useSessionHeaderMetadata, type SessionHeaderMetadataKey } from '@/hooks
 import { useAppBadgePreference } from '@/hooks/useAppBadgePreference'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 
 function MinusIcon() {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true"><path d="M5 12h14" /></svg>
@@ -137,6 +142,28 @@ function ThemeColorControls() {
 
 export default function SettingsDisplayPage() {
     const { t } = useTranslation()
+    const { api, token } = useAppContext()
+    const queryClient = useQueryClient()
+    const isOwner = Boolean(token) && getNamespaceFromToken(token) === 'default'
+    const hubSettingsQuery = useQuery({
+        queryKey: queryKeys.hubSettings,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getHubSettings()
+        },
+        enabled: Boolean(api) && isOwner,
+        staleTime: 30_000,
+        retry: false,
+    })
+    const hubSettingsMutation = useMutation({
+        mutationFn: async (patch: UpdateHubSettingsRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return await api.updateHubSettings(patch)
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.hubSettings, data)
+        },
+    })
     const { appearance, setAppearance } = useAppearance()
     const { fontScale, setFontScale } = useFontScale()
     const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
@@ -195,6 +222,18 @@ export default function SettingsDisplayPage() {
                     onChange={setPinInProgressMode}
                 />
                 <SettingsSwitch label={t('settings.display.keepUnreadSessionsVisible')} description={t('settings.display.keepUnreadSessionsVisible.desc')} checked={keepUnreadSessionsVisible} onChange={setKeepUnreadSessionsVisible} />
+                {isOwner && hubSettingsQuery.data ? (
+                    <SettingsSwitch
+                        label={t('settings.display.blockedSection')}
+                        description={t('settings.display.blockedSection.desc')}
+                        checked={hubSettingsQuery.data.blockedSectionEnabled}
+                        disabled={hubSettingsMutation.isPending}
+                        onChange={(checked) => {
+                            if (hubSettingsMutation.isPending) return
+                            hubSettingsMutation.mutate({ blockedSectionEnabled: checked })
+                        }}
+                    />
+                ) : null}
                 <SettingsSwitch label={t('settings.display.appBadge')} description={t('settings.display.appBadge.desc')} checked={appBadgeEnabled} onChange={setAppBadgeEnabled} />
                 <SmoothIndicatorsControl />
                 <SettingsChoiceGroup

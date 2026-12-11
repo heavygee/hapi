@@ -73,6 +73,7 @@ function tree(sessions: SessionSummary[]): ReactNode {
                         onRefresh={vi.fn()}
                         isLoading={false}
                         api={null}
+                        blockedSectionEnabled
                     />
                 </I18nProvider>
             </ToastProvider>
