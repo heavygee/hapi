@@ -167,6 +167,27 @@ describe('runMuseaiPeerToolCalls', () => {
         ])
     })
 
+    it('inspects a peer without asking when the permission mode is Yolo', async () => {
+        const inspect = vi.fn(async () => 'peer detail')
+        const approve = vi.fn(async () => false)
+        const results = await runMuseaiPeerToolCalls(
+            parseMuseaiPeerToolCalls('<muse_tool name="mcp__hapi__inspect_peer">{"sessionIdPrefix":"peer-1"}</muse_tool>'),
+            {
+                permissionMode: 'yolo',
+                callerSessionId: 'self-session',
+                approve,
+                listPeers: async () => 'unused',
+                inspectPeer: inspect,
+                pingPeer: async () => 'unused'
+            }
+        )
+        expect(approve).not.toHaveBeenCalled()
+        expect(inspect).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-1', messageLimit: undefined })
+        expect(results).toEqual([
+            { name: 'inspect_peer', ok: true, text: 'peer detail' }
+        ])
+    })
+
     it('sends a ping without asking when the permission mode auto-approves it', async () => {
         const ping = vi.fn(async () => 'Accepted for peer-1')
         const approve = vi.fn(async () => false)
