@@ -607,7 +607,29 @@ export class SyncEngine {
         // tip-forward dropped this call present on fork main (#360 P2).
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
-        this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
+        this.inactivityTimer = setInterval(() => {
+            try {
+                this.expireInactive()
+            } catch (error) {
+                // A timer must not throw into a closed resource. If the store has
+                // gone (an engine outliving its Store — in tests, a suite that
+                // never called stop(); in the hub, a shutdown race), the tick
+                // reaches a dead database through expireInactive's piggybacked
+                // releaseMatureScheduledMessages and raises `Cannot use a closed
+                // database`. The engine is unusable at that point, so retire its
+                // own timer rather than raising the same error every 5s inside
+                // whatever unrelated work happens to be running. Narrow on
+                // purpose: anything else still propagates.
+                if (error instanceof RangeError && /closed database/i.test(error.message)) {
+                    if (this.inactivityTimer) {
+                        clearInterval(this.inactivityTimer)
+                        this.inactivityTimer = null
+                    }
+                    return
+                }
+                throw error
+            }
+        }, 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible
         // SQLite rows — requeue after caches are warm.
         this.requeuePendingJobTerminalWakes()
