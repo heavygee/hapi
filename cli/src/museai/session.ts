@@ -2,6 +2,7 @@ import { ApiClient, ApiSessionClient } from '@/lib'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
 import type { Metadata, SessionModelReasoningEffort, SessionPermissionMode } from '@/api/types'
+import type { PermissionMode } from '@hapi/protocol/types'
 import type { MuseaiOperatingMode } from '@hapi/protocol'
 import type { MuseaiMode } from './types'
 
@@ -56,6 +57,10 @@ export class MuseaiSession extends AgentSessionBase<MuseaiMode> {
             }
         })
         this.startedBy = opts.startedBy
+    }
+
+    setPermissionMode = (mode: PermissionMode): void => {
+        this.permissionMode = mode
     }
 
     setModel = (model: string | null): void => {

@@ -141,7 +141,13 @@ export async function runMuseai(opts: {
         }
         const applied: Record<string, unknown> = {}
         if (config.permissionMode !== undefined) {
-            applied.permissionMode = resolveSessionConfigPermissionMode(config.permissionMode, 'museai')
+            const nextPermissionMode = resolveSessionConfigPermissionMode(config.permissionMode, 'museai')
+            const active = sessionRef.current
+            if (!active) {
+                throw new Error('Muse.ai session is not ready for permission switching')
+            }
+            active.setPermissionMode(nextPermissionMode)
+            applied.permissionMode = nextPermissionMode
         }
         if (config.model !== undefined) {
             if (config.model !== null && (typeof config.model !== 'string' || config.model.trim().length === 0)) {
@@ -203,11 +209,9 @@ export async function runMuseai(opts: {
     const launcher = new MuseaiRemoteLauncher(museaiSession, {
         model: opts.model,
         operatingMode: preferredMode,
-        // Spawn-time sandbox preset only: read-only pins
-        // MUSEAI_APPROVAL_MODE=read-only and yolo danger-full-access on the
-        // child env; default/safe-yolo leave it unset (server default
-        // workspace-write). Mid-session switches stay HAPI-side auto-approval
-        // — dsh exposes no runtime mode RPC.
+        // Spawn-time permission mode is the starting HAPI approval mode.
+        // Mid-session switches stay HAPI-side auto-approval and update the
+        // running session, including Yolo.
         permissionMode: opts.permissionMode,
         onModelRollback: (model) => {
             currentModel = model ?? undefined

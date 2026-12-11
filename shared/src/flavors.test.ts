@@ -48,6 +48,16 @@ describe('flavor registry', () => {
         ])
     })
 
+    test('museai offers the launch permission modes, including Yolo, in session settings', () => {
+        expect([...getPermissionModesForFlavor('museai')]).toEqual([
+            'default', 'read-only', 'safe-yolo', 'yolo'
+        ])
+        expect(resolveHapiYoloPermissionMode('museai')).toBe('yolo')
+        expect(usesNativePermissionSelect('museai')).toBe(true)
+        expect(usesSharedPermissionModeState('museai')).toBe(true)
+        expect(isPermissionModeAllowedForFlavor('yolo', 'museai')).toBe(true)
+    })
+
     test.each(UNREGISTERED)('%p is not a known flavor', (value) => {
         expect(isKnownFlavor(value)).toBe(false)
     })
@@ -72,7 +82,6 @@ describe('auto-approve mode', () => {
     test('a flavor with modes but no auto-approve mode has none, and a flavor without modes has none', () => {
         expect(getPermissionModesForFlavor('claude')).not.toContain('yolo')
         expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
-        expect(resolveHapiYoloPermissionMode('museai')).toBeNull()
         expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
     })
 
@@ -84,7 +93,7 @@ describe('auto-approve mode', () => {
 
 describe('new-session form mode source', () => {
     test('a flavor without modes is managed: no native select and no shared state', () => {
-        for (const flavor of ['dsh', 'museai', 'pi'] as const) {
+        for (const flavor of ['dsh', 'pi'] as const) {
             expect(usesNativePermissionSelect(flavor)).toBe(false)
             expect(usesSharedPermissionModeState(flavor)).toBe(false)
         }

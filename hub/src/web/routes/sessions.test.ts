@@ -1796,6 +1796,25 @@ describe('sessions routes', () => {
         ])
     })
 
+    it('applies Yolo for a Muse.ai session', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'museai' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'yolo' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'yolo' }]
+        ])
+    })
+
     it('rejects Safe Yolo for Codex', async () => {
         const session = createSession({
             active: false,

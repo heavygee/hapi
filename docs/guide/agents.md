@@ -382,8 +382,12 @@ Override the binary with `HAPI_MUSEAI_ACP_PATH`. Spawn always pins
 vars are already set. New sessions start in `cloud_muse` unless `MUSEAI_MODE`
 or `--museai-mode` chooses `local_coding`. The new-session form and the composer
 settings sheet can switch between `cloud_muse` and `local_coding`. In-session
-`/mode local_coding|cloud_muse` still works. Local tool calls still go through
-HAPI's standard `session/request_permission` UI. In `cloud_muse`, a turn driven
+`/mode local_coding|cloud_muse` still works. The new-session form and the composer
+settings sheet also offer Default, Read Only, Safe Yolo, and Yolo. Yolo blanket-
+approves later permission requests on that session, including `ping_peer` and
+`inspect_peer`. A mid-session change applies to the running session. Local tool
+calls still go through HAPI's standard `session/request_permission` UI unless the
+permission mode auto-approves them. In `cloud_muse`, a turn driven
 by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. If the adapter
 stream cuts a tool tag short, HAPI reads the finished reply from the Muse side
 chat before deciding that no call was made. While the HAPI session is active,
