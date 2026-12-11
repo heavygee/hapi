@@ -17,6 +17,15 @@
 #   hapi-worktree-create stacked-foo --branch feat/foo --after feat/pluggable-voice-backend
 #
 # Flags:
+#   --base <ref>          Base to cut from. Default refs/remotes/upstream/main,
+#                         which is UPSTREAM-SHAPED: no CLAUDE.md, no
+#                         docs/operator/, no docs/plans/, and 1 file under
+#                         scripts/tooling where the fork has 408. Use `--base main` for
+#                         fork-local work (tooling, operator docs, soup heals),
+#                         or a patch touching those paths fails as "No such file
+#                         or directory" — which reads like a bad patch, not a
+#                         wrong base. Undocumented here until 2026-12-11, which
+#                         cost a peer session a worktree and a round.
 #   --at top              (DEPRECATED) Create at ~/coding/hapi-<name>/ legacy location.
 #                         Will warn loudly. Do not use for new work.
 #
@@ -42,7 +51,9 @@ AT_TOP=0
 AFTER=()
 
 usage() {
-    sed -n '2,22p' "$0"
+    # Print the whole comment header, so --help cannot silently truncate the
+    # Flags block the way a hardcoded end line just did when --base was added.
+    sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -94,6 +105,35 @@ git -C "$PRIMARY" fetch upstream
 
 echo "Creating worktree $PATH_DIR (branch $BRANCH from $BASE)..."
 git -C "$PRIMARY" worktree add -b "$BRANCH" "$PATH_DIR" "$BASE"
+
+# Say so when the base cannot carry fork-local work.
+#
+# The default base is upstream main — right for this script's stated purpose,
+# and wrong in a way that produces no useful error: upstream has no
+# scripts/tooling/ or docs/plans/, so applying a fork tooling patch fails with
+# "No such file or directory", which reads like a bad patch rather than a wrong
+# base. That cost the meta-daily triage session a worktree, a branch and a
+# round on 2026-12-11. `--base` existed but was missing from the Flags block
+# above, so there was nothing for them to find.
+#
+# A content test, and NOT a test for scripts/tooling: upstream main carries
+# exactly 1 file under that path where the fork carries 408, so the directory
+# exists at both bases and `-d scripts/tooling` cannot tell them apart. I wrote
+# that version first and the measurement caught it. The triage peer's report
+# said upstream has "no scripts/tooling/", which is nearly true and useless as
+# a predicate — the file they needed was missing, not the directory.
+#
+# CLAUDE.md and docs/operator/ are absent upstream and present on fork main,
+# verified both ways, so either one discriminates on its own.
+if [[ ! -f "$PATH_DIR/CLAUDE.md" && ! -d "$PATH_DIR/docs/operator" ]]; then
+    echo ""
+    echo "NOTE: $BASE is upstream-shaped — no CLAUDE.md, no docs/operator/."
+    echo "      Fork-only paths (scripts/tooling/, docs/plans/, CLAUDE.md) are absent here,"
+    echo "      so a patch touching them fails as 'No such file or directory'."
+    echo "      That is correct for upstream PR formulation. For fork-local work:"
+    echo "        hapi-worktree-create ${NAME} --branch ${BRANCH} --base main"
+    echo ""
+fi
 
 ln -sfn "$HUB_ENV" "$PATH_DIR/hub/.env"
 
