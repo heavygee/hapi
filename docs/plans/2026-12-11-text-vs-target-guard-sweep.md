@@ -4,7 +4,55 @@ Swept 2026-12-11 after the same defect turned up in two unrelated tools in one
 evening. Five instances found, three fixed, one checked clean, one deliberately
 left with reasoning.
 
-## The class
+**Text-vs-target turned out to be a subspecies.** The general class is below;
+read it first, because it makes the next instance findable by inspection
+instead of by incident.
+
+## The general class: one predicate standing in for two facts
+
+A predicate is asked one question and answers a different, broader one. Two
+materially different situations both make it true, the caller needs to tell them
+apart, and it cannot.
+
+Four instances, same night, four unrelated files:
+
+| Predicate | Asked | Also true when |
+|-----------|-------|----------------|
+| `hapi-restart-hub --cancel` | this process **is** the target | it merely **mentions** the target |
+| daily ✅ queue grep | the PR **is in** this state | the chip **renders** this wording |
+| `mw_branch_absent` | the ref **is gone** | **git could not be asked** |
+| `mw_broom_latch` | **nothing to delete** | **work is still owed** |
+
+The diagnostic question, which takes seconds to ask of any predicate:
+
+> **What two different situations make this true, and does the caller care
+> which?**
+
+If the caller acts destructively, dispatches work, or routes on the answer, it
+cares. If it cares and cannot distinguish, that is the defect — before any
+incident.
+
+**Every one of these fails quietly, and that is the expensive property.** A
+kill of a bystander, a PR dropped from a queue, a false clean, a cancelled
+archive. None of them produces an error, a log line, or any output
+distinguishable from correct operation. The system looks like it is working,
+which is why three of the four were found by accident rather than by review,
+and why the fourth sat behind a "latent, harmless" label until someone refused
+it.
+
+The fixes share a shape too: stop asking a proxy and ask the thing.
+
+- program identity by basename, not a substring of the command line
+- a machine-readable state field, not the rendered text beside it
+- the exit code that separates "absent" (1) from "unaskable" (128)
+- two tokens split apart, because "nothing owed" and "work owed" are opposites
+  that had been sharing a bucket
+
+Credit where due: the general framing came from the Meta PR watcher, who
+noticed that the `not_archived` / `no_branch` pair was the same shape as the
+three text-matching instances rather than a separate bug.
+
+## The text-vs-target subspecies
 
 A guard or detector decides "is this the dangerous thing?" by testing whether a
 name appears **anywhere** in a command string or a joined `/proc` cmdline. The
@@ -140,6 +188,31 @@ sessions remat at once. The file's own comment at :373 already records that
 lease liveness is "a weak proxy" and that `driver-status.json` is the hard
 signal — so the better fix is to lean on the hard signal, which is a design
 change and deserves its own pass, not a late-night edit.
+
+## Three predicates that look sound and are not
+
+All three were my own first instinct while fixing the instances above, and all
+three were killed by measuring rather than reasoning. Kept because each would
+look correct in review.
+
+**`rev-parse --git-dir` does not detect an unusable repo.** It returned **0**
+against a deleted directory, because discovery walks *upward* — so an ancestor
+being a repo satisfies it. As a precheck for "can I ask git about this
+worktree?" it is worthless. The usable discriminator is the query's own exit
+code: `show-ref --verify --quiet` gives **1** for genuine absence and **128**
+for could-not-ask.
+
+**A directory's presence cannot discriminate forks from upstream.** `-d
+scripts/tooling` fails as a fork-vs-upstream test because upstream main carries
+**1** file under that path against the fork's **408**. The directory exists at
+both bases; only its contents differ. Same measurement error as counting
+exports instead of counting consumers — presence is not population.
+
+**A function body cannot tell you whether an omission is a defect.**
+`mw_merged_nothing_owed` has no archive check, which reads as a hole until you
+open its only caller: the watch-only / third-party path, where there is no peer
+to archive and the omission is correct. The body looked wrong; the call site
+proved it right.
 
 ## A guard built from known instances inherits their blind spots
 
