@@ -15,6 +15,14 @@ import { createMuseaiBackend } from './utils/museaiAcpBackend'
 import { buildMuseaiPromptContent } from './utils/museaiPromptContent'
 import { ferryMuseaiAttachments, formatMuseaiDeliveredAttachments } from './utils/museaiAttachmentFerry'
 import {
+    createMuseaiPeerToolRuntime,
+    formatMuseaiPeerToolResults,
+    MUSEAI_PEER_TOOL_ROUND_LIMIT,
+    parseMuseaiPeerToolCalls,
+    prependMuseaiPeerToolInstructions,
+    runMuseaiPeerToolCalls
+} from './utils/museaiPeerTools'
+import {
     listMuseaiSideChats,
     lookupMuseaiSideChat,
     museaiSideChatTitle,
@@ -88,6 +96,8 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private respawnInProgress = false
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
     private happyServer: { stop: () => void } | null = null
+    /** Settled assistant text for the prompt currently in flight. */
+    private turnAssistantText = ''
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
 
@@ -521,6 +531,15 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     })
                 }
             }
+            if (prompt[0]?.type === 'text') {
+                prompt = [
+                    {
+                        type: 'text',
+                        text: prependMuseaiPeerToolInstructions(this.session.getOperatingMode(), prompt[0].text)
+                    },
+                    ...prompt.slice(1)
+                ]
+            }
             if (generationAtDequeue !== this.abortGeneration) {
                 // A user stop landed while the prompt content was being
                 // prepared (image reads await). A terminal abort reset the
@@ -552,7 +571,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             let failureMessage: string | null = null
             const turnStartedAt = Date.now()
             try {
-                await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                await this.promptAndRunPeerTools(backend, acpSessionId, prompt)
                 await this.rematchSideChatAfterTurn(turnStartedAt)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
@@ -590,7 +609,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                             this.messageBuffer.addMessage('Aborted while reconnecting the Muse.ai session; dropping the queued message', 'status')
                         } else {
                             try {
-                                await this.backend!.prompt(this.acpSessionId!, prompt, (message) => this.handleAgentMessage(message))
+                                await this.promptAndRunPeerTools(this.backend!, this.acpSessionId!, prompt)
                             } catch (retryError) {
                                 const retryMessage = retryError instanceof Error ? retryError.message : String(retryError)
                                 logger.warn('[museai-acp] prompt failed after reconnect', { message: retryMessage })
@@ -998,6 +1017,55 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private async promptAndRunPeerTools(
+        backend: ReturnType<typeof createMuseaiBackend>,
+        acpSessionId: string,
+        prompt: PromptContent[]
+    ): Promise<void> {
+        this.turnAssistantText = ''
+        await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+        if (this.session.getOperatingMode() !== 'cloud_muse') return
+
+        for (let round = 0; round < MUSEAI_PEER_TOOL_ROUND_LIMIT; round++) {
+            const calls = parseMuseaiPeerToolCalls(this.turnAssistantText)
+            if (calls.length === 0) return
+            const results = await runMuseaiPeerToolCalls(calls, createMuseaiPeerToolRuntime({
+                permissionMode: this.session.getPermissionMode(),
+                callerSessionId: this.session.client.sessionId,
+                approve: async (toolName, args) => {
+                    if (!this.permissionHandler) return false
+                    const answer = await this.permissionHandler.askUser(
+                        `museai-peer-${Date.now()}-${round}`,
+                        toolName,
+                        args
+                    )
+                    return answer.decision === 'approved' || answer.decision === 'approved_for_session'
+                }
+            }))
+            for (const result of results) {
+                this.session.sendSessionEvent({
+                    type: 'message',
+                    message: `${result.ok ? 'Peer tool' : 'Peer tool failed'}: ${result.name}`
+                })
+            }
+            this.turnAssistantText = ''
+            await backend.prompt(
+                acpSessionId,
+                [{
+                    type: 'text',
+                    text: prependMuseaiPeerToolInstructions('cloud_muse', formatMuseaiPeerToolResults(results))
+                }],
+                (message) => this.handleAgentMessage(message)
+            )
+        }
+        if (parseMuseaiPeerToolCalls(this.turnAssistantText).length > 0) {
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: 'Stopped after the Muse peer-tool round limit. Send a follow-up if more peer calls are needed.'
+            })
+        }
+    }
+
     private handleAgentMessage(message: AgentMessage): void {
         const converted = convertAgentMessage(message)
         if (converted) this.session.sendAgentMessage(converted)
@@ -1007,6 +1075,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 // Interim idle snapshots; the settled text arrives at the
                 // segment boundary, which is what belongs in the local log.
                 if (message.live) break
+                this.turnAssistantText += message.text
                 this.messageBuffer.addMessage(message.text, 'assistant')
                 break
             case 'generated_image':
