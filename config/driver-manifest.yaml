@@ -1491,7 +1491,8 @@ layers:
   # FORK-ONLY; no feat/ upstream counterpart (fleetUpgradePolicy absent from
   # upstream/main and fork main). Sibling of #335 (running-build fetch).
   # Worktree: ~/coding/hapi/worktrees/alert-offered-tip-stage
-  # Thin tip on soup HEAD 651d38e41: driver/alert-offered-tip-stage @ 44eae23b5
+  # Thin tip on LIVE soup HEAD 207ff038f: driver/alert-offered-tip-stage @ 109961900
+  # (re-cut 2026-12-11: prior tip was parented on rolled-back 651d38e41 → fat vs live)
   # Hub+shared → remat --build-web --verify + hapi-restart-hub. Re-thin after dogfood bump.
   - branch: driver/alert-offered-tip-stage
 
