@@ -52,6 +52,33 @@ export function formatRelativeTime(value: number, t: TFunc): string | null {
 }
 
 /**
+ * Session-row ages are always in the past, so the visible label omits "ago".
+ * Same buckets as formatRelativeTime. Tooltips keep the absolute stamp.
+ */
+export function formatSessionRowRelativeTime(value: number, t: TFunc): string | null {
+    const ms = value < 1_000_000_000_000 ? value * 1000 : value
+    if (!Number.isFinite(ms)) return null
+    const delta = Date.now() - ms
+    if (delta < 60_000) return t('session.time.justNow')
+    const minutes = Math.floor(delta / 60_000)
+    if (minutes < 60) return t('session.time.compact.minutes', { n: minutes })
+    const hours = Math.floor(minutes / 60)
+    if (hours < 24) return t('session.time.compact.hours', { n: hours })
+    const days = Math.floor(hours / 24)
+    if (days < 14) return t('session.time.compact.days', { n: days })
+    if (delta < 60 * DAY_MS) {
+        const weeks = Math.max(2, Math.floor(days / 7))
+        return t('session.time.compact.weeks', { n: weeks })
+    }
+    if (delta < ALMOST_YEAR_MS) {
+        const months = Math.max(2, Math.floor(days / 30))
+        return t('session.time.compact.months', { n: months })
+    }
+    if (delta < YEAR_MS) return t('session.time.compact.almostOneYear')
+    return formatSessionListDate(new Date(ms))
+}
+
+/**
  * Absolute date+time string for tooltips alongside the relative label.
  */
 export function formatAbsoluteDateTime(value: number): string | null {

@@ -799,13 +799,37 @@ describe('SessionRowSummary time label', () => {
             <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
         )
         const view = render(row(false, true))
-        expect(screen.getByText('5m ago')).toBeInTheDocument()
+        expect(screen.getByText('stopped 5m')).toBeInTheDocument()
 
         // Other callers (Active first off, mention tooltips) keep the activity time.
         view.rerender(row(false))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
         view.rerender(row(true, true))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
+    })
+
+    it('dates a stopped-age tooltip from the stop time the row displays', () => {
+        vi.useFakeTimers()
+        const now = 1_800_000_000_000
+        vi.setSystemTime(now)
+        const updatedAt = now - 12 * 60 * 60_000
+        const activeAt = now - 5 * 60_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        updatedAt,
+                        activeAt,
+                        backgroundTaskCount: 0,
+                    })}
+                    showStoppedTime
+                />
+            </I18nProvider>
+        )
+        const title = screen.getByTestId('session-row-age').getAttribute('title') ?? ''
+        expect(title).toContain(new Date(activeAt).toLocaleString())
+        expect(title).not.toContain(new Date(updatedAt).toLocaleString())
     })
 
     it('advances the relative time without a parent render', () => {
@@ -820,7 +844,7 @@ describe('SessionRowSummary time label', () => {
         expect(screen.getByText('just now')).toHaveClass('translate-y-[0.5px]')
 
         act(() => { vi.advanceTimersByTime(2 * 60_000) })
-        expect(screen.getByText('2m ago')).toBeInTheDocument()
+        expect(screen.getByText('2m')).toBeInTheDocument()
     })
 
     it('accents the time for unread output only once work stops', () => {
