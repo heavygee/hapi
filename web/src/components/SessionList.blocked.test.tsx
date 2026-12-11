@@ -86,6 +86,32 @@ function renderList(sessions: SessionSummary[]) {
     return render(wrapList(sessions, wrap))
 }
 
+// `blockedSectionEnabled` deliberately left off — `renderList` hardcodes it
+// on, which cannot tell apart "no signal because the gate works" from "no
+// signal because the gate was never wired in" (cold review Major 4).
+function renderListFlagOff(sessions: SessionSummary[]) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+    })
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        api={null}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
 function renderListWithApi(sessions: SessionSummary[], api: unknown) {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
@@ -188,26 +214,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         // "the gate works" from "the gate was never wired in". Render
         // directly instead, with the prop left off entirely so the
         // component's own default (false) is what's under test.
-        const queryClient = new QueryClient({
-            defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-        })
-        render(
-            <QueryClientProvider client={queryClient}>
-                <ToastProvider>
-                    <I18nProvider>
-                        <SessionList
-                            sessions={[blocked('stuck-one'), makeSession({ id: 'fine-one' })]}
-                            selectedSessionId={null}
-                            onSelect={vi.fn()}
-                            onNewSession={vi.fn()}
-                            onRefresh={vi.fn()}
-                            isLoading={false}
-                            api={null}
-                        />
-                    </I18nProvider>
-                </ToastProvider>
-            </QueryClientProvider>
-        )
+        renderListFlagOff([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
 
         expect(screen.queryByTestId('blocked-section')).toBeNull()
         expect(screen.queryByTestId('blocked-jump-pill')).toBeNull()
@@ -221,6 +228,32 @@ describe('SessionList blocked chrome (#1717)', () => {
         const button = rowWrapper.querySelector('[data-session-id="stuck-one"]')
         expect(button?.getAttribute('data-session-blocked')).toBe('active')
         expect(within(rowWrapper).getAllByTestId('session-blocked-chip')).toHaveLength(1)
+    })
+
+    it('surfaces an attention dot on the collapsed In progress header when the index is off (cold review pass 3, tiann/hapi#386)', () => {
+        // With blockedSectionEnabled off, a blocked session pinned into
+        // in-progress has no other signal once this header's own row
+        // unmounts on collapse — the pulse dot is generic activity, not
+        // attention, and the jump pill is gone along with the index.
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        renderListFlagOff([blocked('stuck-one', {
+            active: true,
+            pendingRequestsCount: 1,
+            pendingRequestKinds: ['permission'],
+            pendingRequests: [{ id: 'stuck-one-r1', kind: 'permission', tool: 'Bash', since: Date.now() }]
+        })])
+
+        expect(screen.queryByTestId('running-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('In progress'))
+        expect(screen.getByTestId('running-section-attention-dot')).toBeTruthy()
+    })
+
+    it('surfaces an attention dot on the collapsed Pinned header when the index is off (cold review pass 3, tiann/hapi#386)', () => {
+        renderListFlagOff([blocked('stuck-one', { globalPinned: true })])
+
+        expect(screen.queryByTestId('pinned-section-attention-dot')).toBeNull()
+        fireEvent.click(screen.getByTitle('Pinned sessions'))
+        expect(screen.getByTestId('pinned-section-attention-dot')).toBeTruthy()
     })
 
     it('counts all blocked work in the header pill', () => {

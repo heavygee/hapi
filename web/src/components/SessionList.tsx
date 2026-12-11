@@ -3859,6 +3859,22 @@ export function SessionList(props: {
         if (count === 0) {
             return null
         }
+        // With blockedSectionEnabled off (the new default), a blocked
+        // session pinned into "In progress" gets no signal at all once
+        // this header collapses — the pulse dot is generic activity, not
+        // attention, and the jump pill is disabled along with the index
+        // (cold review pass 3, tiann/hapi#386). Same check as a collapsed
+        // directory group's attention dot.
+        const attentionNow = Date.now()
+        let hasAttention = false
+        for (const bucketKey of bucketKeys) {
+            for (const session of runningSessions[bucketKey]) {
+                if (sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
+                for (const member of groupMembersByLeader.get(session.id) ?? []) {
+                    if (sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
+                }
+            }
+        }
         return (
             <div key={sectionKey}>
                 <div
@@ -3888,6 +3904,13 @@ export function SessionList(props: {
                     <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
                         {count}
                     </span>
+                    {collapsed && !isFiltering && hasAttention ? (
+                        <span
+                            data-testid="running-section-attention-dot"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-badge-warning-text)]"
+                            aria-hidden="true"
+                        />
+                    ) : null}
                 </div>
                 <CollapsiblePanel open={!collapsed || isFiltering}>
                     <div className="flex flex-col gap-0.5 py-1">
@@ -4828,12 +4851,28 @@ export function SessionList(props: {
         const row = container?.querySelector<HTMLElement>(
             `[data-session-id="${CSS.escape(pendingBlockedScrollId)}"]:not([data-blocked-reference])`
         )
-        if (!row) {
+        // `CollapsiblePanel` keeps closing children mounted until their
+        // transition ends, so a row can be found here while an ancestor is
+        // still animating shut from an unrelated prior collapse (cold
+        // review pass 3, tiann/hapi#386) — `revealSessionContainer`, above,
+        // only just QUEUED that ancestor's re-expand; this render's DOM
+        // still reflects the pre-expand state. Scrolling to the row's
+        // current (closing) position and clearing the request here would
+        // forfeit the only chance to retry once the real expand commits.
+        // Same idiom as the quick-unpin focus effect's ancestor check.
+        // Not covered by a regression test: jsdom has no real CSS
+        // transitions, and every construction that gets a row mounted past
+        // its own collapse (the hold mechanism included) resolves within
+        // the same synchronous render cascade a test's `act()` already
+        // flushes before an assertion can run — there is no way to observe
+        // the deferred state from outside in this harness.
+        const stillClosing = row?.closest('.collapsible-panel:not([data-open])')
+        if (!row || stillClosing) {
             // Usually "not mounted yet": clearing a filter or expanding the
             // section re-renders and this effect runs again with the row in
             // place. If the session stopped being blocked meanwhile, drop the
             // request so it cannot wedge later jumps.
-            if (!blockedSessions.some((session) => session.id === pendingBlockedScrollId)) {
+            if (!row && !blockedSessions.some((session) => session.id === pendingBlockedScrollId)) {
                 setPendingBlockedScrollId(null)
             }
             return
@@ -5487,6 +5526,17 @@ export function SessionList(props: {
                             <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
                                 {globalPinnedSessions.length}
                             </span>
+                            {pinnedSectionCollapsed && !isFiltering && (
+                                pinnedBlockedIds.length > 0
+                                || globalPinnedSessions.some((session) => (groupMembersByLeader.get(session.id) ?? [])
+                                    .some((member) => sessionIsBlocked(member, { now: Date.now() })))
+                            ) ? (
+                                <span
+                                    data-testid="pinned-section-attention-dot"
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-badge-warning-text)]"
+                                    aria-hidden="true"
+                                />
+                            ) : null}
                         </div>
                         <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
                                 <div className="flex flex-col gap-0.5 py-1">
