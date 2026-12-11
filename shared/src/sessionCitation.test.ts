@@ -115,6 +115,33 @@ describe('extractSessionCitationLabel', () => {
         expect(extractSessionCitationLabel(UUID)).toBeNull()
         expect(extractSessionCitationLabel(`/sessions/${UUID}`)).toBeNull()
     })
+
+    it('keeps inspect-only output identical when optional fields are omitted', () => {
+        expect(text).toBe(
+            '/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file: ' +
+                'read it with mcp__hapi__inspect_peer. ' +
+                PEER_CONTACT_SUMMARY
+        )
+    })
+
+    it('appends short pointers only for optional tools that are passed', () => {
+        const rich = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            listPeersTool: 'mcp__hapi__list_peers',
+            spawnTool: 'mcp__hapi__spawn_peer',
+            searchPeersTool: 'mcp__hapi__search_peers',
+            searchContentTool: 'mcp__hapi__search_content',
+        })
+        expect(rich.startsWith(text)).toBe(true)
+        expect(rich).toContain('mcp__hapi__ping_peer')
+        expect(rich).toContain('mcp__hapi__list_peers')
+        expect(rich).toContain('mcp__hapi__spawn_peer')
+        expect(rich).toContain('mcp__hapi__search_peers')
+        expect(rich).toContain('mcp__hapi__search_content')
+        expect(rich).not.toContain('deliveryMode')
+        expect(rich).not.toContain(PEER_CONTACT_RULE)
+    })
 })
 
 describe('buildSessionCitationSteerInstruction', () => {

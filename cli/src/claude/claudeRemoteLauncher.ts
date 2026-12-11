@@ -164,6 +164,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         const permissionHandler = new PermissionHandler(session);
         this.permissionHandler = permissionHandler;
 
+        const toolResultImages = new ClaudeToolResultImages();
+        // SDK-converted rows (sdkToLogConverter) — do NOT pass nativeChainIds;
+        // those uuids are generated and must not look native for cold resume (#2853).
         const messageQueue = new OutgoingMessageQueue(
             (logMessage) => session.client.sendClaudeSessionMessage(logMessage)
         );

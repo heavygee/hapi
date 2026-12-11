@@ -277,9 +277,34 @@ export const SESSION_CITATION_DISABLED_STEER =
     'ask the user to paste the relevant context from that session instead.'
 
 /**
+ * Tool names the citation steer may mention. Only `inspectTool` is required —
+ * upstream stock prompts pass that alone. Optional fields let richer callers
+ * (and future peer-discovery tools) append short pointers without turning the
+ * helper into a competing rewrite, and without breaking inspect-only call sites.
+ */
+export type SessionCitationSteerTools = {
+    /** Flavor-specific inspect tool name, e.g. `mcp__hapi__inspect_peer`. */
+    inspectTool: string
+    /** Flavor-specific ping tool name, e.g. `mcp__hapi__ping_peer`. */
+    pingTool?: string
+    /** Flavor-specific discovery tool when no citation is available. */
+    listPeersTool?: string
+    /** Flavor-specific spawn-with-remit tool, e.g. `mcp__hapi__spawn_peer`. */
+    spawnTool?: string
+    /** Keyword inventory beyond list_peers recency (name/path/agentSessionId). */
+    searchPeersTool?: string
+    /** Transcript / tool-output fleet search (not titles). */
+    searchContentTool?: string
+}
+
+/**
  * Always-on system-prompt pointer. Every session pays for it, so it says only
  * what an agent must know before it reads a peer tool's description (agents may
  * list MCP tools by name only). Usage rules belong in the tool descriptions.
+ *
+ * Inspect-only output stays short (≤300). Optional tool fields append brief
+ * pointers when present; they do not pull deliveryMode / wake rules into the
+ * always-on prompt.
  */
 export function buildSessionCitationSteerInstruction(tools: SessionCitationSteerTools): string {
     let text =

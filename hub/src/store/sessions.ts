@@ -3,6 +3,8 @@ import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { MAX_EXTERNAL_REFS, reconcileExternalRefs, toValidExternalRefs, type ExternalRef } from '@hapi/protocol/schemas'
+import { preserveSessionTitle } from './sessionTitleLock'
+import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -12,7 +14,6 @@ import type { Metadata } from '@hapi/protocol/types'
 import { detachSessionEvents, tombstoneDeletedSession } from './events'
 import { detachSessionInboxItems } from './inboxItems'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { preserveSessionTitle } from './sessionTitleLock'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
@@ -660,12 +661,19 @@ export function adoptPreallocatedSession(
         }
 
         const now = Date.now()
-        // Adoption MERGES onto the stub's metadata instead of replacing it. A
-        // preallocated machine-spawn row can already carry hub-side state that
-        // the adopting CLI knows nothing about — externalRefs linked while the
-        // stub was waiting, a title lock — and a wholesale JSON.stringify of the
-        // CLI's own metadata silently dropped all of it.
-        const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
+        // #2839: adopt must not let CLI introduce archived over a live stub.
+        // Only object metadata is sanitised — null/undefined pass through so
+        // mergeSessionMetadata keeps returning null (no {} carry-forward).
+        const adoptSanitized = isPlainObject(metadata)
+            ? stripIncomingArchivedLifecycle(
+                { ...metadata },
+                isPlainObject(existing.metadata) ? existing.metadata : {},
+            )
+            : metadata
+        const metadataJson = JSON.stringify(preserveSessionTitle(
+            existing.metadata,
+            mergeSessionMetadata(existing.metadata, adoptSanitized),
+        ))
         const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
         const stubTag = machineSpawnPreallocTag(id)
 
