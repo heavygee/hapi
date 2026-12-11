@@ -77,6 +77,76 @@ describe('sessionSearchMatch', () => {
         expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('08461427'))).toBeGreaterThan(0)
     })
 
+    it('matches a titleless session via collapsed directory basename', () => {
+        const session = createSession({
+            id: 'basename-fallback',
+            metadata: {
+                path: '/work/Restore  staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-basename'
+            }
+        })
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toBe('')
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Restore staging'))).toBe(400)
+        // Full-path literal still scores as a path hit when the query keeps doubles.
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Restore  staging'))).toBe(400)
+    })
+
+    it('matches a stored title with repeated spaces using displayed whitespace', () => {
+        const session = createSession({
+            metadata: {
+                name: 'Restore  staging',
+                path: '/tmp/restore-staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-restore'
+            }
+        })
+        const q = normalizeSessionSearchQuery('Restore staging')
+        expect(scoreSessionSearchMatch(session, q)).toBe(400)
+        // Path/id comparisons stay literal — a double-spaced path query must not
+        // invent a match against a single-spaced path.
+        const pathOnly = createSession({
+            id: 'path-literal',
+            metadata: {
+                name: 'other',
+                path: '/tmp/Restore staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-path'
+            }
+        })
+        expect(scoreSessionSearchMatch(pathOnly, normalizeSessionSearchQuery('Restore  staging'))).toBe(0)
+    })
+
+    it('ranks an exact session id above a competing title that mentions the id', () => {
+        const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
+        const exact = createSession({
+            id: targetId,
+            updatedAt: 1,
+            metadata: { name: 'quiet peer', path: '/tmp/exact', host: 'localhost', flavor: 'codex', codexSessionId: 'cx-1' }
+        })
+        const mention = createSession({
+            id: 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',
+            updatedAt: 1000,
+            metadata: {
+                name: `Follow up on ${targetId}`,
+                path: '/tmp/mention',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-1'
+            }
+        })
+        const q = normalizeSessionSearchQuery(targetId.toUpperCase())
+        expect(scoreSessionSearchMatch(exact, q)).toBe(1000)
+        expect(scoreSessionSearchMatch(mention, q)).toBe(400)
+        expect(scoreSessionSearchMatch(exact, q)).toBeGreaterThan(scoreSessionSearchMatch(mention, q))
+    })
+
     it('returns 0 when nothing matches', () => {
         const session = createSession({
             metadata: { name: 'unrelated', path: '/tmp/a', host: 'localhost', flavor: 'codex', codexSessionId: 'cx-1' }
@@ -106,6 +176,80 @@ describe('sessionSearchMatch', () => {
         expect(fields.id.toLowerCase()).not.toContain('hetzner')
     })
 
+    it('matches promptTitle when name and summary are empty (first-prompt titles)', () => {
+        const session = createSession({
+            id: 'prompt-title-only',
+            metadata: {
+                path: '/tmp/quiet-project',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-prompt',
+                promptTitle: 'Arthur Scout deploy (hetzner)'
+            }
+        })
+        const q = normalizeSessionSearchQuery('hetzner')
+        expect(scoreSessionSearchMatch(session, q)).toBe(400)
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toContain('hetzner')
+        expect(fields.path.toLowerCase()).not.toContain('hetzner')
+    })
+
+    it('matches a sanitized displayed promptTitle from the formatter fixture', () => {
+        // Same dirty promptTitle as cli formatPeerSessionsList verbose sanitize test.
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        const session = createSession({
+            id: 'prompt-title-vt',
+            metadata: {
+                path: '/tmp/x',
+                host: 'localhost',
+                flavor: 'cursor',
+                cursorSessionId: 'cur-vt',
+                promptTitle: dirty
+            }
+        })
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toBe(dirty)
+        // Phrase agents copy from dense/list rows only exists after VT strip + collapse.
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Scout hetzner'))).toBe(400)
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('hetzner'))).toBe(400)
+    })
+
+    it('does not match promptTitle after a newer title replaces it', () => {
+        const session = createSession({
+            id: 'renamed-away-from-prompt',
+            metadata: {
+                name: 'Shipping checklist',
+                path: '/tmp/quiet-project',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-renamed',
+                promptTitle: 'Arthur Scout deploy (hetzner)'
+            }
+        })
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('hetzner'))).toBe(0)
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Shipping'))).toBe(400)
+    })
+
+    it('does not treat a control-only query as matching every title', () => {
+        const session = createSession({
+            metadata: {
+                name: 'Any titled peer',
+                path: '/tmp/quiet',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-control'
+            }
+        })
+        // Bell survives trim/lowercase but display-normalize empties it.
+        const q = normalizeSessionSearchQuery('\u0007')
+        expect(q).toBe('\u0007')
+        expect(scoreSessionSearchMatch(session, q)).toBe(0)
+    })
+
     it('exposes search fields from summary metadata', () => {
         const fields = sessionSearchFields(createSession({
             metadata: {
@@ -114,13 +258,15 @@ describe('sessionSearchMatch', () => {
                 host: 'localhost',
                 flavor: 'cursor',
                 cursorSessionId: 'cursor-abc',
-                summary: { text: 'generated title', updatedAt: 1 }
+                summary: { text: 'generated title', updatedAt: 1 },
+                promptTitle: 'first prompt'
             }
         }))
         expect(fields).toEqual({
             id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
             name: 'Peer search',
             summaryText: 'generated title',
+            promptTitle: 'first prompt',
             path: '/work/coding/hapi',
             agentSessionId: 'cursor-abc'
         })
