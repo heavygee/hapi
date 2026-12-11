@@ -298,6 +298,8 @@ type AgyTurn = {
     // Ambiguous `run_command` tool_calls held briefly until `tool_result`
     // output disambiguates multiple synthetic background candidates.
     deferredLiveCommandCalls: Map<string, Extract<AgentMessage, { type: 'tool_call' }>>;
+    /** Non-command ACP lifetimes settled by the backend (e.g. ask_question). */
+    backendSettledCallIds: string[];
     corroboratedSyntheticMatches: number;
     turnStartStepIndex: number;
     // Settled non-live assistant text segments streamed during this turn, used
@@ -1353,6 +1355,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             commandArrivalOrder: [],
             priorBackgroundCallIds: new Set(this.backgroundCommands.map((entry) => entry.callId)),
             deferredLiveCommandCalls: new Map(),
+            backendSettledCallIds: [],
             corroboratedSyntheticMatches: 0,
             turnStartStepIndex: this.lastTranscriptStepIndex,
             streamedTextCounts: new Map(),
@@ -1534,10 +1537,29 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
         } finally {
-            if (turn.aborted) {
-                // The stopped activity ends here: discard its late starts before ready.
-                await this.discardStoppedWakeup(turn);
-                this.syncTranscriptCursor();
+            if (turn.aborted || turn.stopReason === 'cancelled') {
+                // Union launcher command bookkeeping with the backend's own
+                // settledCallIds (ask_question and other non-run_command calls
+                // live only on the backend list — #2668).
+                const settledCallIds = [...new Set([
+                    ...turn.openCommands,
+                    ...turn.commandCallIds,
+                    ...turn.deferredLiveCommandCalls.keys(),
+                    ...turn.backendSettledCallIds,
+                ])]
+                if (turn.aborted) {
+                    // The stopped activity ends here: discard its late starts before ready.
+                    await this.discardStoppedWakeup(turn);
+                    this.syncTranscriptCursor();
+                }
+                if (settledCallIds.length > 0) {
+                    const settlement = convertAgentMessage({
+                        type: 'turn_complete',
+                        stopReason: turn.stopReason ?? 'cancelled',
+                        settledCallIds,
+                    })
+                    if (settlement) session.sendAgentMessage(settlement)
+                }
             }
             this.questionLabels.clear();
             // After a Stop or a lost agy process, agy may have dropped a steer
@@ -1653,7 +1675,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /** Stop: drop what the stopped wakeup left open, and remember its commands so a late start of one is dropped. */
+    /** Stop: drop what the stopped wakeup left open, remember its commands so a
+     *  late start of one is dropped, and publish hub settlement for every call
+     *  id torn down — including autonomous wakeup Stop, which never reaches the
+     *  prompt finalizer (#2668 termination axis). */
     private async discardStoppedWakeup(abortedTurn: AgyTurn | null = null): Promise<void> {
         await this.backend?.flushPendingMessageBuffers();
         const owner = this.handlerOwnerTurn;
@@ -1661,8 +1686,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.discardingStoppedStarts = false;
         // Without a live handler (never live, or the process was restarted) there is nothing more to retire.
         if (!this.usesLiveWakeupRendering()) return;
+        const settledCallIds = new Set<string>();
+        // cancelPrompt already marked lifetimes cancelled; collect them here so
+        // non-run_command tools (ask_question, etc.) opened during a live
+        // wakeup still settle even though the prompt finalizer already ran (#2668).
+        const backend = this.backend as { takeCancelledSettlements?: () => string[] } | null;
+        for (const id of backend?.takeCancelledSettlements?.() ?? []) {
+            settledCallIds.add(id);
+        }
         for (const turn of new Set([owner, abortedTurn])) {
             if (!turn) continue;
+            for (const id of [
+                ...turn.commandCallIds,
+                ...turn.deferredLiveCommandCalls.keys(),
+                ...turn.openCommands,
+                ...turn.backendSettledCallIds,
+            ]) {
+                settledCallIds.add(id);
+            }
             for (const id of [...turn.commandCallIds, ...turn.deferredLiveCommandCalls.keys()]) {
                 this.rememberStoppedWakeupCall(parseToolCallLifetimeId(id) ?? id);
                 const tracked = this.backgroundCommands.findIndex((entry) => entry.callId === id);
@@ -1673,6 +1714,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.deferredLiveCommandCalls.clear();
             turn.openCommands.clear();
         }
+        if (settledCallIds.size === 0) return;
+        const settlement = convertAgentMessage({
+            type: 'turn_complete',
+            stopReason: 'cancelled',
+            settledCallIds: [...settledCallIds],
+        });
+        if (settlement) this.session.sendAgentMessage(settlement);
     }
 
     private noteSettledFromTranscript(taskId: string | undefined): void {
@@ -2147,6 +2195,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 turn.stopReason = message.stopReason;
                 if (typeof message.numTurns === 'number' && Number.isFinite(message.numTurns) && message.numTurns > 0) {
                     turn.numTurns = message.numTurns;
+                }
+                if (Array.isArray(message.settledCallIds) && message.settledCallIds.length > 0) {
+                    for (const id of message.settledCallIds) {
+                        if (typeof id === 'string' && id.trim().length > 0) {
+                            turn.backendSettledCallIds.push(id);
+                        }
+                    }
                 }
                 return;
             default: {

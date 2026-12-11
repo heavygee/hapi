@@ -3086,7 +3086,7 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
         expect(messages.some((m) => m.type === 'turn_complete')).toBe(true);
     });
 
-    it('ignores child status created/running events', async () => {
+    it('publishes child status created/running for archive live-work (#2668)', async () => {
         useFastDrains();
         const { backend, internal } = makeBackend();
 
@@ -3097,7 +3097,34 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
         notify(internal, childStatus('ses_child', 'running'));
         await sleep(60);
 
-        expect(messages.filter((m) => m.type !== 'turn_complete')).toEqual([]);
+        const childStatuses = messages.filter(
+            (m) => m.type === 'turn_complete' && 'childSessionId' in m && m.childSessionId === 'ses_child'
+        );
+        expect(childStatuses).toEqual(expect.arrayContaining([
+            expect.objectContaining({ type: 'turn_complete', childSessionId: 'ses_child', childStatus: 'created' }),
+            expect.objectContaining({ type: 'turn_complete', childSessionId: 'ses_child', childStatus: 'running' }),
+        ]));
+    });
+
+    it('interrupts status-only children on disconnect (#2668)', async () => {
+        useFastDrains();
+        const { backend, internal } = makeBackend();
+
+        const messages: AgentMessage[] = [];
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m));
+
+        notify(internal, childStatus('ses_status_only', 'running'));
+        await sleep(60);
+        await backend.disconnect();
+
+        expect(messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: 'turn_complete',
+                childSessionId: 'ses_status_only',
+                childStatus: 'interrupted',
+                stopReason: 'cancelled',
+            }),
+        ]));
     });
 
     it('ignores child updates for a foreign root session', async () => {
