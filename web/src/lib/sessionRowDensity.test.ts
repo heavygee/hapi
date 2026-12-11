@@ -49,6 +49,8 @@ describe('sessionRowDensity width budget', () => {
     it('keeps reference chips on the metadata line instead of a new row', () => {
         const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
         expect(css).toContain('.session-row-meta')
+        expect(css).toContain('--session-row-parent-affordance: 1.75rem')
+        expect(css).not.toContain('var(--session-row-parent-affordance')
         expect(css).toContain('.session-row-refs')
         expect(css).toMatch(/\.session-row-refs[\s\S]*flex-direction:\s*row/)
         expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*\.session-row-refs[\s\S]*position:\s*absolute/)

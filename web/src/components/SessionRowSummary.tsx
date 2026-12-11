@@ -33,6 +33,7 @@ import {
 } from '@/lib/attachedJob'
 import { hasUrgentModelError } from '@/components/ModelErrorBanner'
 import {
+    SESSION_ROW_PARENT_AFFORDANCE_REM,
     sessionRowTimeReferent,
     sessionRowTimeTitle,
     sessionRowVisibleAge,
@@ -84,9 +85,10 @@ function formatCodexImportedRelativeTime(
     return fallback ? { label: fallback, named: false } : null
 }
 
-function getSessionTimeStamp(session: SessionSummary, importedAt: number | null): number | null {
+function getSessionTimeStamp(session: SessionSummary, importedAt: number | null, showStoppedTime: boolean): number | null {
     if (importedAt !== null) return importedAt
-    return Number.isFinite(session.updatedAt) ? session.updatedAt : null
+    const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
+    return Number.isFinite(time) ? time : null
 }
 
 function getSessionTimeLabel(
@@ -234,7 +236,7 @@ export function SessionRowSummary(props: {
     // The row shows a relative age; the absolute stamp lives in the title so a
     // "3d" row can be dated without opening it. Nothing tests this, which is
     // why the presence audit is the only thing that noticed it going missing.
-    const timeStamp = getSessionTimeStamp(s, importedAt)
+    const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
     const timeLabel = timeLabelParts?.label ?? null
@@ -539,7 +541,13 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                 ) : null}
-                <div className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs">
+                {/* Later flat-mode parent chip belongs on this line.
+                    Budget: SESSION_ROW_PARENT_AFFORDANCE_REM. Do not reserve
+                    that width until the chip exists. */}
+                <div
+                    className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
+                    data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
+                >
                     {blocked && blockedLabel ? (
                         <span
                             data-testid="session-blocked-chip"
