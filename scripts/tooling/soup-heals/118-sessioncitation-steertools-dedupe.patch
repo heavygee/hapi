@@ -1,0 +1,43 @@
+# Dedupe SessionCitationSteerTools after the 26e06e888 upstream sync.
+#
+# The auto-merge of upstream/main into the soup tip declares this type TWICE:
+# both sides added it, at different positions, so neither side's hunk contains
+# the duplication and no conflict marker appears. rerere replays the recorded
+# conflict resolutions faithfully and reproduces the duplicate every time, which
+# is why this is a heal and not a merge resolution.
+#
+# The two declarations carry IDENTICAL field sets — verified field by field:
+#   inspectTool, pingTool?, listPeersTool?, spawnTool?, searchPeersTool?,
+#   searchContentTool?
+# They differ only in a doc comment; the fork's copy (kept) explains that
+# upstream callers (agy, pi) pass inspect only. No type information is lost.
+#
+# Caught by typecheck:shared (TS2300) after the promote, which rolled the live
+# tip back correctly. Retire this heal when sessionCitation.ts stops conflicting
+# on sync — i.e. once the fork's elaborated prompt text is upstreamed or the
+# fork adopts upstream's short form.
+diff --git a/shared/src/sessionCitation.ts b/shared/src/sessionCitation.ts
+--- a/shared/src/sessionCitation.ts
++++ b/shared/src/sessionCitation.ts
+@@ -282,21 +282,6 @@
+  * (and future peer-discovery tools) append short pointers without turning the
+  * helper into a competing rewrite, and without breaking inspect-only call sites.
+  */
+-export type SessionCitationSteerTools = {
+-    /** Flavor-specific inspect tool name, e.g. `mcp__hapi__inspect_peer`. */
+-    inspectTool: string
+-    /** Flavor-specific ping tool name, e.g. `mcp__hapi__ping_peer`. */
+-    pingTool?: string
+-    /** Flavor-specific discovery tool when no citation is available. */
+-    listPeersTool?: string
+-    /** Flavor-specific spawn-with-remit tool, e.g. `mcp__hapi__spawn_peer`. */
+-    spawnTool?: string
+-    /** Keyword inventory beyond list_peers recency (name/path/agentSessionId). */
+-    searchPeersTool?: string
+-    /** Transcript / tool-output fleet search (not titles). */
+-    searchContentTool?: string
+-}
+-
+ /**
+  * Always-on system-prompt pointer. Every session pays for it, so it says only
+  * what an agent must know before it reads a peer tool's description (agents may
