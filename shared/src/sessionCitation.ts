@@ -282,7 +282,16 @@ export const SESSION_CITATION_DISABLED_STEER =
  * list MCP tools by name only). Usage rules belong in the tool descriptions.
  */
 export function buildSessionCitationSteerInstruction(tools: SessionCitationSteerTools): string {
-    let text = `${SESSION_CITATION_STEER}: read it with ${tools.inspectTool}. ${PEER_CONTACT_SUMMARY}`
+    let text =
+        `When the user cites another HAPI session as [title](/sessions/<id>), ` +
+        `Copy-reference prose See session "…" (/sessions/<id>) for context, ` +
+        `or a bare /sessions/<id>, extract that <id>. ` +
+        `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
+        `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
+        `${PEER_CONTACT_RULE} ` +
+        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
+        `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
+        `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
     if (tools.pingTool) {
         text += ` Call "${tools.pingTool}" with sessionIdPrefix=<id> and a message to nudge or hand off.`
     }
