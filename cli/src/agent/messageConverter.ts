@@ -43,6 +43,14 @@ export type CodexMessage =
     | { type: 'plan'; entries: PlanItem[] }
     | { type: 'error'; message: string }
     | {
+        type: 'turn-complete';
+        stopReason: string;
+        numTurns?: number;
+        settledCallIds?: string[];
+        childSessionId?: string;
+        childStatus?: string;
+    }
+    | {
         type: 'round-summary';
         summary: {
             usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number };
@@ -163,7 +171,22 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
         case 'error':
             return { type: 'error', message: message.message };
         case 'turn_complete':
-            return null;
+            // Hub-visible settlement for specific call ids (derivedToolWork /
+            // archive). Chat normalize returns null for this type (no UI row).
+            // Scope by settledCallIds so an OpenCode parent cancel cannot
+            // close a still-running child tool call that landed earlier.
+            // childSessionId/childStatus keep Archive blocked while a child is
+            // running between tool calls (#2668).
+            return {
+                type: 'turn-complete',
+                stopReason: message.stopReason,
+                ...(message.numTurns !== undefined ? { numTurns: message.numTurns } : {}),
+                ...(message.settledCallIds && message.settledCallIds.length > 0
+                    ? { settledCallIds: message.settledCallIds }
+                    : {}),
+                ...(message.childSessionId ? { childSessionId: message.childSessionId } : {}),
+                ...(message.childStatus ? { childStatus: message.childStatus } : {}),
+            };
         default: {
             // Unreachable while every AgentMessage variant is handled above —
             // the `never` binding is what enforces that at compile time. The
