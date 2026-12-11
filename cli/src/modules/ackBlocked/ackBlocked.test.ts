@@ -6,11 +6,13 @@ const base = { accessToken: 'tok', apiUrl: 'http://hub.test' }
 
 function createHttpMock(options: {
     lastNotify?: { status: string; at: number; note: string | null } | null
+    blockedAck?: { at: number; reason: string; keys?: string[] | null } | null
     putResponse?: { status: number; data: unknown }
 }) {
     const session = {
         id: sessionId,
-        lastNotify: options.lastNotify ?? null
+        lastNotify: options.lastNotify ?? null,
+        blockedAck: options.blockedAck ?? null
     }
     return {
         post: async (url: string) => {
@@ -79,6 +81,33 @@ describe('acknowledgeSessionBlocked', () => {
             },
             expect.anything()
         )
+        expect(result).toEqual({
+            sessionId,
+            at: 5_000,
+            reason: 'operator answered in chat',
+            clearedStatus: 'needs_decision',
+            observedKey: 'notify:5000'
+        })
+    })
+
+    it('skips the PUT and returns the existing ack when this blocker is already acknowledged (cold review Minor 10, heavygee/hapi#386)', async () => {
+        // The hub never clears `lastNotify` on ack, so a repeat call with an
+        // unchanged footer would otherwise pass the not_blocked check and
+        // re-PUT, duplicating the work-graph ledger event for one blocker.
+        const http = createHttpMock({
+            lastNotify: { status: 'needs_decision', at: 5_000, note: 'pick a path' },
+            blockedAck: { at: 5_000, reason: 'operator answered in chat', keys: ['notify:5000'] }
+        })
+        const put = vi.fn(http.put)
+
+        const result = await acknowledgeSessionBlocked({
+            ...base,
+            sessionId,
+            reason: 'trying again just in case',
+            http: { ...http, put } as never
+        })
+
+        expect(put).not.toHaveBeenCalled()
         expect(result).toEqual({
             sessionId,
             at: 5_000,
