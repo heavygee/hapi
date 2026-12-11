@@ -69,4 +69,34 @@ expect_deny 'git -C /home/heavygee/coding/hapi/driver reset --hard origin/main' 
 expect_deny 'git checkout driver/integration' 'checkout the live integration tip'
 expect_deny 'git rebase driver/integration-wip' 'rebase the remat WIP'
 
+# 2026-12-11: the stack-switch class was the guard's last pure text match, so
+# reading a script whose FILENAME is a tool name was refused as a stack switch.
+# Narrowed to invocation. Real invocations first — if these ever stop denying,
+# the narrowing has eaten the rule.
+expect_deny 'hapi-use-worktree tooling-meta' 'bare stack switch'
+expect_deny 'hapi-use-driver' 'use-driver'
+expect_deny 'hapi-driver-db-prep' 'db-prep'
+expect_deny 'hapi-watch-activate-driver' 'watch-activate'
+expect_deny '/home/heavygee/.local/bin/hapi-use-worktree foo' 'absolute path invocation'
+expect_deny 'cd /work/coding/hapi && hapi-use-worktree foo' 'second in a compound command'
+expect_deny 'HAPI_STACK_SWITCH_YES=1 hapi-use-driver' 'env-prefixed invocation'
+expect_deny 'sudo hapi-watch-activate-driver' 'sudo-prefixed invocation'
+expect_deny 'nohup hapi-use-worktree foo &' 'nohup-prefixed invocation'
+expect_deny 'hapi-driver-status; hapi-use-worktree foo' 'after a semicolon'
+expect_deny 'hapi_stack_switch_yes=1 make something' 'confirmation env var anywhere'
+expect_deny 'hapi-driver-rebuild --build-web --activate' 'rebuild with --activate'
+# indirection hides the invoked word, so mention-is-enough must survive there
+expect_deny "bash -c 'hapi-use-worktree foo'" 'bash -c indirection'
+expect_deny "eval \"hapi-use-driver\"" 'eval indirection'
+expect_deny 'echo hapi-use-worktree | xargs -I{} {} foo' 'xargs indirection'
+
+# ...and reading the tooling must be allowed, which is the whole point.
+expect_allow 'grep -nE "pgrep" scripts/tooling/hapi-watch-activate-driver.sh' 'grep a tool by filename'
+expect_allow 'cat scripts/tooling/hapi-use-worktree.sh' 'cat a tool source'
+expect_allow 'ls -la scripts/tooling/hapi-use-driver.sh' 'stat a tool file'
+expect_allow 'wc -l scripts/tooling/hapi-driver-db-prep.sh' 'count a tool file'
+expect_allow 'git log --oneline -3 -- scripts/tooling/hapi-use-worktree.sh' 'history of a tool file'
+expect_allow 'for f in scripts/tooling/hapi-watch-activate-driver.sh; do wc -l "$f"; done' 'loop list naming a tool'
+expect_allow 'echo "run hapi-use-worktree to switch stacks"' 'prose mentioning a tool'
+
 echo "hapi-production-mutation-guard.test.sh: all patterns OK"

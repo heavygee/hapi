@@ -108,6 +108,50 @@ _hapi_build_preflight_bypass_match() {
     return 1
 }
 
+# Tools whose INVOCATION switches the live stack.
+_HAPI_STACK_SWITCH_TOOLS='hapi-driver-db-prep|hapi-use-worktree|hapi-use-driver|hapi-watch-activate-driver'
+
+# Does this command RUN a stack-switch tool, or merely NAME one?
+#
+# 2026-12-11: `grep -nE 'pgrep' scripts/tooling/hapi-watch-activate-driver.sh`
+# was refused as a stack switch. That is a read of a file whose NAME is a tool
+# name — and reading the tooling is how this seat diagnoses the tooling. The
+# git class was narrowed to targets on 2026-11-29 for exactly this reason; this
+# class never was, so it remained the guard's last pure text match. It cost
+# rounds of archaeology on the same night hapi-restart-hub's drain detector was
+# found doing the same thing to a --wake-prompt.
+#
+# Narrowed to invocation: a tool counts when its basename is the FIRST word of
+# some command in the string, after stripping env assignments and wrappers.
+# Indirection (bash -c, eval, xargs, ssh, source) hides the real first word, so
+# those keep mention-is-enough rather than being trusted. This narrows WHICH
+# invocations match, never which operations.
+_hapi_stack_switch_invocation_match() {
+    local lc="$1"
+    printf '%s' "$lc" | grep -qE "$_HAPI_STACK_SWITCH_TOOLS" || return 1
+
+    # Cannot see the invoked word through indirection — stay conservative.
+    if printf '%s' "$lc" | grep -qE '(bash|sh|zsh|ksh)[[:space:]]+-[a-z]*c|eval[[:space:]]|xargs|ssh[[:space:]]|(^|[[:space:]])source[[:space:]]|(^|[[:space:]])\.[[:space:]]'; then
+        return 0
+    fi
+
+    local segs seg first
+    segs="$(printf '%s' "$lc" | tr '\n;&|`(){}' '\n')"
+    while IFS= read -r seg; do
+        seg="${seg#"${seg%%[![:space:]]*}"}"
+        while [[ "$seg" =~ ^([a-z_][a-z0-9_]*=[^[:space:]]*|sudo|env|nohup|time|exec|command|setsid|stdbuf)[[:space:]]+ ]]; do
+            seg="${seg#"${BASH_REMATCH[0]}"}"
+            seg="${seg#"${seg%%[![:space:]]*}"}"
+        done
+        first="${seg%%[[:space:]]*}"
+        first="${first##*/}"
+        if [[ "$first" =~ ^(${_HAPI_STACK_SWITCH_TOOLS})$ ]]; then
+            return 0
+        fi
+    done <<< "$segs"
+    return 1
+}
+
 _hapi_production_mutation_match() {
     local c="$1"
     local lc
@@ -140,8 +184,15 @@ _hapi_production_mutation_match() {
     fi
 
     # Stack switch / promotion tooling
-    if printf '%s' "$lc" | grep -qE 'hapi-driver-db-prep|hapi-use-worktree|hapi-use-driver|hapi-driver-rebuild.*--activate|hapi-watch-activate-driver|hapi_stack_switch_yes=1'; then
-        _HAPI_MUTATION_REASON="stack-switch-tooling (db-prep / use-worktree / use-driver / --activate)"
+    if _hapi_stack_switch_invocation_match "$lc"; then
+        _HAPI_MUTATION_REASON="stack-switch-tooling (db-prep / use-worktree / use-driver / watch-activate — invoked)"
+        return 0
+    fi
+    # These two are dangerous as text wherever they appear: an --activate flag
+    # and the confirmation env var are not filenames, so mention-is-enough
+    # costs no legitimate reads.
+    if printf '%s' "$lc" | grep -qE 'hapi-driver-rebuild.*--activate|hapi_stack_switch_yes=1'; then
+        _HAPI_MUTATION_REASON="stack-switch-tooling (--activate / HAPI_STACK_SWITCH_YES)"
         return 0
     fi
 
