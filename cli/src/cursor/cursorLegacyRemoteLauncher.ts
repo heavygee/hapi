@@ -1,5 +1,5 @@
 import React from 'react';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
@@ -44,6 +44,9 @@ const STDERR_DISPLAY_LIMIT = 400;
 // In-memory stderr cap. Display only uses STDERR_DISPLAY_LIMIT chars; this is a
 // safety bound so a chatty `agent` failure cannot balloon CLI process memory.
 const STDERR_CAPTURE_LIMIT = 8_192;
+/** After a confirmed tree kill, bound how long we wait for stdio close before
+ *  publishing settlement so a stuck descendant pipe cannot block Archive. */
+const STOP_DRAIN_MS = Number(process.env.HAPI_CURSOR_STOP_DRAIN_MS) || 10_000;
 
 function getTransientBackoffMs(): number {
     const raw = process.env.CURSOR_LEGACY_TRANSIENT_BACKOFF_MS;
@@ -124,10 +127,33 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
     private abortController = new AbortController();
     private displayPermissionMode: string | null = null;
     private consecutiveTransientFailures = 0;
+    /** Live agent subprocess — kept across abortController swaps so a second
+     *  Stop can retry tree termination when the first kill did not confirm. */
+    private activeChild: ChildProcess | null = null;
+    /** Escalate to force kill on Stop retry after an unconfirmed soft kill. */
+    private stopKillEscalated = false;
+    /** Arm the post-Stop stdout drain bound only after tree kill confirms. */
+    private stopDrainArmed = false;
+    /** Invoked after a confirmed kill so a Stop retry can still bound drain
+     *  after the original abortController was replaced. */
+    private armActiveChildDrain: (() => void) | null = null;
 
     constructor(session: CursorSession) {
         super(process.env.DEBUG ? session.logPath : undefined);
         this.session = session;
+    }
+
+    /** Publish scoped settlement for call ids still open after a subprocess
+     *  drains. Used after Stop (and any exit that left tools unsettled) so
+     *  Archive does not stick on in_progress rows (#2668). */
+    private publishToolSettlements(settledCallIds: string[]): void {
+        if (settledCallIds.length === 0) return;
+        const settlement = convertAgentMessage({
+            type: 'turn_complete',
+            stopReason: 'cancelled',
+            settledCallIds,
+        });
+        if (settlement) this.session.sendAgentMessage(settlement);
     }
 
     public async launch(): Promise<RemoteLauncherExitReason> {
@@ -206,6 +232,10 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             logger.debug(`[cursor-remote] Spawning agent with args: ${args.join(' ')}`);
 
             session.onThinkingChange(true);
+            // Per-subprocess open ids so Stop can settle after stdout drains,
+            // including buffered tool_call starts that arrive between abort and
+            // close (#2668).
+            const processOpenToolCallIds = new Set<string>();
 
             try {
                 const { exitCode, stderr } = await this.runAgentProcess(args, session.path, (event) => {
@@ -228,12 +258,19 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                                     messageBuffer.addMessage(agentMsg.text, 'assistant');
                                     break;
                                 case 'tool_call':
+                                    processOpenToolCallIds.add(agentMsg.id);
                                     messageBuffer.addMessage(`Tool: ${agentMsg.name}`, 'tool');
                                     break;
                                 case 'tool_result':
+                                    processOpenToolCallIds.delete(agentMsg.id);
                                     messageBuffer.addMessage('Tool result', 'result');
                                     break;
                                 case 'turn_complete':
+                                    // Keep unmatched ids until subprocess close.
+                                    // A final `result` converts to turn_complete
+                                    // with no settlement IDs — clearing here would
+                                    // leave the close handler with nothing to
+                                    // publish (#2668).
                                     break;
                                 default:
                                     break;
@@ -267,6 +304,11 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 }
                 messageBuffer.addMessage(message, 'status');
             } finally {
+                // Settle after close/drain so a late buffered tool_call start
+                // between abort and close is included in settledCallIds.
+                const unsettled = [...processOpenToolCallIds];
+                processOpenToolCallIds.clear();
+                this.publishToolSettlements(unsettled);
                 session.onThinkingChange(false);
                 if (session.queue.size() === 0 && !this.shouldExit) {
                     sendReady();
@@ -288,20 +330,56 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 shell: process.platform === 'win32',
                 windowsHide: process.platform === 'win32'
             });
+            this.activeChild = child;
+            this.stopKillEscalated = false;
+            this.stopDrainArmed = false;
 
             let stderrCapture = '';
+            let settled = false;
+            let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
-            const abortHandler = () => {
-                killProcessByChildProcess(child, false).catch(() => {});
-                resolve({ exitCode: null, stderr: stderrCapture });
+            // Abort marks the turn cancelled but must NOT resolve early — wait
+            // for `close` (or the post-kill drain bound) so buffered stdout
+            // drains before settlement (#2668). Capture abort on a local flag:
+            // handleAbort replaces this.abortController after signalling, so
+            // reading the new controller's signal from `close` would miss it.
+            // Tree kill itself lives in handleAbort so a second Stop can retry
+            // against the same activeChild when the first kill is unconfirmed.
+            let aborted = false;
+            const runSignal = this.abortController.signal;
+            const armDrainBound = () => {
+                if (settled || drainTimer !== undefined || !this.stopDrainArmed) return;
+                drainTimer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    try { child.stdout?.destroy(); } catch { /* ignore */ }
+                    try { child.stderr?.destroy(); } catch { /* ignore */ }
+                    resolve({ exitCode: null, stderr: stderrCapture });
+                }, STOP_DRAIN_MS);
+                drainTimer.unref?.();
             };
-            this.abortController.signal.addEventListener('abort', abortHandler);
+            this.armActiveChildDrain = armDrainBound;
+            const abortHandler = () => {
+                aborted = true;
+                armDrainBound();
+            };
+            runSignal.addEventListener('abort', abortHandler);
 
             const cleanup = () => {
-                this.abortController.signal.removeEventListener('abort', abortHandler);
+                runSignal.removeEventListener('abort', abortHandler);
+                if (drainTimer !== undefined) clearTimeout(drainTimer);
+                if (this.activeChild === child) {
+                    this.activeChild = null;
+                    this.stopKillEscalated = false;
+                    this.stopDrainArmed = false;
+                    this.armActiveChildDrain = null;
+                }
             };
 
             child.on('error', (err) => {
+                if (settled) return;
+                settled = true;
                 cleanup();
                 reject(err);
             });
@@ -310,13 +388,18 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             // firing. Otherwise stderr from an agent that prints + exits quickly
             // (e.g. "Authentication required" → exit 1) can arrive after we
             // already classified the failure, turning a transient error into a
-            // dropped message.
-            child.on('close', (code, signal) => {
+            // dropped message. Stop also relies on this so settlement runs
+            // after the last buffered tool_call line is forwarded.
+            child.on('close', (code, _signal) => {
+                if (settled) return;
+                settled = true;
                 cleanup();
-                resolve({ exitCode: code, stderr: stderrCapture });
+                // Abort kills the child; treat that exit as a cancelled turn
+                // (exitCode null) rather than the kernel signal code.
+                resolve({ exitCode: aborted ? null : code, stderr: stderrCapture });
             });
 
-            const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+            const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
             rl.on('line', (line) => {
                 const event = parseCursorEvent(line);
                 if (event) {
@@ -432,10 +515,66 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
         if (leavingRemote) {
             this.session.queue.reset();
         }
-        this.session.onThinkingChange(false);
+
+        // Kill the live agent against activeChild — not only via the abort
+        // signal — so a second Stop can retry when the first tree kill did
+        // not confirm (descendant holding stdio, soft kill refused) (#2668).
+        const child = this.activeChild;
+        let stopped = !child?.pid;
+        if (child?.pid) {
+            let force = this.stopKillEscalated || leavingRemote;
+            const attempts = leavingRemote ? 2 : 1;
+            for (let i = 0; i < attempts; i += 1) {
+                try {
+                    stopped = await killProcessByChildProcess(child, force);
+                } catch (error) {
+                    logger.debug('[cursor-remote] Stop kill failed', error);
+                    stopped = false;
+                }
+                if (stopped) break;
+                force = true;
+                this.stopKillEscalated = true;
+            }
+            if (stopped) {
+                this.stopDrainArmed = true;
+                this.armActiveChildDrain?.();
+            } else if (leavingRemote) {
+                // Switch/Exit cannot hang forever on an open pipe — always arm
+                // the drain bound and surface the unconfirmed kill (#2668).
+                this.stopDrainArmed = true;
+                this.armActiveChildDrain?.();
+                this.messageBuffer.addMessage(
+                    'Exit: agent process still open after force kill — waiting for drain bound',
+                    'status'
+                );
+            } else {
+                this.stopDrainArmed = false;
+                this.messageBuffer.addMessage(
+                    this.stopKillEscalated
+                        ? 'Stop: agent process still open after force kill — press Stop again to retry'
+                        : 'Stop: agent process still open — press Stop again to retry with force',
+                    'status'
+                );
+            }
+        } else {
+            // No live child — still abort waiters; nothing to drain-bound.
+            this.stopDrainArmed = true;
+        }
+
+        // Keep thinking=true while the subprocess is still open so the web
+        // composer leaves Stop enabled for a retry (#2668). Clear only after
+        // confirmed termination (or when there was no child). Terminal leave
+        // always clears — the launcher is exiting regardless.
+        if (stopped || leavingRemote) {
+            this.session.onThinkingChange(false);
+        }
+
         this.abortController.abort();
         this.abortController = new AbortController();
         this.messageBuffer.addMessage('Turn aborted', 'status');
+        // Settlement waits for subprocess `close` (or the post-kill drain
+        // bound) inside runAgentProcess so late buffered tool_call starts are
+        // included (#2668).
     }
 
     private async handleExitFromUi(): Promise<void> {
