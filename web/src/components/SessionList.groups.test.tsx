@@ -434,6 +434,34 @@ describe('SessionList session groups', () => {
         expect(within(screen.getByTestId('pinned-section')).getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
         expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
+
+    it('reveals a blocked row the jump pill had to clear a search filter to reach (tiann/hapi#2730 amendment)', () => {
+        // `jumpToNextBlocked` clears the search query via a state setter,
+        // then (previously) called the reveal synchronously in the SAME
+        // call — but `groups` is a `useMemo` over THIS render's not-yet-
+        // cleared search state, so a target the search filtered out was
+        // also absent from `groups` on that exact call, and the reveal
+        // silently found nothing to expand.
+        Element.prototype.scrollIntoView = vi.fn()
+        renderList([
+            makeSession({ id: 'matches-search', active: true, updatedAt: 900, metadata: { path: '/work/other-proj', name: 'login helper', flavor: 'claude' } }),
+            makeSession({
+                id: 'filtered-out-blocked',
+                active: false,
+                updatedAt: 100,
+                metadata: { path: PROJECT_PATH, name: 'Totally unrelated name', flavor: 'claude' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(document.querySelector('[data-session-row-id="filtered-out-blocked"]')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'))
+
+        expect(document.querySelector('[data-session-row-id="filtered-out-blocked"]')).not.toBeNull()
+    })
 })
 
 function openLeaderMenu() {

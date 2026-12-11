@@ -4690,7 +4690,15 @@ export function SessionList(props: {
         // row that only has a lightweight index reference, with no action
         // menu of its own, would be a dead end; this makes the jump pill
         // land on the same interactive row a reference-row click does.
-        revealSessionContainer(target.id)
+        // NOT called here: `setSearchQuery('')` etc. above are state
+        // setters, and `groups` (read inside revealSessionContainer) is a
+        // `useMemo` over THIS render's not-yet-cleared filter state — a
+        // target excluded by the active filter would still be excluded
+        // from `groups` in this very call, so the reveal would silently
+        // find nothing (cold review, tiann/hapi#386). The pending-scroll
+        // effect below runs after the batched re-render commits, when
+        // `groups` has already recomputed with the filters actually
+        // cleared, and calls it there instead.
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4765,16 +4773,32 @@ export function SessionList(props: {
         }
     }
 
-    /** A Blocked-index reference row's click target (tiann/hapi#2730 amendment). */
+    /**
+     * A Blocked-index reference row's click target (tiann/hapi#2730
+     * amendment). `revealSessionContainer` runs from the pending-scroll
+     * effect below, not here — see the comment on `jumpToNextBlocked`.
+     * This path never clears filters itself, but the row still is not
+     * guaranteed mounted on this exact synchronous call (its directory may
+     * have just appeared via a prop update this click did not cause), so
+     * it gets the same post-render treatment for consistency.
+     */
     const revealBlockedReference = (sessionId: string) => {
         const target = blockedSectionSessions.find((session) => session.id === sessionId)
         if (!target) return
-        revealSessionContainer(sessionId)
         setPendingBlockedScrollId(sessionId)
     }
 
     useEffect(() => {
         if (!pendingBlockedScrollId) return
+        // Runs on every render while a scroll is pending, not just once:
+        // `groups`/`runningSessions`/`globalPinnedSessions` here are this
+        // render's values, so a target whose directory only appeared after
+        // `jumpToNextBlocked` cleared a filter is reachable the moment that
+        // clearing actually lands — unlike calling this synchronously
+        // inside the click handler, before React re-renders with it.
+        // Idempotent: every setter inside is gated on "is this already the
+        // target state" first, so repeating it across renders is safe.
+        revealSessionContainer(pendingBlockedScrollId)
         const container = scrollContainerRef.current
         // `:not([data-blocked-reference])` (tiann/hapi#2730 amendment): both
         // `jumpToNextBlocked` and a reference row's click now reveal the
@@ -4814,7 +4838,14 @@ export function SessionList(props: {
         // not just once (Blocked/Pinned were the only two destinations
         // before this, so these were never relevant here).
         collapseOverrides, filterCollapseOverrides, memberListOverrides, filterMemberListOverrides,
-        runningSectionCollapsed, pinnedSectionCollapsed
+        runningSectionCollapsed, pinnedSectionCollapsed,
+        // `revealSessionContainer` reads all of these — a target excluded
+        // by the active filter at click time was absent from `groups` on
+        // that render; this effect must re-run once clearing the filter
+        // actually lands and `groups` recomputes with the target back in
+        // it (cold review, tiann/hapi#386).
+        groups, runningSessions, globalPinnedSessions, sessionGroupLayout, groupMembersByLeader,
+        isFiltering, ephemeralFilter, folderSelectedId, rowHasWaitingMember, rowPreviewIsUnread, sessionPreviewLimit
     ])
 
     useEffect(() => {
