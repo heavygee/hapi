@@ -1,0 +1,94 @@
+# Durable Meta / specialist session pointers (fork-local).
+# Session UUIDs rotate on reconnect / flavor swap — update this file +
+# ~/.hapi/meta-daily.env together. Prefer chips with full UUIDs in chat.
+#
+# 2026-11-08: Cursor → Claude Opus (lockhouse Max) for Meta four;
+# labelling: Claude Sonnet (tight remit).
+
+schema: 1
+updated: "2026-11-08"
+flavor: claude-opus
+sessions:
+  tooling_meta:
+    name: tooling/meta bot
+    id: cbd1073e-4fd3-4f4a-bff8-cf9ba97bca6d
+    role: local kitchen / remat owner
+    superseded: 028d0a86-262e-4538-a735-92247d17cb5f
+    # Operator 2026-11-09: keep the superseded Cursor husk REACHABLE, do not
+    # hard-archive. It is the consultant for anything that surprises the
+    # current flavour. It answered what no doc did: restarts after a green
+    # hub/CLI remat are standing authority (the patient drain IS the quiet
+    # period), hard-archiving other sessions is NOT this seat's call, and
+    # long remats belong in `hapi job run --wake-on-terminal`. Its suggested
+    # CURSOR_AGENT audit then found a second landmine (lib/patient-drain.sh,
+    # 8e339eb83). Ping it with wake=true before inferring role behaviour
+    # from prose — docs described the prohibition, it described the practice.
+    consult_on_surprise: 028d0a86-262e-4538-a735-92247d17cb5f
+    # Operator 2026-11-09: this seat is swapped periodically. EVERY note from an
+    # outgoing holder gets encoded as POLICY or recorded as PRACTICE in
+    # docs/operator/tooling-meta-role.md before the handover closes. The seat's
+    # knowledge must not live in a session.
+    handbook: docs/operator/tooling-meta-role.md
+  # ─────────────────────────────────────────────────────────────────────────
+  # SEAT HANDOVER RULE — applies to EVERY seat below, not just tooling_meta.
+  #
+  # Added 2026-12-06 after a seat drifted out of its lane: the discovery seat
+  # found an upstream issue, then implemented the fix, pushed its own manifest
+  # entry, and asked the remat seat to compose it — collapsing four steps of
+  # estate policy into one session. The remat seat was the checkpoint and did
+  # not catch it.
+  #
+  # The rule tooling_meta already carries (see its comment above) is now
+  # general: a seat's knowledge must NOT live only in a session. Every seat
+  # gets `consult_on_surprise` pointing at its own recorded predecessor, and
+  # ping it with wake=true BEFORE inferring role behaviour from prose. Docs
+  # describe prohibitions; the predecessor describes practice.
+  #
+  # Measured when this was written: of 5 seats, ONE (tooling_meta) had both a
+  # handbook and a consultant. The other four had a `superseded:` id and
+  # nothing instructing anyone to read it — including the seat that drifted,
+  # whose predecessor 6ce7f124 was recorded and never consulted. That
+  # asymmetry was the documentation defect, not the absence of a policy:
+  # docs/tooling/new-feature-intake.md §0 already said "spawn, don't
+  # implement", and repo-root CLAUDE.md already pointed at it.
+  #
+  # `handbook:` is still missing for four seats. Each is owned by its seat
+  # holder to write — POLICY or PRACTICE, per the tooling_meta rule — and the
+  # remat seat deliberately did NOT author them on their behalf, because a
+  # handbook written by someone who has never held the seat is folklore with
+  # a filename. Flagged by the PR-watcher seat, which named the asymmetry in
+  # its own remit audit rather than being told about it.
+  # ─────────────────────────────────────────────────────────────────────────
+  pr_watcher:
+    name: meta - PR watcher
+    id: 1e32daba-7b7e-4955-9264-dde6e78723f3
+    role: upstream chips / Ready YES / MERGED briefs / wave unlock source
+    env: HAPI_META_SESSION_ID
+    superseded: 9f5f7e1d-d1d8-4d17-a668-0a0fdf4af685
+    consult_on_surprise: 9f5f7e1d-d1d8-4d17-a668-0a0fdf4af685
+    # handbook: docs/operator/pr-watcher-role.md   <- TO BE WRITTEN by this seat
+  triage:
+    name: meta HAPI triage/problems
+    id: 5225a255-2bcf-4750-a9b4-3387303b7ef2
+    role: estate/HAPI problem triage
+    superseded: a833f693-0b59-4913-b895-f010cbb311fa
+    consult_on_surprise: a833f693-0b59-4913-b895-f010cbb311fa
+  discovery:
+    name: upstream issue/pr discovery
+    id: 04c8e16c-4cf3-40f2-a76b-944bfc7e7da8
+    role: upstream issue/PR discovery specialist
+    # Discovery raises and SPAWNS; it does not implement, does not push its own
+    # manifest entry, and does not arrange the soup. See
+    # docs/tooling/new-feature-intake.md §0 (orchestrator owns 0-5, feature
+    # peer owns implementation). Violated 2026-12-06 — hence the rule above.
+    superseded: 6ce7f124-6240-4479-8dad-f2e27eb880a1
+    consult_on_surprise: 6ce7f124-6240-4479-8dad-f2e27eb880a1
+  issue_labelling:
+    name: Issue labelling (tiann/hapi)
+    id: 22fc4ba7-c166-4592-aeff-1340cb7ed230
+    role: daily taxonomy / low-impact judgment (tiann/hapi)
+    env: HAPI_ISSUE_LABELLING_SESSION_ID
+    flavor: claude-sonnet
+    superseded: f3c41205-ba17-465e-8964-8e46f190f208
+    consult_on_surprise: f3c41205-ba17-465e-8964-8e46f190f208
+    env_file: ~/.hapi/issue-labelling.env

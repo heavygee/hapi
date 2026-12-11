@@ -44,6 +44,11 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import {
+    SearchContentError,
+    formatSearchContentMatches,
+    searchSessionContent,
+} from "@/modules/searchContent/searchContent";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -107,10 +112,19 @@ export type HapiMcpToolName =
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
+    | 'search_content'
     | 'session_job'
     | 'session_waiting'
     | 'ack_blocked'
     | 'skill_lookup';
+
+const SEARCH_CONTENT_DESCRIPTION =
+    'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
+    'Uses this session\'s CLI credentials — never hand-mint a JWT (expired JWT previously returned an empty list, ' +
+    'indistinguishable from no matches). Optional sessionId scopes to one session. ' +
+    'Returns session id, name, timestamp, and snippet so you can inspect_peer / ping_peer next. ' +
+    'Query tip: short/common substrings match badly via trigram FTS (e.g. "Ian" hits Austral**ian**; ' +
+    '"home" hits every /home/ path) — prefer distinctive nouns. Auth/backend failures surface as errors, never [].';
 
 type StartHappyServerOptions = {
     /**
@@ -183,6 +197,7 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
  * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
  * `list_peers` stays allowed (discovery shortlist only).
+ * `search_content` stays allowed (transcript search; read-only hub REST).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
     return toolNames
@@ -383,6 +398,18 @@ function createHapiMcpServer(
         includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
     });
 
+    const searchContentInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(2).max(200).describe(
+            'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
+        ),
+        sessionId: z.string().min(1).optional().describe(
+            'Optional hub session id to scope search to one conversation.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 50, hub max 100).'
+        ),
+    });
+
     async function displayInlineMedia(
         args: { path: string; title?: string },
         mediaKind: 'image' | 'video' | 'media',
@@ -427,6 +454,14 @@ function createHapiMcpServer(
             description: CHANGE_TITLE_TOOL_DESCRIPTION,
             title: 'Change Chat Title',
             inputSchema: changeTitleInputSchema,
+            // Fires proactively with no user-stated trigger ("call once when the
+            // objective is clear") — unlike citation-triggered tools (ping_peer,
+            // inspect_peer, spawn_peer), there's no salient text in the user's
+            // own message to prompt a ToolSearch call if this were deferred.
+            // Cheap (~90 tokens): keep it resident under Claude Code's Tool
+            // Search so it's still reachable without an extra discovery round
+            // trip. https://docs.claude.com/en/docs/claude-code/mcp (Tool Search).
+            _meta: { 'anthropic/alwaysLoad': true },
         }, async (args: { title: string }) => {
             const response = await handler(args.title);
             logger.debug('[hapiMCP] Response:', response);
@@ -547,6 +582,8 @@ function createHapiMcpServer(
         description: DISPLAY_IMAGE_TOOL_DESCRIPTION,
         title: 'Display Image',
         inputSchema: displayImageInputSchema,
+        // Proactive, no user-stated trigger — see change_title's _meta comment above.
+        _meta: { 'anthropic/alwaysLoad': true },
     }, async (args: { path: string; title?: string }) => {
         logger.debug('[hapiMCP] Display image:', args.path);
 
@@ -581,6 +618,8 @@ function createHapiMcpServer(
         description: DISPLAY_VIDEO_TOOL_DESCRIPTION,
         title: 'Display Video',
         inputSchema: displayVideoInputSchema,
+        // Proactive, no user-stated trigger — see change_title's _meta comment above.
+        _meta: { 'anthropic/alwaysLoad': true },
     }, async (args: { path: string; title?: string }) => {
         logger.debug('[hapiMCP] Display video:', args.path);
 
@@ -615,6 +654,8 @@ function createHapiMcpServer(
         description: DISPLAY_MEDIA_TOOL_DESCRIPTION,
         title: 'Display Media',
         inputSchema: displayMediaInputSchema,
+        // Proactive, no user-stated trigger — see change_title's _meta comment above.
+        _meta: { 'anthropic/alwaysLoad': true },
     }, async (args: { path: string; title?: string }) => {
         logger.debug('[hapiMCP] Display media:', args.path);
 
@@ -876,6 +917,50 @@ function createHapiMcpServer(
         });
     }
 
+    mcp.registerTool<any, any>('search_content', {
+        description: SEARCH_CONTENT_DESCRIPTION,
+        title: 'Search Session Transcripts',
+        inputSchema: searchContentInputSchema,
+    }, async (args: { query: string; sessionId?: string; limit?: number }) => {
+        logger.debug('[hapiMCP] search_content:', args.query);
+        try {
+            const limit = args.limit ?? 50;
+            const result = await searchSessionContent({
+                query: args.query,
+                sessionId: args.sessionId,
+                limit,
+            });
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: formatSearchContentMatches(result, {
+                            query: args.query,
+                            maxRows: limit,
+                        }),
+                    },
+                ],
+                isError: false,
+            };
+        } catch (error) {
+            const message = error instanceof SearchContentError
+                ? error.message
+                : error instanceof Error
+                    ? error.message
+                    : String(error);
+            logger.debug('[hapiMCP] search_content failed:', message);
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Failed to search content: ${message}`,
+                    },
+                ],
+                isError: true,
+            };
+        }
+    });
+
 
     if (skillLookup) {
         registerTool('skill_lookup', {
@@ -953,6 +1038,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
+    // Fork tool: upstream's builder omits search_content and its rewrite removed
+    // the fork block that pushed it. Gated like the rest.
+    if (includeTool('search_content')) toolNames.push('search_content');
     if (!peerToolsDisabled) {
         for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);

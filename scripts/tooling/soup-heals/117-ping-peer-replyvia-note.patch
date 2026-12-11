@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HeavyGee <gc@lockhouse.systems>
+Date: Sun, 07 Dec 2026 06:05:00 +0000
+Subject: [PATCH] fix(soup): append the replyVia note to ping_peer's result text
+
+The schema-39 absorb promoted, then failed 4 tests in upstream's own
+startHappyServer.replyVia.test.ts. Not a flake: four related tests in one file,
+all covering the feature the merge touched.
+
+Producer kept, consumer lost. `const replyNote = await settleReply(args,
+result)` survived from upstream's side of its hunk, but both ping_peer result
+templates came from the fork's side, which has no `${replyNote}`. So the note
+was computed on every call and appended to nothing, and the tool returned plain
+delivery text. Measured: replyNote occurred ONCE in the merged file, three
+times in upstream's. The two template lines are otherwise byte-identical to the
+fork's — the trailing interpolation was the whole difference.
+
+WHY THIS IS A HEAL AND NOT A COMMIT ON THE WIP. I fixed it as a WIP commit
+first (34f3c3836), verified the file go from 4 failed to 5 passed, re-ran, and
+got the IDENTICAL four failures. The remat had reset the WIP and discarded the
+commit: `git merge-base --is-ancestor 34f3c3836 HEAD` -> false, replyNote back
+to 1 occurrence. rerere replays recorded CONFLICT resolutions, and this is not
+a conflict — it is a post-merge content fix, which only a heal survives. Third
+time this class has cost a cycle tonight (heals 115 and 116 were the first two)
+and the first time I walked into it with the lesson already written down.
+
+WHAT CAUGHT IT, because it matters for how much to trust typecheck here:
+nothing static could. An unused const is legal and both halves compiled with
+zero errors across hub and cli. Only upstream's own tests for the feature saw
+it — which is the argument for absorbing a feature's tests along with the
+feature rather than resolving them away.
+
+Exit condition: drop this heal once the fork's own copy of these two template
+lines carries ${replyNote}, at which point the merge stops dropping it.
+---
+diff --git a/cli/src/claude/utils/startHappyServer.ts b/cli/src/claude/utils/startHappyServer.ts
+index feecfdacb..8aac776c0 100644
+--- a/cli/src/claude/utils/startHappyServer.ts
++++ b/cli/src/claude/utils/startHappyServer.ts
+@@ -739,8 +739,8 @@ registerTool('display_image', {
+                         {
+                             type: 'text' as const,
+                             text: result.delivery === 'accepted'
+-                                ? `Accepted for ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId} — delivery shows in the recipient chat when its runtime consumes it${result.steerNote ? ` (${result.steerNote})` : ''}`
+-                                : `${result.delivery} to ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId}`,
++                                ? `Accepted for ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId} — delivery shows in the recipient chat when its runtime consumes it${result.steerNote ? ` (${result.steerNote})` : ''}${replyNote}`
++                                : `${result.delivery} to ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId}${replyNote}`,
+                         },
+                     ],
+                     isError: false,

@@ -1,0 +1,2099 @@
+# Daily driver manifest — CANONICAL RECIPE (edit here, commit on fork main).
+# Runtime mirror: ~/.config/hapi/driver-manifest.yaml via hapi-manifest-mirror-to-config.sh
+# Rebuild: hapi-driver-rebuild [--build-web] [--verify] [--activate]
+#
+# NEVER copy ~/.config → this file (inverted sync dropped open-PR layers — see
+# docs/plans/2026-08-18-overseer-brain-active-soup-drop-postmortem.md).
+#
+# Layer order matters. Each layer merges into driver/integration on top of base.
+# Top layer = last entry in this list.
+#
+# Drop layers when merged to upstream/main (rebuild warns if primary main is behind upstream).
+#
+# DB schema:
+#   The hub's SQLite store has FORWARD step-migrations only (v1 -> v2 -> ... -> N).
+#   Layers that bump SCHEMA_VERSION (e.g. feat/companion-fcm-push-api v9 -> v10)
+#   auto-migrate the live DB forward at hub startup. Going BACKWARDS (e.g. pure
+#   upstream/main) requires hapi-driver-db-prep.sh (auto-invoked by hapi-use-worktree)
+#   which knows the known reverse SQL (v10 -> v9 = drop fcm_devices + indexes).
+#   Always backs up ~/.hapi/hapi.db before any change.
+#
+# 2026-06-12 manifest sweep:
+#   * 1 layer dropped: feat/web-terminal-autofocus -> PR #876 MERGED 2026-06-11.
+#   * Base advances to upstream/main @ 93d00414 (post v0.20.2 release: includes
+#     #876 terminal-autofocus, #877 migrator path-priority fix, #879 Claude
+#     'auto' permission mode).
+#   * Soup goes 6 layers -> 5.
+#
+# 2026-06-11 manifest sweep:
+#   * 3 layers dropped - all merged upstream 2026-06-10:
+#       fix/runner-systemd-self-restart-resilience  -> PR #814 MERGED
+#       spike/cursor-legacy-to-acp-migrator         -> PR #844 MERGED (upstream absorbed our fork spike)
+#       fix/cursor-acp-legacy-fallback              -> DROP: the one unique commit (ACP→legacy
+#           fallback in cursorRemoteLauncher.ts) is now redundant. PR #844 adds
+#           maybeAutoMigrateLegacyCursorSession() which migrates legacy sessions to ACP
+#           before the ACP launcher is even invoked, so the fallback never triggers.
+#           Rest of branch (tooling/docs) already on main.
+#   * Soup goes 8 layers -> 5.
+#
+# 2026-06-08 manifest sweep (post upstream sync to v0.20.1 / 1f92a31b):
+#   * 9 layers MERGED upstream in the last ~24h - dropped en masse:
+#       fix/voice-flavor-labels-680                    -> PR #815 MERGED
+#       feat/scratchlist-v1.1-composer-drawer          -> PR #798 MERGED
+#       fix/markdown-single-dollar-katex               -> PR #805 MERGED
+#       fix/cursor-wrapper-requeue-on-transient-exit   -> PR #823 MERGED (Peer A)
+#       fix/preserve-cursor-session-id-on-crash        -> PR #825 MERGED (Peer C)
+#       feat/hub-session-reopen-endpoint               -> PR #826 MERGED (Peer B)
+#       swear01/fix/cursor-model-picker-831-832        -> PR #835 MERGED (swear01)
+#       swear01/fix/cursor-session-sidebar-dedup-833   -> PR #836 MERGED (swear01)
+#       swear01/fix/cursor-resume-pregister-metadata-834 -> PR #837 MERGED (swear01)
+#   * Soup goes 14 layers -> 5.
+#
+# 2026-06-06 manifest sweep (post upstream-sync df2351a):
+#   * voice-selection-all-backends MERGED upstream as #742/#743 (a812a51) - removed.
+
+# 2026-06-17 manifest note (pre-rebuild):
+#   * Base advances to upstream/main @ c311afdd (post v0.20.2: #904 Codex fast mode,
+#     #886 bind imported Codex sessions to matching machine). No soup layers merged
+#     upstream since last rebuild - all 25 layers retained.
+#   * #942 layer switched pr:942 -> branch:feat/claude-session-import because PR head
+#     lives on dzshzx/hapi (rebuild pr: resolver only fetches origin/). Refresh that
+#     branch from dzshzx before each rebuild. #945 stays directly after #942.
+
+# 2026-06-18 manifest sweep (post upstream @ 02a0aa67):
+#   * 10 layers dropped - merged upstream 2026-06-17..18:
+#       feat/gfm-table-repair-only                 -> #902
+#       feat/cursor-detect-inline-model-errors     -> #871
+#       feat/session-list-rich-tooltips              -> #941
+#       feat/cursor-picker-ios-nested                -> absorbed on upstream/main
+#       feat/pwa-share-target                        -> #933
+#       feat/pwa-update-prompt                       -> #946
+#       fix/runner-systemd-killmode-process          -> #928
+#       fix/web-inactive-send-error                  -> #922
+#       fix/mcp-stateful-http-transport              -> #944
+#       spike/issue-917-idle-exit-test               -> #948
+#   * Soup 25 -> 15 layers. Base @ upstream/main 02a0aa67.
+
+# 2026-06-19 manifest sweep (post upstream @ 2ab3b398):
+#   * 2 layers dropped - merged upstream 2026-06-19:
+#       fix/hub-restart-cleanup-bundle             -> #923 (hub-restart cascade bundle)
+#       feat/session-view-toggles                    -> #952 (session header files/outline toggles)
+#   * Soup 20 -> 18 layers. Base @ upstream/main 2ab3b398.
+#   * 2026-06-20: dropped fix/soup-codex-sse-metadata-collision — branch was a
+#     driver/integration merge-tip (not a single-file fix); useSSE fixup now
+#     lives on fix/soup-typecheck-followups. Soup 18 -> 17 layers.
+
+# 2026-07-14 manifest sweep (post upstream @ 87f5c78ab / #1031):
+#   * feat/mermaid-lightbox-737 -> #741 MERGED 2026-07-11 (branch ref gone; hard-fail)
+#   * feat/file-markdown-preview -> #957 MERGED 2026-07-11 (product files identical)
+#   * Soup 31 -> 29 layers. Base advances via rebuild to include #1031.
+#   * Keep fix/soup-markdown-standalone-cast (NonNullable pre/code casts still
+#     needed for soup typecheck; not in upstream #957 tip).
+
+# BASE ADVANCE 2026-07-31 (meta remat, session 9f5f7e1d): base returned to
+# upstream/main (@ 39da5c4b) at wave-clear w-1228/w-1271, per the recovery pin's
+# own follow-up. The prior pin (bc543dc49) replayed rerere cleanly during the
+# post-#1271 recovery; now that upstream carries #1228 (rich composer @-mentions +
+# the search-collapse sidebar toolbar) and the dogfood/model-error layers merged
+# upstream or were dropped, re-resolving SessionList/router against live upstream
+# folds the double-toolbar merge artifact into ONE toolbar and lets
+# feat/fue-rich-composer-mentions rebase cleanly (its author base is now in HEAD).
+# Rerere will re-record fresh resolutions against the new base in one pass.
+# Soup compose base (2026-10-06): fork origin/main — utensils + finished fork
+# product flow into soup via tip-forward. Feature layers stay thin tips for
+# in-flight work only. Upstream PR branches still cut from upstream/main.
+# Kill criterion: utensil add/add fights weekly → PRIMARY sole utensil writer.
+base: origin/main
+
+layers:
+
+# 2026-07-14 soup rematerialize unblock (meta):
+#   Six fat tips carried stale FCM-owned paths; after FCM tip moved,
+#   rematerialize died on docs/api/native-companion-contract.md AA at
+#   overseer-inbox layer. Repointed to soup/*-nofcm tips that sync those
+#   paths to feat/companion-fcm-push-api. Durable fix: peers rebase
+#   overseer/PR branches onto upstream/main (thin tips) and drop soup/*-nofcm.
+  # DROPPED 2026-07-27: feat/companion-fcm-push-api MERGED UPSTREAM as PR #803
+  # (226b2d066, 2026-07-27). Companion pairing + FCM device registry on main.
+  # Native Android/Wear companion: FCM device registry + optional hub push channel.
+  # NOTE: was SCHEMA_VERSION bump — now upstream. Reverse SQL still in db-prep if needed.
+  # - branch: feat/companion-fcm-push-api
+
+  # DROPPED 2026-07-14: feat/mermaid-lightbox-737 MERGED UPSTREAM as PR #741
+  # (65e1708, 2026-07-11). Branch ref deleted; work is on upstream/main.
+
+  # #829 - mermaid parse-failure feedback: hub detects unrecognised mermaid
+  # diagram types and emits a synthetic <render-issue> user message back to
+  # the agent so it can self-correct. Hub+cli only, no SCHEMA bump.
+  - branch: feat/mermaid-parse-failure-feedback
+
+  # Codex budget gauge (tiann/hapi#1901 — thin re-thin of #847).
+  # DROPPED 2026-10-12 (operator): feat/codex-budget-gauge — remat tip-forward
+  # conflict poison; not worth soup babysit. Upstream tip still OPEN as tiann/hapi#1901
+  # if wanted later; do not resurrect without operator ask.
+  # Was: Ring + popover Codex budget gauge (metadata.codexUsage + SSE); umbrella #846 / #1901.
+  # - branch: feat/codex-budget-gauge
+
+  # Bridge: FCM sendModelError for wrist push on model errors (#878).
+  # MUST be thin tip on upstream (or post-#803 base) — was on companion-fcm tip —
+  # do NOT re-merge old FCM/push files (NativeFallbackProbe 5-arg constructor
+  # was removed in 8f870516; stale merge-tips poison every soup rebuild).
+  # Tip 2026-07-27: d1c4294a3 — sendModelError-only on upstream/main (post #803 FCM).
+  # Fat tip bak: backup/cursor-model-error-fcm-bridge-fat-pre803 (e2d5a294c on pre-squash FCM).
+  # Refresh: git -C worktrees/cursor-model-error-fcm-bridge reset --hard upstream/main && cherry-pick d1c4294a3
+  #   (or cherry-pick e2d5a294c / historically 64583aa7). Kill criterion: diff vs upstream/main -- hub/src/fcm
+  #   is only sendModelError (+test). Issue #878 still open; no upstream PR absorbed this yet.
+  - branch: soup/cursor-model-error-fcm-bridge
+
+  # DROPPED 2026-08-04: feat/sse-patch-extend-session-state MERGED as #897
+  # (structured SSE patches for todos/teamState/metadata/agentState; closes #895 /
+  # second half of #884). Rematerialize once wave cleanup done.
+
+  # Cursor flat-mode model picker: 'Default' radio was empty even when the
+  # session was actively running ACP default[] (heavygee/hapi#46, PR #47).
+  # Root cause: SessionChat only forwarded selectedModelBase in dual mode;
+  # flat mode (current state since HAPI doesn't declare parameterizedModelPicker)
+  # fell back to model === option.value, and session.model is null after the
+  # launcher pins default[], so null === 'auto' failed on every row.
+  # Fix drops the mode === 'dual' gate in two places in SessionChat.tsx.
+  # Web-only diff, no SCHEMA_VERSION bump, no behavior change for dual mode.
+  # Topmost layer for cheap rollback via atomic web swap.
+  # 2026-06-15: previous QUEUED note resolved by swapping
+  # feat/mermaid-table-patch-loop -> feat/gfm-table-repair-only (slim cherry-pick
+  # of just the GFM table commit, no mermaid-diagram.tsx touch).
+  - branch: fix/cursor-flat-picker-default-highlight
+
+  # DROPPED 2026-07-29: soup/scratchlist-attachments-v22-v12 MERGED as #1205
+  # (scratchlist v2.2 hub attachments / #921). Rematerialize once wave cleanup done.
+
+  # Soup-only type-narrowing followups. 2026-06-16 spawn (backup-agent
+  # during full-soup-restore after a botched reset-and-merge round). Two
+  # one-liner narrowings in `hub/src/tunnel/tlsGate.ts` (PeerCertificate.CN
+  # is string | string[]) and `hub/src/web/routes/guards.ts` (Hono
+  # c.req.param is string | undefined). upstream/main typechecks clean
+  # WITHOUT these fixes, but the layered manifest soup resolves a
+  # different transitive @types/node (or peer dep) that surfaces the
+  # wider types. Not appropriate upstream as-is - paves over a soup-only
+  # type drift; belongs here until the underlying lockfile drift is
+  # diagnosed. Both fixes are also correct standalone hardening
+  # (typeof guard rejects multi-CN certs; explicit 400 for missing
+  # path param instead of confusing 404 cascade).
+  # Soup typecheck followups — THIN layer only (4 commits on layer-7 tip).
+  # Was a stale driver/integration merge-tip; never re-merge full FCM/push stack.
+  # Refresh: reset to driver-after-L7, cherry-pick b804c6da..600227c0 only.
+  # PARKED 2026-07-28 — OWNER FIX REQUIRED (typecheck-followups peer). Meta must NOT
+  # leave parked to green rematerialize. Tip fat with scratchlist vs upstream #896
+  # (14-file storm). Intended thin delta was tlsGate+guards only — re-thin or drop
+  # if upstream/main typechecks clean in soup. Was: fix/soup-typecheck-followups.
+  # - branch: fix/soup-typecheck-followups
+
+  # #915 architectural fix Tier B - issue tiann/hapi#929. 2026-06-16 spawn
+  # (same backup-agent). Soup-only iteration; upstream PR HELD until
+  # tiann/hapi#928 lands. Single-file change in cli/src/runner/run.ts:
+  # at the late-webhook orphan handler, instead of unconditionally
+  # SIGKILL'ing webhooks for unknown runner-spawned PIDs, check process
+  # liveness. Dead PID -> no-op (the timeout handler already tree-killed
+  # it - existing behavior, unchanged). Alive PID -> adopt: build a
+  # TrackedSession entry without childProcess and store in
+  # pidToTrackedSession so subsequent webhooks update normally and
+  # stopSession (line 659) falls into the no-childProcess branch and
+  # uses killProcess(pid). Adopted-orphans are the post-restart survivors
+  # that KillMode=process (Tier A) lets live across runner restarts -
+  # without this layer the new runner kills them anyway on first webhook.
+  # No SCHEMA_VERSION bump. Drop this layer + remove the upstream-PR-hold
+  # once #928 merges.
+  - branch: feat/tier-b-reattach-orphan-runner-children
+
+  # XR Garden — spatial agent orbs at /garden (operator fork-only, NOT upstream).
+  # 2026-06-16: first-class soup layer. Source branch feat/garden-route in
+  # ~/coding/hapi/worktrees/garden-route (canonical worktree).
+  #
+  # Web-only: R3F/WebXR lazy route, voice bridge (VoiceBackendSession),
+  # gaze dwell focus, sticky attention, per-orb voice persona, engine HUD.
+  # Merges last (topmost) for cheap rollback via hapi-driver-rollback-web.
+  #
+  # Share target (/share) is on upstream/main (#933). Garden merges atop it.
+  # on non-driver/* and non-garden/* refs — this layer never goes upstream.
+  #
+  # Operator dogfood: http://<hub>/garden → Enter VR (Quest browser).
+  # Drop when a plugin system or upstream home exists.
+  #
+  # Un-parked 2026-07-24 (meta): re-thinned onto upstream/main @ v0.23.4
+  # (8eac26726). Tip cc71cc048 — GardenXrEntryChip in sessions list header
+  # (router.tsx), App provider+overlay host, web/src/garden/* preserved.
+  # Parked tip bak: feat/garden-route-parked-5d256086. Local-only ref OK
+  # (pre-push blocks garden/* on non-daily origin branches).
+  # RETIRED 2026-12-01 (operator: "we don't need the garden layer anymore").
+  # Commented, not deleted: the branch and its parked tip still exist, so this
+  # is reversible by uncommenting. Garden CODE remains in the live tip — tip-forward
+  # never resets to base, so retiring the layer stops it being re-composed but does
+  # not strip it from the running soup. Removing it from the soup is a separate job.
+  # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
+  # commit, or every future compose would fail demanding a deliberately dropped feature.
+  # - branch: driver/garden-route
+
+  # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
+  # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
+  # on Claude-resume tip commits; claudeDesktop + Claude tab live in #945 tip).
+  # Never soup this layer alongside picker (ancestry broken / conflict hell).
+  # Never soup raw dzshzx:feat/claude-session-import (CONFLICTING + trellis).
+  # Heavygee branch tip 2424b42a5 kept for optional Claude-only hygiene only.
+  # See brief § CLAUDE FINAL DISPOSITION.
+  # - branch: feat/claude-session-import  # RETIRED: subsumed by #945 soup layer
+
+  # Multi-agent session import (#945) — SOLE soup layer (Claude+Codex+Cursor).
+  # Tip 67f01d6b2 (2026-11-12); agentImport.tooltip; includes #942 product surface.
+  # Hub+web+cli → --build-web + hapi-restart-hub. dogfooded merge path stamped.
+  # Brief: docs/plans/peer-briefings/2026-07-24-peer-942-945-import-picker-rebase.md
+  # Worktree: agent-import-picker. Drop when upstream #945 merges.
+  # Heals 52/53/54 parked while this cluster is souped.
+    #
+    # DROPPED 2026-11-24: MERGED upstream as tiann/hapi#945 (squash 6b4fc8249).
+    # Base tip-forward absorbs it from upstream/main; keeping the layer would
+    # double-apply / conflict — which this entry's own "drop when #945 merges"
+    # note anticipated. Verified by CONTENT, not by the merge notice: 9 of 14
+    # distinctive identifiers the layer adds (NO_ONLINE_MACHINE_ERROR,
+    # CURSOR_IMPORT_NAMESPACE_ERROR, IMPORT_LIMIT, acpRoot, acpMetaPath,
+    # DEFAULT_{INIT,LIST,LOAD}_TIMEOUT_MS, NO_CURSOR_SESSION_SELECTED_ERROR) are
+    # ABSENT at merge-base a2a79b4a6 and PRESENT in upstream/main; the other 5
+    # pre-existed and merely gained usages. Absence-at-base is the half that
+    # proves it — presence upstream alone would prove nothing, which is the
+    # discriminator this absorb has been bitten by before.
+    # Heals 52/53/54 stay parked (already .parked): they were parked because
+    # this cluster was souped, and the content now arrives from upstream.
+    # - branch: feat/agent-session-import-picker
+
+  # Session list/header context menu: Copy reference for cross-session citation.
+  # tiann/hapi#950. Web-only; topmost for cheap rollback via atomic web swap.
+  # Worktree: ~/coding/hapi/worktrees/session-copy-link @ feat/session-copy-link
+  # DROPPED 2026-07-24 (v0.23.4 wave): merged upstream as #1144 (b7f1f4390
+  # "feat(web): copy session reference from context menu"). Feature now upstream.
+  # - branch: feat/session-copy-link
+
+  # 2026-07-14 thin rematerialize (meta): collapsed fat soup/overseer-*-nofcm
+  # tips into Step3 umbrella + thin replay. Peers ACKed (#22/#23 stand down;
+  # replay @ 96c8e7bf4). See docs/plans/peer-briefings/2026-07-14-overseer-thin-tip-receipts.md
+  # Overseer umbrella (thin): events(#22)+inbox(#23)+readonly entity Step3 + Session Log.
+  # Tip 4cb90c23f on upstream/main, ahead=1, zero FCM paths. Replaces fat
+  # fix/overseer-inbox-stale-noise + feat/overseer-readonly-entity soup tips.
+  - branch: feat/overseer-readonly-entity
+
+  # 2026-07-16: invisible AGENT_NOTIFY_SUMMARY contract (PR #81). Thin tip on
+  # feat/overseer-readonly-entity @ 4cb90c23f (d8e20c7b7, +5 files). Shared
+  # collapseRepeats/matchNotifySummaryLine + stripAgentContract; web strip at
+  # assistant-runtime. Raw stays in store for overseer. Needs hard-reload +
+  # hapi-restart-hub (shared). Drop when upstream. Worktree:
+  # ~/coding/hapi/worktrees/overseer-contract-invisible
+  - branch: feat/overseer-contract-invisible
+
+  # 2026-07-24: overseer Half-B summary emission, STACKED on contract-invisible.
+  # fork-only (PR #86/#87, DO NOT upstream). emit = CLI: Cursor emits
+  # AGENT_NOTIFY_SUMMARY via a transient .cursor rule overlay (cursorNotifyRuleOverlay
+  # + cursorAcpRemoteLauncher, +4 files @ 9ef024260). CLI change → needs
+  # hapi-restart-hub to take effect (runner rebuild). Worktree: overseer-summary-emit.
+  - branch: feat/overseer-summary-emit
+
+  # fallback = hub-only: synthesize a per-turn overseer event when no summary line
+  # emitted (overseerEventRecorder +3 files @ db755c723). Stacked on summary-emit.
+  # KILL-CRITERION: watch overseer inbox after restart — if fallback fires on turns
+  # that DID emit a summary (event spam), gate/back-out (topmost = cheap rollback).
+  - branch: feat/overseer-summary-fallback
+
+  # 2026-07-24 Piece 3 (fork PR #88): session-summary systemPrompt wiring for
+  # Claude/Codex/Grok/OpenCode + debug events/inbox relative dates.
+  # Tip 62a556f87 on feat/overseer-summary-fallback (keeps SKILL_LOOKUP inside
+  # wrap — do not drop skill when editing these prompts). MUST sit immediately
+  # after fallback. CLI+web → rematerialize needs --build-web + hapi-restart-hub.
+  # NOT in this layer: kimi/pi/generic-ACP (#89 next phase).
+  - branch: feat/overseer-summary-flavors-and-dates
+
+  # 2026-07-24 #90 Option A (fork PR #91): opt-in OpenAI-compatible LLM summary
+  # fallback when AGENT_NOTIFY_SUMMARY missing. Default OFF
+  # (HAPI_OVERSEER_LLM_FALLBACK). chat-completions + responses adapters;
+  # full-turn text; attn=0 Session Log only; heuristic fallthrough.
+  # Tip d0a04da2d on feat/overseer-summary-flavors-and-dates. Hub(+cli skill
+  # restore for stacked typecheck) → hapi-restart-hub after rematerialize.
+  # Worktree: overseer-llm-fallback.
+  - branch: feat/overseer-llm-fallback
+
+  # 2026-07-30: overseer text-converse — modality-agnostic conversation core +
+  # Settings debug chat panel (Stage 0 read-only). Based on feat/overseer-readonly-entity
+  # (4cb90c23f); adds shared/overseerConverse, hub/src/overseer/{brainClient,converse,
+  # runOverseerTool}, POST /api/overseer/converse, web Settings "Talk to the Overseer
+  # (text · debug)" panel. NEEDS OVERSEER_BRAIN_URL + OVERSEER_BRAIN_MODEL in
+  # /var/lib/hapi/hub.env (the hapi-hub-oos.service EnvironmentFile; HAPI_HOME=/var/lib/hapi
+  # — NOT ~/.hapi/hub.env) + hapi-restart-hub. oos-llm 27B: https://oos-llm.tail9944ee.ts.net/v1 model=main.
+  # COLLISION WATCH: appends overseerConverse() to the ApiClient tail in web/src/api/client.ts
+  # (same tail as scratchlist/inbox methods) — may need rerere/band-aid. Also edits
+  # hub/src/web/routes/overseer.ts + web/src/routes/settings/about.tsx.
+  # Verified live end-to-end vs the 27B brain. Worktree: overseer-text-converse. Tip d67b9f56f.
+  - branch: feat/overseer-text-converse
+
+  # 2026-07-31: overseer open-loops lens (PR #100) — "what am I forgetting?"
+  # cold-open-loops view. Adds 8th read-only tool query_open_loops + system-prompt
+  # tweaks (two-axes framing + priority lower-is-higher fix). Read-only
+  # entity/shared/prompt only; additive store query, no DDL / no schema-version
+  # step. STACKS ON feat/overseer-text-converse (must sit immediately after it).
+  # No env change (reuses the converse OpenAI-profile env). Tip 6792bea07
+  # (adds detail:'lean'|'full' knob + lean session-tool projections, H1/H2/H4).
+  - branch: feat/overseer-open-loops
+
+  # 2026-07-31: overseer dispositions write-path keystone (PR #102). Adds the
+  # disposition write path: ADD COLUMN migration on inbox_operator_actions +
+  # new reader fns + snapshot population inside recordInboxOperatorAction.
+  # STACKS ON feat/overseer-open-loops (must sit immediately after it). Tip
+  # 3b6873b38. Shared surface with ingest stack (#99) is ensureOverseerInboxSchema
+  # in hub/src/store/inboxItems.ts: #102 appends ADD COLUMN + bucket index, #99
+  # appends sweepDecayedTerminalItems/backfillInboxDerivedFields — additive,
+  # order-independent, final init fn must union BOTH sets (no ordering constraint).
+  # Gates green: hub 559 + shared 170, tsc clean.
+  - branch: feat/overseer-dispositions
+
+  # Overseer replay harness (thin): harness+CI+fixtures only. Tip 96c8e7bf4,
+  # ahead=1, zero FCM. Stack after umbrella; no substrate in this tip.
+  - branch: feat/overseer-replay-harness
+  # DROPPED 2026-07-14: fix/soup-inbox-client-methods + fix/soup-sync-engine-collision
+  # obsolete once feat/overseer-readonly-entity thin tip + FCM/scratchlist layers union via rerere.
+
+  # 2026-07-25 slices A+B: channel-only POST /api/system-events ingest +
+  # hapi-meta-daily --emit-events (default off), with chatty-first inbox
+  # promotion for contribution-state transitions. Tip 2e318cfec, merges
+  # feat/overseer-readonly-entity (substrate) so it must sit after that layer.
+  # sourceKind pinned to channel; fingerprinted idempotency/dedupe keys;
+  # failed POSTs preserve emit + GitHub notification cursors for retry.
+  # KILL-CRITERION (ADR-001): if a channel event ever surfaces as a system
+  # message in a WORKER transcript, drop this layer immediately — the whole
+  # point is that operator-facing channel state stays invisible to agents.
+  # Spec: docs/plans/2026-07-25-contrib-state-event-ingest-spec.md
+  # Worktree: ~/coding/hapi/worktrees/contrib-state-ingest
+  - branch: feat/contrib-state-channel-ingest
+
+
+  # DROPPED 2026-06-19: fix/soup-garden-react-import was a driver/integration
+  # merge-tip branch (not a single-file fix). Layer 17 merge reintroduced stale
+  # push-channel tests and blocked rebuild. feat/garden-route @ 6baf0e39 already
+  # imports lazy/Suspense; driver post-L16 has the fix — layer obsolete.
+
+  # Wave 1 #22 + Wave 2 #23 - overseer events substrate + inbox, STACKED (the inbox
+  # branch is rebased onto and CONTAINS the events branch — one layer brings both).
+  # AGENT_NOTIFY_SUMMARY → SQLite events + deleted_sessions tombstone + dumb-v1 inbox.
+  # SCHEMA NOTE RESOLVED 2026-06-20: additive tables are init-gated (CREATE TABLE IF NOT
+  # EXISTS at store init, registered in SOUP_V11_TABLES) and no longer OWN a SCHEMA_VERSION,
+  # so the prior v11 collision with soup/scratchlist-v2-v11 is gone — no v12 renumber needed.
+  # To roll back inbox but keep events, repoint this layer to feat/overseer-events-substrate.
+  # 2026-06-21: repointed forward to fix/overseer-inbox-stale-noise — that branch is
+  # feat/overseer-inbox-substrate + a hub-only 1-liner making the hub-inferred `stale`
+  # silence sweep captured-only (attention_candidate 0) instead of auto-promoting one
+  # inbox item per idle session ("narrating log file" flood). The inbox tip stack is
+  # now events(#22) ← inbox(#23) ← stale-noise fix. Belongs upstream in #22's sweep;
+  # rebase the whole overseer stack onto upstream/main (drops garden) before PR. To roll
+  # back the stale fix only, repoint this layer back to feat/overseer-inbox-substrate.
+
+  # Step 2.75 (PR #55) - overseer replay harness v0 + CI gate + one-boss invariant
+  # stub. Stacked on fix/overseer-inbox-stale-noise. Adds hub/src/overseer/* (new
+  # files: replayHarness, oneBossInvariant), test/fixtures/overseer-replay/* (12
+  # golden §6 scenarios incl. stale-captured-only), .github/workflows/overseer-replay.yml.
+  # Pure test/CI substrate - no runtime wiring, no schema. 19/19 tests green
+  # (verified 2026-06-21). To roll back, drop this layer; stale-noise tip unaffected.
+
+  # Step 3 (PR #56) - read-only Overseer entity + 7 query tools + voice route
+  # (descriptor scaffold, no stt-tts dep). Stacked on fix/overseer-inbox-stale-noise.
+  # Adds hub/src/sync/overseerEntity*, hub/src/web/routes/overseer*, shared/src/
+  # overseerEntity*; modifies store/{events,inboxItems,eventStore}, syncEngine,
+  # web/server, shared/index. INFORM-ONLY - no dispatch/confirm/mutation (Step 4 owns
+  # dispatch). 24/24 tests green (verified 2026-06-21). New files vs #55, no file
+  # overlap - merges clean. To roll back, drop this layer.
+
+  # Soup band-aid (2026-06-22): the multi-layer merge auto-merged web/src/api/client.ts
+  # but semantically DROPPED the overseer client block (fetchSystemEvents,
+  # fetchInboxItems, recordInboxOperatorAction) - both the overseer-inbox layer and
+  # soup/scratchlist-attachments-v22-v12 append methods at end of the ApiClient class,
+  # and the 3-way kept scratchlist's tail. Symptom: live Attention-inbox debug panel
+  # threw "e.fetchInboxItems is not a function" + showed 0 items. This layer (based off
+  # the scratchlist soup tip) re-adds the three methods after the voice-token methods so
+  # they survive. Server endpoints already souped/live. MUST sit after the overseer +
+  # scratchlist layers. Drop once the soup process resolves the client.ts merge durably.
+
+  # Soup band-aid (2026-06-22): syncEngine + store union for overseer/scratchlist
+  # collision. Full events/inbox/entity substrate + scratchlist v2.2 attachment
+  # methods merged into one thin layer (308bf0d1). MUST sit after inbox-client-methods.
+  # Watch rerere on rebuild — may double scratchlist blocks; forget + re-resolve if so.
+
+  # DROPPED 2026-07-14: feat/file-markdown-preview MERGED UPSTREAM as PR #957
+  # (a82dd490, 2026-07-11). Product files identical to upstream/main.
+
+  # DROPPED 2026-08-08: feat/cross-flavor-inline-images absorbed by upstream
+  # #1405 (b7f52f58c feat(media): add audio and file display). Fork #958 closed
+  # empty-vs-main. Product media path now on upstream/main (display_image /
+  # display_video / display_media + ~/.cursor MCP overlay).
+  # - branch: feat/cross-flavor-inline-images
+
+  # DROPPED 2026-07-27: fix/scratchlist-exit-after-queue-send MERGED as
+  # tiann/hapi#960 (squash 311e0cef5 "exit scratchlist mode after successful
+  # promote-to-queue send"). Peer cleaned branch+worktree; layer removed for
+  # next wave rematerialize. Was: #959 tracking / web-only handlePromoteToQueue.
+  # - branch: fix/scratchlist-exit-after-queue-send
+
+  # DROPPED 2026-07-03: fix/soup-markdown-renderer-types (stale merge-tip; gemini
+  # modify/delete after upstream #953). Commits live on feat/file-markdown-preview,
+  # feat/cursor-detect-inline-model-errors, soup/scratchlist-attachments-v22-v12.
+
+  # Skip runner version-handoff integration test when handoff is disabled (systemd/settings).
+  # 2026-06-21: wires settings.runnerDisableVersionHandoff + it.skipIf so
+  # hapi-driver-rebuild --verify exits 0 on dogfood boxes without manual promotion stamp.
+  # Branch: fix/runner-handoff-test-skip. Drop when upstream merges.
+  - branch: fix/runner-handoff-test-skip
+
+  # CLI spawn: HAPI_AGENT_CONTEXT=1 + project-scoped Claude PreToolUse soup guard.
+  # Fork #72 (merged main); topmost for cheap rollback. Hub+runner restart after rebuild.
+  - branch: fix/runner-agent-context
+
+  # #980 - searchable session picker on Android Web Share Target (/share).
+  # 2026-06-29 peer. Web-only: SessionListSearch on share picker; inactive
+  # sessions reachable via sessionMatchesQuery. Builds on upstream #933.
+  # Worktree: ~/coding/hapi/worktrees/share-target-session-search
+  # Playwright: localdocs/playwright-runs/share-target-session-search.png
+  # Topmost for cheap rollback via hapi-driver-rollback-web. Drop when upstream PR merges.
+  # DROPPED 2026-08-18: remote branch deleted; already ancestor of soup tip (remat resume).
+  # - branch: feat/share-target-session-search
+
+  # #878 - full inline model error detect (CLI classifier + ACP hooks + hub
+  # notify + web banner). Upstream #871 merged WEB WARNING STYLING ONLY — this
+  # layer restores CLI/hub path + RetriableError prefix (@ 17394805).
+  # Bridge leg ships separately on feat/cursor-model-error-bridge (peer 902b7f8a).
+  #
+  # DROPPED 2026-07-31 (PR #987 peer): remat CONFLICT mid-stack on
+  # cli/src/cursor/cursorAcpRemoteLauncher.ts (+ fcm + sessionSummary) after
+  # rebase onto upstream/main (incl #1271 stale-model remap). Upstream PR is
+  # CLEAN / wait-tiann — keep dogfood off soup until merge rather than thrash
+  # remat-hold. Tip: origin/feat/cursor-detect-inline-model-errors @ 5d86ee60.
+  # - branch: feat/cursor-detect-inline-model-errors
+
+  # #878 leg 3 - transient model error bridge (one prompt per atTs).
+  # Manual [Bridge & retry], opt-in auto-bridge, retriedAndFailed gating.
+  # Fat bak: backup/cursor-model-error-bridge-fat. Worktree: model-error-bridge.
+  # Drop when upstream PR merges.
+  #
+  # RE-THINNED 2026-07-28 (owner): tip 08991a369 on detect c5108814b (9 bridge
+  # commits; detect is ancestor). Post-#1195/#896 detect rebase — fat tip bak
+  # backup/cursor-model-error-bridge-231647558. Proof merge onto driver
+  # @ac21e6614 → 3 additive conflicts (syncEngine both setSessionExternalRefs+
+  # bridgeModelError; shared index+rpcMethods via prior rerere); rerere trained.
+  # Do NOT park this layer to green rematerialize — re-thin in place instead.
+  #
+  # DROPPED 2026-07-31 with detect layer: detect tip 5d86ee60 is NO LONGER an
+  # ancestor of bridge 08991a36 (63 detect commits not in bridge). Re-thin
+  # bridge onto new detect before re-adding either layer.
+  # - branch: feat/cursor-model-error-bridge
+
+  # tiann/hapi#991 / upstream PR #1128 - Cursor ACP remote resume: reuse
+  # original HAPI row via existingSessionId. Hub already passes
+  # access.sessionId (#1088); gap was CLI Codex-only --existing-session-id.
+  # Dogfood PASS 2026-07-22: POST /reopen archived ACP → 200/0.49s same row.
+  # Dual tip: PR thin tip eddcff611 on upstream/main (origin branch for #1128);
+  # soup tip e0e909d9c stays on bridge 782a4a450 (same patch-id). Rematerialize
+  # MUST use the soup tip — thin tip is NOT bridge-ancestor. Heal 54 kept
+  # (no-op). Worktree: ~/coding/hapi/worktrees/cursor-acp-remote-resume.
+  # DROPPED 2026-07-24 (v0.23.4 wave): merged upstream as #1128 (40314237a
+  # "fix(cli,hub): wire Cursor --existing-session-id for ACP remote resume (#991)").
+  # Feature now upstream; per this layer's own "drop when upstream PR merges".
+  # - branch: soup/cursor-acp-remote-resume-ready
+  # DROPPED 2026-07-14: soup thin/nofcm sse+codex-rpc+markdown-cast — sse already upstream;
+  #   codex-rpc + markdown-cast applied as post-merge soup-heals if verify needs them.
+  # DROPPED 2026-07-14: sse-summary-unwrap — already on upstream/main (toSummaryMetadata gone).
+
+# Merged upstream (do not re-add):
+#   feat/web-terminal-autofocus                      -> #876 (2026-06-11)
+#   feat/web-terminal-exit-nav                       -> #857 (2026-06-10)
+#   fix/runner-systemd-self-restart-resilience       -> #814 (2026-06-10)
+#   spike/cursor-legacy-to-acp-migrator              -> #844 (2026-06-10, as "invisible sync-on-open migrator")
+#   fix/cursor-acp-legacy-fallback                   -> dropped 2026-06-11 (redundant: #844 migrates before ACP launcher runs)
+#   feat/cursor-summarize-738                        -> #747 (2026-05-31)
+#   feat/voice-selection-all-backends                -> #742/#743 (a812a51, 2026-06-06)
+#   fix/composer-retain-text-on-error                -> folded into #798 (PR #773 closed)
+#   --- 2026-06-08 batch ---
+#   fix/voice-flavor-labels-680                      -> #815
+#   feat/scratchlist-v1.1-composer-drawer            -> #798
+#   fix/markdown-single-dollar-katex                 -> #805
+#   fix/cursor-wrapper-requeue-on-transient-exit     -> #823 (Peer A)
+#   fix/preserve-cursor-session-id-on-crash          -> #825 (Peer C)
+#   feat/hub-session-reopen-endpoint                 -> #826 (Peer B)
+#   swear01/fix/cursor-model-picker-831-832          -> #835
+#   swear01/fix/cursor-session-sidebar-dedup-833     -> #836
+#   swear01/fix/cursor-resume-pregister-metadata-834 -> #837
+#   --- 2026-06-18 batch ---
+#   feat/gfm-table-repair-only                       -> #902
+#   feat/cursor-detect-inline-model-errors           -> #871 (WEB-UI WARNING STYLING ONLY;
+#       the HUB model-error notification path - modelErrorCopy.ts + ModelErrorNotification -
+#       did NOT go upstream. It lives in the fix/soup-markdown-renderer-types layer above.
+#       Do NOT treat #871 as having absorbed the whole feature.)
+#   feat/session-list-rich-tooltips                  -> #941
+#   soup/session-list-relative-time-dedup            -> dropped 2026-06-18 (#941 in base; fixup obsolete)
+#   feat/cursor-picker-ios-nested                    -> upstream/main
+#   feat/pwa-share-target                            -> #933
+#   feat/pwa-update-prompt                           -> #946
+#   fix/runner-systemd-killmode-process              -> #928
+#   fix/web-inactive-send-error                      -> #922
+#   feat/machine-health-display                      -> #962 (2026-07-01 manifest sweep)
+#   fix/mcp-stateful-http-transport                  -> #944
+#   spike/issue-917-idle-exit-test                   -> #948
+#   --- 2026-06-19 batch ---
+#   fix/hub-restart-cleanup-bundle                   -> #923
+#   feat/session-view-toggles                        -> #952
+#   fix/soup-codex-sse-metadata-collision            -> dropped 2026-06-20 (merge-tip; fix on fix/soup-typecheck-followups)
+#   --- 2026-07-14 batch ---
+#   feat/mermaid-lightbox-737                        -> #741
+#   feat/file-markdown-preview                       -> #957
+
+
+
+
+
+  # tiann/hapi#1043 - relative age labels through ~1y (weeks/months/almost 1y);
+  # calendar date only after a full year. Web-only. Thin kebab re-export for
+  # Session Log / SessionList soup callers of `@/lib/relative-time`.
+  # Worktree: ~/coding/hapi/worktrees/relative-time-year @ feat/relative-time-upto-year
+  # Topmost for cheap rollback. Drop when upstream PR merges.
+  - branch: feat/relative-time-upto-year
+
+  # DROPPED 2026-07-27: fix/cursor-create-plan-outcome-envelope MERGED as tiann/hapi#1097
+  # (nested ACP CreatePlan outcome + plan→execute continue + enqueue mode sync).
+  # - branch: fix/cursor-create-plan-outcome-envelope
+
+  # heavygee/hapi#82 - Session flow view: a read-only "Flow" toggle in the
+  # session header opening two panels (files touched + execution-flow graph),
+  # derived entirely from the existing ChatBlock tree (no new capture). Shared
+  # file-touch classifier lifted to @hapi/protocol (reused later by overseer
+  # file-contention + XR garden). Web-only change - no hub/cli restart needed,
+  # atomic dist swap + hard-reload dogfoods it. Inspired by Agent Flow
+  # (patoles/agent-flow, Apache-2.0; clean-room, no fork). Worktree:
+  # ~/coding/hapi/worktrees/trace-graph @ feat/trace-graph. Drop when the
+  # upstream PR merges.
+  - branch: feat/trace-graph
+
+  # DROPPED 2026-08-04: fix/cursor-worktree-acp-stdout-banner MERGED as #1087
+  # (Cursor worktree stdout banner + skip nested --worktree hang; #1085).
+  # On upstream/main @ 79f91e4b4; next rematerialize picks it up from base.
+
+  # DROPPED 2026-08-11: fix/hub-runner-version-governance MERGED UPSTREAM as
+  # PR #1108 (squash 1cd4d1137) — fleet runner version governance (skew banner,
+  # capability ads, soft-fail Cursor reopen, supervised Restart gate). On
+  # upstream/main; next rematerialize picks it up from base. Do not remat tip
+  # 99568368f — landed via upstream.
+
+  # DROPPED 2026-07-24: feat/hapi-session-id-env MERGED UPSTREAM as PR #1121
+  # (HAPI_SESSION_ID env export + display-image self-target). Work is on
+  # upstream/main (tip wave incl. Release 0.23.4).
+
+  # DROPPED 2026-07-24: feat/mermaid-render-diagnostics MERGED UPSTREAM as
+  # PR #1145 (Mermaid parse/render failure reason in fallback). On
+  # upstream/main; next rebuild picks it up from base.
+
+  # DROPPED 2026-07-24: fix/file-path-autolink-ergonomics MERGED UPSTREAM as
+  # PR #1142 (Peer #1120 — markdown links, inline code, .mmd + standalone
+  # rewrite gate). On upstream/main; next rebuild picks it up from base.
+
+  # DROPPED 2026-08-04: feat/cursor-picker-ios-nested MERGED UPSTREAM as
+  # PR #947 (also Closes #1129 — bare ACP catalog + nested variant drill-down).
+  # On upstream/main @ 3c83fe58c; next rematerialize picks it up from base.
+
+  # DROPPED 2026-11-18: driver/github-pr-awareness MERGED UPSTREAM as
+  # tiann/hapi#1163 (squash merge e55d29c056 — opt-in GitHub PR awareness +
+  # session↔PR attach; #1160/#1161 closed into this PR). Fat bak refs retained
+  # as backup/github-pr-awareness-* only. Feature is on upstream/main; next
+  # rematerialize picks it up from base. Do not re-enable this layer.
+  # - branch: driver/github-pr-awareness
+
+  # DROPPED 2026-07-29: feat/session-at-mention-autocomplete MERGED as tiann/hapi#1217 (tip 0c8a34e1a / merge e32fe146c).
+
+  # DROPPED 2026-07-31 (meta remat recovery): feat/session-mention-rich-composer graduated
+  # upstream as tiann/hapi#1228 (bc543dc49 — "rich composer session @-mentions + inspect_peer").
+  # Branch deleted post-merge; feature content is in the synced fork-main base.
+
+  # DROPPED 2026-07-30: feat/session-header-machine-meta MERGED as tiann/hapi#1244
+  # (f8934d81e — machine + last-active in session detail header; Fixes #1241)
+
+  # DROPPED 2026-08-03: driver/scratchlist-attach-park-chat-paths MERGED as tiann/hapi#1227
+  # (2d904de7 — migrate chat-path attachments on scratchlist park; Fixes #1226)
+  # - branch: driver/scratchlist-attach-park-chat-paths
+
+  # tiann/hapi#1270 / #1271 — MERGED upstream 2026-07-31 (fdd28613). Layer dropped
+  # (peer e5d00bb1 / mirror 9a90fcd7). Worktree+branch removed. Do not re-enable.
+  # - branch: fix/stale-cursor-model-remap-1270
+
+  # DROPPED 2026-08-04: feat/fue-rich-composer-mentions MERGED as tiann/hapi#1274
+  # (f6da005b5 — FUE + composer hint for session @-mentions; Fixes #1273).
+  # Was deferred during 2026-07-31 remat pin; graduated upstream after base advanced.
+  # - branch: feat/fue-rich-composer-mentions
+
+  # tiann/hapi#1272 — app-shell first-run onboarding tour + FUE v2 (global
+  # kill switch hapi.fue.v1.disabled, shell-tour coordinator, just-in-time
+  # composer-terminal / Create-Session-worktree-option FUEs). Web-only.
+  # Authored directly against upstream/main @ bc543dc49 (the recovery-pin
+  # base above) — no SessionList/router toolbar-collapse conflict like the
+  # #1273 layer above (now DROPPED / merged as #1274), so this should merge clean under the pin.
+  # Drop when upstream PR merges.
+  # Worktree: ~/coding/hapi/worktrees/fue-app-shell-onboarding @ feat/fue-app-shell-onboarding
+  - branch: feat/fue-app-shell-onboarding
+
+  # DROPPED 2026-08-04: feat/in-progress-section-optional MERGED as tiann/hapi#1350
+  # (Fixes #1347 — optional pin In progress, default off)
+  # - branch: feat/in-progress-section-optional
+
+  # DROPPED 2026-07-31: soup/pr-1250-cursor-statusbar MERGED as #1250 (lane B squash)
+
+  # DROPPED 2026-07-31: soup/pr-1248-cursor-auto-label MERGED as #1248
+
+  # DROPPED 2026-07-31: soup/pr-1029-sidebar-name MERGED as #1029 (lane B squash)
+
+  # DROPPED 2026-07-31: soup/pr-988-abort-button MERGED as #988 (squash 77043973)
+  # Worktree: ~/coding/hapi/worktrees/pr-988-abort-button
+  # - branch: soup/pr-988-abort-button
+
+  # DROPPED 2026-07-31: soup/pr-1113-win-paths MERGED as #1113 (f985d56b); worktree+branch removed
+
+  # tiann/hapi#1253 — align compact dialog titles (rebased). Drop when upstream merges.
+  # Worktree: ~/coding/hapi/worktrees/pr-1253-dialog-titles
+  # MERGED upstream #1253 2026-07-31
+  # - branch: soup/pr-1253-dialog-titles
+
+
+  # DROPPED 2026-08-06: feat/session-search-collapsed-query MERGED as tiann/hapi#1391
+  # (6ffc125b — truncated query chip + chat-user-chip colors; Fixes #1356)
+  # - branch: feat/session-search-collapsed-query
+
+  # DROPPED 2026-08-03: fix/voice-fixtures-full-preview MERGED as tiann/hapi#1345
+  # (82639c66 — show full voice platform rules in settings preview; closes #1341)
+  # - branch: fix/voice-fixtures-full-preview
+
+  # DROPPED 2026-08-05: feat/session-idle-badge-noise MERGED as tiann/hapi#1366
+  # (27bc6bad — drop Idle session-list badge; keep working/pending; Fixes #1362)
+  # - branch: feat/session-idle-badge-noise
+
+  # DROPPED 2026-08-05: feat/a2a-citation-steer MERGED as tiann/hapi#1373
+  # (c7e38e87 — steer Copy-reference + /sessions/<id> to inspect_peer; Fixes #1370)
+  # - branch: feat/a2a-citation-steer
+
+  # HOTFIX 2026-08-05: Garden voice always routed to the flat SessionChat session
+  # (Quest dual-pane). Dogfood: every XR orb conversation landed on
+  # "meta - PR watcher". SessionChat yields registerSessionStore while
+  # Garden overlayOpen; GardenVoiceBridge owns tools + honors realtime sessionId.
+  # Based on driver tip 8c5b5aea5 (soup band-aid pattern). Topmost for cheap
+  # rollback. Worktree: ~/coding/hapi/worktrees/garden-voice-fix
+  # Tip: 7b8effaed. Fold into feat/garden-route on next garden re-thin.
+  # RETIRED 2026-12-01 (operator: "we don't need the garden layer anymore").
+  # Commented, not deleted: the branch and its parked tip still exist, so this
+  # is reversible by uncommenting. Garden CODE remains in the live tip — tip-forward
+  # never resets to base, so retiring the layer stops it being re-composed but does
+  # not strip it from the running soup. Removing it from the soup is a separate job.
+  # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
+  # commit, or every future compose would fail demanding a deliberately dropped feature.
+  # - branch: driver/garden-voice-orb-routing
+
+
+  # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392
+  # (Fixes #1384; was PARKED for tip-forward proper-lockfile; squash tip 28df974ed)
+
+  # DROPPED 2026-08-07: feat/storage-usage-pie-chart — MERGED as tiann/hapi#1383
+  # (was active soup layer; tip-forward would re-absorb squash tip incorrectly)
+
+  # DROPPED 2026-08-07: feat/session-attention-filter — MERGED as tiann/hapi#1400 (Fixes #1394)
+
+  # tiann/hapi#1395 — session header project/path (sidebar-style display name; default on).
+  # Extends #1267 configurable header metadata. Web-only. Peer-stack Playwright green.
+  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Worktree: ~/coding/hapi/worktrees/session-header-project-path @ feat/session-header-project-path
+  # Tip: 888b382ed (origin/feat/session-header-project-path)
+  - branch: feat/session-header-project-path
+
+  # DROPPED 2026-08-08: driver/web-pinned-sessions MERGED as tiann/hapi#1115
+  # (3da9f7780). Was: persistent project/global pinned sessions (pin→v22 dual columns).
+
+  # DROPPED 2026-08-08: driver/inactive-session-drafts MERGED as tiann/hapi#1378
+  # (bdf8da1d5a84). Was: preserve composer drafts across inactive resume.
+
+  # tiann/hapi#1403 — expanded composer: plain Enter = newline (Ctrl/Cmd+Enter sends).
+  # Web-only. Collapsed still honors composerEnterBehavior. Peer-stack Playwright green.
+  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
+  # Tip: 9011417f0 (origin/feat/composer-expand-enter-newline)
+  - branch: feat/composer-expand-enter-newline
+
+  # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
+  # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
+  # - branch: driver/session-job-progress-until
+
+  # DROPPED 2026-11-11: driver/session-row-residency-fade — the residency fade is
+  # on upstream main (merged as a29fe7b32, released in 0.34.6). Row fade = residency
+  # (RAM), not "has attached job"; operator decision 2026-11-09 now upstream.
+  # Follow-up still unlanded: the fade sits on the title grid, which also holds the
+  # inline z-30 schedule/attention tooltip panels, so it forms a stacking context that
+  # washes them out and traps their z-index. Fix + regression test are on the fork at
+  # fix/session-row-fade-tooltip-stacking (0cd8475d3) awaiting an upstream PR decision.
+  # - branch: driver/session-row-residency-fade
+  #   sentinel: opacity-50
+  #   sentinel_path: web/src/components/SessionRowSummary.tsx
+
+  # DROPPED 2026-11-10: driver/slim-session-job-mcp — MERGED tiann/hapi#1424
+  # - branch: driver/slim-session-job-mcp
+
+  # DROPPED 2026-09-02: driver/cursor-notify-rule-delta — stale fat tip (60 commits from
+  # Aug merge-base). Notify overlay + session_job instanceof + omit-action-key fixes
+  # (c5840c9b7, a42540a99, 882082b7d) are already ancestors of live soup @ 480a95516 via
+  # driver/session-attached-jobs rethin. Merging the branch regresses cursorMcpOverlay.
+  # Worktree: ~/coding/hapi/worktrees/cursor-notify-soup (archive when convenient).
+  # - branch: driver/cursor-notify-rule-delta
+
+  # RETIRED 2026-10-06 — kitchen hygiene chip already on soup tip (driver/integration /
+  # origin/main after compose-on-fork). Feature files identical; layer tip is not an
+  # ancestor but content is absorbed. Was: driver/kitchen-status-session-list.
+  # - branch: driver/kitchen-status-session-list
+
+  # DROPPED 2026-11-10: driver/job-complete-wake — MERGED with #1424 (wake folded)
+  # - branch: driver/job-complete-wake
+
+  # DROPPED 2026-08-11: feat/share-native-fileurl (was driver/share-native-deeplink)
+  # MERGED as tiann/hapi#1413 (a0621194 — /share#url=&text=&title= + fileUrl; Fixes #1412)
+
+
+  # DROPPED 2026-08-09: driver/notify-summary-glued-line MERGED as tiann/hapi#1426
+  # (df958ae34 — glued last-line AGENT_NOTIFY_SUMMARY parse; Fixes #1425)
+
+  # tiann/hapi#1452 — fail-closed scheme-less markdown file links (defense in <A>).
+  # Web-only. Fixture proof: 1452-failclosed-fixture.png. Extends #1142.
+  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Worktree: ~/coding/hapi/worktrees/markdown-file-link-failclosed @ fix/markdown-file-link-failclosed
+  # Tip: 35d59fee2 (origin/fix/markdown-file-link-failclosed)
+  # DROPPED 2026-08-18: remote branch deleted; already ancestor of soup tip (remat resume).
+  # - branch: fix/markdown-file-link-failclosed
+
+  # DROPPED 2026-08-09: fix/project-pin-intra-group-only MERGED as tiann/hapi#1458
+  # (b8a765d4e — keep project pin inside groups below In progress; Fixes #1457)
+  # Was: revert #1432 folder lift. Tip 3b838ed86. Soup tip-forward absorbed + Meta
+  # re-landed pinned-first intra-group sort (d6f634f30) the merge had dropped.
+
+  # DROPPED 2026-08-09: fix/terminal-ctrl-xs-jed MERGED as tiann/hapi#1460
+  # (06e2507ad — mobile Control pad Ctrl+X/Ctrl+S for Jed; Fixes #1459)
+  # Was: tip fd8af28ce. Worktree terminal-ctrl-xs-jed.
+
+  # DROPPED 2026-08-12: fix/acp-143-false-transport-closed MERGED as tiann/hapi#1518
+  # (c69a88afa — ACP guard before spawn, hold until close, fail-closed publish,
+  # per-pid registering markers; list-models overlap deferred to #1520)
+  # Worktree was: ~/coding/hapi/worktrees/acp-143-false-exit
+  # - branch: fix/acp-143-false-transport-closed
+
+
+  # DROPPED 2026-08-11: feat/agent-harness-session-wake MERGED as tiann/hapi#1487
+  # (Path A only; Path B for #1470 still open — no soup layer until Path B lands)
+
+  # DROPPED 2026-08-17: feat/a2a-p05-peer-provenance — tiann/hapi#1473 CLOSED
+  # without merge (product regroup → nametag-only #1618). Not empty-vs-main;
+  # chip unlinked; do not remat fortress tip. Worktree retained for archaeology.
+  # Was: tip 865bb2fc9 @ ~/coding/hapi/worktrees/a2a-p05-peer-provenance
+  # - branch: feat/a2a-p05-peer-provenance
+
+  # tiann/hapi#1613 — Cursor MCP overlay isolation: project `.cursor/mcp.json`
+  # single `hapi` key + dead-PID prune (fixes live multiplex N hapi-<uuid> user keys).
+  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-isolation @ fix/cursor-mcp-overlay-isolation
+  # Tip: 957a3d00a — rebase+fold #1951 ACP cwd + #1856 hard-fail collision (was 4b2fa0f5c;
+  # soup tip had unique hapi-<uuid> regression from #1909 thin — remat restores stable `hapi`)
+  - branch: fix/cursor-mcp-overlay-isolation
+
+  # Stacked on isolation: auto-worktree when Cursor mailbox held (dock spawn) — #195
+  # Worktree: ~/coding/hapi/worktrees/cursor-spawn-mailbox-worktree
+  - branch: fix/cursor-spawn-auto-worktree
+
+  # Steer + CLI help for search_content discoverability (#197 / PR #198)
+  # Worktree: ~/coding/hapi/worktrees/search-content-mcp-steer
+  - branch: fix/search-content-mcp-steer
+
+  # DROPPED 2026-08-17 with #1473: fix/peer-cap-inject-early-connect was estate
+  # upload-blindness soup for the fortress path (inject on a2a-p05 stack).
+  # Was: tip 4ff262ba6 @ ~/coding/hapi/worktrees/peer-cap-inject-early-connect
+  # - branch: fix/peer-cap-inject-early-connect
+
+  # EMERGENCY 2026-08-11: tiann/hapi#1502 / PR #1503 — Cursor ACP state_update
+  # chatter flips hub thinking every ~1–2s after the harness-wake merge (session-list spinner dance).
+  # CLI-only: state_update only (+750ms running debounce); ignore tool/content while idle.
+  # Worktree: ~/coding/hapi/worktrees/thinking-flicker-1487 @ fix/cursor-thinking-flicker-1487
+  # Tip: 81af5350e (origin/fix/cursor-thinking-flicker-1487) — upstream PR #1503
+  - branch: fix/cursor-thinking-flicker-1487
+
+  # DROPPED 2026-08-11: fix/session-mention-sidebar-husks MERGED as tiann/hapi#1507
+  # (5d8cd9b8f — @ mention pool: prepareSidebarSessions + title-signal; Fixes #1506)
+  # Was: tip 17d091007. Worktree mention-sidebar-husks.
+
+  # tiann/hapi#1509 — spawn-peer remit thin tip (Gap A/B + sticky NewSession seed).
+  # HOLD 2026-10-06: tip regresses soup bridge/overlay/settings on absorb.
+  # Superseded by driver/1931-spawn-machine-delta + driver/1922-parent-stamp-delta.
+  # - branch: driver/spawn-peer-remit-delta
+
+  # tiann/hapi#1931 — thin MCP/CLI spawn_peer --machine (incident 2026-10-10).
+  # Already ancestor of live soup tip d09a28042 (tip-forward skips). Keep for
+  # full-recipe remats. Thin delta @ 0286b1d70. Never set HAPI_DRIVER_MANIFEST
+  # to a stale /tmp copy.
+  - branch: driver/1931-spawn-machine-delta
+
+  # tiann/hapi#1922 remainder — Parent UUID stamps + peerSpawnDefaults polish
+  # on soup tip after #1931 --machine (do NOT use fat driver/1922-peer-rename-proof
+  # @ 2290c737f / 45f ABSORB_FAT — tip-forward conflicted). Thin tip 3c/27f.
+  # Worktree: ~/coding/hapi/worktrees/1922-parent-stamp-delta
+  # Tip: 56fb7cda7 — complete NewSession port + hubSettings test seed; keep soup initialMessage.
+  # Hub+web → remat --build-web + restart. 5c/31f (under fat gate).
+  # Upstream PR stays https://github.com/tiann/hapi/pull/1922 — no second PR.
+  - branch: driver/1922-parent-stamp-delta
+
+  # Soup heal: remat 47ce90965 dropped Claude Happy MCP spawn_peer model/effort
+  # (Codex bridge kept them). Restore schema + handler forwarding for Claude sessions.
+  # Worktree: ~/coding/hapi/worktrees/claude-mcp-spawn-model @ fix/claude-mcp-spawn-model-effort
+  # Tip: f0803e996
+  - branch: driver/claude-mcp-spawn-model-effort
+
+  # heavygee/hapi#120 / heavygee/hapi-inline#576 — vendor hapi-inline operator dock (fork-local, not tiann).
+  # Tip: 6eb224ffa (driver/hapi-inline-revendor-0231) — pin v0.23.1 replies title after change_title (#576/#575).
+  # Replaces driver/hapi-inline-revendor-0224 / operator-dock v0.22.4. Keeps #567/#570/#557/#558/#535/#534.
+  # Worktree: ~/coding/hapi/worktrees/hapi-inline-revendor-0231
+  # Hub+web → remat needs --build-web + hapi-restart-hub (embedded web assets).
+  - branch: driver/hapi-inline-revendor-0231
+
+  # heavygee/hapi#121 — operator-hold chip pulse (🛑 needs_operator / babysit.hold).
+  # Soup UI on awareness ancestry (schema enum + SessionPrChip FueDot). Classifier
+  # is fork-main scripts (feat/operator-hold-chip) — Meta reads the mirror, not soup.
+  # Last so needs_operator survives later layers that still copy the old enum.
+  # Worktree: ~/coding/hapi/worktrees/operator-hold-chip-ui @ driver/operator-hold-chip
+  - branch: driver/operator-hold-chip
+
+  # Thin soup tip: cross-machine provenance doctor (GET /api/doctor/provenance +
+  # `hapi doctor provenance`). Cherry-picked from feat/a2a-p05-peer-provenance @ 08abd0525.
+  # Worktree: ~/coding/hapi/worktrees/doctor-provenance @ driver/doctor-provenance
+  # Tip: 522fe8996
+  - branch: driver/doctor-provenance
+
+  # DROPPED 2026-08-12: fix/list-models-acp-overlap-1520 MERGED UPSTREAM as PR #1529 (Fixes #1520)
+  # Worktree removed: ~/coding/hapi/worktrees/list-models-acp-lease
+  # - branch: fix/list-models-acp-overlap-1520
+
+  # tiann/hapi#1522 — invalid_argument own kind + non-transient bridge gate.
+  # Soup tip: shared classifier (estate death spiral was transient:true catch-all).
+  # Upstream stack: heavygee/hapi#125 on feat/cursor-detect-inline-model-errors (#987).
+  # Worktree: ~/coding/hapi/worktrees/invalid-arg-soup
+  # Tip: d459caffb (origin/driver/invalid-argument-bridge-gate)
+  - branch: driver/invalid-argument-bridge-gate
+
+  # heavygee/hapi#122 — fleet runner self-upgrade (fat follow-on to thin upstream merge; fork soup).
+  # NOT tiann PR 1108 scope — do not attribute this layer to chip 1108 (Meta mw_manifest_pr_layer_active).
+  # 2026-08-29: layer DISABLED — re-cut aceb52393 regressed hub/syncEngine (typecheck rollback).
+  # Runner metadata fix lives in soup-heals/105-runner-fleet-metadata.patch until branch is re-thinned.
+  # Worktree: ~/coding/hapi/worktrees/estate-fleet-runner-upgrade @ driver/fleet-runner-upgrade
+  # - branch: driver/fleet-runner-upgrade
+
+  # tiann/hapi#1516 — display_links thin tip (per-session tool-name + bridge/CLI).
+  # Base registration already on soup tip; this delta is the unique naming surface
+  # (16 files). Was: feat/display-links (fat). Tip: driver/display-links-delta @ e5190a33c
+  # HOLD 2026-10-06: tip regresses soup bridge/overlay/settings on absorb.
+  # 2026-10-08: promote in flight — heavygee/hapi#222 lands upstream #1564 tip on
+  # fork main; DROP this delta after merge (no re-thin).
+  # - branch: driver/display-links-delta
+
+  # tiann/hapi#1594 — long-press the collapsed session-search chip to dictate
+  # into the query (whichever transcription provider is configured), replacing
+  # the old long-press-to-dismiss gesture. Web-only.
+  # Worktree: ~/coding/hapi/worktrees/session-search-longpress-dismiss @ fix/session-search-longpress-dismiss
+  # Tip: c5b50a75e — NOTE: no longer web-only. Adds hub/src/web/routes/voice.ts
+  # logging of the upstream provider's actual error body on a failed
+  # transcription request (was silently discarded, only status code logged) —
+  # needed to diagnose single-word dictation failures. Client response
+  # unchanged. Web side: capture now starts on press-down (useHoldToTalk
+  # onPressStart), not the tap/hold threshold — getUserMedia/recorder setup
+  # latency was eating single-word utterances before recording even began.
+  # All commits on top of the already-merged 7c920d3f2 (not rebased) — clean
+  # fast-forward into driver/integration-wip.
+  # DROPPED 2026-10-06: branch deleted from origin; already merged into soup
+  # (db7da28d1 and prior driver/integration-wip merges). Missing remote ref
+  # hard-failed tip-forward remat before later layers (incl. #1933) could absorb.
+  # - branch: fix/session-search-longpress-dismiss
+
+
+  # tiann/hapi#1619 / draft PR #1620 — coalesce ~/coding vs /work/coding session-list groups.
+  # Dogfood on :3006 BEFORE marking upstream PR ready (opened early by mistake; now draft).
+  # Worktree: ~/coding/hapi/worktrees/session-group-symlink-paths @ fix/session-group-symlink-paths
+  # Tip: 3541681a5
+  - branch: fix/session-group-symlink-paths
+
+  # heavygee/hapi#133 — restore PUT/GET /overseer/brain/active dropped from soup.
+  # Web Brain panel survived remat (heal a786d6a8e); hub handlers + getSettings()
+  # did not. Thin collision-repair on live driver/integration. Last so overseer.ts
+  # / syncEngine getSettings survive later absorbs. Heal 103 + mounts-check needle.
+  # Worktree: ~/coding/hapi/worktrees/overseer-brain-active @ driver/overseer-brain-active
+  # Tip: 498430d3c
+  - branch: driver/overseer-brain-active
+
+  # DROPPED 2026-10-12: fix/local-followup-queue — space relief (volumes).
+  # tiann/hapi#1686 CLOSED 2026-09-14 pending verification (not claimed fixed); no upstream PR.
+  # Tip was f2f12bdf5 @ ~/coding/hapi/worktrees/local-followup-abort — never dogfood-greenlit.
+  # - branch: fix/local-followup-queue
+
+  # tiann/hapi#1705 — archiveSession false-archive when session socket id is stale but runner child lives.
+  # PR: tiann/hapi#1706 fix/archive-verify-runner-before-marking-gone
+  # Worktree: ~/coding/hapi/worktrees/runner-lifecycle
+  # Tip: 26c1615ae
+  - branch: fix/archive-verify-runner-before-marking-gone
+
+  # SUPERSEDED 2026-11-04 (tiann/hapi#2251 dogfood absorb):
+  # driver/a2a-nametag-attribution (#1618, tip c99b8393f) and
+  # driver/ping-peer-agent-session-id (fork #137, tip 93cae0af5) stay in tip
+  # ancestry; do not re-add them as layers. Upstream feat/a2a-peer-handoffs-
+  # consolidated @ 90b9066d2 is fat vs soup tip-forward (51 files) and conflicted
+  # on absorb — Meta thinned the two cold-review commits onto soup tip instead.
+
+  # tiann/hapi#2251 cold-review delta only — omit deliveryMode on attributed
+  # peer-messages + CliPeerDeliverRequestSchema.strict() (400 on forged peer /
+  # stray deliveryMode). Feature body already in soup via the SUPERSEDED layers.
+  # Rebuild: hub + cli + shared (schema) — full remat/seal for dogfood.
+  # Worktree: ~/coding/hapi/worktrees/a2a-2251-strict
+  # Tip: 87381a5f6 (cherry-picks of f4d9358f5 + 90b9066d2 onto soup tip; drop steer-only test)
+  - branch: driver/a2a-2251-strict-delta
+
+
+  # DROPPED 2026-12-11: tiann/hapi#1717 / PR #2520 merged to upstream main as
+  # bea661caae6d85f302b5b90e88cb81a5f8c915fe (squash). Blocked section, rail+chip,
+  # header jump pill, blocked-only lens, and right-click Mark-unblocked-with-reason
+  # all live on tip ancestry now; soup no longer needs to carry this separately.
+  # Residual edge-case findings from review (concurrency/ordering races, not
+  # golden-path breaks) deferred under operator-authorized cold-review-clean
+  # accept/defer and tracked as open issues: #2707, #2710, #2703, #2700, #2715,
+  # #2711, #2742, #2743, #2833, #2844.
+  # Cross-ref heavygee/hapi#384 (session row density): that work just rebuilt
+  # the row's width budget around the blocked chips this layer used to render.
+  # If the row regresses after this composes, start there.
+  # Was:
+  # # tiann/hapi#1717 — loud blocked session-list chrome + off-viewport counter.
+  # # Blocked section / rail+chip / header jump pill + blocked-only lens, fed by a
+  # # hub-persisted last AGENT_NOTIFY_SUMMARY footer (sessions.last_notify_*).
+  # # Upstream-aimed thin tip: feat/blocked-list-ux-1717 (schema v25->v26).
+  # # Also: pending/permission/question + needs_decision/review/failed as
+  # # blockers, arrival pulse + optional sound, and right-click "Mark unblocked"
+  # # with a required reason recorded as a work-graph operator_unblock event.
+  # # Union needed: soup claimed v26-v29, so this tip renumbers the two
+  # # migrations to v28->v29 (last_notify_*) and v29->v30 (blocked_ack_*), and
+  # # resolves SessionList against pinInProgressMode / setExternalRefs.
+  # # Dogfooded live on :3006 2026-11-09 (heavygee/hapi peer e8da381e): section,
+  # # rail+chip, header jump pill, and right-click Mark-unblocked-with-reason all
+  # # work as designed. The standalone blocked-only lens toggle this comment
+  # # originally described no longer exists — #1996 folded it into the combined
+  # # session-list-filter-menu (data-testid="session-list-filter-blocked").
+  # # Worktree: /work/coding/hapi/worktrees/blocked-list-ux-worktrees/0829-756b
+  # # Tip: bcfe1cadf
+  # - branch: driver/blocked-list-ux
+
+  # tiann/hapi#1724 — Cursor unexpected-stop: auto-Continue once after post-tool
+  # interrupt; AGENT_NOTIFY_SUMMARY blocked footer only if that also fails.
+  # Independent CLI-only tip; place after blocked-list-ux. Worktree: unexpected-stop-blocked-footer.
+  # Tip: fa9a3dbaa
+  - branch: fix/cursor-unexpected-stop-blocked-footer
+
+  # DROPPED 2026-10-12: tiann/hapi issue 1554 / PR 1598 FTS5 session content search (dogfood).
+  # Tip ba7b3f96d absorbed into soup (418179d4b + later tips); wt cleaned for /work space relief.
+  # Upstream PR 1598 was still OPEN then — feature lives on soup tip ancestry until merge/remat.
+  # Bare issue/PR numbers on purpose (Gate A relatedRefs hitchhike; see cba15b540 / 47eb31380).
+  # Was: - branch: driver/session-content-search
+
+  # tiann/hapi#1710 / PR #2010 — search_peers review fixes (summary.text match +
+  # fetch-limit pad). Densify already in tip ancestry; this layer is the hub fix tip.
+  # Upstream thin: feat/search-peers @ 273c7b85d. Soup: driver/search-peers
+  # (CLI hasMore overflow only — hub summary.text/limit pad already on tip).
+  # Worktree: ~/coding/hapi/worktrees/search-peers-soup
+  # Tip: bee618daf — re-thin after dogfood bump if tip-forward SKIP.
+  - branch: driver/search-peers
+
+  # tiann/hapi#1756 — in-session (open chat) FTS search + jump. Reuses the FTS5
+  # indexer shipped with the session-content-search feature (issue 1554);
+  # web-only tip (header SessionInChatSearch → ?messageId=&messageQuery=).
+  # Worktree: ~/coding/hapi/worktrees/in-session-content-search @ driver/in-session-content-search
+  # Tip: 41449e8c0 — 2-line character-window excerpts (+ marks/separators); no schema bump.
+  - branch: driver/in-session-content-search
+
+  # heavygee/hapi#142 — Overseer talk: hide tool-incompatible brain models (luna / o-series).
+  # chat/completions + function tools 400 on those ids; filter picker + clear stuck active.
+  # Worktree: ~/coding/hapi/worktrees/overseer-tool-models @ driver/overseer-tool-models
+  # Tip: efca0eb71
+  - branch: driver/overseer-tool-models
+
+  # heavygee/hapi#143 — search jump: stop 45s re-center snap-back; free scroll after hit.
+  # Worktree: ~/coding/hapi/worktrees/search-target-free-scroll @ driver/search-target-free-scroll
+  # Tip: d1b9408c5
+  - branch: driver/search-target-free-scroll
+
+  # heavygee/hapi#144 — sidebar search dictation: join spelled letters (E-N-O → ENO).
+  # Worktree: ~/coding/hapi/worktrees/search-dictation-letters @ driver/search-dictation-letters
+  # Tip: ed558b37e
+  - branch: driver/search-dictation-letters
+
+  # (no upstream issue yet — spike-first, operator's call on filing) Directory-scoped
+  # Claude auth: ~/.hapi/settings.json `directoryAuthProfiles` binds a path prefix to a
+  # CLAUDE_CODE_OAUTH_TOKEN so ~/coding/sparling can run on its own (Teams) account
+  # instead of the host's ambient login. No-op when unconfigured.
+  # Thin tip: ~/coding/hapi/worktrees/dir-auth-profiles @ feat/dir-auth-profiles (e2bce00ce, on upstream/main)
+  # Union: driver/dir-auth-profiles = soup tip c1b1e7982 + thin tip; only conflict was the
+  # Settings interface tail (runnerDisableVersionHandoff vs directoryAuthProfiles — kept both).
+  # Union worktree: ~/coding/hapi/worktrees/dir-auth-soup @ driver/dir-auth-profiles
+  # Tip: 7eb7d60fc — re-thin after dogfood bump
+  - branch: driver/dir-auth-profiles
+
+  # tiann/hapi#1792 — absolute datetime tooltips on relative "Nm ago" ages (sidebar + share).
+  # Thin tip: feat/relative-time-absolute-tooltips (upstreamable). Soup diverged SessionRowSummary /
+  # shareTurnMetadata — union tip ports the same title= wiring cleanly.
+  # Worktree: ~/coding/hapi/worktrees/relative-time-tooltips-soup @ driver/relative-time-absolute-tooltips
+  # Tip: 8fb87aada
+  - branch: driver/relative-time-absolute-tooltips
+
+  # tiann/hapi#881 / PR #1607 — sidebar project-group right-click / long-press context menu
+  # (Copy Path, Archive All, Delete Group) + hub requireArchived + atomic delete-archived.
+  # Upstream-thin: soup/1607-project-group-menu @ 3653ddbe6 (1 commit on upstream/main).
+  # Soup union: driver/1607-project-group-menu — cherry-pick onto live driver tip (SessionList /
+  # blocked-ack / client.ts union; adds useAnchoredMenu for ProjectGroupActionMenu).
+  # Worktree: ~/coding/hapi/worktrees/soup-1607-group-menu
+  # Tip: b6f90c596 — remat needs --build-web + hapi-restart-hub (hub+web)
+  - branch: driver/1607-project-group-menu
+
+  # tiann/hapi#1772 + #1996 + #2002 — SPLIT 2026-11-09 (session 3c5af7c8) from the single
+  # combined repair layer (driver/1772-techotaku-reshape-wip, 01e5f14f5) that tooling/meta
+  # reported fat-tip-gate SKIPPED (13 non-merge commits / 46 files, 6 over the 40-file
+  # threshold). Each commit below is byte-identical in its own file scope to that original
+  # branch — this is a pure split for gate purposes, not a re-derivation. Diffed the final
+  # tip (a42b72d84) against the original (01e5f14f5): one line differs, a comment
+  # line-wrap in SessionList.tsx. No functional change.
+  #
+  # Layer 1/3 — base. What this branch actually is: techotaku39's #1772 head
+  # (techotaku39/investigate/draft-session-filter @ d15db8f09b) merged onto the live
+  # driver/integration tip (5a281d30b), with the real conflicts resolved by hand — not
+  # guessed, not wholesale-taken from either side. Root cause of the earlier parked
+  # layer's unmergeability: techotaku's OWN earlier draft commit (7ae356697, same author,
+  # 2026-09-05) is contained in 37 of the then-89 active layers (each cut from a tip that
+  # already had it), so it collided with their own final version everywhere. This merge
+  # excises that draft's two now-dead files (web/src/components/SessionListFilterMenu.tsx,
+  # web/src/lib/sessionListFilter.ts — confirmed nothing else imports them) in favor of
+  # their current SessionListViewMenu.tsx / useSessionListView.ts, with none of #1996/
+  # #2002's lines present yet (those are layers 2/3 and 3/3 below).
+  #
+  # Real (not guessed) friction fixed along the way, for whoever re-thins this after the
+  # next dogfood bump: web/src/components/MachineFilterBar.tsx was a genuine hot-file
+  # fork on both sides, unioned by hand (kept our shared filterChipStyles.ts import — 4
+  # other components depend on it — deleted techotaku's own dead leftover
+  # MachineFilterMenu + its tests, confirmed unused). Several uncontested-deletion losses
+  # restored: shared/src/sessionOrder.ts (+ index.ts export), sessionSummary.ts's
+  # titleLocked/promptTitle/conversationHistory fields (type-only — hub population is
+  # #312's territory), web/src/lib/sessionListOrder.ts (+ test), and sessions.view.*
+  # locale keys in en/ru/zh-CN. useShowActiveSessionsOnly.ts rewritten as a thin derived
+  # view over useSessionListView's status field (the old separate hook never synced with
+  # the new menu's Active radio in the same tab).
+  #
+  # NOTE for whoever re-thins next: this base layer alone is 46 files against
+  # 5a281d30b — the same count as the original combined branch. Splitting #1996/#2002
+  # out does not reduce it; every one of those 46 files is either techotaku's own diff or
+  # a hard compile/reconciliation requirement surfaced by landing it honestly (confirmed
+  # file-by-file: each restored file is directly imported by techotaku's kept
+  # SessionList.tsx/SessionListViewMenu.tsx, or fixes an uncontested-deletion loss
+  # pre-dating #1772 entirely). It genuinely cannot shrink further — tooling/meta
+  # confirmed this by running the gate's own file-count function — so this layer stays
+  # on HAPI_REMAT_ABSORB_FAT=1 (tooling/meta's call, blast radius checked: only this
+  # layer and driver/hub-upstream-seal-url were non-ancestors subject to the gate).
+  #
+  # Thin-tip SHA: 473634875 — one commit added 2026-11-09 after the first absorb
+  # (tooling/meta's --build-web run caught two t() keys —
+  # sessions.search.content.incomplete/noResultsIncomplete — wired to zh-CN but never
+  # defined in en.ts, the base locale with no further fallback; folded in here, retiring
+  # tooling/meta's 109-en-locale-search-content-incomplete.patch heal).
+  #
+  # Verified (this layer alone): web/hub/shared typecheck clean; web vitest 422/422
+  # files, 4577/4577 tests (one pre-existing @react-three/xr module-resolution failure
+  # in web/src/garden, unrelated, present before this branch too).
+  #
+  # Worktree: ~/coding/hapi/worktrees/1772-techotaku-reshape (reconciliation + commit).
+  # Remat order: #1607 → this layer → layer 2/3 → layer 3/3. Remat owner: tooling/meta —
+  # no self-remat. Re-thin after dogfood bump if tip-forward SKIP.
+
+  # DROPPED 2026-11-19: tiann/hapi#1772 MERGED UPSTREAM (squash 3ae9c77c4,
+  # "feat(web): add combined session list filters"). Verified by the §3b
+  # PR-identity checklist, NOT by ancestry — the layer tip is 160 commits short
+  # of the merge base and `merge-base --is-ancestor` reports it unmerged, which
+  # is the squash lie of §3c. Checks that actually passed:
+  #   - gh pr view 1772 -R tiann/hapi -> state=MERGED, merge=3ae9c77c4
+  #   - 3ae9c77c4 reachable from upstream/main
+  #   - content present in the post-absorb tip without this layer:
+  #     e2e/session-list-filter.spec.ts, filterSessionsByStatus in
+  #     web/src/lib/sessionListOrder.ts
+  # Feature now arrives from base. Do not re-enable this layer.
+  #
+  # BRANCHES RETAINED DELIBERATELY — do not "tidy" these in a worktree sweep.
+  # The worktrees were removed 2026-11-20 (tooling/meta), but the branches
+  # driver/1772-techotaku-base-wip, driver/1772-techotaku-reshape-wip and
+  # soup/1772-combined-list-filters are kept because the drop decisions above
+  # and below cite them by name as provenance. Deleting them makes those notes
+  # unverifiable, which is the whole point of writing them. They cost nothing.
+# - branch: driver/1772-techotaku-base-wip
+
+  # Layer 2/3 — tiann/hapi#1996 (blocked-only filter), stacked on
+  # driver/1772-techotaku-base-wip above. Re-adds the blocked-only lens as one ephemeral
+  # MenuRow in techotaku's unified Sort-and-filter menu, AND-composed with unread/
+  # scratchlist, reusing #1717's sessionIsBlocked/BlockedJumpPill unchanged — confirmed
+  # mechanical per the original combined commit's byte-level diff (431b43e11).
+  #
+  # Thin-tip SHA: ced18eaaaaab — re-cut 2026-11-09 onto layer 1's 473634875 (was
+  # stacked on the pre-locale-fix 0650b198e, which produced an add/add conflict on
+  # every shared-file edit to layer 1 from then on; tooling/meta resolved one such
+  # conflict by hand before this re-cut landed). 7 files against its own merge-base
+  # with the tip — clears the fat-tip gate on its own merits, no override needed.
+  # Verified standalone: typecheck clean, web vitest green.
+  #
+  # STALE 2026-11-20 (tooling/meta cbd1073e) — re-thin owed, but NOT unowned and
+  # NOT yet. #1772 has since merged upstream (squash 3ae9c77c4), so the stack base
+  # this was cut onto is retired (layer 1/3 above). Measured against the base it is
+  # still stacked on: its own delta is 7 files, and upstream has moved 6 of those 7
+  # since — SessionList.tsx by 20 commits, en.ts/zh-CN.ts by 29 each, ru.ts by 21,
+  # SessionListViewMenu.tsx by 3, SessionList.machine-filter.test.tsx by 5. Only
+  # SessionList.blocked.test.tsx is untouched, and that file is fork-only.
+  #
+  # CORRECTION 2026-11-20: an earlier revision of this note said #1996 was unfiled
+  # upstream and that a §3c drop therefore had no PR identity. Both were wrong.
+  # #1996 IS filed — upstream tiann/hapi#2530, OPEN, head branch
+  # `1996-fold-blocked-filter`, body citing #1996 (verified via gh, not inferred).
+  # The stale premise came from the 2026-11-09 unfiled-work sweep, true when
+  # written and since overtaken by two filings.
+  #
+  # Still ACTIVE, for the correct reason: the feature is wanted until #2530 lands,
+  # so dropping now would pull working UX out of the soup. The re-thin belongs to
+  # #2530's peer, whose live workspace is worktrees/1996-fold-blocked-filter — do
+  # not treat it as an unowned chore, and do not re-thin AHEAD of #2530. #2530's
+  # body states that sessionIsBlocked / BlockedJumpPill / blockedCount /
+  # showBlockedOnly all come from #2520 as-is, which is the same overlap with
+  # driver/blocked-list-ux (an ancestor of the WIP) that this layer would hit — so
+  # that reconciliation already exists inside the PR. Re-thinning independently
+  # would duplicate it and then conflict with it. Sequence behind #2530 landing.
+  # See docs/operator/2026-11-19-absorb-redo-checkpoint.md.
+  - branch: driver/1996-consolidate-blocked-filter-wip
+
+  # Layer 3/3 — tiann/hapi#2002 (Active + Working), stacked on the #1996 layer
+  # above (do not name that parent branch token here — incomplete_drop used to
+  # scrape every driver/… mention and keep Gate A dirty while #1996 soup lived).
+  # Active is already covered by techotaku's status==='active' radio; this adds
+  # Working as one more ephemeral MenuRow, AND-composed with the others —
+  # confirmed mechanical per the original combined commit's byte-level diff
+  # (fb502599d).
+  #
+  # Thin-tip SHA: 2bf6ef8a8fa8 — re-cut 2026-11-09 onto the re-cut #1996 tip above,
+  # same reason. 6 files against its own merge-base with the tip — clears the gate on
+  # its own merits, no override needed. Verified standalone: typecheck clean, web
+  # vitest green, full suite 4578/4578 (same one pre-existing garden/xr failure as
+  # layer 1/3, unrelated).
+  #
+  # DROPPED 2026-11-19: MERGED upstream as tiann/hapi#2376 (squash fa9fd8cc0 —
+  # feat(web) Active + Working lenses, rebased onto #1772 post-squash main via
+  # `git rebase --onto`, plus the #2514 hub hook-timeout CI unblocker cherry-picked
+  # in before merge). Session fda1dbdf / ea9e52cc; exit reflection
+  # docs/plans/retros/2026-11-19-2002-active-working-lenses-exit.md.
+  # - branch: driver/2002-session-filter-active-working-wip
+
+  # FOOTGUN FOUND while swapping #1772 (2026-11-09, session 3c5af7c8): the `- pr: N`
+  # manifest layer type (scripts/tooling/hapi-driver-rebuild.sh resolve_merge_ref) fetches
+  # the PR's head branch from the `origin` remote only. That is correct for a same-repo
+  # PR but silently wrong for a cross-repo community PR (head lives on the contributor's
+  # own fork, e.g. techotaku39/hapi) — `git fetch origin "$head_branch"` fails quietly
+  # (`|| true`), and the layer resolves to a ref that does not exist. Confirmed via
+  # `gh pr view 1772 --repo tiann/hapi --json isCrossRepository` → true. Filed as
+  # heavygee/hapi#320 (cross-ref #312–318, same "confidently wrong, not loudly wrong"
+  # pattern). Until fixed, cross-repo PR layers must use
+  # `- branch: <contributor-remote>/<head-branch>` (remote already configured per
+  # contributor in this mirror) instead of `- pr: N`.
+
+  # tiann/hapi#1996 — folded into driver/1996-consolidate-blocked-filter-wip above
+  # (2026-11-09, session 3c5af7c8). This branch's own diff targeted the now-retired
+  # soup/1772-combined-list-filters menu and no longer applies anywhere coherent; the
+  # reshape re-derived the same mechanical change directly against techotaku's structure
+  # instead of re-thinning this branch onto it.
+  # - branch: driver/1996-consolidate-blocked-filter
+
+  # tiann/hapi#2002 — folded into driver/2002-session-filter-active-working-wip above
+  # (2026-11-09, session 3c5af7c8), same reason as #1996 immediately above.
+  # - branch: driver/2002-session-filter-active-working
+
+  # DROPPED 2026-10-12: driver/large-empty-dictate MERGED upstream as tiann/hapi#2007
+  # (eca9e9933 — feat Enlarge button for dictation/submit; closes #2006). Gate A wave
+  # w-241-2007 — rematerialize once sync absorbs upstream tip.
+  # Was: driver/large-empty-dictate @ a0bb74078
+  # - branch: driver/large-empty-dictate
+
+  # DROPPED 2026-10-08: driver/claude-model-catalog (+ delta) — operator call via Overseer.
+  # Upstream tiann/hapi#1605 CLOSED unmerged (2026-10-02); absent from soup tip; unmissed.
+  # No re-thin / no quiet return. Want it later → fresh PR off upstream/main.
+  # Was: driver/claude-model-catalog-delta @ ec959f3a4 (HOLD 2026-10-06).
+  # - branch: driver/claude-model-catalog-delta
+
+  # heavygee/hapi#193 / tiann/hapi#1951 — Cursor ACP spawn cwd = session.path so
+  # MCP loads project <.cursor/mcp.json> instead of inheriting …/driver/cli and
+  # latching a dead shared bare `hapi` mailbox (Unable to connect on inspect_peer).
+  # Thin tip on upstream/main: fix/cursor-mcp-agent-spawn-cwd @ 2e40d38f9
+  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-agent-cwd
+  # CLI-only → remat needs hapi-restart-hub (no --build-web required for the fix itself).
+  - branch: fix/cursor-mcp-agent-spawn-cwd
+
+  # Thin tip on upstream/main: fix/doctor-cursor-mcp-path @ 3fd285fe9 / tiann#1953
+  # Worktree: ~/coding/hapi/worktrees/doctor-cursor-mcp-path
+  # Doctor fails closed when Cursor ACP invoke path is broken (cwd/mailbox/stdio) — #194.
+  - branch: fix/doctor-cursor-mcp-path
+
+  # heavygee/hapi#211 — restore unexpected-stop Blocked AGENT_NOTIFY_SUMMARY wire.
+  # #211 is on fork main, but tip-forward + later layers (esp. soup/1772) overwrite
+  # cursorAcpRemoteLauncher.ts without the surfacePromptFailure footer stamp.
+  # Thin tip on live driver (2 files). Place LAST so absorb sticks.
+  # Worktree: ~/coding/hapi/worktrees/211-unexpected-stop-notify
+  # Tip: adde1a8cd — 69 focused CLI tests green.
+  # CLI-only → remat needs hapi-restart-hub (no --build-web for this tip alone).
+  - branch: driver/211-unexpected-stop-notify
+
+  # heavygee/hapi#223 — per-session voice-mode turn shape (metadata.voiceMode +
+  # set_voice_mode MCP). Thin tip on live soup; system-prompt seam for Claude/
+  # Codex/Grok/OpenCode. Not inherited by spawned peers.
+  # Worktree: ~/coding/hapi/worktrees/223-voice-mode-turn-shape
+  # Tip: fce15a32c — 25 focused CLI tests + typecheck green.
+  # CLI+shared → remat needs hapi-restart-hub (no --build-web required for this tip).
+  - branch: driver/223-voice-mode-turn-shape
+
+  # heavygee/hapi#231 — RetriableError resource_exhausted must ACP-retry and
+  # stamp Blocked (lastNotify) when capacity retries exhaust; Error: T: quota
+  # form stays non-retry and stamps Blocked without silent retry.
+  # Worktree: ~/coding/hapi/worktrees/cursor-resource-exhausted-blocked
+  # Tip: c11c027c7 — 71 focused CLI tests green.
+  # CLI-only → remat needs hapi-restart-hub (no --build-web for this tip alone).
+  - branch: driver/cursor-resource-exhausted-blocked
+
+  # DROPPED 2026-10-12: driver/1724-auto-continue-delta MERGED fork as heavygee/hapi#241
+  # (fix restore auto-Continue after Cursor post-tool interrupt). Gate A wave
+  # w-241-2007 — tip-forward from fork main after remat; no re-thin.
+  # Was: driver/1724-auto-continue-delta @ b5dd9ff77
+  # - branch: driver/1724-auto-continue-delta
+
+  # SWAPPED 2026-11-28 (operator: "we need it in the soup, we need to dog
+  # food it"): heavygee/hapi#238's Boards view (driver/235-todo-board-view)
+  # and its four externalRefs follow-on layers below it are retired in
+  # favor of tiann/hapi#2147 (branch feat/boards) directly. #2147 is the
+  # same feature's later, far more hardened continuation, not a sibling —
+  # confirmed by diffing the two branches' tips: issueTemplateParser.ts
+  # alone is 246 lines on #238 vs 802 on feat/boards, the extra ~550 being
+  # the GitHub-form-validation hardening (forbidden words, Boolean
+  # coercion, duplicate-id collisions, name-length minimum, blank-issue-
+  # policy correctness) #238 never received. feat/boards also already
+  # carries its own version of every externalRefs fix the four #238
+  # follow-on layers below were porting piecemeal (confirmed directly: the
+  # driver/238-externalrefs-replace-semantics comment below already notes
+  # "Same pattern already shipped on feat/boards" for itself) — keeping
+  # both would mean running the less-correct version in the soup while a
+  # strictly more-correct one sits unused. Single layer replaces all five:
+  #
+  # SWAPPED AGAIN 2026-12-07: feat/boards above -> driver/boards. feat/boards
+  # IS the live tiann/hapi#2147 upstream PR branch and stays untouched for
+  # that purpose. driver/boards is a thin cherry-pick of the squashed
+  # Boards-only diff (27fef8fbb, upstream/main..feat/boards @ 1fcc351e2) onto
+  # soup tip c79ae977c032, so the soup can dogfood Boards without the PR
+  # branch's own history/rebase churn leaking into the integration branch.
+  # 79-conflict cherry-pick; resolved + re-verified against feat/boards as
+  # canonical source, including several silent (non-conflict-marker) merge
+  # corruptions caught by an exported-symbol diff and a deleted-declaration
+  # diff. The cherry-pick's AA-batch theirs-resolution had silently dropped
+  # BoardList.filter.test.tsx's hapi#302 toolbar-placement test and its
+  # BoardList.tsx counterpart (Refresh + New card as siblings of the title
+  # filter, not the board-switcher header) — restored as a follow-up commit
+  # on top of driver/boards rather than a re-cut, grafting only the #302
+  # button-placement/icon change back in (not reverting the Boards-only
+  # features that had moved into that same region: template-conflict
+  # refetch, the richer onCreateCard payload). Sentinel below guards
+  # against losing it again on a future re-cut. Also carries
+  # feat/boards's two upstream-shaped port-preservation commits
+  # (dd30c6679, df1b45401) affecting isSameGithubPrIdentity's host handling
+  # for link_pr — real behavior change, not just Boards UI; worth an
+  # independent upstream PR once Boards itself lands.
+  - branch: driver/boards
+    sentinel: hapi#302
+    sentinel_path: web/src/components/BoardList.filter.test.tsx
+
+  # heavygee/hapi#238 — LAYER REMOVED 2026-12-09 by operator decision. The work
+  # is fork-only dogfood content with no upstream destination, so it belongs ON
+  # FORK MAIN, which is the base of every remat — it does not need a layer to
+  # reach the soup. Carrying it as a layer bought nothing and cost: it went fat
+  # (182 files vs the 40 limit), was SKIPPED silently for at least two remats
+  # while the manifest still claimed it, and the canon remedy (re-thin and
+  # force-push) is unpushable because the leak scanner mis-scans a
+  # non-fast-forward range.
+  #
+  # Disposition, measured rather than assumed:
+  #   e2e/peer/238-newcard-template-and-block.spec.ts   -> committed to fork main
+  #   e2e/peer/257-board-item-edit.spec.ts              -> committed to fork main
+  #     (both import only @playwright/test, node builtins and an existing
+  #      scripts/dev helper, so they drop in with nothing to graft)
+  #   web/src/hooks/queries/useRepoAssignableUsers.ts   -> DROPPED, deliberately
+  #     It cannot compile at the tip: it needs queryKeys.repoAssignableUsers and
+  #     api.getRepoAssignableUsers, both 0 occurrences, and it has 0 consumers.
+  #     Adding dead code plus new API surface for a feature nobody is building is
+  #     worse than not having it. Recoverable from tag
+  #     archive/238-carry-fat-2026-12-08 (a92e5e5d2) if an assignee picker is
+  #     ever built; it should land WITH its consumer and a sentinel on that
+  #     consumer.
+  #
+  # The other ~179 files the fat branch showed had already landed via other
+  # routes, and 83 of them held STALE ancestors — absorbing it would have
+  # reverted Boards UI files. The gate refusing it was the gate working.
+
+  # Retired 2026-11-28, superseded by feat/boards above — kept commented
+  # for history/rollback reference only, not active layers.
+  # heavygee/hapi#235 / PR #238 — Boards view (cards/chips/relative-time,
+  # Projects v2 /views/<n> filter capture). Renamed To-Do → Boards.
+  # Re-tip 2026-10-31: driver/235-todo-board-view @ 736cf8ae8 thin onto soup
+  # 2ae0c0c10 (test-only: PROJECT_QUERY unfiltered path lock-in).
+  # - branch: driver/235-todo-board-view
+
+  # heavygee/hapi#238 — GithubPrExternalRefSchema: status enum -> passthrough,
+  # any-host URL match. Thin on soup f516d1a58 @ 03fc0d272.
+  # Shared+web → remat --build-web + hapi-restart-hub.
+  # - branch: driver/238-github-pr-schema-reconcile
+
+  # heavygee/hapi#238 follow-on — toValidExternalRefs + MetadataSchema preprocess
+  # so one malformed externalRefs element cannot null session.metadata wholesale.
+  # Thin tip on soup 37b51cf77: driver/238-externalrefs-metadata-preprocess @ 7cc01ffbb
+  # Shared+hub → remat --build-web + hapi-restart-hub (patient).
+  # Deliberately excludes Boards canonicalization / todoBoard port-normalization.
+  # - branch: driver/238-externalrefs-metadata-preprocess
+
+  # heavygee/hapi#238 follow-on — cap the externalRefs union at
+  # MAX_EXTERNAL_REFS (32) in both mergeContributionFields (sparse-write
+  # union) and mergeSessionMetadataForSessionMerge (session-consolidation
+  # union); falls back to the already-persisted side instead of ever
+  # writing an over-limit array. Thin tip on soup 729a31689:
+  # driver/238-externalrefs-union-cap @ 801211970. Adds the
+  # MAX_EXTERNAL_REFS constant itself (driver never had it); deliberately
+  # leaves ExternalRefsSchema's own array length unenforced (no schema
+  # .max()) — out of scope for this port. Shared+hub → remat --build-web +
+  # hapi-restart-hub (patient). Resolved post-absorb (see next layer): the
+  # cap alone did NOT stop #238's primary-PR-chip demotion from flapping —
+  # confirmed on live hub it was never a race at all, see
+  # driver/238-externalrefs-replace-semantics below.
+  # - branch: driver/238-externalrefs-union-cap
+
+  # heavygee/hapi#238 follow-on — PUT /external-refs (setSessionExternalRefs)
+  # and remove-primary/upsert (mutateSessionExternalRefs) never actually
+  # persisted a role-only demotion or an explicit removal, confirmed live on
+  # soup: polled every 10s for 60s post-demotion-PUT, #238 stayed primary
+  # the whole time, statusCheckedAt/linkedAt byte-identical before/after —
+  # not a race with a concurrent writer, a deterministic no-op. Root cause:
+  # updateSessionMetadata unconditionally re-merges prior+next via
+  # mergeContributionFields/reconcileExternalRefs, which only ever adds
+  # from next and, on an identity-matched tie (same linkedAt AND
+  # statusCheckedAt — true for a hand-built role-only edit), keeps prior.
+  # Adds an opt-in replaceExternalRefs bypass (mergeContributionFields ->
+  # mergeSessionMetadata -> updateSessionMetadata), set on
+  # setSessionExternalRefs's and mutateSessionExternalRefs's own calls,
+  # since both already compute the full desired array from a freshly-read
+  # current state. Sparse writers that don't pass it keep the existing
+  # tie-keeps-prior behavior. Same pattern already shipped on feat/boards;
+  # never previously ported to driver. Thin tip on soup 76327dab2:
+  # driver/238-externalrefs-replace-semantics @ 7c01ec6d5. Deliberately
+  # excludes ExternalRefsSchema's schema .max(32) — separate optional
+  # follow-on. Hub-only → remat + hapi-restart-hub (patient), no --build-web.
+  # - branch: driver/238-externalrefs-replace-semantics
+
+  # heavygee/hapi#247 — deliberate fleet push + restore upgrade-runner; kill
+  # keepalive/startup unattended auto-upgrade. Hub default stays alert; per-machine
+  # auto (standalone personal hub) applies only on POST /api/fleet/push-upgrade.
+  # Thin tip on live soup 326799b34: driver/247-deliberate-fleet-push @ f5c3933b6
+  # Worktree: ~/coding/hapi/worktrees/deliberate-fleet-push
+  # Hub+shared → remat needs hapi-restart-hub (no --build-web for this tip alone).
+  # ABSORBED 2026-10-11 tip 96071c14b / soup hapi-soup-v2026.10.11-96071c1 — keep until next remat drops ancestor layers.
+  - branch: driver/247-deliberate-fleet-push
+
+  # heavygee/hapi#248 — skew-banner "what's new" from soup NOTES.md on HubUpgradeOffer.
+  # Re-tip 2026-10-12: driver/248-upgrade-release-notes @ c49eb83ca on live soup
+  # 00908a486 — explanatory body also banner-level w-full (same dead-column bug as NOTES).
+  # Worktree: ~/coding/hapi/worktrees/deliberate-fleet-push
+  # Hub+web → remat --build-web + hapi-restart-hub.
+  - branch: driver/248-upgrade-release-notes
+
+  # heavygee/hapi#335 — unsubscribed knowledge path: tip identity + releaseNotes
+  # without re-arming HAPI_UPGRADE_CHANNEL=off apply (#360 P1). Feeds #248's
+  # existing banner sink. Public GitHub release-body fetch when no local tip.
+  # Tip @ ac1d5d7b6 on driver/335-release-notes-knowledge-path (base 5f6baf38b).
+  # Worktree: ~/coding/hapi/worktrees/release-notes-knowledge-path
+  # Hub+web → remat --build-web --verify + hapi-restart-hub. SCHEMA 39==39.
+  # Sentinel names the producer; 3 hub consumers (startHub + upgrade routes)
+  # are the behaviour — deletion of the symbol OR those call sites breaks it.
+  - branch: driver/335-release-notes-knowledge-path
+    sentinel: attachSoupTipKnowledge
+    sentinel_path: hub/src/upgrade/soupArtifact.ts
+
+  # heavygee/hapi#250 — bind Tailwind dark: to data-theme (dark|oled), not OS
+  # prefers-color-scheme. Fixes Light appearance + dark OS (Quest) light-on-light
+  # on skew-banner NOTES/body. Thin tip on soup 58302d79b: @ 05f26ce10.
+  # Worktree: ~/coding/hapi/worktrees/skew-dark-variant (+ soup thin 250-dark-variant-soup)
+  # Web-only → remat --build-web; hard-reload (no hub restart required for CSS).
+  - branch: driver/250-dark-variant-data-theme
+
+  # heavygee/hapi#251 — per-machine auto keepalive-apply + soft RPC gaps.
+  # Effective machine policy auto retries upgrade on alive once live RPC
+  # re-registers; hub-wide alert stays push-only. Banner: no sticky red 503
+  # for upgrade_unavailable. Tip @ this commit on soup tip at mint.
+  # Hub+web → remat --build-web + hapi-restart-hub (hub policy path).
+  - branch: driver/251-auto-keepalive-apply
+
+  # heavygee/hapi#255 — Layer A upstream seal subscriber (FORK-ONLY soup).
+  # NOT for tiann/hapi — #1108 closed door (chicken-egg / capability-gap /
+  # maintenance). HAPI_UPSTREAM_SEAL_URL|TAG → digest-only → materialize
+  # local soup-artifacts → existing offer/#251. Foundry oos leaves unset.
+  # Worktree: ~/coding/hapi/worktrees/hub-upstream-seal
+  # Tip: driver/hub-upstream-seal-url @ c4f3b5cf3
+  # Hub → remat + hapi-restart-hub (startHub poller). No --activate from agents.
+  - branch: driver/hub-upstream-seal-url
+
+  # heavygee/hapi#358 — Layer A seal materialize gated by fleetUpgradePolicy
+  # (FORK-ONLY). auto materializes; alert/silent do not; HAPI_UPSTREAM_SEAL_APPLY=0
+  # remains ops kill-switch. alert fires pluggable external notify
+  # (HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL). Deletes dead SyncEngine policy inject.
+  # Worktree: ~/coding/hapi/worktrees/fleet-upgrade-policy-wiring
+  # Thin tip on soup HEAD 10d4dd83a: driver/358-fleet-upgrade-policy-wiring @ 5f53b9945
+  # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
+  - branch: driver/358-fleet-upgrade-policy-wiring
+
+  # heavygee/hapi#383 — after Layer A seal materialize, forceAlert push this hub's runners
+  # (FORK-ONLY). Kitchen tip thrash stays remat tooling (#382). Soft keepalive = reconnect backup.
+  # Worktree: ~/coding/hapi/worktrees/383-seal-materialize-push
+  # Thin tip on soup HEAD 8b101db2f: driver/383-seal-materialize-push @ ed5f22beb
+  # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
+  - branch: driver/383-seal-materialize-push
+
+  # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
+  # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
+  # upstream/main; keeping the layer would double-apply / conflict.
+  # - branch: driver/2011-terminal-to-agent
+
+  # DROPPED 2026-10-15: driver/elevenlabs-max-duration — MERGED upstream as
+  # tiann/hapi#2017 (squash 7b00df458). Base tip-forward absorbs it from
+  # upstream/main; keeping the layer would double-apply / conflict.
+  # - branch: driver/elevenlabs-max-duration
+
+  # tiann/hapi#1732 — long session lists give no clue where the session you are
+  # reading sits. Adds a small visual-only tick on the left scrollbar gutter at
+  # the open session's position in the scroll extent (hover tooltip explains it;
+  # hidden when the row is filtered out or in a collapsed group). Revived PR
+  # tiann/hapi#1733 rebased onto current upstream/main + review Major fixed
+  # (recompute after the 250ms collapse animation, not on an intermediate frame).
+  # Upstream-aimed tip: feat/session-list-open-tick @ a66afec96
+  # Soup thin tip on live driver HEAD a04369fd3: driver/1732-session-list-open-tick @ 1416f8064
+  #   (SessionList.tsx/test.ts + en/zh-CN locale unions vs the filter layers;
+  #    soup carries aria-current on an inner node, so the row lookup is
+  #    `[aria-current="page"]` + closest('.session-list-item') in both tips.)
+  # Worktree: ~/coding/hapi/worktrees/session-list-open-tick-1732 (+ soup thin 1732-open-tick-soup)
+  # Web-only → remat --build-web; hard-reload (no hub restart required).
+  # NOTE: absorb e43b73c89 kept superseded click-to-jump tooltip (wrong side vs
+  # upstream #1733 review — track clicks page-scroll). Layer tip 1416f8064 has
+  # drag wording; follow-up thin below takes that side without replaying rr-cache.
+  # DROPPED 2026-11-19: MERGED upstream as #1733 (ac54c76a7
+  # "feat(web): session-list scrollbar tick for open session position").
+  # - branch: driver/1732-session-list-open-tick
+
+  # Soup heal for #1732 tooltip: take layer drag wording (en/zh-CN/ru) after
+  # e43b73c89 wrong-side absorb. Tip fc2b7c724 on live soup HEAD 6c70011c4.
+  # Worktree: ~/coding/hapi/worktrees/1732-opentick-drag-tooltip
+  # Web-only → remat --build-web; hard-reload.
+  # DROPPED 2026-11-19: MERGED upstream as #1733 (drag-wording tooltip
+  # landed with the rebase; fold into the same drop).
+  # - branch: driver/1732-opentick-drag-tooltip
+
+  # tiann/hapi#2015 — opening a session (sidebar click, deep link, programmatic
+  # nav) updated the selection on the right while the session list stayed put, so
+  # on a long or scrolled list the open row was lost until you hunted for it.
+  # Reveals the row with nearest-edge semantics when it is not already fully
+  # visible, never touches scrollTop when it is (no #1169 jump regression), insets
+  # the sticky project header, and yields to a wheel/touch gesture.
+  # Also makes the machine-scope lens exempt the open session, the way the
+  # active-only / unread-only / scratchlist lenses already do — otherwise opening
+  # a session on another machine leaves the list with no row to reveal (found by
+  # operator dogfood on :3006, 2026-10-13).
+  # Cold review (/code-review) + the fork Codex pass on heavygee/hapi#260 added:
+  # retry the reveal when the row arrives late (the spawn flow navigates before
+  # the sessions query refetches), expand hand-collapsed pinned sections around
+  # the selection, treat pointerdown/keydown as scroll takeover, and label the
+  # machine on an off-scope group so it cannot read as a duplicate header.
+  # Upstream-aimed tip: feat/2015-session-scroll-into-view @ 721902a9a
+  # Soup thin tip: driver/2015-session-scroll-into-view @ c8586b8e9 (composed into
+  # driver HEAD 0d09f3ea8). Soup renames globalPinnedSessions -> pinnedSessions and
+  # adds a `jobs` running bucket, so the pinned-section effect is rewired here.
+  #   (SessionList.tsx unions: soup keeps its cn() row classes + ProjectGroupHeader
+  #    component, so data-session-group-header lands once on that component's root
+  #    and the tip's shell-level data-session-id is dropped — soup already marks the
+  #    id on the inner node for the #1717 blocked-row scroll, and the hook climbs to
+  #    the `.session-list-item` shell from whichever node carries it. Soup's
+  #    filterScratchlistSessionsOnly and this layer's filterSessionsByMachine are
+  #    adjacent lenses — both survive the union.)
+  # Worktree: ~/coding/hapi/worktrees/session-scroll-into-view-2015 (+ soup thin 2015-scroll-into-view-soup)
+  # Web-only → remat --build-web; hard-reload (no hub restart required).
+  - branch: driver/2015-session-scroll-into-view
+
+  # tiann/hapi#2020 - first-class archive_peer / hapi archive-peer soft stand-down.
+  # CLI+MCP twin of ping_peer; hub allows Peer Done (non-thinking) archive when
+  # StopSession still reports still_alive/unknown, refuses WORKING (hasLiveWork).
+  # Thin tip @ 7327d45b8 (2026-11-29): re-thin onto origin/main as ADDITIONS
+  # (keep CHANGE_TITLE/LIST_PEERS/SESSION_WAITING + enableLinkPr; add ARCHIVE_PEER
+  # + MCP tools + github_issue + /sessions/search + soft stand-down). Prior MB
+  # checkout tip 1003b6cdb remat-rolled via rerere→main. Fat tip 04c4c3f89 parked
+  # at feat/archive-peer-2020-fat.
+  # Worktree: ~/coding/hapi/worktrees/archive-peer-2020
+  # Hub+cli -> remat (no --build-web required) + hapi-restart-hub; Cursor MCP
+  # sessions may need resume before archive_peer appears in the tool list.
+  # Tip-unique verify: `archive_peer` in cli startHappyServer toolNames +
+  # canSoftStandDownUnconfirmedStop in hub syncEngine.archiveSession.
+  - branch: feat/archive-peer-2020
+
+  # heavygee/hapi#270 — idle-gate on ALL fleet runner upgrades (deliberate push /
+  # keepalive pull-apply / Layer A seal pull). Defer with upgrade_deferred while
+  # any session on that machineId has thinking===true (same WORKING as soup
+  # patient drain). Mid-turn defers; idle sessions are terminated by the restart.
+  # Sits alongside #84. Tip @ 9389ec033. Worktree:
+  # ~/coding/hapi/worktrees/fleet-upgrade-idle-gate
+  # Hub-only → remat + hapi-restart-hub (no --build-web). Agents must not --activate.
+  - branch: driver/270-fleet-upgrade-idle-gate
+
+  # DROPPED 2026-10-15: driver/search-clear-touch — MERGED tiann/hapi#2034
+  # (squash 317e39a0b). Fixes #2019 layout A clear end-cap + embedded calendar.
+  # - branch: driver/search-clear-touch
+
+  # heavygee/hapi#270 follow-on — skew-banner release NOTES were amber-on-amber
+  # (taupe/tan, unreadable). Amber stays as attention border only; surfaces and
+  # copy are zinc; NOTES dump is a dark mono block. Tip @ e5c1b959e.
+  # Worktree: ~/coding/hapi/worktrees/skew-notes-contrast
+  # Web-only → remat --build-web; hard-reload (no hub restart).
+  - branch: driver/270-skew-notes-contrast
+
+  # heavygee/hapi#284 — platform/arch-aware GET /api/upgrade/offer (+ /cli/upgrade/offer)
+  # so Linux fleet hubs return windows-x64 tip sha for win32 runners (not
+  # linux-x64-baseline). Cache keyed by platform; keepalive trail-check is
+  # platform-aware; runners reject cross-OS artifacts; banner gates Upgrade on
+  # availablePlatforms. Tip @ 16540195e (PR #285 merged into parent tip branch).
+  # Worktree: ~/coding/hapi/worktrees/platform-aware-offer
+  # Hub+cli+web → remat --build-web + hapi-restart-hub; then seal to gift.
+  - branch: driver/284-platform-aware-offer
+
+  # heavygee/hapi#287 (ref tiann/hapi#2038) — tagged machine re-register omitted
+  # tag/proof → MachineTagConflictError uncaught 500 → silent 60× runner retry.
+  # Hub forwards tag/runnerProof + 409 on conflict; runner sends machineTag +
+  # process-local runnerProof and FATALs on fail; doctor tag-only registration
+  # probe; enrollment bodies not retried even on 5xx.
+  # Follow-up on same branch after first soup absorb of 1bd8d8c80:
+  # b76a95b0c — no proof-less rotate; hubReadyAt before detached start; doctor GET-before-POST.
+  # Follow-up after b76a95b0c absorb: 9e347c654 — no proof-bound re-register on session bootstrap;
+  # hubReadyAt only after socket connect; detached start kills child if registration does not finish.
+  # Follow-up after 9e347c654: 6d90c1bb0 — no proof-less session machine create;
+  # hubReadyAt after RPC ack; migrate-sessions 404 does not abort re-enroll.
+  # Follow-up after 6d90c1bb0: 9984440e7 — release RPC ownership before handoff hubReadyAt;
+  # session bootstrap waits out registration; Windows grandchild PID counts as ready;
+  # doctor fails a null proof hash and stays non-interactive without a token.
+  # Follow-up after 9984440e7: dfffbb191 — handoff RPC release stays suspended across keepalive;
+  # session bootstrap follows the machine id the runner actually registered.
+  # Follow-up after dfffbb191: c5c658c20 — direct launches use an existing machine row
+  # when no runner is mid-registration. runnerProof stays (nametag comment was not enrollment).
+  # Follow-up after c5c658c20: dafe2c72f — missing machine rows start the runner;
+  # legacy live runners without hubReadyAt still resolve; handoff kills the replacement
+  # before it takes RPC methods back.
+  # Follow-up after dafe2c72f: 58d71276e — locale runner clocks count as legacy;
+  # stale ready pids do not; a failed handoff restores the parent runner state.
+  # Follow-up after 58d71276e: 9ab966c49 — failed handoff rebinds the parent runner proof;
+  # a reused pid no longer blocks starting the runner.
+  # Follow-up after 9ab966c49: a12a30014 — failed handoff reclaims the proof only after
+  # the child is dead and the lock is ours; a failed runner spawn can be retried.
+  # Follow-up after a12a30014: 77c4c3e23 — handoff waits 150s so a slow register is not killed at 90s;
+  # session bootstrap confirms settings.machineTag via POST /cli/machines/:id/check-tag
+  # before accepting an existing row. That route does not create or rebind.
+  # Follow-up after 77c4c3e23: 03ac154d9 — legacy rotate uses POST /cli/machines/:id/migrate-sessions
+  # (destination tag + runner proof); migrate failure fails registration. Failed parent-proof
+  # restore exits instead of resuming RPC with a hash the hub will reject. Self-upgrade matches.
+  # Follow-up after 03ac154d9: fbebd48b8 — migrate-sessions requires source tag+proof when
+  # the from-machine is still tagged and proof-bound. Legacy/unbound sources still move with
+  # destination proof alone.
+  # Follow-up after fbebd48b8: d2ba08aa6 — Claude version-mismatch spawn waits until the
+  # replacement owns runner.state.json and hubReadyAt is set; still-live previous PID is not ready.
+  # Follow-up after d2ba08aa6: 300e9bd82 — declare mdast on shared + vitest on hub so
+  # fresh isolated-linker typecheck works (local oos-linux/test green).
+  # Thin tip on soup HEAD 8d51206da: driver/2038-machine-tag-reregister @ 300e9bd82
+  # Parent pin: driver/2038-machine-tag-parent @ 8d51206da
+  # PR: heavygee/hapi#288 (fork fortress — not upstream-landable alone)
+  # Hub+cli → remat + hapi-restart-hub; tip-unique: 409 MachineTagConflict +
+  # doctorMachineRegistration module.
+  - branch: driver/2038-machine-tag-reregister
+
+  # Remat unblock: #284 platform query on /api/upgrade/offer broke
+  # version.test.ts endsWith mock (got null gen). Thin tip on 8d51206da @ 16d119434.
+  # Not product; keeps tip-forward verify green after MachineTag absorb.
+  - branch: driver/fix-version-offer-query-test
+
+  # DROPPED 2026-10-18 #2040: driver/2039-toolbar-crowd + driver/2039-blocked-search-test
+  # MERGED as tiann/hapi#2040 (squash f13a1aae). Absorb from upstream/main on next remat.
+  # - branch: driver/2039-toolbar-crowd
+  # - branch: driver/2039-blocked-search-test
+
+  # #292 — DEFAULT_FLEET_UPGRADE_POLICY=auto (joining fleet = consent).
+  # Thin tip on soup HEAD 31e67a6ac: driver/292-fleet-default-auto @ ee9445082
+  # Parent pin: driver/292-fleet-default-auto-parent @ 31e67a6ac
+  # PR: heavygee/hapi#293 (fork fortress — not upstream-landable alone)
+  # Hub+shared → remat + hapi-restart-hub; tip-unique: DEFAULT=auto + keepalive
+  # tests for hub-wide effective auto.
+  - branch: driver/292-fleet-default-auto
+
+  # DROPPED 2026-10-06: driver/1933-claude-resume-amnesia — squash 94523eb0d is on
+  # fork main (heavygee/hapi#204). Soup base is now origin/main, so tip-forward
+  # absorbs it from the base; keeping the layer would double-apply / conflict.
+  # - branch: driver/1933-claude-resume-amnesia
+
+  # DROPPED 2026-09-22: tooling/hapi-tick-v1 MERGED fork main as heavygee/hapi#159
+  # (squash baf1893b6). Gate A cleanup — rematerialize once wave done. Tick stays on
+  # fork main + PATH (~/.local/bin/hapi-tick → mirror scripts/tooling/hapi-tick.sh).
+  # Upstream path still needs pluggable backend (systemd-only today).
+  # - branch: tooling/hapi-tick-v1
+
+  # tiann/hapi#2062 — Settings -> Machines "Session start timeout" (session-start
+  # webhook wait) so slow hosts (ChromeOS Crostini) can raise it without editing
+  # systemd. Hub settings.json -> spawn RPC -> runner; HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+  # on the runner still wins. Thin tip on upstream/main @ 872da05a3.
+  # hub+cli+shared+web -> remat --build-web + hapi-restart-hub.
+  # Tip-unique web marker: "HAPI_RUNNER_WEBHOOK_TIMEOUT_MS keeps"
+  - branch: feat/2062-webhook-timeout-settings
+
+  # #296 — post-apply changelog after fleet auto clears skew.
+  # Thin tip on soup HEAD 3fcbdb55c: driver/applied-changelog @ 7f73cae28
+  # Parent pin: driver/applied-changelog-parent @ 3fcbdb55c
+  # PR: heavygee/hapi#297
+  # Web-only → remat --build-web; hard-reload (no hub restart).
+  # Tip-unique: runner-version-applied-banner
+  - branch: driver/applied-changelog
+
+  # DROPPED 2026-11-02: tiann/hapi PR 1598 merged as 82c5c00a3, carrying the
+  # content search (issue 1554), the search scope toggle (issue 2081) and the
+  # forward-reading work. Both layers are now in upstream/main; the base
+  # supplies them. Issue numbers written bare on purpose — a literal hash ref
+  # here is read as an active layer by Gate A relatedRefs (see cba15b540).
+  # Was: - branch: driver/2081-search-scope-toggle
+  # Was: - branch: driver/2081-forward-reading
+
+  # Retired 2026-11-28, superseded by feat/boards above (same swap) —
+  # confirmed feat/boards already calls api.renameSession(sessionId,
+  # briefing.title) natively in web/src/router.tsx, so this patch (written
+  # against #238's board-spawn flow, which no longer exists once
+  # feat/boards replaces it) would either no-op or conflict. Kept
+  # commented for history/rollback reference only.
+  # hapi#247 (operator feedback) — a session spawned from a Boards card kept
+  # the generic "you've been spawned from a Boards card..." briefing text as
+  # its name instead of the card's own title. Renames the session via
+  # api.renameSession right after creation, same fire-and-forget pattern as
+  # the existing briefing-message delivery and issue auto-link.
+  # Thin tip on soup a717c9642: driver/247-board-spawn-rename @ 31ce99324.
+  # Web-only -> remat --build-web; hard-reload (no hub restart).
+  # - branch: driver/247-board-spawn-rename
+
+  # #304 — require GitHub NOTES.md on Layer A materialize (Ian empty applied banner).
+  # Thin tip on soup HEAD 960e1be58: driver/fix-304-fleet-notes-required @ c00dbd9f4
+  # Hub+web+cli+tooling → remat --build-web + publish + seal (NOTES on hapi-fleet).
+  # Tip-unique: downloadFleetNotesToTip / tipHasReleaseNotes
+  - branch: driver/fix-304-fleet-notes-required
+
+  # #305 — overlay soup tip NOTES on npm-channel Layer A pets (Ian empty banner).
+  # Thin tip on soup HEAD 2a4fcb33a: driver/fix-304-offer-notes-thin @ bbff31dde+
+  # Hub-only → remat + publish + seal; tip-unique: preferFleetLatestPointer
+  - branch: driver/fix-304-offer-notes-thin
+
+  # DROPPED 2026-11-09: driver/mcp-always-load-meta MERGED as heavygee/hapi#309
+  # (alwaysLoad on change_title/display_* — now on fork main @ 9591daad5; not upstream)
+
+  # DROPPED 2026-11-04: driver/2267-post-close-silence MERGED as tiann/hapi#2268
+  # (was #2267 Cursor post-done harness silence; thin fix/2267-post-close-summary-silence)
+
+  # 2026-11-03/04 oos-linux OOM postmortem — adds scripts/tooling/hapi-claude-resurrect-session.sh
+  # (Claude orphan resurrect, jsonl-gone sessions) plus a single-instance guard: a prior
+  # resurrect attach still alive for a target, or a target the hub already reports active=1,
+  # now refuses outright instead of leaking another orphaned process (new exit codes 5/6).
+  # See docs/plans/2026-11-03-oos-linux-oom-orphaned-session-trees-postmortem.md
+  # tooling-only → no build-web required; remat picks it up.
+  - branch: driver/claude-orphan-resurrect
+
+  # 2026-11-09 driver/fue-unlabelled-controls — thin re-base of
+  # feat/fue-unlabelled-controls (upstream-bound, a788cba01, based cleanly on
+  # upstream/main) onto this soup tip (e75ead74d, base aea13a532) for
+  # dogfooding. Just-in-time FUE callouts (useFue + FueDot + FueCallout) for
+  # two shipped, icon-only controls with no discovery path:
+  #   - session-list message-content search scope toggle (SessionList.tsx)
+  #   - sort/filter menu trigger — soup's SessionListFilterMenu.tsx stands in
+  #     for upstream's SessionListViewMenu.tsx (richer filter+date-range menu
+  #     here; same trigger-button wiring)
+  # A third control (per-session title-lock padlock, RenameSessionDialog.tsx)
+  # is in the upstream-bound branch but NOT in this layer: this soup tip has
+  # no title-lock feature at all in that file, despite upstream's
+  # 577ab7546 (#2072, which added it) being an ancestor of this tip — a
+  # pre-existing soup gap, unrelated to this change, flagged separately.
+  # Build-only, no schema/API changes. web-only → requires --build-web.
+  # Worktree: ~/coding/hapi/worktrees/fue-unlabelled-controls-driver
+  # Dogfooding before filing upstream (tiann/hapi); not yet filed.
+  - branch: driver/fue-unlabelled-controls
+    sentinel: FueCallout
+    sentinel_path: web/src/components/SessionList.tsx
+
+  # 2026-11-12 heavygee/hapi#330 — Session Log pinned click must close panel and
+  # scroll to payload targetMessageId (agent-reasoning pins were agent-text-only
+  # probes → silent no-op under full-bleed Log). Thin tip on soup HEAD cfd704c26:
+  # driver/session-log-pin-jump-330 @ 77f09803f (+4 files). Web-only → remat
+  # --build-web; hard-reload (no hub restart). Worktree: legacy
+  # /work/coding/hapi-worktrees/1112-db7c (session Pin click: close Session Log + scroll).
+  - branch: driver/session-log-pin-jump-330
+    sentinel: parseSessionLogTargetMessageId
+    sentinel_path: web/src/components/AssistantChat/SessionLogPanel.tsx
+
+  # PARKED 2026-11-09: driver/2296-presence-badges (tiann/hapi#2296, IanMStevenson)
+  # does not re-thin onto live soup — SessionRowSummary.tsx's icon-corner presence
+  # badge (data-testid="session-presence") that Ian's PR patches no longer exists
+  # on the soup tip; it was replaced by fork-only opacity-dimming + SessionSpinner +
+  # blocked/issue chips (attachedJob, SessionSpinner, opacity-50: 0 on upstream
+  # 0.34.4, present on soup). Not a mechanical re-thin — a product call on whether
+  # the fork's row redesign upstreams (converging with Ian's taxonomy) or stays a
+  # deliberate fork-only divergence. Escalated to operator via tooling/meta.
+  # Branch left pushed at driver/2296-presence-badges @ 5baf98fd5 (harmless, not
+  # in soup). Worktree: ~/coding/hapi/worktrees/2296-presence-badges
+  # Upstream review of #2296 does not require this layer — proceeds independently.
+
+  # DROPPED 2026-12-08: driver/agent-title-name-once MERGED UPSTREAM as tiann/hapi#2831
+  # (squash f19bab0f8). Fixes tiann/hapi#271. Fork dogfood runway heavygee/hapi#373 closed.
+  # Worktree was ~/coding/hapi/worktrees/agent-title-name-once (+ -up).
+
+  # 2026-12-02 tiann/hapi#2733 / PR #2735 — work-graph open-loops query over
+  # elevated AGENT_NOTIFY_SUMMARY work_ads. Hub-only tip on upstream/main.
+  # Tip c55ea2e4b: feat/open-loops-detector. Remat --verify + hapi-restart-hub
+  # (no --build-web). Tip-unique: queryWorkGraphOpenLoops / GET /work-graph/open-loops
+  # Worktree: /work/coding/hapi/worktrees/open-loops-detector
+  - branch: feat/open-loops-detector
+    sentinel: queryWorkGraphOpenLoops
+    sentinel_path: hub/src/store/workGraphOpenLoops.ts
+
+  # driver/359-fleet-a65-scheduler (heavygee/hapi#359, PR #360). The branch is
+  # ACTIVE and still gaining Layer B hardening — this line tracks the branch
+  # tip deliberately, so do not pin a SHA here. (It read "Tip 767217073" until
+  # 2026-12-05, by which point the branch was at d41ce5292; a tip written into
+  # a comment is stale the next time anyone pushes, and a stale reference in a
+  # config file is exactly what mis-sorted hapi-gc-in in fleet-targets.yaml.)
+  # Native fleet upgrade: A6.5 deadline over an idle preference window, the
+  # notice/cancel path through fleetUpgradeNotify, an upgrade-drain-only #84
+  # slice, and Layer B hub self-apply with health-verify + binary rollback.
+  # Supersedes ansible's bespoke hapi_update.py for ROUTINE upgrades; first-boot
+  # provisioning stays ansible's. Built by /sessions/23bf4abc.
+  # Worktree: /home/heavygee/coding/hapi/worktrees/359-fleet-a65
+  #
+  # UNPARKED 2026-12-05 — fixed by its owner and verified here. Kept the park
+  # history below because it records a defect shape worth recognising again.
+  # Tip 18ef0343a promotes newestPosition* / contextNewest* onto the exported
+  # MessageWindowState and seeds EMPTY_STATE in useMessages.ts, so producer and
+  # consumer match. Verified independently rather than on the owner's word: a
+  # worktree at 18ef0343a with a frozen install passes ALL FIVE typechecks
+  # (cli/web/hub/relay/shared), exit 0.
+  #
+  # PARK HISTORY (2026-12-05, resolved): tip 9ab9063a7 did not typecheck ON ITS
+  # OWN:
+  # The branch tip 9ab9063a7 ("fix(hub/web): #360 — seek forward cursor…",
+  # committed 12:16Z) does not typecheck ON ITS OWN:
+  #
+  #   web/src/lib/message-window-store.test.ts(2065,22): error TS2339:
+  #     Property 'contextNewestAt' does not exist on type …   (+4 more)
+  #
+  # The commit adds test assertions reading state.contextNewestAt /
+  # contextNewestSeq / newestPositionAt, but those fields are on InternalState
+  # and PersistedMessageWindowState — NOT on the exported MessageWindowState the
+  # test's `state` is typed as. Producer and consumer landed out of step within
+  # one commit.
+  #
+  # Proven to be the layer's own defect, not an absorb scar: a worktree at
+  # 9ab9063a7 with a frozen install fails web typecheck with the identical five
+  # errors. Neither the live tip e3411c2c1 nor fork main references those fields.
+  #
+  # Parking costs the soup nothing it already had: this layer was fat-tip
+  # SKIPPED on the previous remats, so the live tip never carried these five
+  # commits. The scheduler content already in the tip stays. Unparking is a
+  # one-line revert once the owner exports the fields (or retypes the test).
+  - branch: driver/359-fleet-a65-scheduler
+    sentinel: evaluateFleetUpgradeSchedule
+    sentinel_path: hub/src/upgrade/fleetUpgradeSchedule.ts
+
+  # driver/361-pre-migrate-db-snapshot (heavygee/hapi#361, PR #362). Built by
+  # /sessions/65da8bb9-c3af-491a-8b6e-fbf1cf1b8264, worktree
+  # /work/coding/hapi-worktrees/1205-95be. Branch tracked deliberately — no tip
+  # SHA here, for the same reason as the 359 entry above.
+  #
+  # Closes a verified gap, not a theoretical one: hub/runner upgrade apply took
+  # no DB snapshot, so a Layer B migration that went wrong had nothing to roll
+  # back to. Adds the pre-migrate snapshot plus restore-on-rollback, and a
+  # free-space preflight requiring 2x the DB footprint (snapshot + staged
+  # restore while live and snapshot both still exist), enforced in both the TS
+  # path and the privileged finalize, with a unit test that refuses exactly-1x.
+  #
+  # Added to the manifest 2026-12-05 by the remat seat. It was absent until
+  # then, which is why #361 read as "nobody is on it" when the work was in fact
+  # OPEN and MERGEABLE: the PR was clean and the soup simply never carried it.
+  # The missing manifest line was mine, not the author's.
+  #
+  # Note the snapshot uses VACUUM INTO, the same mechanism the hourly hub DB
+  # backup moved to the same day for the same reason — it does not stall the
+  # live database.
+  - branch: driver/361-pre-migrate-db-snapshot
+    sentinel: resolveUpgradeSnapshotDir
+    sentinel_path: hub/src/upgrade/preMigrateDbSnapshot.ts
+
+  # 2026-12-06 tiann/hapi#2811 - proxy HTML error pages render verbatim in the UI.
+  # Thin tip on soup HEAD 7daf16e1f: driver/web-proxy-error-body-leak @ 5d4910c4f.
+  # Web-only -> remat --build-web (no hub/cli/shared, no schema bump).
+  # Tip-unique: sanitizeErrorBodyForMessage / web/src/api/client.ts
+  # Worktree: ~/coding/hapi/worktrees/proxy-error-leak-layer
+  # Upstream PR after operator dogfood on :3006
+  # (fix/web-proxy-error-body-leak @ fdcb06a55, cut from upstream/main 8f667a5b6).
+  #
+  # Found by /sessions/19356372-c0a6-4764-8120-384636e7fce8, verified and filed by
+  # /sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8.
+  #
+  # Re-thinned onto the soup tip after the first attempt pointed the layer at the
+  # upstream PR branch: measured against the soup tip that was 47 files (the
+  # unabsorbed sessionReceipts feature, not ours) and would have tripped
+  # HAPI_REMAT_LAYER_MAX_FILES=40 into a silent SKIP at rc=0, and dragged
+  # upstream's SCHEMA_VERSION 38 -> 39 migration in behind a three-file web fix.
+  # Caught by the tooling seat before any rebuild ran. Measure a layer against the
+  # base it composes on, never against upstream.
+  #
+  # Fork divergence worth knowing on absorb: the soup banner has TWO error sites on
+  # one `setActionError` (upgrade + restart); upstream has one `setRestartError`.
+  # The layer fixes both, the upstream PR fixes only the site that exists upstream.
+  #
+  # Reproduced live on this estate: the runner version-skew banner rendered a
+  # complete Cloudflare 524 page -- `<!DOCTYPE html>`, `<script>` tag, Ray ID --
+  # as its one-line status string, because six sites in web/src/api/client.ts
+  # interpolate the raw response body into `Error.message`. Our own edge
+  # analytics showed 610x502 / 27x521 / 12x524 over two days, so this fires
+  # often enough to be worth carrying rather than waiting on upstream.
+  #
+  # Only HTML is replaced with a placeholder. #2422 documents Cloudflare
+  # substituting `text/plain` `error code: 502`, which is the only information
+  # the caller has -- blanking that would destroy the signal #2422 exists to
+  # recover -- so short non-JSON bodies survive and the rest are length-capped.
+  # The raw body stays on `ApiError.body` so `apiErrorMessage()` still recovers
+  # the hub's own message.
+  #
+  # Sentinel renamed 2026-12-08: this fix LANDED UPSTREAM as tiann/hapi#2812
+  # (9d99e33ca) under the name `errorBodyForMessage`, exported rather than
+  # private. The soup kept its own implementation — it reports the body length in
+  # the placeholder and matches `<html[\s>]` rather than any `<html` prefix — but
+  # adopted upstream's NAME so future syncs stop conflicting on this symbol.
+  #
+  # The sentinel caught that rename within minutes: it reported "behaviour lost
+  # despite being composed" and rolled the tip back. TRUE positive on "the named
+  # symbol is gone", false positive on "behaviour lost" — which is the documented
+  # limit of the mechanism, since a rename is indistinguishable from a deletion.
+  # The declaration has to move with the code.
+  - branch: driver/web-proxy-error-body-leak
+    sentinel: errorBodyForMessage
+    sentinel_path: web/src/api/client.ts
+
+  # 2026-12-08 tiann/hapi#2824 - hub-backed Claude cold resume.
+  # Thin tip on soup HEAD 11bef778e: driver/hub-backed-cold-resume @ dd1a43c58
+  # (6d301c6b6 + upstream #2850 follow-up: clear/fork partition, batch bind,
+  # temp+link publish, dirname path check, sanitized explicit-resume errors;
+  # cherry-picks of feat/hub-backed-cold-resume through 79d7bd28a; launcher
+  # hooks still unioned with soup resume-guard helpers). CLI/hub dogfood: remat
+  # --build-web --verify + hapi-restart-hub. No SCHEMA_VERSION bump (39==39).
+  # Tip-unique: ensureClaudeTranscriptFromHub / coldResumeTranscript.ts /
+  # COLD_RESUME_LAUNCH_TIMEOUT_MS (8s soft-fail + AbortSignal on launch path).
+  # Worktree (PR): ~/coding/hapi/worktrees/cold-resume @ feat/hub-backed-cold-resume
+  # Worktree (soup): ~/coding/hapi/worktrees/hub-backed-cold-resume-soup
+  # Measure vs soup tip: 15 files (under HAPI_REMAT_LAYER_MAX_FILES=40).
+  # Re-thin after dogfood bump.
+  # Was PULLED 2026-12-08 after remat82 hung on unbounded launch-path hub await;
+  # re-enabled after 8s timeout + catch/continue + stubs; tip advanced again
+  # after fork-stage Codex P1 (abort timed-out write). Layer already enabled —
+  # tip SHA only; Meta owns when to remat.
+  - branch: driver/hub-backed-cold-resume
+    sentinel: ensureClaudeTranscriptFromHub
+    sentinel_path: cli/src/claude/coldResumeTranscript.ts
+
+  # 2026-12-08 tiann/hapi#2846 - always offer OpenAI-compatible dictation in Settings.
+  # RE-THIN 2026-12-08: prior tip 2eef6f4d8 was SKIP'd (1320 files vs merge-base after tip rewrite).
+  # Thin tip on soup HEAD aba8d20f0: driver/dictation-openai-compatible-selectable @ 36c26b25b
+  # (cherry-pick of feat/dictation-openai-compatible-selectable @ d1f9e1372).
+  # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION 39==39.
+  # Tip-unique: always-available generic / dictationOnboardProviders always appends openai-compatible
+  # Worktree (PR): ~/coding/hapi/worktrees/dictation-openai-compat @ feat/dictation-openai-compatible-selectable
+  # Worktree (soup): ~/coding/hapi/worktrees/dictation-openai-compat-soup
+  # Measure: 4 files / 1 commit vs merge-base aba8d20f0 (2026-12-08) — gate metric, not tip three-dot.
+  # Re-thin after dogfood bump (thin-tip SHA shelf life = remats, not days).
+  - branch: driver/dictation-openai-compatible-selectable
+    sentinel: always-available generic
+    sentinel_path: web/src/components/settings/transcriptionProviders.ts
+
+  # 2026-12-08/09 heavygee/hapi#378 - Overseer Stage 2 spawn_session (superset-by-delegation).
+  # Thin tip on soup HEAD 8de3a3a1d: driver/overseer-spawn-dispatch @ 2fb29d05c
+  # permissionMode REQUIRED (omit refused; yolo only when named). Prior bee6a220b
+  # already absorbed; this tip is the absence≠permission tighten + Muse doc sync.
+  # Hub dogfood: remat + hapi-restart-hub (no SCHEMA_VERSION bump).
+  # Tip-unique: stampEvidenceContract / permissionModeRequired / spawn_session
+  # Worktree: ~/coding/hapi/worktrees/overseer-spawn-dispatch
+  # Measure vs soup tip: 9 files / 1 commit (under fat-tip gate).
+  # Re-thin after dogfood bump.
+  - branch: driver/overseer-spawn-dispatch
+    sentinel: stampEvidenceContract
+    sentinel_path: hub/src/sync/overseerEntity.ts
+
+  # 2026-12-09 heavygee/hapi#381 - dedupe fleet skew/PWA banners (superimposed twins).
+  # Thin tip on soup HEAD 11bef778e: driver/381-dedupe-fleet-banners @ da08d5ac2
+  # App remounted RunnerVersionSkewBanner + PwaUpdateBannerWithStatusOffset beside
+  # TopFleetBanners after soup merge — operators saw two stacked skew banners.
+  # Web-only: remat --build-web --verify (no hub restart). SCHEMA_VERSION unchanged.
+  # Tip-unique: App.fleet-banners-dedupe.test / #381 comment in App.tsx
+  # Worktree: ~/coding/hapi/worktrees/double-fleet-banner
+  # Measure vs soup tip: 3 files / 1 commit.
+  # Re-thin after dogfood bump.
+  # SENTINEL FIXED 2026-12-09 by tooling/meta (cbd1073e) — the original declaration
+  # could never pass and held a remat with "behaviour lost despite being composed",
+  # which was a FALSE POSITIVE. It declared the symbol as the file's own NAME:
+  #     sentinel: App.fleet-banners-dedupe.test
+  #     sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
+  # The check greps for the symbol INSIDE sentinel_path, and that string occurs 0
+  # times in the file (verified at layer tip da08d5ac2). A filename is not a symbol.
+  #
+  # Replacement is a string that genuinely exists in the file (1 occurrence at the
+  # layer tip, 0 anywhere in soup tip 11bef778e, so it is tip-unique) and contains
+  # no '#', which would otherwise read as a YAML comment.
+  #
+  # WHY A TEST STRING RATHER THAN APP.TSX: this layer's behaviour is an ABSENCE —
+  # PWA/skew banners must NOT be remounted beside TopFleetBanners — and a
+  # presence-grep cannot assert an absence. The '#381' comment in App.tsx would
+  # match, but a comment survives while the behaviour is re-broken, which is the
+  # deletion-vs-disconnection weakness. So the composition is: this sentinel proves
+  # the TEST survived the merge, and the test proves the behaviour. Keep them
+  # together; dropping the test file silently disarms both.
+  - branch: driver/381-dedupe-fleet-banners
+    sentinel: does not remount PWA/skew beside TopFleetBanners
+    sentinel_path: web/src/App.fleet-banners-dedupe.test.ts
+
+  # 2026-12-09 tiann/hapi#2857 - cross-OS soup digest false-positive skew banner.
+  # Thin tip on soup HEAD 070504f8e: driver/2857-cross-platform-generation-trail @ 61a482efb
+  # Web offer defaults to linux digest; tip-current Windows runners advertise windows
+  # digest → permanent banner (OOS-WIN10 / personal-win). Tag-only compare cross-OS;
+  # full digest same-OS. Cooldown key by soup tip tag.
+  # Hub+web: remat --build-web --verify + hapi-restart-hub.
+  # Tip-unique: soupArtifactGenerationsMatch / machinePlatform trails option
+  # Worktree: ~/coding/hapi/worktrees/cross-platform-skew-banner
+  # Measure vs soup tip: 5 files / 1 commit.
+  # Re-thin after dogfood bump.
+  - branch: driver/2857-cross-platform-generation-trail
+    sentinel: soupArtifactGenerationsMatch
+    sentinel_path: shared/src/upgradeChannel.ts
+
+  # 2026-12-10 tiann/hapi#2842 — session list search indexes primary GitHub PR.
+  # Thin tip on soup HEAD 49a60c53f: driver/session-search-pr-number @ d06eb4897
+  # (+2 files / 1 commit). Indexes N / #N / owner/repo#N at weight 6 (above
+  # worktreeLabel 5, below title 10). Web-only → remat --build-web
+  # (SCHEMA_VERSION=39 unchanged; no hub restart).
+  # Tip-unique: collectPrimaryPrSearchValues
+  # Upstream PR branch: feat/session-search-pr-number @ 69f923ae1
+  # Worktree: ~/coding/hapi/worktrees/session-search-pr (+ -soup)
+  # Measure vs soup tip 49a60c53f: 2 files / 1 commit. Re-thin after dogfood bump.
+  # 2026-12-10: operator asked pr to outrank generated worktree-label collisions.
+  # 2026-12-10: retipped after remat caught full-file overlay wiping soup
+  # active-first group tiebreak (SessionList.order.test).
+  # Session: Peer #2842 session search PR numbers
+  # PARKED 2026-12-10 by tooling/meta (cbd1073e) — fails the suite, so leaving it
+  # enabled blocks EVERY other layer. Re-enable by uncommenting once fixed; the
+  # branch and sentinel are untouched and the sentinel preflighted clean.
+  #
+  #     FAIL web/src/components/SessionList.order.test.tsx
+  #          > keeps the default project order for equally relevant search results
+  #     expected ['liveOlder','archivedNewer'], got ['archivedNewer','liveOlder']
+  #
+  # Cause, from the layer's own diff: it removed the active-first tiebreak and
+  # replaced it with `return compareSessionsByOrderKeyDesc(a, b)` under the comment
+  # "groups is already in stable list order; stable sort preserves it". But the tie
+  # is no longer a tie — returning a recency comparison makes the sort actively
+  # reorder, so a newer ARCHIVED row overtakes a live one. A stable sort preserves
+  # input order only when the comparator returns 0.
+  #
+  # The failing test predates both this layer and museai, and its own comment says
+  # active-first is deliberate. So this is an intent regression the suite caught,
+  # not a flaky test. Owner notified with two remedies (return 0 on tie, or keep
+  # active-first before the order-key fallback).
+  #
+  # Parked rather than healed: a soup-heal would hide a live UX regression behind
+  # tooling, and the fix belongs in the layer. Precedent today:
+  # driver/hub-backed-cold-resume was pulled the same way and re-enabled within
+  # hours once its owner fixed it.
+  #
+  # UN-PARKED 2026-12-10, retipped to 0222f6d6e. Owner restored the active-first
+  # tiebreak explicitly (hasActiveSession compared before the order-key fallback —
+  # verified present at the new tip) and reports 22/22 locally across
+  # sessionListSearch.test.ts and SessionList.order.test.tsx.
+  #
+  # Their root cause is sharper than my diagnosis and worth keeping: a full-file
+  # checkout from the upstream feat tip OVERWROTE the soup's
+  # rankSessionGroupsBySearchRelevance, which already carried the pinned/active/
+  # recency tiebreak. So this was not a deliberate behaviour change — it was soup
+  # work silently reverted by taking a whole file from a tree that never had it.
+  # That is the wholesale-overwrite class, and it is why "graft the intent, do not
+  # copy the file" is the rule for anything that exists on both sides.
+  #
+  # Also correcting MY advice: I offered "return 0 on tie and let the stable sort
+  # preserve input order" as an option. That would NOT have worked — the input
+  # order was already archived-first, so preserving it preserves the bug. Only the
+  # explicit active-first comparison fixes it. Note for next time: "let the stable
+  # sort preserve it" is only a fix when the input order is already correct, and I
+  # did not check that before suggesting it.
+  #
+  # Upstream feat/session-search-pr-number intentionally differs — its test expects
+  # the opposite order, which is correct for that tree. Do not reconcile them.
+  - branch: driver/session-search-pr-number
+    sentinel: collectPrimaryPrSearchValues
+    sentinel_path: web/src/lib/sessionListSearch.ts
+
+  # 2026-12-10 tiann/hapi#2861 — Muse.ai personal agent via museai-acp ACP flavor.
+  # Retip on current driver HEAD 8b101db2f: driver/museai-acp-flavor @ 186088ddb
+  # (1 commit / 85 files). Adds resume via museaiSessionId, side-chat matching,
+  # artifact ferry, cloud_muse default, and composer mode controls.
+  # Retip after cloud_muse peer tools (tiann/hapi#2877): e59491acc, cut from
+  # previously landed 186088ddb, which is in tip 2c7e235c7
+  # (1 commit / 4 files vs merge-base 2c7e235c7). Re-thin after dogfood bump.
+  # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
+  # Tip-unique: museaiSideChatId stays in cli/src/museai/session.ts.
+  # New behavior marker: promptAndRunPeerTools in cli/src/museai/museaiRemoteLauncher.ts.
+  # Retip after side-chat subscription (tiann/hapi#2877): 29db3c1b5 on driver HEAD fa695c546
+  # (1 commit / 9 files vs merge-base fa695c546). Holds chat.subscribe on the bound
+  # side chat while the session is active, recovers truncated peer-tool tags, and
+  # sets MUSEAI_WARM_POOL_SIZE=0 unless the operator already set it.
+  # Behavior marker: startMuseaiSideChatSubscription in cli/src/museai/utils/museaiSideChatSubscribe.ts.
+  # Upstream PR branch: feat/museai-acp-flavor
+  # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
+  # Re-tip: finished flavor after archive/reopen and side-chat matching.
+  - branch: driver/museai-acp-flavor
+    sentinel: museaiSideChatId
+    sentinel_path: cli/src/museai/session.ts
+
+  # 2026-12-10 heavygee/hapi#384 — session-row density.
+  # Thin tip on soup HEAD 3b64855be: driver/384-session-row-density @ c7a1d654e
+  # (1 commit / 11 files). Web-only: remat --build-web.
+  # Retip after visible age labels: bb2a385a0 on soup HEAD f04ccffec
+  # (1 commit / 10 files vs that tip). Re-thin after dogfood bump.
+  # Retip after two-line rows: 9444623d8, cut from previously landed bb2a385a0,
+  # which is in tip 56fe90066 (1 commit / 7 files vs merge-base bb2a385a0).
+  # Retip after compact ages: 511c14c9e, cut from previously landed 9444623d8,
+  # which is in tip 8b101db2f (1 commit / 12 files vs merge-base 9444623d8).
+  # Retip after stopped-age tooltip: fda4f4b9c, cut from previously landed 511c14c9e,
+  # which is in tip 2c7e235c7 (2 commits / 6 files vs merge-base 511c14c9e).
+  # Retip after hover height fix: e8982b42e, cut from previously landed fda4f4b9c,
+  # which is in tip 14213afcf (1 commit / 2 files vs merge-base fda4f4b9c).
+  # Tip-unique: data-parent-affordance-rem
+  # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
+  # Worktree: ~/coding/hapi/worktrees/session-row-density
+  - branch: driver/384-session-row-density
+    sentinel: data-parent-affordance-rem
+    sentinel_path: web/src/components/SessionRowSummary.tsx

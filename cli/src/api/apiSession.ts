@@ -1399,6 +1399,11 @@ if (isReconnect) {
                 sid: this.sessionId,
                 time: Date.now()
             })
+            void import('@/runner/controlClient').then(({ notifyRunnerSessionReady }) =>
+                notifyRunnerSessionReady(this.sessionId)
+            ).catch(() => {
+                // Runner may not be running (terminal sessions).
+            })
         }, 'droppable')
     }
 

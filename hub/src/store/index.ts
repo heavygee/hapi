@@ -474,6 +474,27 @@ export class Store {
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
+            // Fork escape hatch, grafted into upstream's guard during the
+            // schema 38->39 absorb (2026-12-07). Upstream restructured this
+            // region into runStepMigrations/finishSchemaUpgrade, which
+            // conflicted with the fork's standalone tolerance block. Taking
+            // upstream's side wholesale would have DELETED this behaviour —
+            // both of its occurrences lived only inside the conflicted hunk.
+            //
+            // The fork's intent is narrower than the code it sat in: it is an
+            // exception to the `currentVersion > SCHEMA_VERSION` throw only,
+            // i.e. let a hub run against a database NEWER than its source when
+            // the operator opts in. It must NOT excuse a missing migration
+            // step, which is a genuinely broken ladder.
+            const dbAheadOfSource = currentVersion > SCHEMA_VERSION
+            const toleratesNewer = process.env.HAPI_STORE_ALLOW_NEWER_SCHEMA === '1'
+            if (dbAheadOfSource && toleratesNewer) {
+                console.warn(
+                    `[store] tolerating DB schema ahead of source (db=${currentVersion} > source=${SCHEMA_VERSION}); ` +
+                    `proceeding because HAPI_STORE_ALLOW_NEWER_SCHEMA=1. Newer columns/tables are invisible to this build.`
+                )
+                return
+            }
             throw this.buildSchemaMismatchError(currentVersion)
         }
 

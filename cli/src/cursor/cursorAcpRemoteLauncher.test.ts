@@ -2739,6 +2739,9 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.prompts[0]).toEqual([{ type: 'text', text: 'finish the task' }]);
         expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'Continue.' }]);
         // Successful auto-continue must not stamp Blocked / "not retried" give-up.
+        // A prior absorb grafted an ACP-rejection assertion here whose summary
+        // ("invalid session") this fixture never produces — promptErrors has
+        // one RetriableError and Continue succeeds. Restored the fork tail.
         expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'error',
             message: expect.stringContaining('not retried')
@@ -2747,6 +2750,53 @@ describe('cursorAcpRemoteLauncher', () => {
             type: 'message',
             message: expect.stringMatching(/AGENT_NOTIFY_SUMMARY \{.*"status":"blocked"/)
         }));
+    });
+
+    it('stamps Blocked after retries are exhausted', async () => {
+        harness.promptErrors = [
+            new Error('Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL'),
+            new Error('Error: RetriableError: [unavailable] connection reset'),
+            new Error("ACP request 'session/prompt' timed out after 120000ms"),
+            new Error('Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL')
+        ];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const client = makeClient() as unknown as ApiSessionClient & {
+            sendAgentMessage: ReturnType<typeof vi.fn>;
+            sendSessionEvent: ReturnType<typeof vi.fn>;
+        };
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('finish the task', { permissionMode: 'default' });
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.promptCalls).toBe(4);
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'error',
+            message: expect.stringContaining('failed after 3 retries')
+        }));
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringMatching(
+                /AGENT_NOTIFY_SUMMARY \{.*"status":"blocked".*"summary":"Cursor Agent failed after 3 retries\."\}/
+            )
+        }));
+        // Do not follow with `.not.toHaveBeenCalledWith(... /"status":"blocked"/)`:
+        // that regex is a strict superset of the positive assertion above and
+        // makes the test unsatisfiable (upstream copy at f288d8511).
     });
 
     it('stamps Blocked when auto-continue after tool activity also fails', async () => {
@@ -3557,6 +3607,8 @@ describe('cursorAcpRemoteLauncher', () => {
         );
         expect(harness.newSessionAttempts).toBe(2);
         expect(harness.backendArgs?.args).toEqual(['--model', 'composer-2.5', 'acp']);
+        // Must not notify the runner before required model restore fails (#171 Codex P1).
+        expect(client.emitSessionReady).not.toHaveBeenCalled();
     });
 
     it('spawns bare remap but reapplies original fast=true variant via ACP (#1430)', async () => {

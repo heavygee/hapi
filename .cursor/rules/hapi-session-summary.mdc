@@ -1,0 +1,28 @@
+---
+alwaysApply: true
+---
+<!-- hapi:session-summary-rule -->
+
+# Session status summary
+
+At the end of each turn, append exactly one machine-readable status line
+(no backticks) to the final answer only, so this workspace's session tracking
+can record progress. Do not emit this line in commentary, progress updates, or before tool calls.
+Put it on its own final line after all other content:
+
+AGENT_NOTIFY_SUMMARY {"version":1,"status":"done|blocked|needs_review|needs_decision|failed|stalled","action":"<=12 words","summary":"spoken answer or outcome"}
+
+When nothing remains, omit the action key entirely (example):
+AGENT_NOTIFY_SUMMARY {"version":1,"agent":"9af720ed-9b40-461a-991f-3eb016d3870b","project":"hapi","status":"done","summary":"one-line triage"}
+
+Guidance:
+- Use the language used by the user in the current conversation for the
+  human-readable "action" and "summary" values.
+- status: pick the closest value; use "blocked" if unsure.
+- action: only when status is "done" and follow-up remains; 12 words or fewer.
+  Omit the action key when nothing remains. Never emit "action":"" —
+  Cursor drops a quote and breaks JSON.
+- summary: one-line triage of the turn outcome.
+- Keep it as the very last line of every response.
+After status "done", do not emit further user-visible replies for redundant
+background task-complete notifications until the user sends new intent.

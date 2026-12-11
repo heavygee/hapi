@@ -1,0 +1,183 @@
+# Everything the soup is REQUIRED to carry, asserted on every remat.
+#
+# WHY THIS EXISTS, separate from per-layer `sentinel:` entries.
+#
+# A layer sentinel answers "did THIS layer's behaviour survive composition".
+# That is the right question for a layer, and useless for a symbol that
+# predates every current layer or whose owning layer has been re-cut away.
+# `link_pr` was exactly that: registered by #1163, carried for months, dropped
+# by `e08eb8b69` ("restore fork tools the 0.34.4 absorb stripped") whose own
+# restore inventory simply did not list it. No layer sentinel would have fired,
+# because no layer still claimed it.
+#
+# THE KILL CRITERION this closes: a surface that can vanish with a GREEN
+# typecheck and GREEN tests. An MCP tool that stops being advertised breaks no
+# build — the catalog is assembled at runtime. A CLI command dropped from the
+# registry array compiles perfectly. A web affordance removed from a component
+# renders fine. Every one of those is invisible to every gate we had.
+#
+# Checked by `hapi-sentinel-check --required`, which runs inside
+# `hapi-driver-rebuild --verify` as a HARD gate: a missing entry fails the
+# rebuild and rolls the live tip back, rather than shipping a quietly reduced
+# surface.
+#
+# ADDING AN ENTRY IS A PROMISE. Only list things that must be present on :3006
+# after a remat. If a symbol is deliberately retired, delete its line in the
+# same change that retires it — a stale entry here fails every remat until
+# someone deletes it in frustration, which is how gates get disabled.
+#
+# `path:` is optional and narrows the search. Prefer a call-site or
+# registration string over a declaration: a declaration can survive while its
+# only caller is deleted, which is the loss shape we keep hitting.
+
+required:
+
+  # --- Surface that only a HEAL puts back -----------------------------------
+  # These are not carried by any layer's own merge: they live in a conflict-free
+  # region, so rerere never replays them and only soup-heals/*.patch restores
+  # them. That made them invisible in the worst way — on 2026-11-24 a tree-wide
+  # conflict-marker grep in the remat's heal loop was matching a PLANNING DOC
+  # that quotes `<<<<<<< HEAD`, so EVERY heal was applied and instantly
+  # reverted, for an unknown number of remats, while the remat printed a WARN
+  # and promoted green.
+  #
+  # Registering them HERE is the durable guard, because this gate does not care
+  # WHY the content is missing. The heal-loop bug is fixed, but the next cause
+  # will be different and this check will still fire.
+  - symbol: "'<render-issue>'"
+    path: cli/src/claude/utils/transcriptEntry.ts
+    why: marks mermaid render hints as system injection; without it heal 109's absence makes them render as human text
+
+  # --- MCP tools advertised by the Claude HTTP server ------------------------
+  # Fork-only tools. Upstream's builder has no notion of these, so every
+  # upstream absorb of startHappyServer.ts is an opportunity to drop one — it
+  # already happened to search_content (caught by an unrelated typecheck) and
+  # to link_pr (not caught at all).
+  - symbol: "'search_content'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: fork transcript search; omitted by upstream's enabledTools builder
+  - symbol: "'search_peers'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: fork peer discovery
+  - symbol: "'archive_peer'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: fork peer lifecycle
+  - symbol: "'link_issue'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: fork issue chips
+  - symbol: "'display_links'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: Cursor-only clickable URL cards
+  - symbol: "'set_voice_mode'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: fork voice-mode toggle
+
+  - symbol: "'link_pr'"
+    path: cli/src/claude/utils/startHappyServer.ts
+    why: >-
+      MCP half of github-pr-awareness. Registered by #1163, carried for months,
+      silently dropped by e08eb8b69 whose restore inventory omitted it. Docs
+      tell agents to use it; the catalog has not offered it since. THIS ENTRY
+      IS CURRENTLY RED ON PURPOSE — it goes green when the thin restore layer
+      lands, and fails the remat until then.
+  - symbol: "'link_pr'"
+    path: cli/src/codex/happyMcpStdioBridge.ts
+
+  # --- MCP tools advertised by the Codex stdio bridge ------------------------
+  # Same surface, different transport. The 0.34.4 absorb rewrote this file's
+  # DEFAULT_TOOL_NAMES wholesale and had to be hand-restored.
+  - symbol: "'search_content'"
+    path: cli/src/codex/happyMcpStdioBridge.ts
+    why: bridge must advertise what the HTTP server does
+  - symbol: "'search_peers'"
+    path: cli/src/codex/happyMcpStdioBridge.ts
+  - symbol: "'archive_peer'"
+    path: cli/src/codex/happyMcpStdioBridge.ts
+  - symbol: "'link_issue'"
+    path: cli/src/codex/happyMcpStdioBridge.ts
+
+  # --- fork CLI commands -----------------------------------------------------
+  # A command dropped from the registry array still compiles.
+  - symbol: linkPrCommand
+    path: cli/src/commands/registry.ts
+    why: hapi link-pr; the CLI half of the awareness feature
+  - symbol: linkIssueCommand
+    path: cli/src/commands/registry.ts
+  - symbol: searchContentCommand
+    path: cli/src/commands/registry.ts
+  - symbol: searchPeersCommand
+    path: cli/src/commands/registry.ts
+  - symbol: archivePeerCommand
+    path: cli/src/commands/registry.ts
+  - symbol: displayLinksCommand
+    path: cli/src/commands/registry.ts
+  - symbol: spawnPeerCommand
+    path: cli/src/commands/registry.ts
+  - symbol: inspectPeerCommand
+    path: cli/src/commands/registry.ts
+  - symbol: pingPeerCommand
+    path: cli/src/commands/registry.ts
+  # --- added 2026-11-22: observed at risk during the tip-forward absorb ---
+  # Each one would have vanished with a green typecheck and green tests.
+  - symbol: versionCommand
+    path: cli/src/commands/registry.ts
+    why: bare 'hapi version', read by the skew check; runCli handles -v/--version before resolveCommand but not the bare word, and resolveCommand only consults commandMap, so upstream's lazy-map rewrite unregistered it while typechecking perfectly
+  - symbol: notifyTask
+    path: hub/src/notifications/notificationHub.ts
+    why: hub-side task-notification dispatch; fork main has no task path while composer, both channels, eventParsing, transcriptEntry and two web consumers still handle the event, so severing it breaks nothing at build time
+  - symbol: surfaceBlockedNotify
+    path: cli/src/cursor/cursorAcpRemoteLauncher.ts
+    why: Blocked chrome (1717) keyed off lastNotify; owned by an ancestor layer that is skipped on replay, and in this absorb its call site survived in common context while the method did not
+  - symbol: findJsonObjectEnd
+    path: shared/src/messages.ts
+    why: the AGENT_NOTIFY_SUMMARY matcher scans for the closing brace rather than requiring endsWith; without it a glued suffix is unmatchable, the footer is never stripped, and raw JSON reaches the operator
+  - symbol: github_issue
+    path: shared/src/schemas.ts
+    why: the discriminatedUnion member backing the link_issue MCP tool; upstream narrows ExternalRefSchema to PRs alone, which compiles and silently drops issue links
+  - symbol: PasskeySettings
+    path: web/src/routes/settings/general.tsx
+    why: the passkeys settings section; a JSX section is invisible to symbol diffs, and this absorb left the import while losing the render
+  - symbol: gzipCompress
+    path: hub/src/web/routes/cli.ts
+    why: gzip middleware on the CLI router; middleware is not a symbol any importer references, so dropping it is invisible to typecheck and tests
+  - symbol: ProjectGroupRow
+    path: web/src/components/ProjectGroupRow.tsx
+    why: the sidebar project-group row; this file sat at ZERO BYTES on the serving tip from 2026-11-11 until this absorb restored it, with no importers left and nothing red
+
+  # --- web affordances -------------------------------------------------------
+  # These render fine when removed; only a human notices.
+  - symbol: data-fue-callout
+    path: web/src/components/SessionList.tsx
+    why: >-
+      operator-reported 2026-11-11 — without this guard the portalled FUE
+      callout's "Got it" reads as focus leaving and collapses the search bar,
+      so dismissal never runs
+
+  # --- boards (#2147) --------------------------------------------------------
+  # Registered 2026-11-30 after finding a gap nothing else here covers.
+  # Board code is in the live tip, but the five layers that put it there
+  # (driver/235-todo-board-view, driver/247-board-spawn-rename and the three
+  # driver/238-externalrefs-* branches) are NOT in the manifest — their content
+  # survives only as soup-tip history. feat/boards is the ONLY manifest layer
+  # carrying it, and origin/main has none of it (todoBoard: 2 files in the tip,
+  # 2 in feat/boards, 0 in main).
+  #
+  # So a full-recipe compose with feat/boards excluded resets to a base with no
+  # board code and replays nothing that restores it: boards would vanish
+  # silently, and nothing else in this file would have caught it. That is the
+  # quietly-reduced-estate case, in a spot the gate did not cover.
+  - symbol: "<BoardList"
+    path: web/src/router.tsx
+    why: >-
+      the board view's RENDER site, not merely its module — BoardList.tsx can
+      sit there fully intact (648 lines) while nothing mounts it, which
+      typecheck is happy with and no test asserts. Same failure shape as
+      GardenXrEntryChip, imported at router.tsx:109 and rendered nowhere on the
+      2026-11-24 promoted tip
+  - symbol: makeBoardId
+    path: hub/src/web/routes/todoBoard.ts
+    why: >-
+      the hub-side producer, registered alongside the render site deliberately —
+      a consumer without its producer still renders a control that lies, and a
+      producer with no consumer is dead weight; the pair is what proves the
+      feature is wired end to end

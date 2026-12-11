@@ -1,0 +1,38 @@
+# Dependency declarations that may legitimately be absent from the composed
+# soup tip even though fork main declares them.
+#
+# Format: <path-to-package.json> <section>:<name>
+#   e.g.  web/package.json dependencies:@elevenlabs/client
+#
+# Checked by scripts/tooling/hapi-soup-dependency-parity-check.mjs, which runs
+# before promote in hapi-driver-rebuild.sh.
+#
+# EVERY entry needs a reason and an exit condition. "The gate was in the way"
+# is not a reason — if a dependency is genuinely gone, the import that needs it
+# is gone too, and this file should stay empty.
+#
+# Dependencies the base gained AFTER the tip was cut do NOT belong here; the
+# check is merge-base-gated and already ignores those.
+
+# 2026-12-05 — web/package.json @elevenlabs/client
+#
+# REASON: on the soup tip the dependency AND its import are both absent, which
+# is the one shape this file is for. web/src/hooks/useRealtimeDictation.ts on
+# the tip is the pre-rewrite copy from fork-only commit c42172d57 (#1594
+# press-down fix, 2026-08-31), which predates main's 8b5cde7e4 (#1435/#1436,
+# 2026-10-28) that rewrote the hook onto @elevenlabs/client. A merge resolved
+# that file to the older side even though BOTH commits are ancestors.
+#
+# NOT a simple drop, which is why it is waived rather than restored: neither
+# side is a superset. main has the newer ElevenLabs rewrite but NOT the fork's
+# press-down fix; the tip has the fork fix on the older shape. Restoring just
+# the dependency would declare a package nothing imports; taking main's file
+# wholesale would silently drop #1594. It needs a graft by someone who knows
+# the dictation semantics — see feedback on grafting intent, not whole files.
+#
+# EXIT CONDITION: remove this line once useRealtimeDictation.ts is grafted
+# (main's rewrite + the #1594 press-down behaviour) and the import is back.
+# Until then the soup keeps the older hook, which is the live tip's existing
+# behaviour — this waiver preserves the status quo, it does not regress it.
+# OWNER: the voice/dictation surface, routed 2026-12-05. Not the remat seat.
+web/package.json dependencies:@elevenlabs/client

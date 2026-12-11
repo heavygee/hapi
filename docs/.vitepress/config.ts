@@ -27,6 +27,11 @@ export default defineConfig({
           { text: 'Quick Start', link: '/guide/quick-start' },
           { text: 'Installation', link: '/guide/installation' },
           { text: 'Authentication', link: '/guide/authentication' },
+          // Fork: client-auth.md is the all-surfaces two-layer contract (web,
+          // companion, CLI, Telegram) and is not superseded by upstream's
+          // authentication.md — both files carry distinct content, so both
+          // stay in the nav.
+          { text: 'Client auth', link: '/guide/client-auth' },
           { text: 'Native Apps', link: '/guide/native-apps' },
           { text: 'PWA', link: '/guide/pwa' }
         ]

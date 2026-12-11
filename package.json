@@ -24,7 +24,7 @@
         "build:web": "cd web && bun run build",
         "dev:hub": "cd hub && bun run dev",
         "dev:web": "cd web && bun run dev",
-        "typecheck": "bun run --parallel typecheck:cli typecheck:web typecheck:hub typecheck:relay",
+        "typecheck": "bun run --parallel typecheck:cli typecheck:web typecheck:hub typecheck:relay typecheck:shared",
         "typecheck:cli": "cd cli && bun run typecheck",
         "typecheck:hub": "cd hub && bun run typecheck",
         "typecheck:relay": "cd relay && bun run typecheck",
@@ -45,9 +45,11 @@
         "test:mermaid-lightbox:live": "timeout 900 env HAPI_LIVE=1 playwright test -c web/playwright.live.config.ts",
         "test:session-content-search:live": "timeout 900 env HAPI_LIVE=1 playwright test -c web/playwright.content-search.live.config.ts",
         "seed:mermaid-lightbox:session": "bun run scripts/dev/mermaid-lightbox-seed-session-db.ts",
+        "test:e2e:peer": "node scripts/dev/run-e2e-on-peer-stack.mjs",
         "gen:fixtures": "cd web && bun scripts/generate-fixtures.ts",
         "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
-        "release-all": "cd cli && bun run release-all"
+        "release-all": "cd cli && bun run release-all",
+        "typecheck:shared": "cd shared && bun run typecheck"
     },
     "overrides": {
         "ws": "8.21.0",

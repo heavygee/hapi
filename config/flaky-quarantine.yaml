@@ -1,0 +1,266 @@
+# Flaky-test quarantine registry — tracked, not ignored.
+#
+# FORK-ONLY DATA: these entries are fork-specific CI observations and issue
+# links (heavygee/hapi). The mechanism that reads this file
+# (scripts/tooling/flaky-quarantine.mjs + lib/flaky-quarantine-core.mjs) is
+# generic — any repo with CI would want it — and is a candidate for an
+# eventual standalone/upstream extraction. Keep the split: this file carries
+# the fork's observations, not the other way around.
+#
+# WHY THIS EXISTS (2026-10-15): operator-directed after two unrelated pieces
+# of work were held hostage by red lights nobody could fix locally — PR #222
+# (iOS app-build failed 3 different ways on a diff that never touches the
+# failing screens, heavygee/hapi#273) and the #270 idle-gate remat (tripped
+# by agentCliGuard.test.ts under full-suite timing, heavygee/hapi#274). Each
+# time, an agent escalated to the operator for a judgement call on a test it
+# didn't write. "Red doesn't really mean red" is the disease this fixes.
+#
+# Evidence bar — do not add an entry without ONE of:
+#   - "isolation passes, full-suite fails" (both runs actually observed, not
+#     asserted — log what you saw in the linked issue)
+#   - ">=2 failures with DIFFERENT assertions/signatures on the same
+#     unchanged commit" (same bug retried is not flake; this is a regression)
+# "Failed once" is never sufficient evidence.
+#
+# A RE-RUN BURIES ATTEMPT-1 EVIDENCE, IT DOES NOT DESTROY IT (verified 2026-12-09
+# against tiann/hapi run 48259704387):
+#     repos/.../actions/runs/48259704387/attempts/1/jobs  -> ios-simulator failure
+#     repos/.../actions/runs/48259704387/jobs  (default)  -> ios-simulator cancelled
+# Prior attempts stay readable at /actions/runs/<id>/attempts/<n>/jobs; only the
+# default surfaces (gh pr checks, the rollup, the run's own /jobs) show the latest
+# attempt. Two consequences, and the second is the one to guard:
+#   - the ">=2 failures, DIFFERENT signatures, same unchanged commit" form can
+#     often be satisfied from a SINGLE re-run run, because attempts 1 and 2 are two
+#     observations of the same commit by construction. That puts the bar within
+#     hours instead of days for exactly the flakes hardest to catch twice.
+#   - tooling that reads only the default view sees `cancelled` where a real
+#     failure happened, so a genuine REGRESSION reads as an infra cancel. Treat
+#     `run_attempt > 1` as a signal to go look at the attempts, never as noise.
+#     Same shape as every other bug found this week: a truthful-sounding word
+#     (`cancelled`) naming a different condition (a superseded failure).
+#
+# THE BAR ABOVE WAS DESIGNED FOR VITEST AND IS NEAR-UNSATISFIABLE ON MOBILE.
+# "isolation passes, full-suite fails" is effectively unobservable on a hosted
+# emulator or simulator: you cannot cheaply run one Compose/XCTest case in
+# isolation on the same runner image, and doing it locally proves something about
+# your machine rather than about CI. So mobile entries would have only the second
+# form available. READ THIS BEFORE WIRING ios.yml/android.yml IN: enforcing the
+# gate on mobile without revisiting the bar makes mobile flakes detectable but
+# UNFILABLE — mechanism present, gate enforcing, no legitimate row ever addable.
+# That is worse than today, where the absence is at least honest.
+#
+# MEASURED INSTANCE for a mobile third form (tiann/hapi#2741, verified 2026-12-09):
+#     7fe743727  ios-simulator SUCCESS  run 48279755263 attempt 1
+#     4488ff0a0  ios-simulator FAILURE  run 48289727245 attempt 1
+#     ios/ files changed between those tips:  0
+#     all files changed between them:        6  (cli/, scripts/tooling/, shared/ —
+#                                                TypeScript, unreachable from XCTest)
+#     positive control: 15 ios/ files differ from merge-base f19bab0f8, so the 0 is
+#     a real measurement and not a broken pathspec
+# Same assertion each time (ComposerMentionPresentationTests…KeepTheCaretAtTheEnd),
+# which also fails on upstream/main's own run at 2b625d3bc.
+#
+# This is PASS AND FAIL ON AN IDENTICAL SUBTREE — arguably stronger evidence than
+# either accepted form, since the same code produced both outcomes rather than it
+# being inferred from differing signatures. Yet it satisfies NEITHER clause: the
+# signature is identical every time, so the two-different-signatures test rejects
+# it, and isolation-vs-suite was never observable. Candidate third form, as a
+# property rather than a mechanism: "same test, same unchanged subtree, both pass
+# and fail observed across runs." Cheap to verify by diff, no log-scraping, and it
+# still rejects a genuine regression — a regression does not pass on the same
+# subtree.
+#
+# STRONGER INSTANCE, 2026-12-11 (android) — the candidate third form no longer
+# needs a subtree argument at all, because pass and fail were observed on the
+# SAME COMMIT in the SAME RUN, minutes apart:
+#
+#     tiann/hapi#2741  android run 48739113774  commit 8742ceda1
+#       attempt 1  build = FAILURE
+#       attempt 2  build = SUCCESS
+#     failing test: HubEndpointRouterTest "callTimeout expiration counts toward
+#       failover" — ComparisonFailure at HubEndpointRouterTest.kt:306
+#       (:core:data:testDebugUnitTest, 358 tests, 1 failed)
+#     that commit's diff vs its parent: cli/src/ui/doctorInlineMedia.ts and its
+#       test. Kotlin/android files changed: 0 — causally incapable of reaching it.
+#
+# This removes the whole scope caveat above: no directory approximation, no
+# build-input closure, no cross-tip comparison. Same artifact, both outcomes.
+# Two further sightings of the same test on other tips of that PR, and main's own
+# `build` job fails roughly one run in five.
+#
+# READ THIS BEFORE WIRING THE DETECTOR: the decisive evidence lived in
+#   /actions/runs/<id>/attempts/<n>/jobs
+# The default surfaces show only the LATEST attempt, which here was the passing
+# one — a reader that takes the latest attempt sees a green build and no flake
+# at all. An attempt-aware read is not an optimisation for this detector, it is
+# the only way the evidence exists. Any same-commit-both-outcomes clause that
+# reads the default surface is unimplementable in practice.
+#
+# STILL UNFILEABLE, and deliberately not filed: even granting the evidence, the
+# id formats below cover vitest and XCTest only, and android.yml is not wired to
+# the gate (see the wiring table further down). Adding an entry it cannot match
+# would be an entry that quiets a finding rather than one the gate enforces —
+# the failure mode this file's own header warns about. Logged here, beside the
+# bar it fails, so the next person to wire mobile has the counter-example in
+# hand rather than re-deriving it.
+#
+# MY ASSESSMENT of the scope caveat, which is the part that needs care: "ios/
+# unchanged" is an APPROXIMATION of the property we actually want, which is "the
+# artifact under test is identical". The rigorous version is the iOS build-input
+# closure, not a directory. It happens to be sound in the instance above because
+# every changed file is TypeScript that cannot reach an XCTest — but a change
+# OUTSIDE ios/ that does feed the iOS build (generated resources, localisable
+# strings) would make a real regression look like a flake, which is the
+# over-permissive direction and the one that costs us. If the closure is too
+# expensive to compute, use the directory but record it as an approximation and
+# name that failure mode in the row. Do not let the cheapness of the diff decide
+# the scope.
+#
+# Checked by: scripts/tooling/flaky-quarantine.mjs (validate|check), called from
+# CI (.github/workflows/test.yml) and the local remat gate
+# (hapi-driver-rebuild.sh) via scripts/tooling/flaky-quarantine-gate.sh — ONE
+# script, so those two gates cannot drift onto different lists.
+#
+# CORRECTED 2026-12-09. This header previously also claimed ios.yml. It does not
+# and never did by any route — measured rather than recalled:
+#   grep 'flaky-quarantine' refs
+#     test.yml                           5
+#     hapi-driver-rebuild.sh             3
+#     ios.yml                            0
+#     ios/scripts/test-transcript.sh     0   <- the only script ios.yml runs
+#     android.yml                        0
+#   complete set of files referencing the gate: hapi-driver-rebuild.sh,
+#   lib/flaky-quarantine-core.mjs, test.yml, flaky-quarantine.mjs,
+#   flaky-quarantine-gate.sh. No iOS or Android entry point in it.
+#
+# WHY THAT WAS THE MOST DANGEROUS CLAUSE IN THIS FILE: XCTest ids ARE a supported
+# id format below, which implies iOS quarantine works. Combined with a header
+# asserting ios.yml is wired, an `ios:` row would read as suppressing a red light
+# while enforcing NOTHING — a truthful-sounding statement naming a condition that
+# does not hold. Two of the three original wiring claims were true, which is
+# exactly where a single false clause does the most damage: nobody re-checks the
+# rest. Found by the PR watcher session, who flagged it as a disagreement between
+# the header and their measurement rather than asserting it was broken.
+#
+# UNCOVERED SURFACES (gaps, not bugs — both can hold a PR red):
+#   - ios.yml     : XCTest id format exists, no enforcement wired.
+#   - android.yml : no id format defined for Android instrumentation/Compose
+#                   tests at all, and no enforcement wired. Live example
+#                   2026-12-09 on tiann/hapi#2741: transcript-layout (36) red
+#                   from HomeScreenTest.manualFolderCollapseHidesOnlyItsOwnRows-
+#                   AndSurvivesARefresh, a 10s waitUntil ComposeTimeoutException
+#                   with the Android subtree byte-identical to a tip where both
+#                   API levels were green. It correctly did NOT qualify (failed
+#                   once is never sufficient), but a second signature would have
+#                   nowhere to go.
+# Do NOT add an ios:/android: row expecting it to take effect until the wiring
+# exists. Adding the row first is the failure mode this note prevents.
+#
+# Fields (all required unless noted):
+#   id             - stable test identifier.
+#                      vitest: "<package>:<ancestorTitles-space-joined> <title>"
+#                              e.g. produced verbatim by vitest's own
+#                              --reporter=json `fullName` field — see
+#                              `flaky-quarantine.mjs from-vitest-json`.
+#                      XCTest: "ios:<TestClass>/<testMethod>"
+#   owner          - person/agent handle responsible for eventually fixing or
+#                    removing this entry. No anonymous entries.
+#   issue          - heavygee/hapi issue number tracking the root cause. MUST
+#                    be OPEN (validated against the live GitHub issue state,
+#                    not just present) — a quarantined test whose issue is
+#                    closed is either fixed or abandoned, and both deserve to
+#                    fail loudly again, not sit here forever.
+#   signature      - one or more " && "-joined required substrings of the
+#                    known failure text — ALL must be present in the message
+#                    for a match. A failure under this id that doesn't match
+#                    is treated as a NEW failure and BLOCKS — this is what
+#                    stops quarantine from hiding a real regression that
+#                    happens to land in the same test. Prefer combining the
+#                    assertion text with its stack-trace call site (e.g.
+#                    "expected true to be false && myTest.ts:42:") — either
+#                    alone can over-match (generic assertion text can hit a
+#                    different assertion in the same test; a bare call site
+#                    can match a different kind of failure thrown from the
+#                    same line). See the cli: entry below for the real case
+#                    that forced this (cold review, 2026-10-15).
+#   added          - ISO date quarantined.
+#   expires        - ISO date. Default policy is +14 days from `added`. Past
+#                    this date the entry excuses nothing — it is not a grace
+#                    period, the entry simply drops out of the active set and
+#                    the test goes back to blocking until fixed, deleted, or
+#                    deliberately renewed.
+#   renewal_count  - (optional, default 0) each +1 permits 14 more days
+#                    beyond the default (enforced by the validator: expires
+#                    may not be more than 14 + 14*renewal_count days after
+#                    added). You cannot push the date out without bumping
+#                    this — the renewal itself is a diff.
+#   renewal_reason - required whenever renewal_count > 0. A concrete reason
+#                    ("renewed: still intermittent under CI load, see #274"),
+#                    not a bare date bump. Older renewal reasons live in git
+#                    log on this file, not here — this field is the latest.
+#
+# Ceiling: scripts/tooling/flaky-quarantine.mjs defaults to 8 active entries.
+# Past that, the gate fails regardless of test outcomes until the registry is
+# cleaned up — the count is a forcing function, not a decoration.
+
+quarantine:
+  # Both entries below share ONE root cause (#365): the remat's --verify step
+  # runs the full suites on an 8-CPU box that is simultaneously serving the hub
+  # and runner, and `cli` configures no vitest worker cap, so it defaults to
+  # CPU-count workers on a machine already at load ~7. Anything that must reach
+  # the hub can lose the race; anything near the default 5000ms testTimeout can
+  # exceed it. THREE consecutive remats rolled back a GOOD tip on 1 failing test
+  # out of 6941 — a different test each time, which is the signature of load
+  # rather than a defect.
+  #
+  # Evidence per the bar above — isolation passes, full-suite fails, BOTH runs
+  # observed on the same tree with no code change:
+  #   claudeImportGraph.test.ts  full-suite FAIL (remat 7) / isolated 2 passed
+  #   linkPr.test.ts             full-suite FAIL (remat 8) / isolated 3 passed
+  # Corroborated independently: hapi-ping-peer failed the same window with
+  # "timeout of 10000ms exceeded" on both shell and MCP paths, and a peer's
+  # POST /api/auth probes timed out under a 5-way parallel tsc. Hub and runner
+  # ran continuously from 06:53 with no restarts in the window, so this is not
+  # a restart race.
+  #
+  # These are NOT excused indefinitely: #365 carries the real fix (cap the
+  # verification's parallelism so the suite stops starving the hub it depends
+  # on). Quarantining a load artefact is the point of this file; quarantining
+  # it instead of capping the workers would not be. That cap landed in
+  # flaky-quarantine-gate.sh (7882e1638) and the capped run went 6902 passed /
+  # 0 failed first try, so expect these two to lapse UNUSED at the expiry
+  # rather than be renewed.
+  #
+  # A third failure, on a test neither entry names, is what proved quarantine
+  # was the wrong shape here: the registry excused the first two and correctly
+  # blocked anyway, because a registry names tests and the cause was contention.
+  #
+  # And the cap is a mitigation, not a guarantee. Session 4286714f measured the
+  # pre-hardening opencodeStorageScanner control STILL failing under
+  # --maxWorkers=50% at host load ~23 (driver vitest competing with local-ci).
+  # Below some load everything races. Where a test can be made load-tolerant at
+  # the source — their poll+mtime hardening on 6a6d5879c holds 252/252 — that
+  # beats both the cap and an entry here.
+  #
+  # Worth stating because it is easy to assume otherwise: an entry here, expired
+  # or active, does NOT mute vitest. It only governs whether the GATE treats a
+  # reported failure as blocking. An expired row changes no test behaviour.
+  - id: "cli:loads the runner-side Claude runtime without terminal UI or other launchers"
+    owner: "heavygee"
+    issue: 365
+    # Pairs the hub-registration message with the execFileSync call site, per
+    # the two-cold-review lesson above: the message alone could match any
+    # unregistered-machine failure, and the bare frame could match a different
+    # kind of throw from the same line.
+    signature: 'is not registered on the hub && claudeImportGraph.test.ts:12:'
+    added: "2026-12-05"
+    expires: "2026-12-19"
+  - id: "cli:linkPrCommand initializes token before contacting the hub"
+    owner: "heavygee"
+    issue: 365
+    # "Test timed out in 5000ms" is generic by nature — it is vitest's default
+    # timeout text and would match any slow test — so the call site is doing
+    # the real bounding work here.
+    signature: 'Test timed out in 5000ms && linkPr.test.ts:56:'
+    added: "2026-12-05"
+    expires: "2026-12-19"

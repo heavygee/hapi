@@ -20,7 +20,16 @@ async function main(): Promise<void> {
             // The note already went to stderr when the disclaim failed.
         }
     }
-    await runCli()
+    try {
+        await runCli()
+    } catch (error) {
+        // Fork backstop preserved across upstream's main() restructure: an
+        // unhandled rejection would otherwise fall through as exit 0.
+        const message = error instanceof Error ? error.message : String(error)
+        console.error(message)
+        const code = typeof process.exitCode === 'number' && process.exitCode !== 0 ? process.exitCode : 1
+        process.exit(code)
+    }
 }
 
 void main()

@@ -71,13 +71,25 @@ function createSessionStub() {
         mcpServers: [],
         allowedTools: [],
         hookSettingsPath: null,
+        localHookSettingsPath: null,
         queue: { size: () => 0, reset: () => {}, setOnMessage: () => {} },
+        // Hoisted out of `client`. claudeLocalLauncher reads these off the
+        // Session; nesting under client left getClaudeResumeSessionId as
+        // "not a function", BaseLocalLauncher swallowed it, and four tests
+        // saw harness.launches[0] undefined. Dynamic sessionId: two tests
+        // reassign session.sessionId then assert the launch carries it.
+        armResumeGuard: vi.fn(),
+        getClaudeResumeSessionId: () => session.sessionId,
         client: {
             getMetadata: () => metadata,
             sendClaudeSessionMessage: (msg: Record<string, unknown>) => { sentMessages.push(msg) },
             updateMetadata: (handler: (current: Metadata) => Metadata) => {
                 metadata = handler(metadata)
             },
+            addSessionFoundCallback: () => {},
+            removeSessionFoundCallback: () => {},
+            consumeOneTimeFlags: () => {},
+            recordLocalLaunchFailure: () => {},
             rpcHandlerManager: { registerHandler: () => {} }
         },
         addSessionFoundCallback: () => {},

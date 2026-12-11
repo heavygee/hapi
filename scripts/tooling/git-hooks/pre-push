@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Tiered push gate: safe fork files on origin/main; plans local-first; no fork canon on upstream.
+set -euo pipefail
+
+if [[ "${HAPI_SKIP_COMMIT_HOOKS:-}" == "1" ]]; then
+    exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+PRIMARY="${HAPI_PRIMARY:-$HOME/coding/hapi}"
+LEAK_CHECK="$PRIMARY/scripts/tooling/check-operator-leaks.sh"
+[[ -x "$LEAK_CHECK" ]] || LEAK_CHECK="$ROOT/scripts/tooling/check-operator-leaks.sh"
+POLICY="$PRIMARY/scripts/tooling/lib/fork-path-policy.sh"
+[[ -f "$POLICY" ]] || POLICY="$ROOT/scripts/tooling/lib/fork-path-policy.sh"
+if [[ ! -f "$POLICY" ]]; then
+    exit 0
+fi
+# shellcheck source=/dev/null
+source "$POLICY"
+
+PUSH_REMOTE="${1:-unknown}"
+
+FORK_PRIVATE_PATH_RE='^(web/src/garden/)'
+DAILY_REF_RE='^refs/heads/(driver/|garden/)'
+
+# Destination-aware merge-base, matching fork_pre_push_path_ok's own dispatch
+# in fork-path-policy.sh EXACTLY (origin -> lenient fork check; everything
+# else, including unknown remote names, -> strict upstream check — "Unknown
+# remotes: strict (treat like upstream)"). A push TO upstream (or to any
+# remote this policy doesn't recognize) must be compared against
+# upstream/main first, not origin/main — otherwise a branch rebased onto
+# fork origin/main (which can legitimately carry fork-only docs/plans/,
+# docs/operator/, etc.) and then force-pushed there would compute its base
+# against origin/main, making fork-only content inherited from origin
+# invisible to the strict check (cold review, 2026-10-20, PR #300 — first
+# reproduced with an "upstream"-named remote; a second wave found the same
+# gap for ANY non-"origin" remote name, e.g. a "mirror" remote, since the
+# first fix's `else` branch only special-cased the literal string
+# "upstream" instead of mirroring the policy's actual origin-vs-everything-
+# else dispatch). Falls back to the other remote only if the preferred one
+# can't resolve at all.
+resolve_push_base() {
+    local local_sha="$1" push_remote="$2"
+    # Fully-qualified remote-tracking refs: a local branch named `origin/main`
+    # or `upstream/main` shadows them (git prefers refs/heads), and one existed
+    # in the shared repo on 2026-11-23. This hook blocks docs/operator/ and
+    # docs/plans/ from reaching a remote at all, so a base resolved against a
+    # divergent shadow could let a path through. The existing fallback chain
+    # already covers a genuinely absent ref.
+    if [[ "$push_remote" == "origin" ]]; then
+        git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null \
+            || git merge-base "$local_sha" refs/remotes/upstream/main 2>/dev/null \
+            || true
+    else
+        git merge-base "$local_sha" refs/remotes/upstream/main 2>/dev/null \
+            || git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null \
+            || true
+    fi
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -z "${local_ref:-}" || "$local_ref" == *'{'* ]] && continue
+
+  branch="${remote_ref#refs/heads/}"
+
+  if [[ "$remote_sha" =~ ^0+$ ]]; then
+    base="$(resolve_push_base "$local_sha" "$PUSH_REMOTE")"
+    if [[ -n "$base" ]]; then
+      range="${base}..${local_sha}"
+      files="$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)"
+    else
+      range="$local_sha"
+      files="$(git ls-tree -r --name-only "$local_sha")"
+    fi
+  elif git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    # Normal incremental push: remote_sha IS an ancestor, so remote_sha..local
+    # is usually exactly "what my own commits changed".
+    #
+    # Usually — but NOT when the push contains a merge of main. Then that range
+    # also carries every file main changed since the branch last synced, and
+    # the hook flags fork-only paths (docs/operator/, docs/plans/) that the
+    # branch did not author and that will never appear in the PR diff. This is
+    # the SAME false-positive class the force-push branch below was fixed for
+    # on 2026-10-20; a rebase and a merge just arrive at it differently.
+    #
+    # It is not cosmetic. The documented workaround is to delete the offending
+    # file from the branch, which reads as a deletion against main and produces
+    # a MODIFY/DELETE conflict on every subsequent main-side edit of that file
+    # — permanently, and for every branch that does it (#238, 2026-11-09, on
+    # docs/operator/tooling-meta-role.md).
+    #
+    # So when the range contains a merge, use the merge-base diff the other two
+    # cases already use: what the eventual PR will actually show.
+    if [[ -n "$(git rev-list --merges "${remote_sha}..${local_sha}" 2>/dev/null | head -1)" ]]; then
+      base="$(resolve_push_base "$local_sha" "$PUSH_REMOTE")"
+    else
+      base=""
+    fi
+    if [[ -n "$base" ]]; then
+      range="${base}..${local_sha}"
+      files="$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)"
+    else
+      range="${remote_sha}..${local_sha}"
+      files="$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null || true)"
+    fi
+  else
+    # Force-push after a rebase: remote_sha is NOT an ancestor of local_sha
+    # (history was rewritten), so remote_sha..local_sha is not "my commits" —
+    # it also includes every file any upstream-of-my-branch commit touched
+    # between the old remote tip and the new rebase base, producing false
+    # positives on files a rebase pulled forward unchanged by me (e.g.
+    # docs/operator/AGENTS.md updated on main during a long-lived branch's
+    # lifetime — hit 2026-10-20 rebasing feat/flaky-quarantine). Use the same
+    # merge-base-against-main approach the brand-new-ref case above already
+    # uses instead — this is what the eventual PR diff will actually show.
+    base="$(resolve_push_base "$local_sha" "$PUSH_REMOTE")"
+    if [[ -n "$base" ]]; then
+      range="${base}..${local_sha}"
+      files="$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)"
+    else
+      range="${remote_sha}..${local_sha}"
+      files="$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null || true)"
+    fi
+  fi
+
+  [[ -z "$files" ]] && continue
+
+  bad=""
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    if fork_pre_push_path_ok "$PUSH_REMOTE" "$branch" "$f"; then
+      continue
+    fi
+    reason="$(fork_pre_push_block_reason "$PUSH_REMOTE" "$branch" "$f")"
+    bad="${bad}${f}  (${reason})"$'\n'
+  done <<< "$files"
+
+  if [[ -n "$bad" ]]; then
+    echo "pre-push: refusing push to $PUSH_REMOTE ($branch) — path policy" >&2
+    echo "  range: $range" >&2
+    printf '%s' "$bad" | sed 's/^/    /' >&2
+    echo "" >&2
+    fork_policy_github_safe_paths >&2
+    echo "  Override (emergency): HAPI_SKIP_COMMIT_HOOKS=1" >&2
+    exit 1
+  fi
+
+  # Garden: allowed on daily refs only
+  if ! [[ "${remote_ref:-}" =~ $DAILY_REF_RE ]]; then
+    bad_fork="$(printf '%s\n' "$files" | grep -E "$FORK_PRIVATE_PATH_RE" || true)"
+    if [[ -n "$bad_fork" ]]; then
+      echo "pre-push: refusing fork-private feature paths on non-daily ref ($remote_ref)" >&2
+      echo "  range: $range" >&2
+      printf '%s\n' "$bad_fork" | sed 's/^/    /' >&2
+      echo "  Garden lives in daily (driver/*, garden/*). Rebase onto upstream/main for PR branches." >&2
+      exit 1
+    fi
+  fi
+
+  # Product content scan (persona routes, SOUL in hub/web/cli/shared)
+  if [[ "$remote_sha" =~ ^0+$ ]]; then
+    continue
+  fi
+  PUSH_SCAN=(hub web cli shared)
+  if git diff "$remote_sha" "$local_sha" -G'jessica-mood' --quiet -- "${PUSH_SCAN[@]}" 2>/dev/null; then
+    :
+  else
+    echo "pre-push: outgoing product diff contains jessica-mood (fork-only route)" >&2
+    git diff "$remote_sha" "$local_sha" -G'jessica-mood' --name-only -- "${PUSH_SCAN[@]}" 2>/dev/null | sed 's/^/    /' >&2 || true
+    exit 1
+  fi
+  for pat in 'SOUL_SESSION' 'SOUL\.md' '~/coding/SOUL'; do
+    if ! git diff "$remote_sha" "$local_sha" -G"$pat" --quiet -- "${PUSH_SCAN[@]}" 2>/dev/null; then
+      echo "pre-push: outgoing product diff matches forbidden pattern: $pat" >&2
+      exit 1
+    fi
+  done
+
+  if [[ -x "$LEAK_CHECK" ]]; then
+    "$LEAK_CHECK" --git-range "$remote_sha" "$local_sha" || exit 1
+    # Tailnet / operator hostnames in docs we intentionally publish to origin
+    if [[ "$PUSH_REMOTE" == "origin" ]]; then
+      "$LEAK_CHECK" --git-range-docs "$remote_sha" "$local_sha" || exit 1
+    fi
+  fi
+done
+
+ADVISORY="$PRIMARY/scripts/tooling/check-stash-advisory.sh"
+[[ -x "$ADVISORY" ]] || ADVISORY="$ROOT/scripts/tooling/check-stash-advisory.sh"
+if [[ -x "$ADVISORY" ]]; then
+    "$ADVISORY" --quiet || true
+fi
+
+WT_AUDIT="$PRIMARY/scripts/tooling/check-worktree-layout.sh"
+[[ -x "$WT_AUDIT" ]] || WT_AUDIT="$ROOT/scripts/tooling/check-worktree-layout.sh"
+if [[ -x "$WT_AUDIT" ]]; then
+    "$WT_AUDIT" --quiet || true
+fi
+
+exit 0

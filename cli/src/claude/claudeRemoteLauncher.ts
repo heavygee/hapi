@@ -1,5 +1,7 @@
 import { Session } from "./session";
 import { claudeRemote, type ClaudeSteerTarget, type CompactSummaryPayload } from "./claudeRemote";
+import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
+import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { convertAgentMessage } from "@/agent/messageConverter";
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
@@ -624,8 +626,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return true;
                 };
                 try {
+                    const resumeSessionId = session.getClaudeResumeSessionId();
+                    session.armResumeGuard(
+                        resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs)
+                    );
                     await claudeRemote({
-                        sessionId: session.sessionId,
+                        sessionId: resumeSessionId,
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],
@@ -923,6 +929,43 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                 } catch (e) {
                     logger.debug('[remote]: launch error', e);
+
+                    // Missing on-disk transcript is terminal for this process:
+                    // respawning just repeats the same probe failure and storms
+                    // session events (#1933). Surface once and exit the loop.
+                    if (e instanceof ClaudeResumeUnavailableError) {
+                        session.client.sendSessionEvent({
+                            type: 'message',
+                            message: e.message
+                        });
+                        this.exitReason = 'exit';
+                        break;
+                    }
+
+                    // Restores a message batch that was already
+                    // dequeued+acked from the queue (see
+                    // MessageQueue2.collectBatch: the ack fires at dequeue
+                    // time, before the SDK ever sees the message) but never
+                    // got a chance to be processed, so it is retried instead
+                    // of lost. Each original item is unshifted individually,
+                    // in reverse order, so per-item localId is preserved
+                    // (reconnecting the retried prompt to its hub row instead
+                    // of a localId-less orphan) and the original relative
+                    // order is restored -- collectBatch() joins same-mode
+                    // items into a single `message` string for the SDK, but
+                    // still returns the pre-join `items` breakdown for this.
+                    const restoreInFlightMessage = () => {
+                        if (!inFlightMessage) return;
+                        const { items, mode, isolate } = inFlightMessage;
+                        for (const item of [...items].reverse()) {
+                            if (isolate) {
+                                session.queue.unshiftIsolated(item.message, mode, item.localId);
+                            } else {
+                                session.queue.unshift(item.message, mode, item.localId);
+                            }
+                        }
+                        inFlightMessage = null;
+                    };
 
                     if (!this.exitReason) {
                         const detail = e instanceof Error ? e.message : String(e);

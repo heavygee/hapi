@@ -5,6 +5,7 @@ import { createSessionScanner } from "./utils/sessionScanner";
 import { isImportableClaudeEntry } from "./utils/transcriptEntry";
 import { BaseLocalLauncher } from "@/modules/common/launcher/BaseLocalLauncher";
 import { applySessionTitleFallback } from './utils/sessionTitleFallback';
+import { resolveClaudeLocalResumeGuardId } from "./utils/claudeResumeGuard";
 import { resolveClaudeLaunchModel } from './utils/claudeSettings';
 import type { RawJSONLines } from './types';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
@@ -107,9 +108,13 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 args: session.claudeArgs
             });
             try {
+                const resumeSessionId = session.getClaudeResumeSessionId();
+                session.armResumeGuard(
+                    resolveClaudeLocalResumeGuardId(resumeSessionId, session.claudeArgs)
+                );
                 await claudeLocal({
                     path: session.path,
-                    sessionId: session.sessionId,
+                    sessionId: resumeSessionId,
                     abort: abortSignal,
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: spawnArgs,

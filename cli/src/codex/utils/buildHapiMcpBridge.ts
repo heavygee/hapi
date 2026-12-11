@@ -135,6 +135,15 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    // Transcript fleet search — read-only hub REST (kept under peer-tools disable).
+    // Must honor enabledTools: AGY_SAFE_HAPI_MCP_TOOLS and similar allow-lists
+    // deliberately omit search_content; an ungated write leaked it into
+    // bridge.mcpServers.hapi.tools while --tools stayed correct.
+    if (enabledTools.has('search_content')) {
+        tools.search_content = {
+            approval_mode: 'approve'
+        };
+    }
     // Own-session progress meter (tiann/hapi#1404) — hub REST, not peer inject.
     if (enabledTools.has('session_job')) {
         tools.session_job = {

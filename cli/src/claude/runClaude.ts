@@ -197,8 +197,22 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
+                        // Disarm the resume-mismatch guard too. It is still armed
+                        // with the id we asked Claude to resume, and a /clear
+                        // legitimately rotates to a new transcript — so
+                        // decideClaudeSessionFound saw requested=A, reported=B,
+                        // no fork, and REJECTED, leaving onSessionFound to skip
+                        // the id commit entirely. The hub then kept
+                        // claudeSessionId pointing at the transcript the user had
+                        // just discarded. The guard must not fire on the user's
+                        // own /clear.
+                        currentSession.armResumeGuard(null);
                     }
                     currentSession.onSessionFound(sessionId);
+                } else {
+                    // Successful --resume reuses the same id, so onSessionFound
+                    // is skipped; still release the mismatch guard for later /clear.
+                    currentSession.confirmResumeSessionId(sessionId);
                 }
             }
 
@@ -257,7 +271,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
 
     const hookSettingsPath = generateHookSettingsFile(hookServer.port, hookServer.token, {
         filenamePrefix: 'session-hook',
-        logLabel: 'generateHookSettings'
+        logLabel: 'generateHookSettings',
+        workingDirectory
     });
     // The interactive TUI gets a separate settings file that also forwards
     // UserPromptSubmit/PreToolUse (their payloads carry permission_mode), so a
@@ -269,7 +284,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         filenamePrefix: 'session-hook-local',
         logLabel: 'generateHookSettings',
         trackPermissionMode: true,
-        includeLocalPermissions: true
+        includeLocalPermissions: true,
+        workingDirectory
     });
     logger.debug(`[START] Generated hook settings files: ${hookSettingsPath}, ${localHookSettingsPath}`);
 

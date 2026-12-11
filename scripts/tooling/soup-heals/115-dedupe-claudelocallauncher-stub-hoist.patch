@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HeavyGee <gc@lockhouse.systems>
+Date: Fri, 05 Dec 2026 12:20:00 +0000
+Subject: [PATCH] fix(soup): dedupe the claudeLocalLauncher stub hoist (TS1117)
+
+The compose's typecheck failed with
+
+  src/claude/claudeLocalLauncher.test.ts(103,9): error TS1117: An object
+  literal cannot have multiple properties with the same name
+  src/claude/claudeLocalLauncher.test.ts(108,9): error TS1117
+
+Both sides hoist armResumeGuard and getClaudeResumeSessionId out of the `client`
+stub onto the session, because nesting them under client left
+getClaudeResumeSessionId as "not a function" and BaseLocalLauncher swallowed the
+TypeError. fork main (6a6d5879c) puts its pair BEFORE `client: {`; the soup tip's
+fuller block, which hoists the whole set, sits after it. The two edits are in
+different places, so they never conflict — git auto-merges both and the object
+literal ends up with two of each key.
+
+This is a HEAL rather than a commit on the WIP for a specific reason worth
+recording: rerere replays recorded CONFLICT resolutions, and this duplication is
+not a conflict. It is an auto-merge artifact. A follow-up cleanup commit on the
+WIP is discarded the moment the remat resets and redoes the merge — measured
+twice, same TS1117 both times, with my fix committed in between. Only a
+post-merge heal survives the reset.
+
+Removes main's copy and its comment, keeping the tip's block which hoists the
+full set and documents why the nesting was wrong.
+
+Exit condition: drop this heal once fork main's own copy of this stub hoists the
+same set in the same place as the soup tip, at which point the auto-merge stops
+producing two.
+---
+diff --git a/cli/src/claude/claudeLocalLauncher.test.ts b/cli/src/claude/claudeLocalLauncher.test.ts
+index e91462dc5..8535a71d6 100644
+--- a/cli/src/claude/claudeLocalLauncher.test.ts
++++ b/cli/src/claude/claudeLocalLauncher.test.ts
+@@ -73,13 +73,6 @@ function createSessionStub() {
+         hookSettingsPath: null,
+         localHookSettingsPath: null,
+         queue: { size: () => 0, reset: () => {}, setOnMessage: () => {} },
+-        // Hoisted out of `client`. claudeLocalLauncher reads these off the
+-        // Session; nesting under client left getClaudeResumeSessionId as
+-        // "not a function", BaseLocalLauncher swallowed it, and four tests
+-        // saw harness.launches[0] undefined. Dynamic sessionId: two tests
+-        // reassign session.sessionId then assert the launch carries it.
+-        armResumeGuard: vi.fn(),
+-        getClaudeResumeSessionId: () => session.sessionId,
+         client: {
+             getMetadata: () => metadata,
+             sendClaudeSessionMessage: (msg: Record<string, unknown>) => { sentMessages.push(msg) },

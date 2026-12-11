@@ -163,7 +163,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-        // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
+        // Defaults include peer + session_job + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
             'ack_blocked',
             'change_title',
@@ -173,6 +173,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'session_job',
             'session_waiting',
             'spawn_peer',
@@ -317,7 +318,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
-            'list_peers'
+            'list_peers',
+            'search_content'
         ])
 
         harness.tools.clear()
@@ -327,8 +329,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         try {
             await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-            // session_job / session_waiting / ack_blocked are own-session —
-            // kept when peer tools are stripped.
+            // session_job / session_waiting / ack_blocked / search_content
+            // are all own-session — kept when peer tools are stripped.
+            // Order matches registration (session_* and ack_blocked before
+            // search_content).
             expect([...harness.tools.keys()]).toEqual([
                 'change_title',
                 'display_image',
@@ -337,6 +341,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'session_job',
                 'session_waiting',
                 'ack_blocked',
+                'search_content',
             ])
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS

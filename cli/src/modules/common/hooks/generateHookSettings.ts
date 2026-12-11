@@ -5,6 +5,28 @@ import { logger } from '@/ui/logger';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import { shellJoin } from '@/modules/common/shellQuote';
 import { LOCAL_PERMISSION_TIMEOUT_SECONDS } from '@/claude/utils/localPermissionProtocol';
+import {
+    hapiClaudePreToolUseGuardCommand,
+    resolveHapiToolingRoot
+} from '@/modules/common/hooks/resolveHapiToolingRoot';
+
+/**
+ * Tools the HAPI PreToolUse guard must see. Bash is the obvious one; the
+ * context-mode tools matter because they execute arbitrary code in a
+ * subprocess, which makes them a second shell. Until 2026-11-12 this matcher
+ * was 'Bash' alone, so every runner-spawned session — i.e. most of the estate —
+ * could reach production mutations through ctx_execute without passing a single
+ * guard. A #987 peer ran a raw gradle build that way, past the estate lock.
+ *
+ * Keep in sync with the PreToolUse matcher in the hapi repo's
+ * .claude/settings.json, which covers manually-launched sessions.
+ */
+const HAPI_GUARD_MATCHER = [
+    'Bash',
+    'mcp__plugin_context-mode_context-mode__ctx_execute',
+    'mcp__plugin_context-mode_context-mode__ctx_execute_file',
+    'mcp__plugin_context-mode_context-mode__ctx_batch_execute'
+].join('|');
 
 type HookCommandConfig = {
     matcher?: string;
@@ -50,13 +72,21 @@ export type HookSettingsOptions = {
     trackPermissionMode?: boolean;
     /** Mirror main-session permissions without suppressing the native dialog. Local only. */
     includeLocalPermissions?: boolean;
+    /** When set and cwd resolves to hapi, inject project-scoped PreToolUse Bash guard. */
+    workingDirectory?: string;
 };
 
+/**
+ * Build Claude Code hook settings.
+ * Soup union: upstream trackPermissionMode + includeLocalPermissions, plus fork
+ * workingDirectory PreToolUse Bash guard when cwd is under a hapi tree.
+ */
 export function buildHookSettings(
     command: string,
     hooksEnabled?: boolean,
     trackPermissionMode?: boolean,
-    includeLocalPermissions?: boolean
+    includeLocalPermissions?: boolean,
+    workingDirectory?: string
 ): HookSettings {
     const commandHook = {
         hooks: [
@@ -88,6 +118,25 @@ export function buildHookSettings(
         hooks.Stop = [commandHook];
         hooks.StopFailure = [commandHook];
         hooks.SessionEnd = [{ matcher: '*', ...commandHook }];
+    }
+
+    const hapiRoot = workingDirectory ? resolveHapiToolingRoot(workingDirectory) : null;
+    if (hapiRoot) {
+        const guardScript = hapiClaudePreToolUseGuardCommand(hapiRoot);
+        if (existsSync(guardScript)) {
+            const guardCommand = shellJoin([guardScript]);
+            const guardEntry: HookCommandConfig = {
+                matcher: HAPI_GUARD_MATCHER,
+                hooks: [
+                    {
+                        type: 'command',
+                        command: guardCommand
+                    }
+                ]
+            };
+            hooks.PreToolUse = [...(hooks.PreToolUse ?? []), guardEntry];
+            logger.debug(`[generateHookSettings] HAPI PreToolUse guard: ${guardCommand}`);
+        }
     }
 
     const settings: HookSettings = { hooks };
@@ -125,7 +174,8 @@ export function generateHookSettingsFile(
         hookCommand,
         options.hooksEnabled,
         options.trackPermissionMode,
-        options.includeLocalPermissions
+        options.includeLocalPermissions,
+        options.workingDirectory
     );
 
     writeFileSync(filepath, JSON.stringify(settings, null, 4));

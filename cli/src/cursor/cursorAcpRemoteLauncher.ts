@@ -61,6 +61,13 @@ import {
     isRetryableCursorError,
     stripRetryableCursorError
 } from './cursorAutoRetry';
+import { formatUnexpectedStopBlockedFooter } from './unexpectedStopBlockedFooter';
+import {
+    CURSOR_POST_TOOL_INTERRUPT_AUTO_CONTINUE_STATUS,
+    CURSOR_POST_TOOL_INTERRUPT_CONTINUE,
+    CURSOR_POST_TOOL_INTERRUPT_GIVE_UP_MESSAGE,
+    CURSOR_POST_TOOL_INTERRUPT_STEER_TIMEOUT_MESSAGE
+} from './cursorPostToolInterruptContinue';
 import {
     clearPostCloseGateForNewUserPrompt,
     createPostCloseHarnessGate,
@@ -84,13 +91,6 @@ import {
     MAX_LAST_USER_MESSAGE_CHARS
 } from './cursorModelErrorBridge';
 import { getAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
-import { formatUnexpectedStopBlockedFooter } from './unexpectedStopBlockedFooter';
-import {
-    CURSOR_POST_TOOL_INTERRUPT_AUTO_CONTINUE_STATUS,
-    CURSOR_POST_TOOL_INTERRUPT_CONTINUE,
-    CURSOR_POST_TOOL_INTERRUPT_GIVE_UP_MESSAGE,
-    CURSOR_POST_TOOL_INTERRUPT_STEER_TIMEOUT_MESSAGE
-} from './cursorPostToolInterruptContinue';
 
 const CURSOR_ABORT_DRAIN_TIMEOUT_MS = 5_000;
 const CURSOR_EXHAUSTED_RETRY_STEER_WAIT_TIMEOUT_MS = 5_000;
@@ -285,6 +285,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     serverId: cursorHapiMcpServerId(session.client.sessionId),
                 });
             } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                if (session.startedBy === 'runner') {
+                    throw new Error(`HAPI MCP overlay required for runner-spawned Cursor sessions (${detail})`);
+                }
                 logger.warn(
                     '[cursor-acp] failed to install HAPI MCP overlay; continuing without inline media',
                     error,
@@ -559,8 +563,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             }
         }
 
-        session.client.emitSessionReady();
-
         syncCursorModelsFromAcp(backend, acpSessionId);
 
         const initialMetadata = backend.getSessionModelsMetadata(acpSessionId);
@@ -587,6 +589,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         } else if (this.currentBackendModel && !isCursorAutoModelId(this.currentBackendModel)) {
             this.pushModelStatusLine(this.currentBackendModel);
         }
+
+        // Emit after mode/model setup that can terminate the launcher — otherwise
+        // the runner's agent-ready gate can succeed while we still exit with error
+        // (Codex P1 on heavygee/hapi#171).
+        session.client.emitSessionReady();
 
         this.installLiveSessionConfigSync(previousSetModel);
 
@@ -1314,6 +1321,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         }
 
                         if (this.attemptProducedToolActivity) {
+                            // One-shot auto-continue (#2267/#2268): a post-tool
+                            // interrupt is usually recoverable, so spend one
+                            // Continue before giving up. Upstream did NOT remove
+                            // this (the older comment here claimed it did) — it
+                            // added the timed-out guard below, which is strictly
+                            // safer: if the drain never completed, continuing
+                            // would be issuing a Continue into an unknown state.
                             if (!postToolAutoContinueUsed && drainOutcome !== 'timed_out') {
                                 postToolAutoContinueUsed = true;
                                 promptContent = [{
