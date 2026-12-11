@@ -3106,6 +3106,27 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
         ]));
     });
 
+    it('interrupts status-only children on disconnect (#2668)', async () => {
+        useFastDrains();
+        const { backend, internal } = makeBackend();
+
+        const messages: AgentMessage[] = [];
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m));
+
+        notify(internal, childStatus('ses_status_only', 'running'));
+        await sleep(60);
+        await backend.disconnect();
+
+        expect(messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: 'turn_complete',
+                childSessionId: 'ses_status_only',
+                childStatus: 'interrupted',
+                stopReason: 'cancelled',
+            }),
+        ]));
+    });
+
     it('ignores child updates for a foreign root session', async () => {
         useFastDrains();
         const { backend, internal } = makeBackend();

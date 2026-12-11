@@ -213,6 +213,13 @@ export class AcpSdkBackend implements AgentBackend {
         handler: AcpMessageHandler;
         timer: ReturnType<typeof setTimeout> | null;
     }>();
+    /**
+     * OpenCode children that reported created/running (or emitted content) and
+     * have not yet reached a terminal status. Status-only children never enter
+     * `childHandlers`, so disconnect must track them here or Archive stays
+     * blocked after a remote→local switch (#2668).
+     */
+    private readonly liveChildSessionIds = new Set<string>();
 
     /** Retry configuration for ACP initialization */
     private static readonly INIT_RETRY_OPTIONS = {
@@ -1409,36 +1416,17 @@ export class AcpSdkBackend implements AgentBackend {
         await this.sessionUpdateQueue;
         // Remote→local (and other disconnect paths) keep the same HAPI wrapper
         // PID, so hub worker-exit retirement never fires. Flush pending child
-        // text while the sink is live, then publish interrupted for every open
-        // child so Archive cannot stay blocked on a running child the backend
-        // will never update (#2668).
-        if (this.childEmitSink && this.childHandlers.size > 0) {
+        // text while the sink is live, then publish interrupted for every live
+        // child (status-only OR content handler) so Archive cannot stay blocked
+        // on a running child the backend will never update (#2668).
+        const liveChildIds = new Set<string>([
+            ...this.liveChildSessionIds,
+            ...this.childHandlers.keys(),
+        ]);
+        if (this.childEmitSink && liveChildIds.size > 0) {
             const sink = this.childEmitSink;
-            for (const childSessionId of [...this.childHandlers.keys()]) {
-                const entry = this.childHandlers.get(childSessionId);
-                if (entry) {
-                    this.clearChildQuietTimer(entry);
-                    entry.handler.drainBuffers();
-                }
-                const scope = childToolCallScope(childSessionId);
-                this.toolCallLifetimes.cancel(scope);
-                const settledCallIds = this.toolCallLifetimes.settleCancelled(scope);
-                this.toolCallLifetimes.beginGeneration(scope);
-                try {
-                    sink({
-                        type: 'turn_complete',
-                        stopReason: 'cancelled',
-                        childSessionId,
-                        childStatus: 'interrupted',
-                        ...(settledCallIds.length > 0 ? { settledCallIds } : {}),
-                    });
-                } catch (error) {
-                    logger.debug(
-                        '[AcpSdkBackend] child interrupt-on-disconnect publish failed:',
-                        error instanceof Error ? error.message : String(error)
-                    );
-                }
-                this.childHandlers.delete(childSessionId);
+            for (const childSessionId of liveChildIds) {
+                this.retireChildOnDisconnect(childSessionId, sink);
             }
         } else {
             for (const entry of this.childHandlers.values()) {
@@ -1446,6 +1434,7 @@ export class AcpSdkBackend implements AgentBackend {
                 entry.handler.drainBuffers();
             }
             this.childHandlers.clear();
+            this.liveChildSessionIds.clear();
         }
         const recordSessionId = this.activeSessionId;
         this.childEmitSink = null;
@@ -1625,7 +1614,9 @@ export class AcpSdkBackend implements AgentBackend {
             const status = asString(params.status);
             if (status === 'created' || status === 'running') {
                 // Child can be alive with no open tool call (between calls or
-                // before the first). Publish so Archive stays blocked (#2668).
+                // before the first). Track + publish so Archive stays blocked
+                // and disconnect can still interrupt status-only children (#2668).
+                this.liveChildSessionIds.add(childSessionId);
                 const sink = this.childEmitSink;
                 if (sink) {
                     this.sessionUpdateQueue = this.sessionUpdateQueue
@@ -1651,6 +1642,7 @@ export class AcpSdkBackend implements AgentBackend {
                 if (status === 'interrupted') this.toolCallLifetimes.cancel(scope);
                 const settledCallIds = this.toolCallLifetimes.settleCancelled(scope);
                 this.toolCallLifetimes.beginGeneration(scope);
+                this.liveChildSessionIds.delete(childSessionId);
                 this.finishChildHandler(childSessionId);
                 // Publish child terminal + any interrupted-call settlement so
                 // Archive can clear running-child and sticky tool rows (#2668).
@@ -1709,7 +1701,43 @@ export class AcpSdkBackend implements AgentBackend {
         });
         const entry = { handler, timer: null };
         this.childHandlers.set(childSessionId, entry);
+        this.liveChildSessionIds.add(childSessionId);
         return entry;
+    }
+
+    /**
+     * Flush + interrupt one live child during backend disconnect. Safe for
+     * status-only children that never got a content handler (#2668).
+     */
+    private retireChildOnDisconnect(
+        childSessionId: string,
+        sink: (msg: AgentMessage) => void
+    ): void {
+        const entry = this.childHandlers.get(childSessionId);
+        if (entry) {
+            this.clearChildQuietTimer(entry);
+            entry.handler.drainBuffers();
+            this.childHandlers.delete(childSessionId);
+        }
+        this.liveChildSessionIds.delete(childSessionId);
+        const scope = childToolCallScope(childSessionId);
+        this.toolCallLifetimes.cancel(scope);
+        const settledCallIds = this.toolCallLifetimes.settleCancelled(scope);
+        this.toolCallLifetimes.beginGeneration(scope);
+        try {
+            sink({
+                type: 'turn_complete',
+                stopReason: 'cancelled',
+                childSessionId,
+                childStatus: 'interrupted',
+                ...(settledCallIds.length > 0 ? { settledCallIds } : {}),
+            });
+        } catch (error) {
+            logger.debug(
+                '[AcpSdkBackend] child interrupt-on-disconnect publish failed:',
+                error instanceof Error ? error.message : String(error)
+            );
+        }
     }
 
     /** Per-child quiet timer: drains that child's buffers once its stream goes quiet. */
@@ -1735,6 +1763,7 @@ export class AcpSdkBackend implements AgentBackend {
 
     /** Child turn ended: flush its buffers now and retire its handler and timer. */
     private finishChildHandler(childSessionId: string): void {
+        this.liveChildSessionIds.delete(childSessionId);
         const entry = this.childHandlers.get(childSessionId);
         if (!entry) return;
         this.childHandlers.delete(childSessionId);
