@@ -48,9 +48,18 @@ The fixes share a shape too: stop asking a proxy and ask the thing.
 - two tokens split apart, because "nothing owed" and "work owed" are opposites
   that had been sharing a bucket
 
-Credit where due: the general framing came from the Meta PR watcher, who
-noticed that the `not_archived` / `no_branch` pair was the same shape as the
-three text-matching instances rather than a separate bug.
+How this class was actually found, since it is a better method note than the
+class itself. The sentence "those two tokens share a bucket and are opposites"
+was written about `mw_broom_latch` specifically, while reading that one
+function. The Meta PR watcher then noticed it described the other three
+findings too, and that text-vs-target was therefore a subspecies rather than
+the family. Neither half gets there alone: the generalisation needed one
+instance understood properly first, and the instance needed someone holding the
+other three in view to be recognised as general.
+
+Both of us initially credited the other with the whole thing, which is its own
+small lesson about attribution in a fleet — the record should say what happened,
+not be generous.
 
 ## The text-vs-target subspecies
 

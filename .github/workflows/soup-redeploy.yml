@@ -68,26 +68,49 @@ jobs:
           # hapi-meta-daily.test.sh is excluded - but NOT because it hangs.
           #
           # This comment said "hangs indefinitely ... never returns" from
-          # 2026-10-01 until 2026-12-11. Measured twice on the runner host that
-          # night, it COMPLETED both times: 1616s and 1583s, exit 1, with 13
-          # identical failing cases. It is ~26 minutes long, so against the
-          # `timeout 60` below it dies at 60s looking exactly like a hang. The
-          # diagnosis was a timeout misread, and for two months it kept anyone
-          # from looking at the 13 real failures underneath it.
+          # 2026-10-01 until 2026-12-11. Measured on the runner host that night,
+          # it COMPLETES - and its runtime is NOT a property of the suite:
           #
-          # Still skipped here: un-skipping needs a timeout ~30x this one, and
-          # it would (correctly) turn this workflow red until those 13 cases are
-          # fixed - which is a decision for whoever owns the daily, not a side
-          # effect of correcting a comment. The failures span wave dispatch,
-          # emit-window payloads, blockedUpstream rouse and #300 ping handling;
-          # they are NOT state leakage (all ten HAPI_META_*_BIN injections are
-          # honoured) and NOT caused by the 2026-12-11 dogfood-renderer change
-          # (pre-change baseline produced a byte-identical failure set).
+          #     1616s / 1583s   exit 1, 13 failures, fleet at WORKING 4-5
+          #      641s           exit 0, 171 passed, quieter fleet
+          #
+          # Same code, same host, 2.5x spread from contention alone; roughly 7
+          # minutes of actual CPU across ~60 sequential jq-heavy invocations.
+          #
+          # That is the root of the whole incident, and it is a category error
+          # worth not repeating: the original `timeout 60` was set from an
+          # observation of a load-variable quantity, so it was always going to
+          # fire on a busy box - and a timeout that flakes gets labelled a hang.
+          # Before sizing any threshold off a measurement, ask whether the thing
+          # measured is a property of the code or of the machine's current load.
+          # For two months the label kept anyone from the 13 real failures
+          # underneath it.
+          #
+          # For whoever writes the scheduled job: `timeout 2700` against ~7
+          # minutes of CPU is deliberate slack, not headroom. Size it for a
+          # contended box, not for the fast observation.
+          #
+          # The 13 are FIXED (50f804f05, verified 171/0 on that HEAD). They were
+          # all fixture-stale, not wrong expectations: hapi_manifest_provenance_path()
+          # ignores HAPI_META_MANIFEST and falls back to $HAPI_PRIMARY, so since
+          # 3511ed20a the suite had been reading the operator's live 139 KB
+          # driver-manifest as its provenance fixture - which cites #300 zero
+          # times, silently turning the merged-PR state the whole next-step half
+          # of the suite rests on into "nothing owed". Host-dependent verdicts.
+          #
+          # So the reason for the skip has CHANGED, and this comment is where
+          # that gets recorded rather than quietly inherited: it is no longer
+          # "red until the failures are fixed" - it is that ~11-27 minutes does
+          # not belong in a per-redeploy gate at all, since that cost lands on
+          # every redeploy. The agreed shape is a scheduled off-peak run with
+          # `timeout 2700`, keeping the fast siblings here where they already
+          # pass inside `timeout 60`: lib/meta-wave.test.sh (108 checks, ~5s)
+          # and hapi-meta-daily-queue.test.sh (14 cases, sub-second).
           SKIP='scripts/tooling/hapi-meta-daily.test.sh'
           fail=0
           while IFS= read -r -d '' f; do
             if [[ "$f" == "$SKIP" ]]; then
-              echo "::group::$f (SKIPPED - ~26min + 13 known failures, see comment above)"
+              echo "::group::$f (SKIPPED - 11-27min, wrong shape for a per-redeploy gate; see comment above)"
               echo "::endgroup::"
               continue
             fi
