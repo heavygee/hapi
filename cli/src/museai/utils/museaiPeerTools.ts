@@ -71,6 +71,36 @@ function bareToolName(raw: string): string {
     return trimmed
 }
 
+export type MuseaiHistoryRow = {
+    seq: number
+    role: string
+    text: string
+}
+
+/** Assistant text from the current Muse turn, after the latest user message. */
+export function museaiAssistantTextAfterLastUser(rows: MuseaiHistoryRow[]): string {
+    let lastUser = -1
+    for (let index = 0; index < rows.length; index++) {
+        if (rows[index]?.role === 'user') lastUser = index
+    }
+    return rows
+        .slice(lastUser + 1)
+        .filter((row) => row.role === 'assistant' && row.text.trim())
+        .map((row) => row.text)
+        .join('\n\n')
+}
+
+/**
+ * The adapter can stream a partial `<muse_tool` draft and then drop the
+ * rewritten final reply. Prefer a complete streamed tag; otherwise use the
+ * side-chat history, which keeps the finished assistant text.
+ */
+export function chooseMuseaiPeerToolText(streamed: string, historyText: string): string {
+    if (parseMuseaiPeerToolCalls(streamed).length > 0) return streamed
+    if (parseMuseaiPeerToolCalls(historyText).length > 0) return historyText
+    return streamed
+}
+
 export function parseMuseaiPeerToolCalls(text: string): MuseaiPeerToolCall[] {
     const calls: MuseaiPeerToolCall[] = []
     for (const match of text.matchAll(TOOL_TAG)) {

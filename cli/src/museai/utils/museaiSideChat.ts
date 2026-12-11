@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { museaiAssistantTextAfterLastUser, type MuseaiHistoryRow } from './museaiPeerTools'
 
 const SIDE_CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ACP_SESSION_ID = /^sess-[A-Za-z0-9_-]{1,128}$/
@@ -91,6 +92,24 @@ try:
                 found = {"id": sid, "title": str(item.get("title") or "")}
                 break
         print(json.dumps(found))
+    elif req.get("op") == "history":
+        wanted = str(req.get("id") or "")
+        data = gw.call_json("chat.history", body={"limit": 20, "session_id": wanted})
+        rows = []
+        for event in data.get("chat_events", []):
+            if not isinstance(event, dict):
+                continue
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            text = payload.get("display_text") or payload.get("content") or ""
+            if not isinstance(text, str) or not text:
+                continue
+            role = payload.get("role") or event.get("event_name") or ""
+            rows.append({
+                "seq": int(event.get("seq") or 0),
+                "role": str(role),
+                "text": text,
+            })
+        print(json.dumps(rows))
     elif req.get("op") == "rename":
         session_op(gw, "rename", str(req.get("id") or ""), str(req.get("title") or ""))
         print(json.dumps({"ok": True}))
@@ -157,4 +176,33 @@ export async function listMuseaiSideChats(): Promise<MuseaiSideChatRecord[]> {
 
 export async function renameMuseaiSideChat(id: string, title: string): Promise<void> {
     await callSideChatHelper({ op: 'rename', id, title })
+}
+
+export async function readMuseaiSideChatLatestSeq(id: string): Promise<number> {
+    const rows = await callSideChatHelper({ op: 'history', id })
+    if (!Array.isArray(rows)) return 0
+    let latest = 0
+    for (const row of rows) {
+        if (!row || typeof row !== 'object') continue
+        const seq = (row as { seq?: unknown }).seq
+        if (typeof seq === 'number' && seq > latest) latest = seq
+    }
+    return latest
+}
+
+export async function readMuseaiSideChatTurnText(id: string): Promise<string> {
+    const rows = await callSideChatHelper({ op: 'history', id })
+    if (!Array.isArray(rows)) return ''
+    const history = rows.filter((row): row is MuseaiHistoryRow => {
+        return !!row
+            && typeof row === 'object'
+            && typeof (row as MuseaiHistoryRow).role === 'string'
+            && typeof (row as MuseaiHistoryRow).text === 'string'
+    }).map((row) => ({
+        seq: typeof row.seq === 'number' ? row.seq : 0,
+        role: row.role,
+        text: row.text
+    }))
+    history.sort((a, b) => a.seq - b.seq)
+    return museaiAssistantTextAfterLastUser(history)
 }

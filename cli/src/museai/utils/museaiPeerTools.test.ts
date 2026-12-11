@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+    chooseMuseaiPeerToolText,
     formatMuseaiPeerToolInstructions,
+    museaiAssistantTextAfterLastUser,
     parseMuseaiPeerToolCalls,
     prependMuseaiPeerToolInstructions,
     runMuseaiPeerToolCalls,
@@ -68,6 +70,45 @@ describe('parseMuseaiPeerToolCalls', () => {
 
     it('returns no calls when the reply has no tool tags', () => {
         expect(parseMuseaiPeerToolCalls('Yes, he does, and it is passed along now.')).toEqual([])
+    })
+
+    it('does not treat a truncated streamed tag as a complete call', () => {
+        expect(parseMuseaiPeerToolCalls('<muse_tool name="mcp__h\n\n_Note: local tool tags are not executed in `cloud_muse` mode._\n')).toEqual([])
+    })
+})
+
+describe('museaiAssistantTextAfterLastUser', () => {
+    it('keeps assistant text from the current turn and ignores earlier tool tags', () => {
+        const text = museaiAssistantTextAfterLastUser([
+            { seq: 1, role: 'user', text: 'Earlier request' },
+            { seq: 2, role: 'assistant', text: '<muse_tool name="mcp__hapi__ping_peer">{"sessionIdPrefix":"old","message":"stale"}</muse_tool>' },
+            { seq: 3, role: 'user', text: 'List the other sessions.' },
+            { seq: 4, role: 'assistant', text: 'Checking what I actually have access to here.' },
+            { seq: 5, role: 'assistant', text: '<muse_tool name="mcp__hapi__list_peers">{"limit":30}</muse_tool>' }
+        ])
+        expect(text).toContain('Checking what I actually have access to here.')
+        expect(text).toContain('<muse_tool name="mcp__hapi__list_peers">{"limit":30}</muse_tool>')
+        expect(text).not.toContain('stale')
+        expect(parseMuseaiPeerToolCalls(text)).toEqual([
+            { name: 'list_peers', arguments: { limit: 30 }, error: null }
+        ])
+    })
+})
+
+describe('chooseMuseaiPeerToolText', () => {
+    it('uses the side-chat reply when the streamed text cut the tool tag off', () => {
+        const streamed = '<muse_tool name="mcp__h\n\n_Note: local tool tags are not executed in `cloud_muse` mode._\n'
+        const history = [
+            'Checking what I actually have access to here.',
+            '<muse_tool name="mcp__hapi__list_peers">{"limit":30}</muse_tool>'
+        ].join('\n\n')
+        expect(chooseMuseaiPeerToolText(streamed, history)).toBe(history)
+    })
+
+    it('keeps a complete streamed tag instead of rereading history', () => {
+        const streamed = '<muse_tool name="mcp__hapi__list_peers">{"limit":5}</muse_tool>'
+        const history = '<muse_tool name="mcp__hapi__list_peers">{"limit":30}</muse_tool>'
+        expect(chooseMuseaiPeerToolText(streamed, history)).toBe(streamed)
     })
 })
 

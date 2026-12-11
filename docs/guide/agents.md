@@ -384,7 +384,12 @@ or `--museai-mode` chooses `local_coding`. The new-session form and the composer
 settings sheet can switch between `cloud_muse` and `local_coding`. In-session
 `/mode local_coding|cloud_muse` still works. Local tool calls still go through
 HAPI's standard `session/request_permission` UI. In `cloud_muse`, a turn driven
-by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. `ping_peer` and
+by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. If the adapter
+stream cuts a tool tag short, HAPI reads the finished reply from the Muse side
+chat before deciding that no call was made. While the HAPI session is active,
+it also holds a Muse `chat.subscribe` stream on the bound side chat, so a
+finished assistant message written there can run the same peer calls and send
+the result back into that chat. `ping_peer` and
 `inspect_peer` ask first unless the session permission mode auto-approves them.
 `spawn_peer` and `archive_peer` are not offered on that path. A ping counts as
 delivered only when the tool result says the hub accepted it. Image/audio prompt attachments

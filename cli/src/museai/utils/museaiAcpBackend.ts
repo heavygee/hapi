@@ -59,6 +59,9 @@ export function museaiApprovalModeEnvOverlay(
     if (!env.MUSEAI_MODE?.trim()) {
         overlay.MUSEAI_MODE = 'cloud_muse'
     }
+    if (!env.MUSEAI_WARM_POOL_SIZE?.trim()) {
+        overlay.MUSEAI_WARM_POOL_SIZE = '0'
+    }
     return overlay
 }
 
