@@ -1583,4 +1583,11 @@ export default {
   'nativeAppPromo.alreadyInstalled': 'インストール済みですか？ペアリングする',
   'settings.about.nativeApp.title': 'ネイティブアプリ',
   'settings.about.nativeApp.description': 'HAPI は完全なオープンソースで、Web 版は無料のまま、すべての機能を利用できます。有料の iOS / Android アプリは、開発を支援します。',
+  'dialog.dissolveGroup.description': '「{name}」が率いるグループの実行中セッション {n} 件をアーカイブしますか？',
+  'dialog.dissolveGroup.working': '{n} 件がまだ作業中です。',
+  'dialog.dissolveGroup.waiting': '{n} 件があなたの回答を待っています。',
+  'dialog.dissolveGroup.worktree': '{n} 件が worktree 内です。未マージの変更がないか先に確認してください。',
+  'dialog.dissolveGroup.membersFailed': 'メンバー {total} 件のうち {n} 件をアーカイブできませんでした。リーダーは実行中のままです。',
+  'dialog.dissolveGroup.membersRunning': 'メンバー {n} 件が実行中です。リーダーは実行中のままです。グループを確認してもう一度解散してください。',
+  'dialog.dissolveGroup.uncheckedMembers': 'グループに新しいメンバーがいるか確認できませんでした。リーダーは実行中のままです。',
 } as const

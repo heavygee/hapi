@@ -1970,4 +1970,11 @@ export default {
   'nativeAppPromo.alreadyInstalled': '已安装？去配对',
   'settings.about.nativeApp.title': '原生 App',
   'settings.about.nativeApp.description': 'HAPI 完全开源，网页版始终免费且功能完整；付费的 iOS 与 Android App 用于支持项目开发。',
+  'dialog.dissolveGroup.description': '归档由“{name}”带领的分组中 {n} 个运行中的会话？',
+  'dialog.dissolveGroup.working': '{n} 个仍在工作。',
+  'dialog.dissolveGroup.waiting': '{n} 个在等待你的回复。',
+  'dialog.dissolveGroup.worktree': '{n} 个在 worktree 中：请先确认没有未合并的改动。',
+  'dialog.dissolveGroup.membersFailed': '{total} 个成员中有 {n} 个未能归档。leader 仍在运行。',
+  'dialog.dissolveGroup.membersRunning': '还有 {n} 个成员在运行。leader 仍在运行，请检查分组后重新解散。',
+  'dialog.dissolveGroup.uncheckedMembers': '无法确认分组是否有新成员。leader 仍在运行。',
 } as const

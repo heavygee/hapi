@@ -1636,4 +1636,11 @@ export default {
   'nativeAppPromo.alreadyInstalled': 'Уже установлено? Подключить',
   'settings.about.nativeApp.title': 'Нативные приложения',
   'settings.about.nativeApp.description': 'HAPI полностью открыт, а веб-версия остаётся бесплатной и полнофункциональной. Платные приложения для iOS и Android поддерживают разработку.',
+  'dialog.dissolveGroup.description': 'Архивировать запущенные сессии ({n}) группы, которую ведёт «{name}»?',
+  'dialog.dissolveGroup.working': 'Ещё работают: {n}.',
+  'dialog.dissolveGroup.waiting': 'Ждут вашего ответа: {n}.',
+  'dialog.dissolveGroup.worktree': 'В worktree: {n}. Сначала проверьте, нет ли неслитых изменений.',
+  'dialog.dissolveGroup.membersFailed': 'Не архивировано участников: {n} из {total}. Ведущая сессия продолжает работать.',
+  'dialog.dissolveGroup.membersRunning': 'Участников в работе: {n}. Ведущая сессия продолжает работать; проверьте группу и распустите её снова.',
+  'dialog.dissolveGroup.uncheckedMembers': 'Не удалось проверить, появились ли в группе новые участники. Ведущая сессия продолжает работать.',
 } as const

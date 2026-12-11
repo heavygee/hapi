@@ -2061,4 +2061,11 @@ export default {
   'sessions.search.content.truncated': 'This message was truncated for search; some content may be missing.',
   'settings.chat.composerToolbar.item.fast': 'Fast mode',
   'toolGroup.mobileToolCount': 'Actions {n}',
+  'dialog.dissolveGroup.description': 'Archive the {n} running sessions of the group led by "{name}"?',
+  'dialog.dissolveGroup.working': '{n} still working.',
+  'dialog.dissolveGroup.waiting': '{n} waiting for your answer.',
+  'dialog.dissolveGroup.worktree': '{n} in a worktree: check for unmerged changes first.',
+  'dialog.dissolveGroup.membersFailed': '{n} of {total} members not archived. The leader is still running.',
+  'dialog.dissolveGroup.membersRunning': '{n} members are running. The leader is still running; review the group and dissolve it again.',
+  'dialog.dissolveGroup.uncheckedMembers': 'Could not check the group for new members. The leader is still running.',
 } as const
