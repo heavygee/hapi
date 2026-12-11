@@ -663,11 +663,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Layer A: optional upstream seal subscriber (standalone hubs). When
     // HAPI_UPSTREAM_SEAL_URL / HAPI_UPSTREAM_SEAL_TAG is set, poll remote
     // fleet-latest manifest, digest-compare, materialize into local
-    // soup-artifacts when hub policy is auto (#358). After materialize, fork
-    // #383 forceAlert push-upgrades THIS hub's runners (seal-adoption lane;
-    // kitchen tip thrash is remat-only). Soft keepalive is reconnect backup.
-    // alert (no materialize) fires the pluggable external notify hook.
-    // Foundry (oos) leaves UPSTREAM_SEAL unset. No companion process.
+    // soup-artifacts when hub policy is auto or alert (#358/#388: alert stages
+    // for offered-tip notes; keepalive auto-apply remains auto-only). After
+    // materialize under auto, fork #383 forceAlert push-upgrades THIS hub's
+    // runners (seal-adoption lane; kitchen tip thrash is remat-only). Soft
+    // keepalive is reconnect backup. alert also fires the pluggable external
+    // notify hook — staging must not suppress it (#388). Foundry (oos) leaves
+    // UPSTREAM_SEAL unset. No companion process.
     disposeFleetUpgradeAlertWebhook = registerEnvFleetUpgradeAlertWebhook(process.env)
     if (disposeFleetUpgradeAlertWebhook) {
         console.log('[Hub] fleet upgrade alert webhook: HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL set')
@@ -691,14 +693,20 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             },
             onResult: (result) => {
                 if (result.materialized) {
+                    const hubPolicy = getFleetUpgradePolicy()
                     console.log(
                         `[Hub] upstream seal materialized ${result.tag} `
-                        + `(sha256 ${result.remoteSha256?.slice(0, 12)}…)`,
+                        + `(sha256 ${result.remoteSha256?.slice(0, 12)}…; policy=${hubPolicy})`,
                     )
-                    // Fork #383: this hub just adopted a sealed tip — forceAlert
-                    // push ITS runners. Kitchen tip thrash is a separate remat lane.
-                    // Soft keepalive remains reconnect backup.
-                    if (process.env.HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE !== '1') {
+                    // Fork #383: forceAlert push only when hub policy is auto.
+                    // Under alert (#388), materialize stages tip+NOTES for the
+                    // offer decision surface — do NOT push-apply runners.
+                    // Kitchen tip thrash is a separate remat lane. Soft keepalive
+                    // remains reconnect backup.
+                    if (
+                        hubPolicy === 'auto'
+                        && process.env.HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE !== '1'
+                    ) {
                         const engine = syncEngine
                         if (engine) {
                             const machineIds = engine
