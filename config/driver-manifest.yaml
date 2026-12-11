@@ -887,13 +887,15 @@ layers:
   # Worktree: ~/coding/hapi/worktrees/estate-fleet-runner-upgrade @ driver/fleet-runner-upgrade
   # - branch: driver/fleet-runner-upgrade
 
-  # tiann/hapi#1516 — display_links thin tip (per-session tool-name + bridge/CLI).
-  # Base registration already on soup tip; this delta is the unique naming surface
-  # (16 files). Was: feat/display-links (fat). Tip: driver/display-links-delta @ e5190a33c
-  # HOLD 2026-10-06: tip regresses soup bridge/overlay/settings on absorb.
-  # 2026-10-08: promote in flight — heavygee/hapi#222 lands upstream #1564 tip on
-  # fork main; DROP this delta after merge (no re-thin).
-  # - branch: driver/display-links-delta
+  # tiann/hapi#1516 / PR #2741 — display_links re-cut (supersedes #1564).
+  # Old driver/display-links-delta @ e5190a33c stayed DROPPED (2026-10-06 absorb
+  # regression). Live driver still carried an older display_links blob, not tip
+  # 5931dd306. RE-ADD 2026-12-11 for honest :3006 dogfood during the dogfooded
+  # 48h window: feat/display-links-recut-1564 @ 5931dd306. Worktree:
+  # ~/coding/hapi/worktrees/display-links-1564. Tip-unique: doctor media success
+  # outside wrapped session / HAPI_MCP_OVERLAY_HOME configured-home path.
+  # Hub+cli+web → remat --build-web --verify + hapi-restart-hub.
+  - branch: feat/display-links-recut-1564
 
   # tiann/hapi#1594 — long-press the collapsed session-search chip to dictate
   # into the query (whichever transcription provider is configured), replacing
@@ -998,13 +1000,13 @@ layers:
   # Bare issue/PR numbers on purpose (Gate A relatedRefs hitchhike; see cba15b540 / 47eb31380).
   # Was: - branch: driver/session-content-search
 
-  # tiann/hapi#1710 / PR #2010 — search_peers review fixes (summary.text match +
-  # fetch-limit pad). Densify already in tip ancestry; this layer is the hub fix tip.
-  # Upstream thin: feat/search-peers @ 273c7b85d. Soup: driver/search-peers
-  # (CLI hasMore overflow only — hub summary.text/limit pad already on tip).
-  # Worktree: ~/coding/hapi/worktrees/search-peers-soup
-  # Tip: bee618daf — re-thin after dogfood bump if tip-forward SKIP.
-  - branch: driver/search-peers
+  # tiann/hapi#1710 / PR #2739 — search_peers re-cut (supersedes #2010).
+  # RETIP 2026-12-11: was driver/search-peers @ bee618daf (old #2010 lineage).
+  # Now feat/search-peers-recut-2010 @ 733872bdc — same tip as upstream PR #2739
+  # (honest :3006 dogfood of the recut, not the ancestor). Worktree:
+  # ~/coding/hapi/worktrees/search-peers-2010. Tip-unique: search_peers 256-char
+  # query max in Pi fallback / cli/src/commands/searchPeers.ts.
+  - branch: feat/search-peers-recut-2010
 
   # tiann/hapi#1756 — in-session (open chat) FTS search + jump. Reuses the FTS5
   # indexer shipped with the session-content-search feature (issue 1554);
