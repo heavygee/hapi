@@ -2083,7 +2083,10 @@ layers:
   # which is in tip 8b101db2f (1 commit / 12 files vs merge-base 9444623d8).
   # Retip after stopped-age tooltip: fda4f4b9c, cut from previously landed 511c14c9e,
   # which is in tip 2c7e235c7 (2 commits / 6 files vs merge-base 511c14c9e).
+  # Retip after hover height fix: e8982b42e, cut from previously landed fda4f4b9c,
+  # which is in tip 14213afcf (1 commit / 2 files vs merge-base fda4f4b9c).
   # Tip-unique: data-parent-affordance-rem
+  # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Worktree: ~/coding/hapi/worktrees/session-row-density
   - branch: driver/384-session-row-density
     sentinel: data-parent-affordance-rem
