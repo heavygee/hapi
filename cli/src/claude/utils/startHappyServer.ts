@@ -88,6 +88,13 @@ import {
     sessionWaitingInputSchema,
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
+import {
+    ACK_BLOCKED_TOOL_DESCRIPTION,
+    ACK_BLOCKED_TOOL_NAME,
+    handleAckBlockedTool,
+    ackBlockedInputSchema,
+    type AckBlockedToolArgs,
+} from "@/modules/ackBlocked/ackBlockedMcp";
 import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
 
 export type HapiMcpToolName =
@@ -102,6 +109,7 @@ export type HapiMcpToolName =
     | 'spawn_peer'
     | 'session_job'
     | 'session_waiting'
+    | 'ack_blocked'
     | 'skill_lookup';
 
 type StartHappyServerOptions = {
@@ -652,6 +660,19 @@ function createHapiMcpServer(
         };
     });
 
+    registerTool(ACK_BLOCKED_TOOL_NAME, {
+        description: ACK_BLOCKED_TOOL_DESCRIPTION,
+        title: 'Clear Own Blocked State',
+        inputSchema: ackBlockedInputSchema,
+    }, async (args: AckBlockedToolArgs) => {
+        logger.debug('[hapiMCP] ack_blocked:', args.reason);
+        const result = await handleAckBlockedTool(args, client.sessionId);
+        return {
+            content: [{ type: 'text' as const, text: result.text }],
+            isError: result.isError,
+        };
+    });
+
     if (!peerToolsDisabled) {
         registerTool('ping_peer', {
             description: PING_PEER_TOOL_DESCRIPTION,
@@ -939,6 +960,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
+    if (includeTool(ACK_BLOCKED_TOOL_NAME)) toolNames.push(ACK_BLOCKED_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');

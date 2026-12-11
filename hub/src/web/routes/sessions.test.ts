@@ -638,6 +638,28 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
+    it('threads an agent-sourced blocked-ack through to the engine (tiann/hapi#2888)', async () => {
+        // The CLI/MCP self-unblock surface sends source: 'agent' so the
+        // work-graph posterity record can name the clearing session instead
+        // of silently attributing it to the operator.
+        const calls: Array<[string, string, number | undefined, string | undefined, string | undefined]> = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey, source) => {
+                calls.push([sessionId, reason, observedAt, observedKey, source])
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'resolved without a reply', observedAt: 123, observedKey: 'notify:123', source: 'agent' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'resolved without a reply', 123, 'notify:123', 'agent']])
+    })
+
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
         const session = createSession({
             metadata: {

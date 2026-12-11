@@ -106,7 +106,15 @@ export const HubSettingsResponseSchema = z.object({
     followUpDefault: MessageDeliveryModeSchema.optional(),
     /** Agent title naming vs renaming policy (default allow_rename). */
     agentTitlePolicy: AgentTitlePolicySchema,
-    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
+    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
+    /**
+     * Opt-in Blocked index (tiann/hapi#2730 amendment) — default OFF. When
+     * on, the sidebar shows a section of REFERENCES into blocked sessions
+     * that stay exactly where they already render; this never relocates a
+     * session out of its group or project. Owner-level like the rest of
+     * this response, not per-device like `pinInProgressMode`.
+     */
+    blockedSectionEnabled: z.boolean()
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -119,7 +127,8 @@ export const UpdateHubSettingsRequestSchema = z
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
         agentTitlePolicy: AgentTitlePolicySchema.optional(),
-        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
+        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional(),
+        blockedSectionEnabled: z.boolean().optional()
     })
     .refine(
         (data) =>
@@ -129,7 +138,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined
             || data.agentTitlePolicy !== undefined
-            || data.peerSpawnDefaults !== undefined,
+            || data.peerSpawnDefaults !== undefined
+            || data.blockedSectionEnabled !== undefined,
         { message: 'At least one hub setting field is required' }
     )
 
@@ -573,7 +583,16 @@ export const SetSessionBlockedAckRequestSchema = z.object({
     observedAt: z.number().int().nonnegative().safe().optional(),
     /** Identity of that blocker, so the acknowledgement covers exactly it
      *  rather than everything older than its timestamp. */
-    observedKey: z.string().max(256).optional()
+    observedKey: z.string().max(256).optional(),
+    /**
+     * Who is clearing this (tiann/hapi#2888). Omitted by the web client,
+     * which keeps the original 'web' (human-authored) ledger shape. The CLI
+     * `hapi ack-blocked` command and the `ack_blocked` MCP tool send 'agent'
+     * so the work-graph posterity record names a non-human principal
+     * (`WorkGraphPrincipal` already requires `on_behalf_of` for that case)
+     * instead of silently attributing a self-clear to the operator.
+     */
+    source: z.enum(['web', 'agent']).optional()
 })
 export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']

@@ -1814,7 +1814,8 @@ export function createSessionsRoutes(
                 sessionResult.sessionId,
                 parsed.data.reason,
                 parsed.data.observedAt,
-                parsed.data.observedKey
+                parsed.data.observedKey,
+                parsed.data.source
             )
         } catch (error) {
             if (error instanceof BlockedAckMissingKeyError) {

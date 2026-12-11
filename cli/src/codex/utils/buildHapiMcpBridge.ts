@@ -147,6 +147,13 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    // Own-session self-unblock (tiann/hapi#2888) — same hub REST route the
+    // web "Mark unblocked" dialog uses, scoped to the calling session only.
+    if (enabledTools.has('ack_blocked')) {
+        tools.ack_blocked = {
+            approval_mode: 'approve'
+        };
+    }
     // ping_peer / inspect_peer / spawn_peer are registered on the HTTP MCP
     // server / stdio bridge, but are not auto-approved: they target another
     // session (resume + inject, read peer histories, or create + inject).

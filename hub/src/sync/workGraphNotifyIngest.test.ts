@@ -1556,4 +1556,45 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         })
         expect(event.payload_json).toMatchObject({ prior_status: null, prior_note: null, prior_at: null })
     })
+
+    // tiann/hapi#2888: the CLI/MCP self-unblock surface clears its own
+    // session's block via the same route, but must not be recorded as if
+    // the operator had done it — that would misattribute the decision.
+    describe('clearedBy: agent (tiann/hapi#2888)', () => {
+        it('names the clearing session as a non-human principal, accountable to the owner', () => {
+            const event = buildOperatorUnblockEvent({
+                sessionId: 'sess-1',
+                ownerUserId: 42,
+                reason: 'resolved without a reply',
+                acknowledgedAt: 1700,
+                observedAt: 1000,
+                observedKey: 'notify:1000',
+                priorNotify: { status: 'blocked', at: 1000, note: null },
+                clearedBy: { kind: 'agent', sessionId: 'sess-1' }
+            })
+
+            expect(event.source_kind).toBe('agent')
+            expect(event.source_ref).toBe('sess-1')
+            expect(event.provenance).toBe('hapi-cli/ack-blocked')
+            // WorkGraphPrincipalSchema requires on_behalf_of for a non-human
+            // kind — the accountable human owner, same id the 'web' path
+            // already names directly as the human principal.
+            expect(event.principal).toEqual({ kind: 'agent', id: 'sess-1', on_behalf_of: '42' })
+            expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
+        })
+
+        it('defaults to the original web/human shape when omitted', () => {
+            const event = buildOperatorUnblockEvent({
+                sessionId: 'sess-1',
+                ownerUserId: 42,
+                reason: 'handled outside HAPI',
+                acknowledgedAt: 1700,
+                priorNotify: null
+            })
+
+            expect(event.source_kind).toBe('operator')
+            expect(event.provenance).toBe('hapi-web/session-action-menu')
+            expect(event.principal).toEqual({ kind: 'human', id: '42' })
+        })
+    })
 })

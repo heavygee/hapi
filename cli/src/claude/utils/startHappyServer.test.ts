@@ -131,6 +131,7 @@ describe('startHappyServer skill_lookup', () => {
         const tools = await mcp.listTools()
 
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ack_blocked',
             'change_title',
             'display_image',
             'display_media',
@@ -499,8 +500,10 @@ describe('startHappyServer skill_lookup', () => {
             'spawn_peer',
             'session_job',
             'session_waiting',
+            'ack_blocked',
         ])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ack_blocked',
             'display_image',
             'display_media',
             'display_video',
@@ -1305,6 +1308,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_media',
             'session_job',
             'session_waiting',
+            'ack_blocked',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
