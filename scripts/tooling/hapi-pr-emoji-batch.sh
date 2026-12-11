@@ -154,7 +154,8 @@ _emit_pr_json() {
         checks_pending="${11}" checks_seen="${12}" bot_clean="${13}" \
         bot_major="${14}" merge_state="${15}" merge_lane="${16:-}" \
         head_ref="${17:-}" blocked_up="${18:-0}" \
-        related_refs="${19:-}" branch_hints="${20:-}"
+        related_refs="${19:-}" branch_hints="${20:-}" \
+        dogfood_state="${21:-}"
     local in_queue=true sticky
     [[ "$exists" == "1" && "$merged" == "0" && "$closed" == "0" && "$data_unavail" == "0" ]] || in_queue=false
     b() { [[ "$1" == "1" ]] && echo true || echo false; }
@@ -162,6 +163,7 @@ _emit_pr_json() {
     jq -n \
         --arg emoji "$emoji" --arg action "$action" --arg merge "$merge_state" \
         --arg mergeLane "$merge_lane" --arg headRef "$head_ref" \
+        --arg dogfoodState "$dogfood_state" \
         --arg relatedRefs "$related_refs" --arg branchHints "$branch_hints" \
         --argjson exists "$(b "$exists")" --argjson merged "$(b "$merged")" \
         --argjson closed "$(b "$closed")" --argjson prePr "$(b "$prepr")" \
@@ -175,6 +177,7 @@ _emit_pr_json() {
         --argjson stickyPing "$sticky" \
         '{emoji:$emoji,exists:$exists,inQueue:$inQueue,open:$inQueue,prePr:$prePr,merged:$merged,closed:$closed,dataUnavailable:$dataUnavailable,threads:$threads,checksOk:$checksOk,checksPending:$checksPending,checksSeen:$checksSeen,botClean:$botClean,botMajor:$botMajor,mergeState:$merge,action:$action,blockedUpstream:$blockedUpstream,stickyPing:$stickyPing}
          + (if ($mergeLane|length)>0 then {mergeLane:$mergeLane} else {} end)
+         + (if ($dogfoodState|length)>0 then {dogfoodState:$dogfoodState} else {} end)
          + (if ($headRef|length)>0 then {headRef:$headRef} else {} end)
          + (if ($relatedRefs|length)>0 then {relatedRefs:$relatedRefs} else {} end)
          + (if ($branchHints|length)>0 then {branchHints:$branchHints} else {} end)' \
@@ -210,7 +213,7 @@ _apply_merge_lane() {
     meta="$(gh_t pr view "$n" --repo "$REPO" --json files,labels,additions,deletions \
         --jq '{files:[.files[]|{path,additions,deletions}],labels:[.labels[].name],additions,deletions}' 2>/dev/null || echo "")"
     if [[ -z "$meta" ]] || ! printf '%s' "$meta" | jq -e . >/dev/null 2>&1; then
-        printf '%s\t%s' "maintainer" "$(pmp_action_for_lane maintainer "$REPO")"
+        printf '%s\t%s\t%s' "maintainer" "$(pmp_action_for_lane maintainer "$REPO")" ""
         return
     fi
     files="$(printf '%s' "$meta" | jq -r '.files[].path?' )"
@@ -225,7 +228,14 @@ _apply_merge_lane() {
     reason="${class#*$'\t'}"
     local action
     action="$(pmp_action_for_lane "$lane" "$REPO") (${reason})"
-    # dogfooded: surface 48h opt-out countdown on the chip action (Meta queue splits on the phrase).
+    # dogfooded: surface the 48h opt-out countdown on the chip action, AND emit
+    # the state as its own field. hapi-meta-daily.sh used to split its queue by
+    # grepping the rendered phrase — a control decision keyed on text written
+    # for a human to read, which is the same class as the drain detector that
+    # matched a --wake-prompt (see docs/plans/2026-12-11-text-vs-target-guard-sweep.md).
+    # Keyed on the field, the wording is free to change without silently
+    # dropping PRs out of a queue.
+    local df_state=""
     if dogfood_has_label "$labs"; then
         local df_status df_secs df_human
         IFS=$'\t' read -r df_status df_secs df_human <<<"$(dogfood_status_for_pr "$REPO" "$n" "$labs")"
@@ -235,10 +245,11 @@ _apply_merge_lane() {
             waiting|ready|unknown)
                 lane="self_merge"
                 action="$(dogfood_chip_action "$df_status" "$df_human")"
+                df_state="$df_status"
                 ;;
         esac
     fi
-    printf '%s\t%s' "$lane" "$action"
+    printf '%s\t%s\t%s' "$lane" "$action" "$df_state"
 }
 
 # Derive CI signals. Requires gh >= HAPI_GH_MIN_VERSION (see require-gh-version.sh).
@@ -688,12 +699,12 @@ classify_one() {
         "$threads_n" "$bot_clean" "$bot_major" "$bot_has_body" "$merge_bad" 0 "$review_changes" 0 "$has_crc" "$bot_stale" "$merge_state" "$checks_inherited")"
     emoji="${decided%%$'\t'*}"
     action="${decided#*$'\t'}"
-    local merge_lane=""
+    local merge_lane="" dogfood_state=""
     if [[ "$emoji" == "✅" ]]; then
         local lane_out
         lane_out="$(_apply_merge_lane "$n" "$action")"
-        merge_lane="${lane_out%%$'\t'*}"
-        action="${lane_out#*$'\t'}"
+        # Three fields now — read, not %%/##, or the action absorbs the state.
+        IFS=$'\t' read -r merge_lane action dogfood_state <<<"$lane_out"
     fi
 
     # Inherited red as the ONLY complaint: keep ⚠️ visible for the operator but
@@ -711,7 +722,7 @@ classify_one() {
 
     _emit_pr_json "$out" "$emoji" "$action" 1 0 0 0 0 "$threads_n" \
         "$checks_ok" "$checks_pending" "$checks_seen" "$bot_clean" "$bot_major" "$merge_state" \
-        "$merge_lane" "" "$blocked_up"
+        "$merge_lane" "" "$blocked_up" "" "" "$dogfood_state"
 }
 
 export REPO OWNER NAME TIMEOUT TMPDIR WALL_LIMIT MERGE_POLICY_JSON

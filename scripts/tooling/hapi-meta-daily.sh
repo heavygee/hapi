@@ -867,7 +867,7 @@ main() {
     declare -A PR_RELATED PR_HINTS
     declare -A PR_BY_REPO_EMOJI PR_BY_REPO_ACTION PR_BY_REPO_PREPR PR_BY_REPO_HEADREF PR_BY_REPO_EXISTS
     declare -A PR_BY_REPO_RELATED PR_BY_REPO_HINTS
-    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY
+    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY PR_BY_REPO_DOGFOOD
     declare -A SESS_PR_EMOJI SESS_PR_ACTION SESS_PR_STICKY
     # Per (chip.repo, number), not one tiann batch keyed by number. Dual chips
     # heavygee#124 + tiann#124 must keep independent classify results.
@@ -921,6 +921,10 @@ main() {
                 if (.[$p] | has("exists")) then (.[$p].exists | tostring) else "true" end
             ')"
             PR_BY_REPO_BLOCKED["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '.[$p].blockedUpstream // false | tostring')"
+            # Machine-readable dogfood state, so the queue split below does not
+            # have to grep the human-facing action text. Empty for records
+            # written by an older emoji-batch — the split falls back then.
+            PR_BY_REPO_DOGFOOD["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '.[$p].dogfoodState // ""')"
             PR_BY_REPO_STICKY["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '
                 if (.[$p] | has("stickyPing")) then (.[$p].stickyPing | tostring) else empty end
             ')"
@@ -1349,10 +1353,33 @@ main() {
             ✅)
                 # Lane overlay: self-merge / Meta-operator vs wait-tiann (chip stays ✅).
                 # Fork chips must not land in WAIT TIANN — no upstream PR exists.
-                # dogfooded countdown is lane-B intent but not yet mergeable (48h + laneb).
-                if printf '%s' "$acts" | grep -q 'dogfooded countdown'; then
+                # A labeled dogfood PR is lane-B intent; it becomes mergeable when
+                # the window elapses, and the elapsed window IS the authorisation
+                # (see lib/dogfood-countdown.sh, which owns that wording).
+                #
+                # Prefer the machine-readable dogfoodState over the rendered
+                # phrase. Splitting a queue by grepping human-facing text is the
+                # same class as the drain detector that matched a --wake-prompt:
+                # the first person to improve the wording silently drops PRs out
+                # of the queue, and silently is what let the other instances live
+                # for weeks. docs/plans/2026-12-11-text-vs-target-guard-sweep.md.
+                #
+                # The phrase fallback stays for records written by an older
+                # emoji-batch, which carry no dogfoodState — dropping those would
+                # be the very failure this change prevents.
+                dogfood_state=""
+                for _dfp in $prs; do
+                    _dfr="${SESS_PR_REPO[$sid8:$_dfp]:-${PR_REPO[$_dfp]:-$UPSTREAM_REPO}}"
+                    if [[ -n "${PR_BY_REPO_DOGFOOD[$_dfr#$_dfp]:-}" ]]; then
+                        dogfood_state="${PR_BY_REPO_DOGFOOD[$_dfr#$_dfp]}"
+                        break
+                    fi
+                done
+                if [[ "$dogfood_state" == "waiting" || "$dogfood_state" == "unknown" ]] \
+                   || { [[ -z "$dogfood_state" ]] && printf '%s' "$acts" | grep -q 'dogfooded countdown'; }; then
                     Q_DOGFOOD+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                elif printf '%s' "$acts" | grep -qE 'self-merge eligible|Meta/operator may merge'; then
+                elif [[ "$dogfood_state" == "ready" ]] \
+                     || printf '%s' "$acts" | grep -qE 'self-merge eligible|Meta/operator may merge'; then
                     Q_SELF_MERGE+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
                 elif printf '%s' "$acts" | grep -q 'wait on Meta/operator'; then
                     Q_WAIT_FORK+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")

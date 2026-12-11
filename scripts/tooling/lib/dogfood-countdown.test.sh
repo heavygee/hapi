@@ -27,6 +27,8 @@ hasnt() {
     if [[ "$hay" != *"$needle"* ]]; then PASS=$((PASS+1))
     else FAIL=$((FAIL+1)); echo "FAIL: $label — [$needle] present in [$hay]" >&2; fi
 }
+ok() { PASS=$((PASS+1)); }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1" >&2; }
 
 # --- the renderers say what the gate does -----------------------------------
 NOTE="$(dogfood_authorisation_note)"
@@ -75,6 +77,14 @@ DRIFT=(
     'window elapsed.*needs'
     'after window . laneb'
     '48h window.*hapi-laneb-authorise'
+    # Added after the first sweep missed it: hapi-meta-daily.sh:1356 still said
+    # "not yet mergeable (48h + laneb)" — the sequence error in shorthand, in a
+    # comment, ten lines from a fixed site. The patterns above were written from
+    # the five sites in the report, so they only caught the phrasings already
+    # known. A guard built from a list of known instances inherits that list's
+    # blind spots; these two cover the "window AND grant" shape itself.
+    '48h \+ laneb'
+    'window \+ laneb'
 )
 
 # Positive control first: the patterns must find the defect in the pre-fix
@@ -114,6 +124,22 @@ for pat in "${DRIFT[@]}"; do
         echo "      render dogfood_authorisation_note / dogfood_chip_action instead" >&2
     fi
 done
+
+# --- the queue split keys on state, not on the rendered phrase --------------
+# The chip phrases are load-bearing above because hapi-meta-daily.sh greps
+# them. That coupling is itself a control decision made by matching text
+# written for a human — same class as the drain detector that matched a
+# --wake-prompt. So emoji-batch now emits a dogfoodState field and the daily
+# prefers it, keeping the phrase only as a fallback for older cache records.
+grep -q 'dogfoodState' "$TOOLING/hapi-pr-emoji-batch.sh" && ok \
+    || bad "emoji-batch no longer emits the dogfoodState field"
+grep -q 'dogfoodState' "$TOOLING/hapi-meta-daily.sh" && ok \
+    || bad "the daily no longer reads dogfoodState"
+grep -qE 'dogfood_state" == "waiting"' "$TOOLING/hapi-meta-daily.sh" && ok \
+    || bad "the daily queue split does not key on dogfood_state"
+# and the fallback must survive, or records from an older batch vanish silently
+grep -q "grep -q 'dogfooded countdown'" "$TOOLING/hapi-meta-daily.sh" && ok \
+    || bad "phrase fallback is gone — pre-field cache records would drop out of the queue"
 
 # --- the consumers actually source the lib they render from -----------------
 for f in hapi-meta-daily.sh hapi-pr-emoji-batch.sh hapi-dogfood-fit-weekly.sh hapi-pr-merge-gate.sh; do

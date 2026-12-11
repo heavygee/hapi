@@ -40,8 +40,39 @@ detector keyed on text will match them.
 | `hapi-restart-hub.sh` stacking guard + `--cancel` | **FIXED** `827c3e29c` |
 | `lib/driver-status.sh` stale-switch autoclear | **FIXED** `a8c77b45f` |
 | `lib/driver-dist-guard-patterns.sh` stack-switch class | **FIXED** `502bc150a` |
+| `hapi-meta-daily.sh` ✅ queue split on chip phrases | **FIXED** (below) |
 | `hapi-cull-orphan-test-hubs.sh:144` | checked — **not exploitable** |
 | `lib/driver-remat-hold.sh:397` lease liveness | **left, bounded** (below) |
+
+### Fixed: a queue split keyed on display text
+
+Raised by the Meta PR watcher after reading the dogfood-renderer change, and
+they were right. The ✅ branch of the daily decided which queue a PR belongs to
+by grepping its chip **action string** for `dogfooded countdown` and
+`self-merge eligible` — text that exists for a human to read, in a field whose
+whole purpose is to be rewritten when the wording improves.
+
+It is the same shape as the drain detector matching a `--wake-prompt`, with the
+same silent failure: the first person to improve the phrasing drops PRs out of
+the Meta queue, and nothing says so. The renderer work earlier that night
+*increased* the risk, because it made the wording easy to change in one place.
+
+`hapi-pr-emoji-batch.sh` now emits `dogfoodState` (`waiting` / `ready` /
+`unknown`) beside the rendered action, conditionally, next to the `mergeLane`
+field that was already there and unused. The daily reads it into
+`PR_BY_REPO_DOGFOOD` and keys the split on it.
+
+The phrase grep stays as a **fallback**, deliberately: the chip cache holds
+records written by an older emoji-batch which carry no `dogfoodState`, and
+keying only on the field would silently drop exactly those — the failure this
+change exists to prevent. Remove the fallback once no pre-field record can
+still be in the cache, not before.
+
+Note `Meta/operator may merge` and `wait on Meta/operator` are still
+phrase-matched in the same `case`. They come from `pmp_action_for_lane`, not
+from the dogfood path, so they want the same treatment via `mergeLane` — which
+is already emitted and still unread. That is a separate change and is not done
+here.
 
 ### Fixed: the drain detectors
 
@@ -109,6 +140,19 @@ sessions remat at once. The file's own comment at :373 already records that
 lease liveness is "a weak proxy" and that `driver-status.json` is the hard
 signal — so the better fix is to lean on the hard signal, which is a design
 change and deserves its own pass, not a late-night edit.
+
+## A guard built from known instances inherits their blind spots
+
+The drift guard in `lib/dogfood-countdown.test.sh` was written from the five
+sites in the original report, so its patterns only covered phrasings already
+known. It passed while `hapi-meta-daily.sh:1356` still said "not yet mergeable
+**(48h + laneb)**" — the same sequence error in shorthand, in a comment, ten
+lines from a site I had just fixed.
+
+Two patterns added for the *shape* ("window AND grant") rather than for the
+wordings seen: `48h \+ laneb` and `window \+ laneb`. Both verified to fire on
+the pre-fix tree and to be clean now, because a drift pattern that no longer
+matches the defect is indistinguishable from a tree that no longer has it.
 
 ## What to do instead, when writing a detector
 
