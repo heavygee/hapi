@@ -79,9 +79,10 @@ function formatCodexImportedRelativeTime(
     return fallback ? { label: fallback, named: false } : null
 }
 
-function getSessionTimeStamp(session: SessionSummary, importedAt: number | null): number | null {
+function getSessionTimeStamp(session: SessionSummary, importedAt: number | null, showStoppedTime: boolean): number | null {
     if (importedAt !== null) return importedAt
-    return Number.isFinite(session.updatedAt) ? session.updatedAt : null
+    const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
+    return Number.isFinite(time) ? time : null
 }
 
 function getSessionTimeLabel(
@@ -229,7 +230,7 @@ export function SessionRowSummary(props: {
     // The row shows a relative age; the absolute stamp lives in the title so a
     // "3d" row can be dated without opening it. Nothing tests this, which is
     // why the presence audit is the only thing that noticed it going missing.
-    const timeStamp = getSessionTimeStamp(s, importedAt)
+    const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
     const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
     const timeLabel = timeLabelParts?.label ?? null
