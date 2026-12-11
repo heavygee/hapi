@@ -2079,6 +2079,10 @@ layers:
   # (1 commit / 4 files vs merge-base fb7b76bfc). Keeps one chat.subscribe stream and
   # ignores a repeated side-chat event so assembled peer-tool tags stay intact.
   # Behavior marker: subscribeStartChain in cli/src/museai/museaiRemoteLauncher.ts.
+  # Retip after Muse.ai permission settings (tiann/hapi#2889): cde3ae097 on driver HEAD 176b9d513
+  # (2 commits / 11 files vs merge-base 176b9d513). Offers Default, Read Only, Safe Yolo, and Yolo
+  # on a Muse.ai session, and applies a mid-session change to the running process.
+  # Behavior marker: setPermissionMode in cli/src/museai/session.ts.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
