@@ -281,3 +281,26 @@ export const ARCHIVE_PEER_TOOL_DESCRIPTION =
     'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'WORKING (thinking) peers may still refuse; Peer Done / idle ghosts should succeed.'
+
+/**
+ * Display title from a pasted citation blob, for name fallback when the cited id
+ * was merged/deleted. Returns null when the paste carries no title.
+ */
+export function extractSessionCitationLabel(raw: string): string | null {
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+
+    const markdown = /^\[([^\]]+)\]\(\s*(?:[^)]*\/)?sessions\/[^)]+\s*\)/.exec(trimmed)
+    if (markdown?.[1]) {
+        const label = unescapeCitationQuotes(markdown[1])
+        return label.length > 0 ? label : null
+    }
+
+    const titledCopy = /^See session "((?:\\.|[^"\\])*)"/.exec(trimmed)
+    if (titledCopy?.[1]) {
+        const label = unescapeCitationQuotes(titledCopy[1])
+        return label.length > 0 ? label : null
+    }
+
+    return null
+}
