@@ -31,6 +31,7 @@
         "./sessionLifecycle": "./src/sessionLifecycle.ts",
         "./sessionStartTimeout": "./src/sessionStartTimeout.ts",
         "./sessionTitle": "./src/sessionTitle.ts",
+        "./peerDisplayTitle": "./src/peerDisplayTitle.ts",
         "./types": "./src/types.ts",
         "./runPrEmojiBatch": "./src/runPrEmojiBatch.ts",
         "./attachGithubPrRef": "./src/attachGithubPrRef.ts",
