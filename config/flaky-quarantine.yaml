@@ -70,6 +70,40 @@
 # still rejects a genuine regression — a regression does not pass on the same
 # subtree.
 #
+# STRONGER INSTANCE, 2026-12-11 (android) — the candidate third form no longer
+# needs a subtree argument at all, because pass and fail were observed on the
+# SAME COMMIT in the SAME RUN, minutes apart:
+#
+#     tiann/hapi#2741  android run 48739113774  commit 8742ceda1
+#       attempt 1  build = FAILURE
+#       attempt 2  build = SUCCESS
+#     failing test: HubEndpointRouterTest "callTimeout expiration counts toward
+#       failover" — ComparisonFailure at HubEndpointRouterTest.kt:306
+#       (:core:data:testDebugUnitTest, 358 tests, 1 failed)
+#     that commit's diff vs its parent: cli/src/ui/doctorInlineMedia.ts and its
+#       test. Kotlin/android files changed: 0 — causally incapable of reaching it.
+#
+# This removes the whole scope caveat above: no directory approximation, no
+# build-input closure, no cross-tip comparison. Same artifact, both outcomes.
+# Two further sightings of the same test on other tips of that PR, and main's own
+# `build` job fails roughly one run in five.
+#
+# READ THIS BEFORE WIRING THE DETECTOR: the decisive evidence lived in
+#   /actions/runs/<id>/attempts/<n>/jobs
+# The default surfaces show only the LATEST attempt, which here was the passing
+# one — a reader that takes the latest attempt sees a green build and no flake
+# at all. An attempt-aware read is not an optimisation for this detector, it is
+# the only way the evidence exists. Any same-commit-both-outcomes clause that
+# reads the default surface is unimplementable in practice.
+#
+# STILL UNFILEABLE, and deliberately not filed: even granting the evidence, the
+# id formats below cover vitest and XCTest only, and android.yml is not wired to
+# the gate (see the wiring table further down). Adding an entry it cannot match
+# would be an entry that quiets a finding rather than one the gate enforces —
+# the failure mode this file's own header warns about. Logged here, beside the
+# bar it fails, so the next person to wire mobile has the counter-example in
+# hand rather than re-deriving it.
+#
 # MY ASSESSMENT of the scope caveat, which is the part that needs care: "ios/
 # unchanged" is an APPROXIMATION of the property we actually want, which is "the
 # artifact under test is identical". The rigorous version is the iOS build-input
