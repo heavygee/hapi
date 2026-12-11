@@ -99,6 +99,52 @@ _hrh_is_ancestor() {
     return 1
 }
 
+# Is PID really a drain? Match the PROGRAM being run, never the command text.
+#
+# Until 2026-12-11 all three call sites tested `$cmd == *hapi-restart-hub*` over
+# the whole joined cmdline, so any process that merely MENTIONED this script in
+# an argument counted as a running drain. Two live `hapi job run` dogfood
+# pollers carried "After any hapi-restart-hub: verify this job meter …" inside a
+# --wake-prompt (argv field 12). Every restart therefore exited 2 for 7+ hours
+# while the serving hub went stale against the soup tip — and it read as a busy
+# kitchen, because the message says a drain is already running.
+#
+# The --cancel path shared the test, so the remedy this script prints on exit 2
+# would have SIGTERMed both 48h dogfood windows. A guard that misidentifies its
+# target turns its own advice into the damage.
+#
+# So the test is program IDENTITY, by basename: argv[0] is this script (the
+# ~/.local/bin symlink), or argv[0] is a shell and argv[1] is this script. A
+# basename comparison cannot be satisfied by prose the way a substring can —
+# `--wake-prompt=After any hapi-restart-hub: …` has no basename of its own.
+# Flags are compared as whole fields for the same reason: `--cancel` appears
+# inside peer instructions all over this estate.
+_hrh_is_drain() {
+    local pid="$1" i=0 f base f0="" prog=0
+    [[ -r "/proc/$pid/cmdline" ]] || return 1
+    while IFS= read -r -d '' f; do
+        base="${f##*/}"
+        case "$i" in
+            0)
+                f0="$base"
+                [[ "$base" == "hapi-restart-hub" || "$base" == "hapi-restart-hub.sh" ]] && prog=1
+                ;;
+            1)
+                # `bash /path/to/hapi-restart-hub.sh` — only when argv[0] is a shell
+                case "$f0" in
+                    bash|sh|dash|zsh|ksh)
+                        [[ "$base" == "hapi-restart-hub" || "$base" == "hapi-restart-hub.sh" ]] && prog=1
+                        ;;
+                esac
+                ;;
+        esac
+        [[ "$base" == "hapi-restart-hub.test.sh" ]] && return 1   # never the harness
+        [[ "$i" -ge 1 && "$f" == "--cancel" ]] && return 1
+        i=$((i+1))
+    done < "/proc/$pid/cmdline"
+    [[ "$prog" -eq 1 ]]
+}
+
 # Refuse to stack drains. A patient drain waits forever, so starting a second
 # one does not replace the first — it queues behind it, and BOTH fire when the
 # stack next goes quiet. That is how 3 strays accumulated on 2026-11-09: a drain
@@ -109,10 +155,7 @@ if [[ "$CANCEL" -ne 1 ]]; then
     _existing=0
     for _pid in $(pgrep -f "hapi-restart-hub" 2>/dev/null || true); do
         [[ "$_pid" == "$$" ]] && continue
-        [[ -r "/proc/$_pid/cmdline" ]] || continue
-        _cmd="$({ tr '\0' ' ' < "/proc/$_pid/cmdline"; } 2>/dev/null || true)"
-        [[ "$_cmd" == *"hapi-restart-hub"* ]] || continue
-        [[ "$_cmd" == *".test.sh"* || "$_cmd" == *"--cancel"* ]] && continue
+        _hrh_is_drain "$_pid" || continue
         _hrh_is_ancestor "$_pid" && continue          # never our own launcher
         echo "ERROR: a hapi-restart-hub drain is already running (pid $_pid, $(ps -o etimes= -p "$_pid" 2>/dev/null | tr -d ' ')s elapsed)." >&2
         _existing=$((_existing+1))
@@ -137,12 +180,9 @@ if [[ "$CANCEL" -eq 1 ]]; then
     found=0
     for pid in $(pgrep -f "hapi-restart-hub" 2>/dev/null || true); do
         [[ "$pid" == "$self" ]] && continue
-        # Only ever signal a process whose argv really is this script.
-        [[ -r "/proc/$pid/cmdline" ]] || continue
-        cmd="$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null || true)"
-        [[ "$cmd" == *"hapi-restart-hub"* ]] || continue
-        [[ "$cmd" == *".test.sh"* ]] && continue      # never the test harness
-        [[ "$cmd" == *"--cancel"* ]] && continue
+        # Only ever signal a process whose argv really is this script — this is
+        # a kill path, so a text match here kills bystanders.
+        _hrh_is_drain "$pid" || continue
         _hrh_is_ancestor "$pid" && continue            # never our own launcher
         echo "cancel: signalling drain pid=$pid ($(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')s elapsed)"
         kill -TERM "$pid" 2>/dev/null || true
@@ -156,11 +196,7 @@ if [[ "$CANCEL" -eq 1 ]]; then
         still=0
         for pid in $(pgrep -f "hapi-restart-hub" 2>/dev/null || true); do
             [[ "$pid" == "$self" ]] && continue
-            [[ -r "/proc/$pid/cmdline" ]] || continue
-        cmd="$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null || true)"
-            [[ "$cmd" == *"--cancel"* ]] && continue
-            [[ "$cmd" == *".test.sh"* ]] && continue
-            [[ "$cmd" == *"hapi-restart-hub"* ]] && still=$((still+1))
+            _hrh_is_drain "$pid" && still=$((still+1))
         done
         [[ "$still" -eq 0 ]] && { echo "cancel: $found drain(s) stopped; switch lock released by their EXIT trap"; exit 0; }
         sleep 1

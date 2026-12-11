@@ -76,8 +76,10 @@ fi
 # are refused by the production-mutation guard (correctly — it cannot tell a
 # restart wrapper from the hub), so the capability has to live in the wrapper.
 grep -q -- '--cancel) CANCEL=1' "$S" && ok || bad "--cancel flag missing"
-# it must never signal a process that is not this script
-grep -q 'hapi-restart-hub\"\* \]\] || continue' "$S" && ok || bad "cancel does not narrow to this script's own pids"
+# it must never signal a process that is not this script. This asserted the old
+# substring form until 2026-12-11; that form is exactly what made --cancel a
+# bystander killer, so the assertion now names the identity predicate instead.
+grep -q '_hrh_is_drain "\$pid" || continue' "$S" && ok || bad "cancel does not narrow to this script's own pids"
 # and must not escalate past SIGTERM
 # behaviour, not prose: the script MENTIONS SIGKILL in a refusal message, so
 # assert on an actual kill -9 / -KILL invocation instead.
@@ -122,6 +124,56 @@ helper="$(mktemp)"
 rm -f "$helper"
 # and the guard must actually consult it
 grep -q '_hrh_is_ancestor "\$_pid" && continue' "$S" && ok || bad "startup guard does not use the ancestor exclusion"
+
+# --- a drain is the PROGRAM, not any process that mentions it (2026-12-11) ---
+# The stacking guard matched `hapi-restart-hub` anywhere in a joined cmdline, so
+# two live `hapi job run` dogfood pollers carrying "After any hapi-restart-hub:
+# verify this job meter …" in a --wake-prompt counted as running drains. Every
+# restart exited 2 for 7+ hours while the hub stayed stale, and it looked like a
+# busy kitchen. --cancel shared the test, so the printed remedy would have
+# SIGTERMed both 48h dogfood windows.
+grep -q '_hrh_is_drain' "$S" && ok || bad "drain-identity helper is gone"
+dh="$(mktemp)"
+{ sed -n '/^_hrh_is_drain()/,/^}/p' "$S"
+  echo '_hrh_is_drain "$1" && echo YES || echo NO'
+} > "$dh"
+isdrain() { bash "$dh" "$1" 2>/dev/null; }
+
+dd="$(mktemp -d)"
+printf '#!/usr/bin/env bash\nsleep 30\n' > "$dd/hapi-restart-hub"; chmod +x "$dd/hapi-restart-hub"
+printf '#!/usr/bin/env bash\nsleep 30\n' > "$dd/poller";           chmod +x "$dd/poller"
+
+# positive control FIRST: a real drain must still be detected, or every
+# assertion below passes for the wrong reason.
+"$dd/hapi-restart-hub" & real=$!
+# the actual bystander: the mention sits in a late argument, as it did in prod
+"$dd/poller" job run sid --label=x --progress=until \
+    --wake-prompt='After any hapi-restart-hub: verify this job meter + poller survived' & bystander=$!
+# and the near-miss: mention in argv[1] of a non-shell program
+"$dd/poller" 'After any hapi-restart-hub: verify' & nearmiss=$!
+sleep 1
+[[ "$(isdrain "$real")"      == YES ]] && ok || bad "positive control: a real drain is not detected (argv[0])"
+[[ "$(isdrain "$bystander")" == NO  ]] && ok || bad "a dogfood poller mentioning the script counts as a drain (the 7h stale hub)"
+[[ "$(isdrain "$nearmiss")"  == NO  ]] && ok || bad "a mention in argv[1] of a non-shell program counts as a drain"
+kill "$real" "$bystander" "$nearmiss" 2>/dev/null || true
+
+# `bash /path/hapi-restart-hub.sh` is a genuine invocation and must count
+cp "$dd/hapi-restart-hub" "$dd/hapi-restart-hub.sh"
+bash "$dd/hapi-restart-hub.sh" & viashell=$!
+# the harness must never count, however it is invoked
+cp "$dd/hapi-restart-hub" "$dd/hapi-restart-hub.test.sh"
+bash "$dd/hapi-restart-hub.test.sh" & harness=$!
+sleep 1
+[[ "$(isdrain "$viashell")" == YES ]] && ok || bad "bash <script> invocation is not detected as a drain"
+[[ "$(isdrain "$harness")"  == NO  ]] && ok || bad "the test harness counts as a drain"
+kill "$viashell" "$harness" 2>/dev/null || true
+rm -f "$dh"; rm -rf "$dd"
+
+# all three call sites must use the helper — the kill path above all
+[[ "$(grep -c '_hrh_is_drain "' "$S")" -ge 3 ]] && ok \
+    || bad "not all call sites use the drain-identity helper (found $(grep -c '_hrh_is_drain "' "$S"))"
+grep -qE '\[\[ "\$cmd" == \*"hapi-restart-hub"\* \]\]' "$S" \
+    && bad "a substring cmdline test is back" || ok
 
 echo "hapi-restart-hub self-exempt: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
