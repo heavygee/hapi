@@ -19,6 +19,11 @@ describe('sessionRowDensity width budget', () => {
         expect(SESSION_ROW_TITLE_MIN_REM).toBe(12)
     })
 
+    it('keeps the title line from wrapping when archive actions appear', () => {
+        const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
+        expect(css).not.toMatch(/\.session-row-header\s*\{[^}]*flex-wrap:\s*wrap/)
+    })
+
     it('lets the title take the first line on sidebar and Quest widths', () => {
         const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
         expect(css).toContain('container-name: session-row')

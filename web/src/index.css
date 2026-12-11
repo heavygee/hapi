@@ -539,7 +539,9 @@ html:has(.chat-scroll-y) #root {
 }
 .session-list-row:has(:focus-visible) .session-row-header,
 .session-list-row[data-quick-action-pending] .session-row-header {
-    flex-wrap: wrap;
+    /* Keep the hidden age cluster on the title line. Wrapping it adds a
+       second header line and grows the row when archive actions appear. */
+    flex-wrap: nowrap;
 }
 @container session-row (max-width: 32rem) {
     .session-list-row:has(:focus-visible) .session-row-title,
@@ -556,7 +558,9 @@ html:has(.chat-scroll-y) #root {
         min-width: var(--session-row-action-reserve, 0px);
     }
     .session-list-row:hover .session-row-header {
-        flex-wrap: wrap;
+        /* Keep the hidden age cluster on the title line. Wrapping it adds a
+           second header line and grows the row when archive actions appear. */
+        flex-wrap: nowrap;
     }
     @container session-row (max-width: 32rem) {
         .session-list-row:hover .session-row-title {
