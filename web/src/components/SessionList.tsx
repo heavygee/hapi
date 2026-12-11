@@ -4778,28 +4778,18 @@ export function SessionList(props: {
             const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
             setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
         }
-        // Being in the group is not being VISIBLE in it: the group caps how
-        // many of its rows render, and a notify-footer blocker (unlike a
-        // live pending request) is not one of the reasons
-        // `getVisibleSessionPreview` keeps a row past that cap on its own
-        // (cold review, tiann/hapi#386) — raise it the same way the
-        // keyboard-unpin reveal effect already does below.
-        const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
-        if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
-            let neededLimit = targetIndex + 1
-            for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
-                const s = targetGroup.sessions[i]!
-                if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
-                    neededLimit += 1
-                }
-            }
-            setSessionVisibleCounts((prev) => {
-                if (neededLimit <= (prev.get(targetGroup.key) ?? sessionPreviewLimit)) return prev
-                const next = new Map(prev)
-                next.set(targetGroup.key, Math.min(neededLimit, targetGroup.sessions.length))
-                return next
-            })
-        }
+        // No preview-cap raise here (removed, cold review pass 3,
+        // tiann/hapi#386 / #2730 amendment): every caller of this function
+        // only ever targets a blocked session, and `rowHasWaitingMember`'s
+        // `sessionIsBlocked` check (above) already makes every blocked row
+        // — and every blocked member's leader row — a required row that
+        // `getVisibleSessionPreview` never trims. `targetGroup`'s preview is
+        // therefore always already showing `revealId` by the time this
+        // runs; a cap-raise branch here could not execute on any reachable
+        // input. If a future caller reveals something that is NOT
+        // guaranteed required, write a fresh raise for that caller rather
+        // than resurrecting this one — its invariant (every target is
+        // blocked) will not hold for it.
     }
 
     /**
@@ -4874,16 +4864,12 @@ export function SessionList(props: {
         // actually lands and `groups` recomputes with the target back in
         // it (cold review, tiann/hapi#386).
         groups, runningSessions, globalPinnedSessions, sessionGroupLayout, groupMembersByLeader,
-        isFiltering, ephemeralFilter, folderSelectedId, rowHasWaitingMember, rowPreviewIsUnread, sessionPreviewLimit,
-        // `revealSessionContainer` also WRITES this (raising the preview
-        // cap) — without it as a dependency too, the effect never re-runs
-        // once that write lands. The row still ends up visible either way
-        // (the surrounding re-render picks it up independently of this
-        // effect), but this effect never finds it to scroll/flash it
-        // (cold review, tiann/hapi#386) — "the row exists" and "the row
-        // got revealed" are different claims; a test must check the
-        // second, not just the first.
-        sessionVisibleCounts
+        isFiltering, ephemeralFilter, folderSelectedId, rowHasWaitingMember, rowPreviewIsUnread, sessionPreviewLimit
+        // No `sessionVisibleCounts` dependency (removed, cold review pass 3,
+        // tiann/hapi#386): `revealSessionContainer` no longer writes it —
+        // see its own comment — and a blocked row's mount is already
+        // independent of the preview cap, so this effect's own re-run
+        // never depended on it either.
     ])
 
     useEffect(() => {
