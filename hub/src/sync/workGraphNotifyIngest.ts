@@ -870,18 +870,28 @@ export function buildOperatorUnblockEvent(input: {
      *  matched back to what was actually reviewed. */
     observedKey?: string | null
     priorNotify: NotifySummary | SessionNotifySignal | null
+    /**
+     * Who actually cleared the block (tiann/hapi#2888). Defaults to the
+     * original 'web' shape (human principal) when omitted, so every existing
+     * caller/test is unaffected. 'agent' names the clearing session itself as
+     * a non-human principal — `WorkGraphPrincipal` requires `on_behalf_of`
+     * for that kind, which is `ownerUserId`, same accountable human the 'web'
+     * path already names directly.
+     */
+    clearedBy?: { kind: 'web' } | { kind: 'agent'; sessionId: string }
 }): WorkGraphEventCreate {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
+    const clearedBy = input.clearedBy ?? { kind: 'web' as const }
     return {
-        source_kind: 'operator',
-        source_ref: principalId,
+        source_kind: clearedBy.kind === 'agent' ? 'agent' : 'operator',
+        source_ref: clearedBy.kind === 'agent' ? clearedBy.sessionId : principalId,
         sink_kind: 'session',
         sink_ref: input.sessionId,
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance: 'hapi-web/session-action-menu',
+        provenance: clearedBy.kind === 'agent' ? 'hapi-cli/ack-blocked' : 'hapi-web/session-action-menu',
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,
@@ -898,6 +908,8 @@ export function buildOperatorUnblockEvent(input: {
             prior_note: (prior && 'note' in prior ? prior.note : null) ?? null,
             prior_at: (prior && 'at' in prior ? prior.at : null) ?? null
         },
-        principal: { kind: 'human', id: principalId }
+        principal: clearedBy.kind === 'agent'
+            ? { kind: 'agent', id: clearedBy.sessionId, on_behalf_of: principalId }
+            : { kind: 'human', id: principalId }
     }
 }

@@ -142,11 +142,30 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         })
     })
 
+    it('registers and forwards ack_blocked (tiann/hapi#2888)', async () => {
+        // Cold review (tiann/hapi#386): previously only the HTTP MCP server
+        // exposed this tool — Codex sessions using this stdio bridge never
+        // received it at all.
+        await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
+
+        const handler = harness.tools.get('ack_blocked')
+        expect(handler).toBeDefined()
+        await expect(handler?.({ reason: 'operator answered in chat' })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false
+        })
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: 'ack_blocked',
+            arguments: { reason: 'operator answered in chat' }
+        })
+    })
+
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
         // Defaults include peer + session_job + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+            'ack_blocked',
             'change_title',
             'display_image',
             'display_media',
@@ -295,6 +314,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'display_media',
             'session_job',
             'session_waiting',
+            'ack_blocked',
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
@@ -309,9 +329,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         try {
             await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
-            // session_job / session_waiting / search_content are own-session —
-            // kept when peer tools are stripped. Order matches registration
-            // (session_* before search_content).
+            // session_job / session_waiting / ack_blocked / search_content
+            // are all own-session — kept when peer tools are stripped.
+            // Order matches registration (session_* and ack_blocked before
+            // search_content).
             expect([...harness.tools.keys()]).toEqual([
                 'change_title',
                 'display_image',
@@ -319,6 +340,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'display_media',
                 'session_job',
                 'session_waiting',
+                'ack_blocked',
                 'search_content',
             ])
         } finally {

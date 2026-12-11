@@ -590,7 +590,16 @@ export const SetSessionBlockedAckRequestSchema = z.object({
     observedAt: z.number().int().nonnegative().safe().optional(),
     /** Identity of that blocker, so the acknowledgement covers exactly it
      *  rather than everything older than its timestamp. */
-    observedKey: z.string().max(256).optional()
+    observedKey: z.string().max(256).optional(),
+    /**
+     * Who is clearing this (tiann/hapi#2888). Omitted by the web client,
+     * which keeps the original 'web' (human-authored) ledger shape. The CLI
+     * `hapi ack-blocked` command and the `ack_blocked` MCP tool send 'agent'
+     * so the work-graph posterity record names a non-human principal
+     * (`WorkGraphPrincipal` already requires `on_behalf_of` for that case)
+     * instead of silently attributing a self-clear to the operator.
+     */
+    source: z.enum(['web', 'agent']).optional()
 })
 export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']

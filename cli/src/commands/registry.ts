@@ -17,6 +17,7 @@ const removedGeminiCommand: CommandDefinition = {
 }
 
 const commandMap = new Map<string, () => Promise<CommandDefinition>>([
+    ['ack-blocked', async () => (await import('./ackBlocked')).ackBlockedCommand],
     ['agy', async () => (await import('./agy')).agyCommand],
     ['auth', async () => (await import('./auth')).authCommand],
     ['attach', async () => (await import('./attach')).attachCommand],
