@@ -41,6 +41,10 @@ import {
     soupTipToUpgradeOffer,
 } from './upgrade/soupArtifact'
 import {
+    attachSoupTipKnowledgeFromFetchCache,
+    refreshFetchedSoupReleaseNotes,
+} from './upgrade/soupReleaseNotesFetch'
+import {
     resolveUpstreamSealConfig,
     startUpstreamSealSubscriber,
     type UpstreamSealSubscriber,
@@ -181,6 +185,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                     || (tipNow.tag && !cached.soupTag?.trim())
                 )) {
                     cachedUpgradeOffer = null
+                } else if (!tipNow) {
+                    const filled = attachSoupTipKnowledgeFromFetchCache(cached, null)
+                    if (filled.soupTag?.trim() && filled.releaseNotes?.trim()) {
+                        cachedUpgradeOffer = { ...cachedUpgradeOffer, offer: filled }
+                        return filled
+                    }
+                    return cached
                 } else {
                     return cached
                 }
@@ -198,7 +209,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         // despite HAPI_UPGRADE_CHANNEL=off (#360 P1). Tip identity + notes are
         // knowledge-only and must still reach the banner (#335).
         if (offer.channel === 'off') {
-            const withKnowledge = attachSoupTipKnowledge(offer, readPublishedSoupTip())
+            const tip = readPublishedSoupTip()
+            let withKnowledge = attachSoupTipKnowledge(offer, tip)
+            if (!tip) {
+                withKnowledge = attachSoupTipKnowledgeFromFetchCache(withKnowledge, null)
+                void refreshFetchedSoupReleaseNotes().then((fetched) => {
+                    if (fetched) {
+                        cachedUpgradeOffer = null
+                    }
+                })
+            }
             cachedUpgradeOffer = { at: now, platform, arch, offer: withKnowledge }
             return withKnowledge
         }
