@@ -955,24 +955,36 @@ layers:
   - branch: driver/a2a-2251-strict-delta
 
 
-  # tiann/hapi#1717 — loud blocked session-list chrome + off-viewport counter.
-  # Blocked section / rail+chip / header jump pill + blocked-only lens, fed by a
-  # hub-persisted last AGENT_NOTIFY_SUMMARY footer (sessions.last_notify_*).
-  # Upstream-aimed thin tip: feat/blocked-list-ux-1717 (schema v25->v26).
-  # Also: pending/permission/question + needs_decision/review/failed as
-  # blockers, arrival pulse + optional sound, and right-click "Mark unblocked"
-  # with a required reason recorded as a work-graph operator_unblock event.
-  # Union needed: soup claimed v26-v29, so this tip renumbers the two
-  # migrations to v28->v29 (last_notify_*) and v29->v30 (blocked_ack_*), and
-  # resolves SessionList against pinInProgressMode / setExternalRefs.
-  # Dogfooded live on :3006 2026-11-09 (heavygee/hapi peer e8da381e): section,
-  # rail+chip, header jump pill, and right-click Mark-unblocked-with-reason all
-  # work as designed. The standalone blocked-only lens toggle this comment
-  # originally described no longer exists — #1996 folded it into the combined
-  # session-list-filter-menu (data-testid="session-list-filter-blocked").
-  # Worktree: /work/coding/hapi/worktrees/blocked-list-ux-worktrees/0829-756b
-  # Tip: bcfe1cadf
-  - branch: driver/blocked-list-ux
+  # DROPPED 2026-12-11: tiann/hapi#1717 / PR #2520 merged to upstream main as
+  # bea661caae6d85f302b5b90e88cb81a5f8c915fe (squash). Blocked section, rail+chip,
+  # header jump pill, blocked-only lens, and right-click Mark-unblocked-with-reason
+  # all live on tip ancestry now; soup no longer needs to carry this separately.
+  # Residual edge-case findings from review (concurrency/ordering races, not
+  # golden-path breaks) deferred under operator-authorized cold-review-clean
+  # accept/defer and tracked as open issues: #2707, #2710, #2703, #2700, #2715,
+  # #2711, #2742, #2743, #2833, #2844.
+  # Cross-ref heavygee/hapi#384 (session row density): that work just rebuilt
+  # the row's width budget around the blocked chips this layer used to render.
+  # If the row regresses after this composes, start there.
+  # Was:
+  # # tiann/hapi#1717 — loud blocked session-list chrome + off-viewport counter.
+  # # Blocked section / rail+chip / header jump pill + blocked-only lens, fed by a
+  # # hub-persisted last AGENT_NOTIFY_SUMMARY footer (sessions.last_notify_*).
+  # # Upstream-aimed thin tip: feat/blocked-list-ux-1717 (schema v25->v26).
+  # # Also: pending/permission/question + needs_decision/review/failed as
+  # # blockers, arrival pulse + optional sound, and right-click "Mark unblocked"
+  # # with a required reason recorded as a work-graph operator_unblock event.
+  # # Union needed: soup claimed v26-v29, so this tip renumbers the two
+  # # migrations to v28->v29 (last_notify_*) and v29->v30 (blocked_ack_*), and
+  # # resolves SessionList against pinInProgressMode / setExternalRefs.
+  # # Dogfooded live on :3006 2026-11-09 (heavygee/hapi peer e8da381e): section,
+  # # rail+chip, header jump pill, and right-click Mark-unblocked-with-reason all
+  # # work as designed. The standalone blocked-only lens toggle this comment
+  # # originally described no longer exists — #1996 folded it into the combined
+  # # session-list-filter-menu (data-testid="session-list-filter-blocked").
+  # # Worktree: /work/coding/hapi/worktrees/blocked-list-ux-worktrees/0829-756b
+  # # Tip: bcfe1cadf
+  # - branch: driver/blocked-list-ux
 
   # tiann/hapi#1724 — Cursor unexpected-stop: auto-Continue once after post-tool
   # interrupt; AGENT_NOTIFY_SUMMARY blocked footer only if that also fails.
