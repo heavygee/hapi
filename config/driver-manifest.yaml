@@ -1548,6 +1548,33 @@ layers:
   # sessions may need resume before archive_peer appears in the tool list.
   # Tip-unique verify: `archive_peer` in cli startHappyServer toolNames +
   # canSoftStandDownUnconfirmedStop in hub syncEngine.archiveSession.
+  #
+  # DISPOSITION 2026-12-11 (meta-soup): STAYS ACTIVE. Its owning session, Peer
+  # #2020, is archived, so this note is the only thing standing between a future
+  # reader and the two opposite mistakes — dropping the sole carrier of unlanded
+  # work, or leaving a superseded layer to sticky-chip a peer forever.
+  #
+  # It is NOT superseded by tiann/hapi#2839. That PR landed from a SIBLING
+  # branch (fix/archive-metadata-chokepoint-2838, worktree and branches deleted
+  # today), and its content — shared/src/archivedLifecycleStrip.ts — is not among
+  # this layer's 35 files at all. Measured, not assumed:
+  #     archivePeer        layer 20   live tip 20   upstream/main 0
+  #     displayLinks       layer 12   live tip 18   upstream/main 0
+  #     sessionIssueLink   layer  2   live tip  2   upstream/main 0
+  # So this layer is the only carrier of archive_peer, and #2845 — open, no
+  # implementation — still owns the hard half (writer convergence + CLI exit
+  # confirmation).
+  #
+  # EXIT CONDITION, so this does not become the stale-layer failure itself: drop
+  # it when `archive_peer` appears in upstream/main (i.e. #2845 lands or the work
+  # is absorbed another way). Check with:
+  #     git grep -c archivePeer upstream/main -- cli/src hub/src shared/src
+  # A non-zero count there means this layer has become dead weight.
+  #
+  # SEPARATE GAP, not this layer's problem but found while deciding: #2839's
+  # landed fix is NOT in the soup yet — `archivedLifecycleStrip` has 0 hits on
+  # the live tip. It reaches us on the next fork-main sync from upstream/main
+  # (26e06e888), not through this layer.
   - branch: feat/archive-peer-2020
 
   # heavygee/hapi#270 — idle-gate on ALL fleet runner upgrades (deliberate push /
