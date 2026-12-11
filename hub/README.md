@@ -86,6 +86,8 @@ provider. See the
 - `HAPI_IOS_PUSH` - `relay` (default), `apns`, or `off`.
 - `HAPI_PUSH_RELAY_URL` - Shared Android/iOS push relay (default: `https://push.hapi.run`; persisted as `iosPushRelayUrl`). Independent of the `--relay` network tunnel.
 - `HAPI_SESSION_IDLE_TIMEOUT_MS` - Keep-alive-idle window in ms (default: 43200000 / 12 h; `0` disables). See "Session liveness" below.
+- `HAPI_UPGRADE_CHANNEL` - `npm`, `hub-artifact`, or `off`. `off` is a hard kill for apply; it does not by itself hide release notes.
+- `HAPI_RELEASE_NOTES_FETCH` - When no local soup tip is present, the hub reads the public GitHub release body for the running binary (default: on). Set `off`, `0`, `false`, or `no` to disable that unauthenticated read on hosts with a no-egress contract. Failures are cached for 15 minutes so air-gapped hosts do not pay a connect timeout on every offer poll.
 
 Official native apps register their encryption keys automatically; no push
 provider setup is needed on a fresh hub. See the [native companion push

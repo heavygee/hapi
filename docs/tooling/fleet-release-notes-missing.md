@@ -14,15 +14,39 @@ Tracking issue for the underlying product defect: **heavygee/hapi#335**.
 
 ## The short version
 
-HAPI currently ties **release-note visibility** to the **upgrade subscription**.
-The notes are not carried on the offer that every host receives — they are
-added by an overlay that only runs when the hub has a *materialised soup tip*
-on local disk. A host that does not subscribe to the upgrade channel therefore
-cannot show notes, no matter how correctly they were published.
+Unsubscribed / `HAPI_UPGRADE_CHANNEL=off` / config-managed hosts used to see
+no notes unless a materialised soup tip sat on local disk. The knowledge path
+now also reads the **public GitHub release body** for the tag this host is
+actually running, when `readPublishedSoupTip()` is null.
 
-So the usual cause is not a publishing failure. It is that your hub was never
-set up to fetch — or was deliberately configured not to fetch — the thing the
-notes travel inside.
+That fetch is an unauthenticated read of a public repo. It does not
+materialize artifacts, retarget, or apply. `HAPI_UPGRADE_CHANNEL=off` stays a
+hard kill for apply (#360 P1).
+
+Identity is the SHA-256 of the running executable matched against public
+`manifest.json` `binaries[].sha256`. Shipped binaries do not embed the composed
+tip SHA. A `~/.hapi/bin/.hapi-upgrade-target` soup tag is used only when that
+tag's digest matches. The moving `hapi-fleet` pointer is used only as the
+current-seal manifest, **never** as a notes fallback: showing the changelog of
+a build this host is not running is a confidently wrong answer, which is worse
+than an empty one.
+
+If several tags share a digest, that is not an error: the same bytes were
+sealed twice, so the **notes may legitimately differ** while the binary does
+not. Prefer the marker tag when it names one of the matches (that is the tag
+the installer claimed); otherwise prefer the newest matching `hapi-soup-v*`
+(GitHub lists newest first).
+
+A host that is air-gapped, or that must not make outbound GitHub reads, sets
+**`HAPI_RELEASE_NOTES_FETCH=off`** (also `0`, `false`, or `no`). Default is
+on when no local tip exists. Failed fetches time out quickly (1.5s) and the
+miss is cached for 15 minutes so offer polls do not retry on every request.
+
+Limitation: a reporting host needs a later seal that contains this code. The
+path is not retroactive for binaries sealed before it shipped.
+
+The older disk staging path still works for hosts that leave the manifest
+where the hub reads it (section **A** below).
 
 ---
 
@@ -42,9 +66,9 @@ ROOT="${HAPI_SOUP_ARTIFACTS_ROOT:-/var/lib/hapi/soup-artifacts}"
 echo "soup-artifacts root = $ROOT"
 ls -la "$ROOT" 2>&1 | head -20
 
-# 3. Is the hub subscribed to the channel at all?
+# 3. Is the hub subscribed to the channel at all? Is notes fetch disabled?
 systemctl show -p Environment --value hapi-hub.service 2>/dev/null | tr ' ' '\n' \
-  | grep -E 'HAPI_UPSTREAM_SEAL|HAPI_UPGRADE_CHANNEL|HAPI_SOUP_ARTIFACTS|HAPI_HOME'
+  | grep -E 'HAPI_UPSTREAM_SEAL|HAPI_UPGRADE_CHANNEL|HAPI_SOUP_ARTIFACTS|HAPI_HOME|HAPI_RELEASE_NOTES_FETCH'
 
 # 4. Did something already download a manifest and leave it elsewhere?
 find / -name manifest.json -path '*hapi*' -not -path '*/node_modules/*' 2>/dev/null | head -5
@@ -59,10 +83,11 @@ find / -name manifest.json -path '*hapi*' -not -path '*/node_modules/*' 2>/dev/n
 
 | What you see | What it means |
 |---|---|
-| Offer has **no `soupTag`** and no `releaseNotes` | The hub has no materialised tip. This is the common case — go to **A** or **B** below. Note the banner header also drops to "What's in this version" instead of naming the tag; that missing tag is the fingerprint. |
+| Offer has **no `soupTag`** and no `releaseNotes` | The hub has no materialised tip. If `HAPI_RELEASE_NOTES_FETCH` is off, or the host cannot reach GitHub, go to **A**. Otherwise the running digest matched no published binary, or the public body was empty. |
 | Offer **has `soupTag`** but empty `releaseNotes` | Rarer. The tip exists but carries no notes — a genuine publish-side gap. Report it with the tag. |
 | Step 4 finds a `manifest.json` whose `releaseNotes` is non-empty | **The notes are already on this machine**, just not where the hub reads them. Go to **A**. |
-| `HAPI_UPGRADE_CHANNEL=off` and no `HAPI_UPSTREAM_SEAL_URL` | Deliberate opt-out of hub-driven upgrades. Legitimate — but it currently costs you notes as a side effect. Go to **A**. |
+| `HAPI_UPGRADE_CHANNEL=off` and no `HAPI_UPSTREAM_SEAL_URL` | Deliberate opt-out of hub-driven upgrades. Legitimate. Notes should still arrive via the public release body unless fetch is disabled. |
+| `HAPI_RELEASE_NOTES_FETCH=off` (or `0` / `false` / `no`) | Notes fetch is disabled. Stage a tip (**A**) or re-enable fetch. |
 
 ---
 
@@ -73,9 +98,12 @@ Chef, Nix, a Dockerfile, an internal package) or for any host where an external
 system owns which build is installed. Keeping `HAPI_UPGRADE_CHANNEL=off` is the
 right call there, and you should not have to give it up to see a changelog.
 
-Your updater almost certainly already downloads the channel manifest in order
-to pick which binary to install. That manifest **contains the release notes**.
-It just has to be left where the hub reads it:
+When the host can reach GitHub, the hub hashes the running binary, matches
+that digest to a published soup tag, and reads that tag's public release
+body. No local tip tree is required.
+
+If the host must not egress, set `HAPI_RELEASE_NOTES_FETCH=off` and stage
+the manifest locally:
 
 ```
 <soup-artifacts-root>/<tag>/manifest.json     # the file your updater already fetched
@@ -120,15 +148,9 @@ in this case already, because the seal subscription is on by default. Choosing
 `alert` is the correct way to get "tell me, let me decide" and you should not
 avoid it.
 
-The gap is narrower than it first appears. Policy governs what the hub *does*
-with an offer, not what the offer *contains*, and tag plus notes are added by
-an overlay that reads a materialised tip. So on a host with **no tip at all**,
-no policy value helps — `alert` yields a bare version number there. That is
-**heavygee/hapi#335**: tag and notes should reach the offer irrespective of
-channel and policy, with channel and policy gating only the apply.
-
-Until that lands, **A** is how an unsubscribed host gets notes without granting
-any upgrade rights.
+Policy governs what the hub *does* with an offer, not what the offer
+*contains*. Tag and notes should reach the offer irrespective of channel and
+policy, with channel and policy gating only the apply (**heavygee/hapi#335**).
 
 ---
 

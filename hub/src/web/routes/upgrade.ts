@@ -21,6 +21,7 @@ import {
     readPublishedSoupTip,
     soupTipToUpgradeOffer,
 } from '../../upgrade/soupArtifact'
+import { attachTipKnowledgeOrFetchedNotes } from '../../upgrade/soupReleaseNotesFetch'
 import {
     getEffectiveFleetUpgradePolicy,
     getFleetUpgradeMachinePolicies,
@@ -97,12 +98,13 @@ function resolveOfferFallback(platform: string, arch: string): HubUpgradeOffer {
     return fallback
 }
 
-function upgradeOfferResponse(offer: HubUpgradeOffer) {
+async function upgradeOfferResponse(offer: HubUpgradeOffer) {
     // Prefer-soup still owns availablePlatforms inventory; knowledge attach runs
     // even when prefer is off so channel=off / unsubscribed hosts still get
-    // tip identity + notes for the banner (#335).
+    // tip identity + notes for the banner (#335). When no local tip exists,
+    // read the public GitHub release body for the running digest (#335 fetch).
     const tip = readPublishedSoupTip()
-    const withKnowledge = attachSoupTipKnowledge(offer, tip)
+    const withKnowledge = await attachTipKnowledgeOrFetchedNotes(offer, tip)
     return {
         offer: withKnowledge,
         policy: getFleetUpgradePolicy(),
@@ -118,12 +120,12 @@ function upgradeOfferResponse(offer: HubUpgradeOffer) {
 export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
-    app.get('/upgrade/offer', (c) => {
+    app.get('/upgrade/offer', async (c) => {
         const { platform, arch } = offerPlatformArchFromRequest(c)
         const engine = getSyncEngine()
         const offer = engine?.getHubUpgradeOffer(platform, arch)
             ?? resolveOfferFallback(platform, arch)
-        return c.json(upgradeOfferResponse(offer))
+        return c.json(await upgradeOfferResponse(offer))
     })
 
     const policyBody = z.object({ policy: z.enum(FLEET_UPGRADE_POLICIES as unknown as [string, ...string[]]) })
@@ -383,9 +385,9 @@ export function createUpgradeCliRoutes(): Hono<CliEnv> {
     })
 
     /** CLI-token offer — same platform selection as JWT GET /api/upgrade/offer (#284). */
-    app.get('/upgrade/offer', (c) => {
+    app.get('/upgrade/offer', async (c) => {
         const { platform, arch } = offerPlatformArchFromRequest(c)
-        return c.json(upgradeOfferResponse(resolveOfferFallback(platform, arch)))
+        return c.json(await upgradeOfferResponse(resolveOfferFallback(platform, arch)))
     })
 
     app.get('/upgrade/cli-artifact', async (c) => {

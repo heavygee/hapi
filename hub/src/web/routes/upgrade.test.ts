@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,9 +10,20 @@ import {
     initFleetUpgradePolicy,
     resetFleetUpgradePolicyForTests,
 } from '../../upgrade/fleetUpgradePolicy'
+import {
+    resetFetchedSoupReleaseNotesForTests,
+    setSoupReleaseNotesFetchDepsForTests,
+} from '../../upgrade/soupReleaseNotesFetch'
 
 const tmpDirs: string[] = []
 const previousSoupRoot = process.env.HAPI_SOUP_ARTIFACTS_ROOT
+const previousNotesFetch = process.env.HAPI_RELEASE_NOTES_FETCH
+
+beforeEach(() => {
+    // Keep route tests hermetic: a missing local tip must not hit GitHub.
+    process.env.HAPI_RELEASE_NOTES_FETCH = 'off'
+    resetFetchedSoupReleaseNotesForTests()
+})
 
 function makeApp(namespace = 'default') {
     const app = new Hono<WebAppEnv>()
@@ -67,11 +78,15 @@ function writeDualPlatformTip(root: string): { tag: string; linuxSha: string; wi
 
 afterEach(() => {
     resetFleetUpgradePolicyForTests()
+    resetFetchedSoupReleaseNotesForTests()
+    setSoupReleaseNotesFetchDepsForTests(null)
     if (previousSoupRoot === undefined) {
         delete process.env.HAPI_SOUP_ARTIFACTS_ROOT
     } else {
         process.env.HAPI_SOUP_ARTIFACTS_ROOT = previousSoupRoot
     }
+    if (previousNotesFetch === undefined) delete process.env.HAPI_RELEASE_NOTES_FETCH
+    else process.env.HAPI_RELEASE_NOTES_FETCH = previousNotesFetch
     for (const dir of tmpDirs.splice(0)) {
         rmSync(dir, { recursive: true, force: true })
     }
@@ -350,6 +365,107 @@ describe('upgrade routes', () => {
             else process.env.HAPI_UPGRADE_CHANNEL = previousChannel
             if (previousSeal === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
             else process.env.HAPI_UPSTREAM_SEAL_URL = previousSeal
+        }
+    })
+
+    it('tipless channel=off host gets public release notes without apply (#335 fetch)', async () => {
+        const soupRoot = mkdtempSync(join(tmpdir(), 'hapi-soup-335-fetch-'))
+        const policyDir = mkdtempSync(join(tmpdir(), 'hapi-upgrade-335-fetch-'))
+        tmpDirs.push(soupRoot, policyDir)
+        const previousChannel = process.env.HAPI_UPGRADE_CHANNEL
+        const previousSeal = process.env.HAPI_UPSTREAM_SEAL_URL
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = soupRoot
+        process.env.HAPI_UPGRADE_CHANNEL = 'off'
+        delete process.env.HAPI_UPSTREAM_SEAL_URL
+        delete process.env.HAPI_RELEASE_NOTES_FETCH
+        const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        const tag = 'hapi-soup-v2026.12.02-ad51ea7'
+        const body = '### Changes\n\n- fetched public release body (#335)\n'
+        const calls: string[] = []
+        setSoupReleaseNotesFetchDepsForTests({
+            hashFile: () => sha,
+            execPath: '/opt/hapi',
+            markerPath: join(soupRoot, 'missing-marker'),
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                calls.push(url)
+                if (url.includes('/releases/download/hapi-fleet/manifest.json')) {
+                    return new Response(JSON.stringify({
+                        tag,
+                        binaries: [{ sha256: sha }],
+                    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+                }
+                if (url.includes(`/releases/tags/${tag}`)) {
+                    return new Response(JSON.stringify({ tag_name: tag, body }), {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' },
+                    })
+                }
+                return new Response(JSON.stringify({ message: 'unexpected' }), { status: 404 })
+            }) as typeof fetch,
+        })
+        try {
+            initFleetUpgradePolicy({ dataDir: policyDir, persisted: 'alert' })
+            const res = await makeApp().request('/api/upgrade/offer?platform=linux&arch=x64')
+            expect(res.status).toBe(200)
+            const payload = await res.json() as {
+                offer: {
+                    channel: string
+                    soupTag?: string
+                    releaseNotes?: string
+                    artifact?: { sha256: string }
+                }
+            }
+            expect(payload.offer.channel).toBe('off')
+            expect(payload.offer.artifact).toBeUndefined()
+            expect(payload.offer.soupTag).toBe(tag)
+            expect(payload.offer.releaseNotes).toContain('#335')
+            expect(calls.length).toBeGreaterThan(0)
+        } finally {
+            if (previousChannel === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = previousChannel
+            if (previousSeal === undefined) delete process.env.HAPI_UPSTREAM_SEAL_URL
+            else process.env.HAPI_UPSTREAM_SEAL_URL = previousSeal
+        }
+    })
+
+    it('tipless channel=off host stays empty when HAPI_RELEASE_NOTES_FETCH is off (#335 kill switch)', async () => {
+        const soupRoot = mkdtempSync(join(tmpdir(), 'hapi-soup-335-kill-'))
+        const policyDir = mkdtempSync(join(tmpdir(), 'hapi-upgrade-335-kill-'))
+        tmpDirs.push(soupRoot, policyDir)
+        const previousChannel = process.env.HAPI_UPGRADE_CHANNEL
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = soupRoot
+        process.env.HAPI_UPGRADE_CHANNEL = 'off'
+        process.env.HAPI_RELEASE_NOTES_FETCH = 'off'
+        const calls: string[] = []
+        setSoupReleaseNotesFetchDepsForTests({
+            hashFile: () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            execPath: '/opt/hapi',
+            fetchImpl: (async (input: string | URL | Request) => {
+                calls.push(String(input))
+                return new Response('{}', { status: 200 })
+            }) as typeof fetch,
+        })
+        try {
+            initFleetUpgradePolicy({ dataDir: policyDir, persisted: 'alert' })
+            const res = await makeApp().request('/api/upgrade/offer?platform=linux&arch=x64')
+            expect(res.status).toBe(200)
+            const payload = await res.json() as {
+                offer: {
+                    channel: string
+                    soupTag?: string
+                    releaseNotes?: string
+                    artifact?: { sha256: string }
+                }
+            }
+            expect(payload.offer.channel).toBe('off')
+            expect(payload.offer.artifact).toBeUndefined()
+            expect(payload.offer.soupTag).toBeUndefined()
+            expect(payload.offer.releaseNotes).toBeUndefined()
+            expect(calls).toEqual([])
+        } finally {
+            if (previousChannel === undefined) delete process.env.HAPI_UPGRADE_CHANNEL
+            else process.env.HAPI_UPGRADE_CHANNEL = previousChannel
         }
     })
 })
