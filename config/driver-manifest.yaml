@@ -2075,6 +2075,10 @@ layers:
   # (1 commit / 4 files vs merge-base 64004c27e). Assembles finished assistant
   # replies from chat.subscribe delta events so a Muse-side tool tag can run.
   # Behavior marker: createMuseaiSubscribeAssembler in cli/src/museai/utils/museaiSideChatSubscribe.ts.
+  # Retip after one side-chat subscription (tiann/hapi#2877): 8b9554b94 on driver HEAD fb7b76bfc
+  # (1 commit / 4 files vs merge-base fb7b76bfc). Keeps one chat.subscribe stream and
+  # ignores a repeated side-chat event so assembled peer-tool tags stay intact.
+  # Behavior marker: subscribeStartChain in cli/src/museai/museaiRemoteLauncher.ts.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
