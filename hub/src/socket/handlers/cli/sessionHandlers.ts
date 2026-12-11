@@ -98,7 +98,9 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobKeyRedirects',
     'promptTitle',
     'translateInput',
-    'groupLeaderId'
+    'groupLeaderId',
+    // Durable OpenCode child running/settled ids (#2668) — CLI must not forge/erase.
+    'childToolWork',
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {

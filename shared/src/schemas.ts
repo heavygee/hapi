@@ -317,6 +317,17 @@ export const MetadataSchema = z.object({
     /** Durable shell display-links loopback; survives MCP bridge handoffs. */
     hapiDisplayLinksUrl: z.string().url().optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
+    // Hub-owned durable OpenCode child-work ledger (#2668). Survives rewindable
+    // transcript cuts so a verified child completion cannot be forgotten when
+    // only its earlier running marker remains. CLI update-metadata must not
+    // forge or erase (HUB_OWNED_METADATA_KEYS).
+    childToolWork: z.object({
+        running: z.array(z.string().min(1)).default([]),
+        settled: z.array(z.string().min(1)).default([]),
+        // Verified ACP call ids (tool results / scoped turn-complete). Survives
+        // rewind that drops the result while retaining the start (#2668).
+        settledCallIds: z.array(z.string().min(1)).default([]),
+    }).optional(),
     // 'running' | 'idle' | 'archived' (see shared/src/sessionLifecycle.ts).
     // 'idle' is written by the hub's keepalive-idle reconciler (tiann/hapi#1820)
     // and reverts to 'running' on the next agent progress.
