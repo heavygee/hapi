@@ -1015,12 +1015,14 @@ layers:
   # Was: - branch: driver/session-content-search
 
   # tiann/hapi#1710 / PR #2739 — search_peers re-cut (supersedes #2010).
-  # RETIP 2026-12-11: was driver/search-peers @ bee618daf (old #2010 lineage).
-  # Now feat/search-peers-recut-2010 @ 733872bdc — same tip as upstream PR #2739
-  # (honest :3006 dogfood of the recut, not the ancestor). Worktree:
-  # ~/coding/hapi/worktrees/search-peers-2010. Tip-unique: search_peers 256-char
-  # query max in Pi fallback / cli/src/commands/searchPeers.ts.
-  - branch: feat/search-peers-recut-2010
+  # RE-THIN 2026-12-11: feat/search-peers-recut-2010 @ 733872bdc is an upstream
+  # PR branch (26 commits / 49 files / 94 conflict hunks vs fork main) — NOT a
+  # soup tip. Cut driver/search-peers-2739 @ 72f1121f2 onto live soup tip
+  # 207ff038f as ADDITIONS (archive-peer pattern): peerDisplayTitle, POST
+  # /sessions/search, Pi search_peers maxLength 256, CLI/hub match upgrades.
+  # Upstream PR tip stays 733872bdc for merge; soup dogfoods this thin tip.
+  # Worktree: ~/coding/hapi/worktrees/search-peers-2739-thin. 1 commit / 10 files / 0 conflicts.
+  - branch: driver/search-peers-2739
 
   # tiann/hapi#1756 — in-session (open chat) FTS search + jump. Reuses the FTS5
   # indexer shipped with the session-content-search feature (issue 1554);
