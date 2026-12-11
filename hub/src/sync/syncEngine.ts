@@ -675,11 +675,7 @@ export class SyncEngine {
         sessionId: string,
         reason: string,
         observedAt?: number,
-        observedKey?: string,
-        /** 'agent' when the CLI/MCP surface cleared its own session's block
-         *  (tiann/hapi#2888). Only changes the ledger posterity record's
-         *  principal/provenance — never the stored reason/keys shown in the UI. */
-        source?: 'web' | 'agent'
+        observedKey?: string
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -722,10 +718,7 @@ export class SyncEngine {
                 // been replaced: an event that records the reason with null
                 // prior fields cannot be matched back to what was dismissed.
                 observedKey: observedKey ?? null,
-                priorNotify: priorNotify,
-                // Named 'web' by default, set 'agent' only when the CLI/MCP
-                // surface is clearing its own session's block.
-                clearedBy: source === 'agent' ? { kind: 'agent', sessionId } : { kind: 'web' }
+                priorNotify: priorNotify
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal

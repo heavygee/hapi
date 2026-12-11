@@ -45,11 +45,6 @@ import {
   SESSION_WAITING_TOOL_NAME,
   sessionWaitingInputSchema,
 } from '@/modules/sessionWaiting/sessionWaitingMcp';
-import {
-  ACK_BLOCKED_TOOL_DESCRIPTION,
-  ACK_BLOCKED_TOOL_NAME,
-  ackBlockedInputSchema,
-} from '@/modules/ackBlocked/ackBlockedMcp';
 
 const DEFAULT_TOOL_NAMES = [
   'change_title',
@@ -64,7 +59,6 @@ const DEFAULT_TOOL_NAMES = [
   'spawn_peer',
   SESSION_JOB_TOOL_NAME,
   SESSION_WAITING_TOOL_NAME,
-  ACK_BLOCKED_TOOL_NAME,
 ];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
@@ -366,34 +360,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 {
                   type: 'text' as const,
                   text: `Failed to run session_waiting: ${error instanceof Error ? error.message : String(error)}`,
-                },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    if (toolNames.has(ACK_BLOCKED_TOOL_NAME)) {
-      server.registerTool<any, any>(
-        ACK_BLOCKED_TOOL_NAME,
-        {
-          description: ACK_BLOCKED_TOOL_DESCRIPTION,
-          title: 'Clear Own Blocked Status',
-          inputSchema: ackBlockedInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: ACK_BLOCKED_TOOL_NAME, arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                {
-                  type: 'text' as const,
-                  text: `Failed to run ack_blocked: ${error instanceof Error ? error.message : String(error)}`,
                 },
               ],
               isError: true,
