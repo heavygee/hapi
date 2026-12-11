@@ -731,6 +731,11 @@ function childToolCallState(db: Database, sessionId: string): ChildToolCallState
     return state
 }
 
+/** Drop cached child-work so the next live-work check rebuilds from rows (#2668). */
+function invalidateChildToolCallState(db: Database, sessionId: string): void {
+    childToolCallsByDb.get(db)?.delete(sessionId)
+}
+
 function readSessionFlavor(db: Database, sessionId: string): string | null {
     const row = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as
         | { metadata: string | null }
@@ -2532,6 +2537,11 @@ export function mergeSessionMessages(
             `).run(fromSessionId, toSessionId, fromSessionId)
             bumpMessageEpoch(db, fromSessionId)
             bumpMessageEpoch(db, toSessionId)
+            // History move can place running-child markers (or settled latches)
+            // into a destination whose child-work cache was already rebuilt —
+            // force both sides to rebuild on next live-work check (#2668).
+            invalidateChildToolCallState(db, fromSessionId)
+            invalidateChildToolCallState(db, toSessionId)
         }
 
         db.exec('COMMIT')

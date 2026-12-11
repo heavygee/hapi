@@ -134,6 +134,12 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
     private stopKillEscalated = false;
     /** Arm the post-Stop stdout drain bound only after tree kill confirms. */
     private stopDrainArmed = false;
+    /**
+     * True when the last armed drain followed a confirmed tree kill (or no
+     * child). False when Switch/Exit armed the drain because kill was
+     * unconfirmed — drain timeout must not invent tool settlements (#2668).
+     */
+    private stopKillConfirmed = true;
     /** Invoked after a confirmed kill so a Stop retry can still bound drain
      *  after the original abortController was replaced. */
     private armActiveChildDrain: (() => void) | null = null;
@@ -236,9 +242,11 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             // including buffered tool_call starts that arrive between abort and
             // close (#2668).
             const processOpenToolCallIds = new Set<string>();
+            // Default true: natural exit / confirmed close always settles.
+            let settleTools = true;
 
             try {
-                const { exitCode, stderr } = await this.runAgentProcess(args, session.path, (event) => {
+                const runResult = await this.runAgentProcess(args, session.path, (event) => {
                     if (event.type === 'system' && event.subtype === 'init' && event.session_id) {
                         cursorSessionId = event.session_id;
                         session.onSessionFoundWithProtocol(event.session_id, 'stream-json');
@@ -278,6 +286,8 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                         }
                     }
                 });
+                settleTools = runResult.settleTools;
+                const { exitCode, stderr } = runResult;
 
                 if (exitCode === 0 || exitCode === null) {
                     this.consecutiveTransientFailures = 0;
@@ -305,10 +315,12 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 messageBuffer.addMessage(message, 'status');
             } finally {
                 // Settle after close/drain so a late buffered tool_call start
-                // between abort and close is included in settledCallIds.
+                // between abort and close is included in settledCallIds —
+                // except an unconfirmed Switch/Exit drain timeout, which must
+                // not invent settlements while the tree may still be live (#2668).
                 const unsettled = [...processOpenToolCallIds];
                 processOpenToolCallIds.clear();
-                this.publishToolSettlements(unsettled);
+                if (settleTools) this.publishToolSettlements(unsettled);
                 session.onThinkingChange(false);
                 if (session.queue.size() === 0 && !this.shouldExit) {
                     sendReady();
@@ -321,7 +333,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
         args: string[],
         cwd: string,
         onEvent: (event: ReturnType<typeof parseCursorEvent> & object) => void
-    ): Promise<{ exitCode: number | null; stderr: string }> {
+    ): Promise<{ exitCode: number | null; stderr: string; settleTools: boolean }> {
         return new Promise((resolve, reject) => {
             const child = spawn(getAgentLaunchCommand('cursor'), args, {
                 cwd,
@@ -333,6 +345,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             this.activeChild = child;
             this.stopKillEscalated = false;
             this.stopDrainArmed = false;
+            this.stopKillConfirmed = true;
 
             let stderrCapture = '';
             let settled = false;
@@ -349,13 +362,16 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             const runSignal = this.abortController.signal;
             const armDrainBound = () => {
                 if (settled || drainTimer !== undefined || !this.stopDrainArmed) return;
+                // Snapshot confirmation at arm time — handleAbort may flip the
+                // field again before the timer fires.
+                const settleTools = this.stopKillConfirmed;
                 drainTimer = setTimeout(() => {
                     if (settled) return;
                     settled = true;
                     cleanup();
                     try { child.stdout?.destroy(); } catch { /* ignore */ }
                     try { child.stderr?.destroy(); } catch { /* ignore */ }
-                    resolve({ exitCode: null, stderr: stderrCapture });
+                    resolve({ exitCode: null, stderr: stderrCapture, settleTools });
                 }, STOP_DRAIN_MS);
                 drainTimer.unref?.();
             };
@@ -395,8 +411,9 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 settled = true;
                 cleanup();
                 // Abort kills the child; treat that exit as a cancelled turn
-                // (exitCode null) rather than the kernel signal code.
-                resolve({ exitCode: aborted ? null : code, stderr: stderrCapture });
+                // (exitCode null) rather than the kernel signal code. Real
+                // close always allows settlement — the process is gone.
+                resolve({ exitCode: aborted ? null : code, stderr: stderrCapture, settleTools: true });
             });
 
             const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
@@ -536,11 +553,14 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 this.stopKillEscalated = true;
             }
             if (stopped) {
+                this.stopKillConfirmed = true;
                 this.stopDrainArmed = true;
                 this.armActiveChildDrain?.();
             } else if (leavingRemote) {
-                // Switch/Exit cannot hang forever on an open pipe — always arm
-                // the drain bound and surface the unconfirmed kill (#2668).
+                // Switch/Exit cannot hang forever on an open pipe — arm the
+                // drain bound but do NOT invent tool settlements: the tree may
+                // still be executing after an unconfirmed kill (#2668).
+                this.stopKillConfirmed = false;
                 this.stopDrainArmed = true;
                 this.armActiveChildDrain?.();
                 this.messageBuffer.addMessage(
@@ -558,6 +578,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
             }
         } else {
             // No live child — still abort waiters; nothing to drain-bound.
+            this.stopKillConfirmed = true;
             this.stopDrainArmed = true;
         }
 

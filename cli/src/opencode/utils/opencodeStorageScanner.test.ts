@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, utimes, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, utimes, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createOpencodeStorageScanner, type OpencodeStorageScannerHandle } from './opencodeStorageScanner';
@@ -117,17 +117,28 @@ describe('OpenCode compaction storage scans', () => {
         const f = await fixture();const file = await f.write('part/summary/one.json', f.part('one', 'Initial'));
         await f.write('message/other/other.json', { id: 'other', sessionID: 'other', role: 'user', time: { created: 1 } });
         const events: string[] = [];const found = vi.fn();
-        const scanner = await createOpencodeStorageScanner({ sessionId: 'ses', cwd: f.dir, storageDir: f.dir, startupTimestampMs: 0, intervalMs: 20, onSessionFound: found, onEvent: event => {
+        const scanner = await createOpencodeStorageScanner({ sessionId: 'ses', cwd: f.dir, storageDir: f.dir, startupTimestampMs: 0, intervalMs: 5, onSessionFound: found, onEvent: event => {
             const p = event.payload as { part?: { text?: string } };if (p.part?.text) events.push(p.part.text);
         } });cleanup.push(() => scanner.cleanup());events.length = 0;
         let release!: () => void;const wait = new Promise<void>(resolve => { release = resolve; });const entered = vi.fn();reads.set(file, { wait, entered });
+        // Scanner skips parts when mtime did not advance. Rapid rewrites can keep
+        // the same mtimeMs, so bump strictly above the previous stamp (same idea
+        // as the repaired-part utimes case above). Longer waitFor: under full
+        // local-ci load the 20ms poll can miss the default 1s timeout.
+        const bump = async () => {
+            const cur = (await stat(file)).mtimeMs;
+            const t = new Date(cur + 1_000);
+            await utimes(file, t, t);
+        };
         try {
             await f.write('part/summary/one.json', f.part('one', 'Stale A'));
-            await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1));
-            scanner.onNewSession('other');await vi.waitFor(() => expect(found).toHaveBeenCalledWith('other'));
+            await bump();
+            await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+            scanner.onNewSession('other');await vi.waitFor(() => expect(found).toHaveBeenCalledWith('other'), { timeout: 5_000 });
             await f.write('part/summary/one.json', f.part('one', 'Current A'));
-            scanner.onNewSession('ses');await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2));
-            release();await vi.waitFor(() => expect(events).toContain('Current A'));
+            await bump();
+            scanner.onNewSession('ses');await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+            release();await vi.waitFor(() => expect(events).toContain('Current A'), { timeout: 5_000 });
             expect(events).not.toContain('Stale A');
         } finally { release(); }
     });
