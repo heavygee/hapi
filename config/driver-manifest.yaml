@@ -2070,9 +2070,12 @@ layers:
   # Retip on current driver HEAD 8b101db2f: driver/museai-acp-flavor @ 186088ddb
   # (1 commit / 85 files). Adds resume via museaiSessionId, side-chat matching,
   # artifact ferry, cloud_muse default, and composer mode controls.
+  # Retip after cloud_muse peer tools (tiann/hapi#2877): e59491acc, cut from
+  # previously landed 186088ddb, which is in tip 2c7e235c7
+  # (1 commit / 4 files vs merge-base 2c7e235c7). Re-thin after dogfood bump.
   # Hub+cli+shared+web: remat --build-web --verify + hapi-restart-hub.
-  # Tip-unique: museaiSideChatId. 85 files exceeds the 40-file thin gate, so
-  # absorb needs HAPI_REMAT_ABSORB_FAT=1 unless the gate is raised for this layer.
+  # Tip-unique: museaiSideChatId stays in cli/src/museai/session.ts.
+  # New behavior marker: promptAndRunPeerTools in cli/src/museai/museaiRemoteLauncher.ts.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
