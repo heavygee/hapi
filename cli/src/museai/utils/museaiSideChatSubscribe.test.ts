@@ -92,6 +92,61 @@ describe('parseMuseaiSubscribeRecord', () => {
         })
     })
 
+    it('keeps a finished tool tag intact when the same delta events arrive twice', () => {
+        const assembler = createMuseaiSubscribeAssembler()
+        const sessionId = '3e137545-37f2-4339-9c18-3d5fe85b2331'
+        const messageId = 'assistant-msg-01a265d1-2282-7bda-a50d-7d963d18bede'
+        const start = {
+            event: 'delta.message_start',
+            seq: 24230,
+            payload: { message_id: messageId, message_seq: 15997, session_id: sessionId }
+        }
+        const first = {
+            event: 'delta.text_append',
+            seq: 24231,
+            payload: {
+                message_id: messageId,
+                message_seq: 15997,
+                session_id: sessionId,
+                text: '<muse_tool name="mcp__hapi__list_peers">{"limit'
+            }
+        }
+        const second = {
+            event: 'delta.text_append',
+            seq: 24232,
+            payload: {
+                message_id: messageId,
+                message_seq: 15997,
+                session_id: sessionId,
+                text: '":5}</muse_tool>'
+            }
+        }
+        const done = {
+            event: 'delta.message_done',
+            seq: 24233,
+            payload: {
+                message_id: messageId,
+                message_seq: 15997,
+                session_id: sessionId,
+                status: 'completed'
+            }
+        }
+        expect(assembler.push(start)).toBeNull()
+        expect(assembler.push(start)).toBeNull()
+        expect(assembler.push(first)).toBeNull()
+        expect(assembler.push(first)).toBeNull()
+        expect(assembler.push(second)).toBeNull()
+        expect(assembler.push(second)).toBeNull()
+        expect(assembler.push(done)).toEqual({
+            seq: 15997,
+            role: 'assistant',
+            text: '<muse_tool name="mcp__hapi__list_peers">{"limit":5}</muse_tool>',
+            final: true,
+            sessionId
+        })
+        expect(assembler.push(done)).toBeNull()
+    })
+
     it('still copies a live user message while assembling assistant deltas', () => {
         const assembler = createMuseaiSubscribeAssembler()
         expect(assembler.push({

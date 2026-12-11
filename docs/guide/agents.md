@@ -387,9 +387,11 @@ HAPI's standard `session/request_permission` UI. In `cloud_muse`, a turn driven
 by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. If the adapter
 stream cuts a tool tag short, HAPI reads the finished reply from the Muse side
 chat before deciding that no call was made. While the HAPI session is active,
-it also holds a Muse `chat.subscribe` stream on the bound side chat, so a
+it also holds one Muse `chat.subscribe` stream on the bound side chat, so a
 finished assistant reply written there, including the live delta stream, can
-run the same peer calls and send the result back into that chat. `ping_peer` and
+run the same peer calls and send the result back into that chat. A repeated
+delivery of the same side-chat event is ignored, so the assembled reply stays
+the text Muse actually wrote. `ping_peer` and
 `inspect_peer` ask first unless the session permission mode auto-approves them.
 `spawn_peer` and `archive_peer` are not offered on that path. A ping counts as
 delivered only when the tool result says the hub accepted it. Image/audio prompt attachments
