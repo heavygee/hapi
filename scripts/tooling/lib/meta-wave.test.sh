@@ -314,6 +314,29 @@ if mw_branch_absent "$GIT_TMP" "feat/gone"; then ok; else bad "absent branch sho
 git -C "$GIT_TMP" checkout -q -b feat/alive
 if mw_branch_absent "$GIT_TMP" "feat/alive"; then bad "alive branch present"; else ok; fi
 
+# "git could not be asked" must NOT read as absence (2026-12-11).
+#
+# This predicate gates brooming a member to 🧹 "nothing owed", and the wave
+# unlock then dispatches branch delete AND session archive. It used to fall
+# through to absent=clean whenever git failed for any reason, which is a
+# fail-open inside a contract that fails closed on every other unknown.
+#
+# Not hypothetical: ~194 worktrees exist and are created/removed constantly, so
+# a worktree disappearing mid-run makes every git query against it fail — and
+# concurrent worktree cleanup is the tooling seat's own lane.
+GIT_GONE="$(mktemp -d)"; rmdir "$GIT_GONE"
+if mw_branch_absent "$GIT_GONE" "feat/whatever"; then
+    bad "removed worktree read as absent — fail-open authorises branch delete + archive"
+else ok; fi
+GIT_NOREPO="$(mktemp -d)"
+if mw_branch_absent "$GIT_NOREPO" "feat/whatever"; then
+    bad "non-repo dir read as absent — fail-open authorises branch delete + archive"
+else ok; fi
+rmdir "$GIT_NOREPO"
+# and genuine absence must still be reported, or the fix has eaten the feature
+if mw_branch_absent "$GIT_TMP" "feat/definitely-gone"; then ok; else
+    bad "fail-closed change broke genuine absence detection"; fi
+
 MANIFEST_DROP="$(cat <<'EOF'
   # DROPPED 2026-08-04: feat/x MERGED as #1366
   # - branch: feat/x

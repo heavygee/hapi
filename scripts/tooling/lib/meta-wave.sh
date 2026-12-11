@@ -432,18 +432,49 @@ mw_wave_member_clean() {
 }
 
 # mw_branch_absent <git_dir> <branch>
-# Exit 0 if neither refs/heads/<branch> nor refs/remotes/origin/<branch> exists.
+# Exit 0 only when git ANSWERED and neither refs/heads/<branch> nor
+# refs/remotes/origin/<branch> exists.
 # Empty branch → fail closed (exit 1) — unknown headRef must not promote to complete.
+#
+# "git could not be asked" is NOT absence. Until 2026-12-11 this used bare
+# `if show-ref; then present; fi` and fell through to absent=clean on any
+# failure, which is a fail-open inside a caller contract that fails closed on
+# every other unknown. What it gates makes that serious: a clean answer here
+# brooms a member to 🧹 "nothing owed", and the wave unlock dispatches branch
+# delete and session archive. So an unreadable repo could authorise destructive
+# cleanup.
+#
+# The trigger is not hypothetical in this fleet. Worktrees are created and
+# removed constantly — 194 right now — and if one disappears while the hourly
+# daily is mid-run, every git query against it fails. Concurrent worktree
+# cleanup is this seat's own lane, so the failure mode is me racing the daily.
+# Raised by the Meta PR watcher, who declined to accept "latent, harmless".
+#
+# Measured, because the two codes mean different things and both are non-zero:
+#   valid repo, ref missing  → 1     genuine absence
+#   removed dir / not a repo → 128   could not ask
+# Note `rev-parse --git-dir` is NOT a usable precheck: it returned 0 against a
+# deleted directory under test, because discovery walks upward.
 mw_branch_absent() {
-    local git_dir="${1:?}" branch="${2:-}"
+    local git_dir="${1:?}" branch="${2:-}" rc
     [[ -n "$branch" ]] || return 1
     [[ "$branch" != HEAD ]] || return 1
+
+    # `if` guards each call so a non-zero exit cannot trip the caller's set -e.
     if git -C "$git_dir" show-ref --verify --quiet "refs/heads/${branch}" 2>/dev/null; then
         return 1
+    else
+        rc=$?
     fi
+    [[ "$rc" -eq 1 ]] || return 1
+
     if git -C "$git_dir" show-ref --verify --quiet "refs/remotes/origin/${branch}" 2>/dev/null; then
         return 1
+    else
+        rc=$?
     fi
+    [[ "$rc" -eq 1 ]] || return 1
+
     return 0
 }
 
