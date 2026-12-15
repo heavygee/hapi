@@ -187,8 +187,20 @@ _mw_block_dropped_pr() {
 
 # mw_worktree_present <path> — exit 0 if a real checkout exists under …/worktrees/
 # Empty / non-worktree paths → absent (exit 1) = clean for gate A.
-# Cursor/IDE may recreate a husk (`.cursor/` only) after `git worktree remove`;
-# those must not keep gate A dirty — require a `.git` file/dir (gitlink or repo).
+# A husk (`.cursor/` only) may reappear after `git worktree remove`; those must
+# not keep gate A dirty — require a `.git` file/dir (gitlink or repo).
+#
+# NOT the IDE. HAPI creates the husk itself, and this comment blamed
+# "Cursor/IDE" from August until 2026-12-15, which is why the producer went
+# unfixed. Resuming a session whose cwd was removed does not fail: the runner
+# defaults `approvedNewDirectoryCreation` to true and the hub never sends the
+# field, so the cwd is `mkdir -p`'d and the agent launches in an empty non-git
+# directory; the Cursor MCP + notify-rule overlays then write `.cursor/mcp.json`
+# and `.cursor/rules/*.mdc` into it. Reproduced directly against the driver
+# build: installCursorMcpOverlay() on a non-existent path leaves a directory
+# containing exactly `.cursor`. That matched 16 of 17 husks in this estate.
+# Detection: scripts/tooling/hapi-session-cwd-audit.sh. Filed via upstream
+# issue/pr discovery (/sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8).
 mw_worktree_present() {
     local path="$1"
     [[ -n "$path" ]] || return 1
@@ -432,18 +444,49 @@ mw_wave_member_clean() {
 }
 
 # mw_branch_absent <git_dir> <branch>
-# Exit 0 if neither refs/heads/<branch> nor refs/remotes/origin/<branch> exists.
+# Exit 0 only when git ANSWERED and neither refs/heads/<branch> nor
+# refs/remotes/origin/<branch> exists.
 # Empty branch → fail closed (exit 1) — unknown headRef must not promote to complete.
+#
+# "git could not be asked" is NOT absence. Until 2026-12-11 this used bare
+# `if show-ref; then present; fi` and fell through to absent=clean on any
+# failure, which is a fail-open inside a caller contract that fails closed on
+# every other unknown. What it gates makes that serious: a clean answer here
+# brooms a member to 🧹 "nothing owed", and the wave unlock dispatches branch
+# delete and session archive. So an unreadable repo could authorise destructive
+# cleanup.
+#
+# The trigger is not hypothetical in this fleet. Worktrees are created and
+# removed constantly — 194 right now — and if one disappears while the hourly
+# daily is mid-run, every git query against it fails. Concurrent worktree
+# cleanup is this seat's own lane, so the failure mode is me racing the daily.
+# Raised by the Meta PR watcher, who declined to accept "latent, harmless".
+#
+# Measured, because the two codes mean different things and both are non-zero:
+#   valid repo, ref missing  → 1     genuine absence
+#   removed dir / not a repo → 128   could not ask
+# Note `rev-parse --git-dir` is NOT a usable precheck: it returned 0 against a
+# deleted directory under test, because discovery walks upward.
 mw_branch_absent() {
-    local git_dir="${1:?}" branch="${2:-}"
+    local git_dir="${1:?}" branch="${2:-}" rc
     [[ -n "$branch" ]] || return 1
     [[ "$branch" != HEAD ]] || return 1
+
+    # `if` guards each call so a non-zero exit cannot trip the caller's set -e.
     if git -C "$git_dir" show-ref --verify --quiet "refs/heads/${branch}" 2>/dev/null; then
         return 1
+    else
+        rc=$?
     fi
+    [[ "$rc" -eq 1 ]] || return 1
+
     if git -C "$git_dir" show-ref --verify --quiet "refs/remotes/origin/${branch}" 2>/dev/null; then
         return 1
+    else
+        rc=$?
     fi
+    [[ "$rc" -eq 1 ]] || return 1
+
     return 0
 }
 

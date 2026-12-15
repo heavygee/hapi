@@ -86,6 +86,41 @@ source "$SCRIPT_DIR/lib/pr-emoji-core.sh"
 source "$SCRIPT_DIR/lib/pr-hold-core.sh"
 # shellcheck source=lib/meta-wave.sh
 source "$SCRIPT_DIR/lib/meta-wave.sh"
+# shellcheck source=lib/dogfood-countdown.sh
+source "$SCRIPT_DIR/lib/dogfood-countdown.sh"
+
+# Which ✅ queue does a chip belong in? Pure — returns a name, appends nothing,
+# so it can be tested without running the daily.
+#
+# It was inline in main() until 2026-12-11, which meant the routing could only
+# be exercised through hapi-meta-daily.test.sh — a 26-minute suite with 13
+# pre-existing failures, skipped in CI. The practical effect: the `ready` branch
+# added that day had never executed, and would first run at the moment #2741's
+# 48h window elapsed, i.e. exactly when a real merge decision depended on it.
+# The Meta PR watcher caught that the disclosed gap had a deadline.
+#
+# Substring tests are bash patterns, not `printf | grep -q`. Under the
+# `set -euo pipefail` at the top of this file, grep -q can exit early enough to
+# SIGPIPE the printf, making the pipeline status 141 — so a MATCH can read as a
+# failure and route the chip to the wrong queue, intermittently.
+meta_ok_queue_for() {
+    local dogfood_state="$1" acts="$2"
+    # dogfoodState when present; the rendered phrase only as a fallback for
+    # cache records written before the field existed.
+    case "$dogfood_state" in
+        waiting|unknown) echo DOGFOOD;    return ;;
+        ready)           echo SELF_MERGE; return ;;
+    esac
+    if [[ "$acts" == *"dogfooded countdown"* ]]; then
+        echo DOGFOOD
+    elif [[ "$acts" == *"self-merge eligible"* || "$acts" == *"Meta/operator may merge"* ]]; then
+        echo SELF_MERGE
+    elif [[ "$acts" == *"wait on Meta/operator"* ]]; then
+        echo WAIT_FORK
+    else
+        echo WAIT_TIANN
+    fi
+}
 # shellcheck source=lib/require-gh-version.sh
 source "$SCRIPT_DIR/lib/require-gh-version.sh"
 # shellcheck source=lib/hapi-manifest-path.sh
@@ -865,7 +900,7 @@ main() {
     declare -A PR_RELATED PR_HINTS
     declare -A PR_BY_REPO_EMOJI PR_BY_REPO_ACTION PR_BY_REPO_PREPR PR_BY_REPO_HEADREF PR_BY_REPO_EXISTS
     declare -A PR_BY_REPO_RELATED PR_BY_REPO_HINTS
-    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY
+    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY PR_BY_REPO_DOGFOOD
     declare -A SESS_PR_EMOJI SESS_PR_ACTION SESS_PR_STICKY
     # Per (chip.repo, number), not one tiann batch keyed by number. Dual chips
     # heavygee#124 + tiann#124 must keep independent classify results.
@@ -919,6 +954,10 @@ main() {
                 if (.[$p] | has("exists")) then (.[$p].exists | tostring) else "true" end
             ')"
             PR_BY_REPO_BLOCKED["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '.[$p].blockedUpstream // false | tostring')"
+            # Machine-readable dogfood state, so the queue split below does not
+            # have to grep the human-facing action text. Empty for records
+            # written by an older emoji-batch — the split falls back then.
+            PR_BY_REPO_DOGFOOD["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '.[$p].dogfoodState // ""')"
             PR_BY_REPO_STICKY["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '
                 if (.[$p] | has("stickyPing")) then (.[$p].stickyPing | tostring) else empty end
             ')"
@@ -1347,16 +1386,35 @@ main() {
             ✅)
                 # Lane overlay: self-merge / Meta-operator vs wait-tiann (chip stays ✅).
                 # Fork chips must not land in WAIT TIANN — no upstream PR exists.
-                # dogfooded countdown is lane-B intent but not yet mergeable (48h + laneb).
-                if printf '%s' "$acts" | grep -q 'dogfooded countdown'; then
-                    Q_DOGFOOD+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                elif printf '%s' "$acts" | grep -qE 'self-merge eligible|Meta/operator may merge'; then
-                    Q_SELF_MERGE+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                elif printf '%s' "$acts" | grep -q 'wait on Meta/operator'; then
-                    Q_WAIT_FORK+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                else
-                    Q_WAIT_TIANN+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
-                fi
+                # A labeled dogfood PR is lane-B intent; it becomes mergeable when
+                # the window elapses, and the elapsed window IS the authorisation
+                # (see lib/dogfood-countdown.sh, which owns that wording).
+                #
+                # Prefer the machine-readable dogfoodState over the rendered
+                # phrase. Splitting a queue by grepping human-facing text is the
+                # same class as the drain detector that matched a --wake-prompt:
+                # the first person to improve the wording silently drops PRs out
+                # of the queue, and silently is what let the other instances live
+                # for weeks. docs/plans/2026-12-11-text-vs-target-guard-sweep.md.
+                #
+                # The phrase fallback stays for records written by an older
+                # emoji-batch, which carry no dogfoodState — dropping those would
+                # be the very failure this change prevents.
+                dogfood_state=""
+                for _dfp in $prs; do
+                    _dfr="${SESS_PR_REPO[$sid8:$_dfp]:-${PR_REPO[$_dfp]:-$UPSTREAM_REPO}}"
+                    if [[ -n "${PR_BY_REPO_DOGFOOD[$_dfr#$_dfp]:-}" ]]; then
+                        dogfood_state="${PR_BY_REPO_DOGFOOD[$_dfr#$_dfp]}"
+                        break
+                    fi
+                done
+                _ok_entry="#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')"
+                case "$(meta_ok_queue_for "$dogfood_state" "$acts")" in
+                    DOGFOOD)    Q_DOGFOOD+=("$_ok_entry") ;;
+                    SELF_MERGE) Q_SELF_MERGE+=("$_ok_entry") ;;
+                    WAIT_FORK)  Q_WAIT_FORK+=("$_ok_entry") ;;
+                    *)          Q_WAIT_TIANN+=("$_ok_entry") ;;
+                esac
                 ;;
         esac
 
@@ -1799,7 +1857,7 @@ _print_queue() {
     _print_section "⏳ SKIPPED (⚠️ same-fp exponential backoff):" "${Q_SKIP_BACKOFF[@]:-}"
     _print_section "🟢 WAIT TIANN (✅ green, lane A - upstream maintainer merge):" "${Q_WAIT_TIANN[@]:-}"
     _print_section "🟢 WAIT META/OPERATOR (✅ green, fork PR - never tiann):" "${Q_WAIT_FORK[@]:-}"
-    _print_section "🟢 DOGFOODED COUNTDOWN (✅ green, 48h UTC opt-out; merge after window + laneb auth — discussions/2083):" "${Q_DOGFOOD[@]:-}"
+    _print_section "🟢 DOGFOODED COUNTDOWN (✅ green, $(dogfood_window_note)):" "${Q_DOGFOOD[@]:-}"
     _print_section "🟣 SELF-MERGE / META MAY MERGE (✅ green, lane B or fork promote):" "${Q_SELF_MERGE[@]:-}"
     echo ""
     echo "NEXT STEPS:"
@@ -1809,8 +1867,8 @@ _print_queue() {
     echo "  - Fork WAIT META/OPERATOR: heavygee/hapi chips — Meta/operator merges the"
     echo "    fork stack. Do NOT advise wait-on-tiann (no upstream PR)."
     echo "  - Lane B (SELF-MERGE, upstream): tests/docs auto or low-impact/dogfooded/allowlist."
-    echo "  - dogfooded: 48h UTC from label; gate blocks early; elapsed+labeled = lane-B auth"
-    echo "    (fire-and-forget — no second laneb). Merge quietly when ready+CLEAN."
+    echo "  - dogfooded: $(dogfood_authorisation_note)"
+    echo "    Merge quietly when ready+CLEAN."
     echo "    Agents still prepare-only (no auto merge yet)."
     echo "    Policy: ~/.hapi/pr-merge-policy.json (example: scripts/tooling/pr-merge-policy.example.json)."
     echo "  - Wave-clear unlock pings Meta tooling (HAPI_META_TOOLING_SESSION_ID) on"

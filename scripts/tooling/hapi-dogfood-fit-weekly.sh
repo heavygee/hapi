@@ -34,6 +34,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+# shellcheck source=lib/dogfood-countdown.sh
+source "$SCRIPT_DIR/lib/dogfood-countdown.sh"
 ENV_FILE="${HAPI_DOGFOOD_FIT_ENV:-/home/heavygee/.hapi/dogfood-fit.env}"
 # shellcheck disable=SC1090
 [[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
@@ -141,7 +143,7 @@ OUTPUT — exactly these four sections, highest score first, max 3 in DOGFOOD NE
    fit: <one line, quoting the tier-0/1 source that justifies it>
    run: <what to actually exercise on the estate to call it dogfooded>
    next: live run -> whoever ran it applies `dogfooded` + "dogfooded since <ISO UTC>"
-         -> 48h window (discussions/2083) -> operator/Meta `hapi-laneb-authorise` + merge
+         -> __DOGFOOD_AUTH__ -> merge quietly when ready + three-dim CLEAN
 
  ## WATCH  (FIT 30-41, or high FIT blocked)
  #<N> FIT <x>  blocked-on: <single unblocking condition>
@@ -170,6 +172,10 @@ PROMPT
 
 # Inject the mode-specific scope line into the static prompt.
 MSG="${MSG/__SCOPE__/$SCOPE_LINE}"
+# The dogfood→merge rule is rendered, never restated: this prompt told readers
+# an elapsed window still needed `hapi-laneb-authorise`, which is not what the
+# merge gate does. lib/dogfood-countdown.sh owns the wording.
+MSG="${MSG/__DOGFOOD_AUTH__/$(dogfood_authorisation_note)}"
 
 if [[ "$DRY" -eq 1 ]]; then
     echo "Would ping $SID ($NAME) via $PING_BIN:"

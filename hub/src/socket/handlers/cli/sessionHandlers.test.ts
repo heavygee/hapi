@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -194,6 +194,18 @@ describe('hub arrival survives the socket hop into ingestion (#1717)', () => {
 })
 
 describe('blocked chrome through the real socket-to-ingestion path (#1717)', () => {
+    // Every wire() builds a SyncEngine, and SyncEngine schedules a 5s
+    // inactivity interval in its constructor. Without stopping it the timer
+    // outlives the test and keeps calling expireInactive — which reaches the
+    // store — so once these in-memory databases are finalized the tick throws
+    // `RangeError: Cannot use a closed database` inside whatever unrelated test
+    // happens to be running. That is how a leak here surfaced as four failures
+    // in importDedupBoundary.test.ts, a file with correct teardown of its own.
+    const cleanups: Array<() => void> = []
+    afterEach(() => {
+        for (const cleanup of cleanups.splice(0)) cleanup()
+    })
+
     function footerText(status: string): string {
         return `Prose.\n\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
             version: 1, status, summary: `s-${status}`
@@ -206,6 +218,10 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        cleanups.push(() => {
+            engine.stop()
+            store.close()
+        })
         const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
         const socket = new FakeSocket()

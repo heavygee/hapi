@@ -887,13 +887,29 @@ layers:
   # Worktree: ~/coding/hapi/worktrees/estate-fleet-runner-upgrade @ driver/fleet-runner-upgrade
   # - branch: driver/fleet-runner-upgrade
 
-  # tiann/hapi#1516 — display_links thin tip (per-session tool-name + bridge/CLI).
-  # Base registration already on soup tip; this delta is the unique naming surface
-  # (16 files). Was: feat/display-links (fat). Tip: driver/display-links-delta @ e5190a33c
-  # HOLD 2026-10-06: tip regresses soup bridge/overlay/settings on absorb.
-  # 2026-10-08: promote in flight — heavygee/hapi#222 lands upstream #1564 tip on
-  # fork main; DROP this delta after merge (no re-thin).
-  # - branch: driver/display-links-delta
+  # tiann/hapi#1516 / PR #2741 — display_links re-cut (supersedes #1564).
+  # Old driver/display-links-delta @ e5190a33c stayed DROPPED (2026-10-06 absorb
+  # regression). Live driver still carried an older display_links blob, not tip
+  # 5931dd306. RE-ADD 2026-12-11 as OPTIONAL :3006 second observation:
+  # feat/display-links-recut-1564 @ 5931dd306. Gate (a)/a18 evidence for the
+  # dogfooded stamp came from isolated peer stack :3110, NOT :3006 — so this
+  # layer must NOT threaten the 48h window. Meta rule 2026-12-11: any absorb
+  # conflict is fork-side soup-heal ONLY — NEVER push to tip 5931dd306. If it
+  # cannot be healed fork-side, DROP this layer and proceed with #2739 alone.
+  # Tip-unique: doctor media success outside wrapped session /
+  # HAPI_MCP_OVERLAY_HOME. Hub+cli+web → remat --build-web --verify + restart.
+  # DROPPED FROM THIS COMPOSE 2026-12-11 (meta-soup), on the owner's own rule:
+  # display_links is OPTIONAL and droppable if absorbing it conflicts; #2739 is
+  # the must-have. Measured before dropping: 238 files / 103 commits / 142
+  # conflict hunks against the live tip, because this tip is cut from UPSTREAM
+  # main (merge-base f19bab0f8) and is 1963 commits behind fork main. That is a
+  # larger hand absorb than the #2520 adoption, for a layer whose own owner says
+  # the 48h dogfood window on 5931dd306 is worth more than a second :3006
+  # observation — and whose feature the PR watcher measured as INERT on an
+  # isolated :3110 stack (tool accepted, no card, no stored payload).
+  # Nothing was pushed to the PR tip. To revive: re-thin onto fork main as
+  # ADDITIONS (the feat/archive-peer-2020 pattern) and uncomment.
+  # - branch: feat/display-links-recut-1564
 
   # tiann/hapi#1594 — long-press the collapsed session-search chip to dictate
   # into the query (whichever transcription provider is configured), replacing
@@ -998,13 +1014,15 @@ layers:
   # Bare issue/PR numbers on purpose (Gate A relatedRefs hitchhike; see cba15b540 / 47eb31380).
   # Was: - branch: driver/session-content-search
 
-  # tiann/hapi#1710 / PR #2010 — search_peers review fixes (summary.text match +
-  # fetch-limit pad). Densify already in tip ancestry; this layer is the hub fix tip.
-  # Upstream thin: feat/search-peers @ 273c7b85d. Soup: driver/search-peers
-  # (CLI hasMore overflow only — hub summary.text/limit pad already on tip).
-  # Worktree: ~/coding/hapi/worktrees/search-peers-soup
-  # Tip: bee618daf — re-thin after dogfood bump if tip-forward SKIP.
-  - branch: driver/search-peers
+  # tiann/hapi#1710 / PR #2739 — search_peers re-cut (supersedes #2010).
+  # RE-THIN 2026-12-11: feat/search-peers-recut-2010 @ 733872bdc is an upstream
+  # PR branch (26 commits / 49 files / 94 conflict hunks vs fork main) — NOT a
+  # soup tip. Cut driver/search-peers-2739 @ 72f1121f2 onto live soup tip
+  # 207ff038f as ADDITIONS (archive-peer pattern): peerDisplayTitle, POST
+  # /sessions/search, Pi search_peers maxLength 256, CLI/hub match upgrades.
+  # Upstream PR tip stays 733872bdc for merge; soup dogfoods this thin tip.
+  # Worktree: ~/coding/hapi/worktrees/search-peers-2739-thin. 1 commit / 10 files / 0 conflicts.
+  - branch: driver/search-peers-2739
 
   # tiann/hapi#1756 — in-session (open chat) FTS search + jump. Reuses the FTS5
   # indexer shipped with the session-content-search feature (issue 1554);
@@ -1467,6 +1485,17 @@ layers:
   # Hub → remat + hapi-restart-hub. No --activate from agents. Re-thin after dogfood bump.
   - branch: driver/383-seal-materialize-push
 
+  # heavygee/hapi#388 — alert Layer A stages offered tip (notes + bytes) without
+  # auto-apply; notify still fires once per tag after staging (must not keep
+  # !materialized). #383 forceAlert push gated to hub policy auto only.
+  # FORK-ONLY; no feat/ upstream counterpart (fleetUpgradePolicy absent from
+  # upstream/main and fork main). Sibling of #335 (running-build fetch).
+  # Worktree: ~/coding/hapi/worktrees/alert-offered-tip-stage
+  # Thin tip on LIVE soup HEAD 207ff038f: driver/alert-offered-tip-stage @ 109961900
+  # (re-cut 2026-12-11: prior tip was parented on rolled-back 651d38e41 → fat vs live)
+  # Hub+shared → remat --build-web --verify + hapi-restart-hub. Re-thin after dogfood bump.
+  - branch: driver/alert-offered-tip-stage
+
   # DROPPED 2026-11-24: driver/2011-terminal-to-agent — MERGED upstream as
   # tiann/hapi#2012 (squash ad9fa5d711). Base tip-forward absorbs it from
   # upstream/main; keeping the layer would double-apply / conflict.
@@ -1548,6 +1577,33 @@ layers:
   # sessions may need resume before archive_peer appears in the tool list.
   # Tip-unique verify: `archive_peer` in cli startHappyServer toolNames +
   # canSoftStandDownUnconfirmedStop in hub syncEngine.archiveSession.
+  #
+  # DISPOSITION 2026-12-11 (meta-soup): STAYS ACTIVE. Its owning session, Peer
+  # #2020, is archived, so this note is the only thing standing between a future
+  # reader and the two opposite mistakes — dropping the sole carrier of unlanded
+  # work, or leaving a superseded layer to sticky-chip a peer forever.
+  #
+  # It is NOT superseded by tiann/hapi#2839. That PR landed from a SIBLING
+  # branch (fix/archive-metadata-chokepoint-2838, worktree and branches deleted
+  # today), and its content — shared/src/archivedLifecycleStrip.ts — is not among
+  # this layer's 35 files at all. Measured, not assumed:
+  #     archivePeer        layer 20   live tip 20   upstream/main 0
+  #     displayLinks       layer 12   live tip 18   upstream/main 0
+  #     sessionIssueLink   layer  2   live tip  2   upstream/main 0
+  # So this layer is the only carrier of archive_peer, and #2845 — open, no
+  # implementation — still owns the hard half (writer convergence + CLI exit
+  # confirmation).
+  #
+  # EXIT CONDITION, so this does not become the stale-layer failure itself: drop
+  # it when `archive_peer` appears in upstream/main (i.e. #2845 lands or the work
+  # is absorbed another way). Check with:
+  #     git grep -c archivePeer upstream/main -- cli/src hub/src shared/src
+  # A non-zero count there means this layer has become dead weight.
+  #
+  # SEPARATE GAP, not this layer's problem but found while deciding: #2839's
+  # landed fix is NOT in the soup yet — `archivedLifecycleStrip` has 0 hits on
+  # the live tip. It reaches us on the next fork-main sync from upstream/main
+  # (26e06e888), not through this layer.
   - branch: feat/archive-peer-2020
 
   # heavygee/hapi#270 — idle-gate on ALL fleet runner upgrades (deliberate push /
@@ -2071,6 +2127,18 @@ layers:
   # side chat while the session is active, recovers truncated peer-tool tags, and
   # sets MUSEAI_WARM_POOL_SIZE=0 unless the operator already set it.
   # Behavior marker: startMuseaiSideChatSubscription in cli/src/museai/utils/museaiSideChatSubscribe.ts.
+  # Retip after live delta assembly (tiann/hapi#2877): e3f1d6b8d on driver HEAD 64004c27e
+  # (1 commit / 4 files vs merge-base 64004c27e). Assembles finished assistant
+  # replies from chat.subscribe delta events so a Muse-side tool tag can run.
+  # Behavior marker: createMuseaiSubscribeAssembler in cli/src/museai/utils/museaiSideChatSubscribe.ts.
+  # Retip after one side-chat subscription (tiann/hapi#2877): 8b9554b94 on driver HEAD fb7b76bfc
+  # (1 commit / 4 files vs merge-base fb7b76bfc). Keeps one chat.subscribe stream and
+  # ignores a repeated side-chat event so assembled peer-tool tags stay intact.
+  # Behavior marker: subscribeStartChain in cli/src/museai/museaiRemoteLauncher.ts.
+  # Retip after Muse.ai permission settings (tiann/hapi#2889): cde3ae097 on driver HEAD 176b9d513
+  # (2 commits / 11 files vs merge-base 176b9d513). Offers Default, Read Only, Safe Yolo, and Yolo
+  # on a Muse.ai session, and applies a mid-session change to the running process.
+  # Behavior marker: setPermissionMode in cli/src/museai/session.ts.
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
@@ -2097,3 +2165,32 @@ layers:
   - branch: driver/384-session-row-density
     sentinel: data-parent-affordance-rem
     sentinel_path: web/src/components/SessionRowSummary.tsx
+
+  # 2026-12-11 heavygee/hapi#355+#356 — menu icon size + unblock confirm contrast.
+  # Thin tip on origin/main 3bf08a8f0: driver/fleet-blocked-triage @ c9fbfaae0
+  # (1 commit / 5 files vs merge-base). Web-only: remat --build-web.
+  # Upstream: tiann/hapi#2885 (CheckIcon size; Archive already sized upstream via #2520),
+  # tiann/hapi#2886 (button token reintro of #1340). Fork leave-open for Ian confirm.
+  # createIcon keeps default h-4 w-4 under colour-only className; unblock confirm
+  # uses --app-button / --app-button-text (not white-on-link).
+  # Worktree: ~/coding/hapi/worktrees/fleet-blocked-triage
+  # Session: Peer fleet blocked triage #355-357
+  - branch: driver/fleet-blocked-triage
+    sentinel: cn('h-4 w-4', props.className)
+    sentinel_path: web/src/components/icons.tsx
+
+  # 2026-12-15 tiann/hapi#2950 — resuming a session whose workspace directory
+  # was deleted (e.g. `git worktree remove`) silently mkdir'd an empty folder
+  # and launched the agent there instead of refusing. Thin tip cut directly
+  # from driver HEAD b4042ac94: driver/resume-missing-workspace @ f901af963
+  # (1 commit / 4 files vs merge-base). CLI-only: no web/dist rebuild needed.
+  # resolveApprovedNewDirectoryCreation() in validateWorkspaceDirectory.ts
+  # defaults approvedNewDirectoryCreation to false when the spawn carries
+  # existingSessionId or resumeSessionId (resume signals) instead of the old
+  # unconditional true in spawnSessionOnce.
+  # Upstream PR: tiann/hapi#2953 (fix/resume-missing-workspace off upstream/main).
+  # Worktrees: ~/coding/hapi/worktrees/resume-missing-workspace (upstream PR branch),
+  # ~/coding/hapi/worktrees/resume-missing-workspace-soup (this layer).
+  - branch: driver/resume-missing-workspace
+    sentinel: resolveApprovedNewDirectoryCreation
+    sentinel_path: cli/src/runner/validateWorkspaceDirectory.ts
