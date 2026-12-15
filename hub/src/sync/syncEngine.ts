@@ -8140,6 +8140,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         let flavor: AgentFlavor
         let resumeToken: string | undefined
         let directory: string
+        // A never-started session's prior launch attempt never created a
+        // native thread or a single message, so its workspace directory may
+        // never have been created either - unlike a genuine resume (the
+        // other branch), it must not be forced through the
+        // missing-workspace approval gate just because it carries an
+        // existingSessionId (tiann/hapi#2950's isResumeSpawn() otherwise
+        // treats any existingSessionId as "must already exist").
+        let isNeverStartedFreshSpawn = false
 
         if (targetResult.type === 'success') {
             flavor = targetResult.target.flavor
@@ -8153,6 +8161,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             flavor = this.resolveFlavor(session)
             resumeToken = undefined
             directory = metadata.path
+            isNeverStartedFreshSpawn = true
         } else {
             return targetResult
         }
@@ -8373,7 +8382,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 undefined,
                 undefined,
                 resumePeerMintNonce,
-                session.museaiMode ?? session.metadata?.preferredMuseaiMode
+                session.museaiMode ?? session.metadata?.preferredMuseaiMode,
+                isNeverStartedFreshSpawn ? true : undefined
             )
 
             if (spawnResult.type !== 'success') {
