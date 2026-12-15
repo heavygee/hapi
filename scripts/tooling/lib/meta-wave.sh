@@ -187,8 +187,20 @@ _mw_block_dropped_pr() {
 
 # mw_worktree_present <path> — exit 0 if a real checkout exists under …/worktrees/
 # Empty / non-worktree paths → absent (exit 1) = clean for gate A.
-# Cursor/IDE may recreate a husk (`.cursor/` only) after `git worktree remove`;
-# those must not keep gate A dirty — require a `.git` file/dir (gitlink or repo).
+# A husk (`.cursor/` only) may reappear after `git worktree remove`; those must
+# not keep gate A dirty — require a `.git` file/dir (gitlink or repo).
+#
+# NOT the IDE. HAPI creates the husk itself, and this comment blamed
+# "Cursor/IDE" from August until 2026-12-15, which is why the producer went
+# unfixed. Resuming a session whose cwd was removed does not fail: the runner
+# defaults `approvedNewDirectoryCreation` to true and the hub never sends the
+# field, so the cwd is `mkdir -p`'d and the agent launches in an empty non-git
+# directory; the Cursor MCP + notify-rule overlays then write `.cursor/mcp.json`
+# and `.cursor/rules/*.mdc` into it. Reproduced directly against the driver
+# build: installCursorMcpOverlay() on a non-existent path leaves a directory
+# containing exactly `.cursor`. That matched 16 of 17 husks in this estate.
+# Detection: scripts/tooling/hapi-session-cwd-audit.sh. Filed via upstream
+# issue/pr discovery (/sessions/04c8e16c-4cf3-40f2-a76b-944bfc7e7da8).
 mw_worktree_present() {
     local path="$1"
     [[ -n "$path" ]] || return 1
