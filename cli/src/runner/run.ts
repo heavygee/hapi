@@ -44,7 +44,7 @@ import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient'
 import { startRunnerControlServer } from './controlServer'
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree'
-import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation } from './validateWorkspaceDirectory'
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeMissingCwdSpawnError } from './validateWorkspaceDirectory'
 import { buildSpawnAuthEnv } from './spawnAuth'
 import { resolveCursorSpawnSessionType } from '@/cursor/utils/cursorMcpOverlay'
 import { buildMachineMetadata } from '@/agent/sessionFactory'
@@ -684,7 +684,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       });
 
       const { directory, sessionId, machineId } = options;
-      const isResumeSpawn = options.existingSessionId !== undefined || options.resumeSessionId !== undefined;
+      const isResumeSpawnRequest = isResumeSpawn(options);
       const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       const availability = getAgentAvailability(agent);
@@ -1053,11 +1053,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated
-            ? (isResumeSpawn
-              ? `The path '${directory}' did not exist and was recreated as an empty folder for this resumed session. The original workspace (e.g. a git worktree) may have been removed.`
-              : `The path '${directory}' did not exist. We created a new folder and spawned a new session there.`)
-            : undefined
+          message: directoryCreated ? describeDirectoryCreatedMessage(directory, isResumeSpawnRequest) : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -1112,7 +1108,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             const cwdMissing = (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(spawnDirectory);
             errorAwaiter(
               cwdMissing
-                ? `Workspace directory '${spawnDirectory}' does not exist. ${buildWebhookFailureMessage('process-error-before-webhook')}`
+                ? describeMissingCwdSpawnError(spawnDirectory, buildWebhookFailureMessage('process-error-before-webhook'))
                 : buildWebhookFailureMessage('process-error-before-webhook')
             );
           }
