@@ -167,5 +167,73 @@ else
     PASS=$((PASS + 1))
 fi
 
+# --- FALSE-MERGED → park-recommended (not auto-park) ------------------------
+# Conservative option: Meta is prompted; park entry stays a human decision.
+# Machine field falseMerged=1 — never scrape chip/action prose for the gate.
+FM_REASON="$(pec_park_false_merged_reason)"
+eq "false-merged reason is non-empty" "$([[ -n "$FM_REASON" ]] && echo yes)" "yes"
+[[ "$FM_REASON" == *"FALSE-MERGED"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: default reason must carry FALSE-MERGED token" >&2; }
+
+REC="$(pec_park_recommend_line "$EMPTY" "heavygee/hapi" "362" "1" "$FM_REASON" "2026-12-31")"
+[[ -n "$REC" ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: unparked false-merged should recommend" >&2; }
+[[ "$REC" == *"hapi-meta-park heavygee/hapi#362"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: recommend must include copy-paste CLI (got: $REC)" >&2; }
+[[ "$REC" == *"--reason"* && "$REC" == *"--review-by 2026-12-31"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: recommend must include --reason and --review-by (got: $REC)" >&2; }
+[[ "$REC" == *"FALSE-MERGED"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: recommend must surface the reason (got: $REC)" >&2; }
+
+# Already actively parked → no recommend (Meta already acted).
+PARKED_FM="$(pec_park_upsert_state "$EMPTY" "heavygee/hapi" "362" "$FM_REASON" "2026-12-31" "watcher" "2026-12-17T00:00:00Z")"
+REC2="$(pec_park_recommend_line "$PARKED_FM" "heavygee/hapi" "362" "1" "$FM_REASON" "2026-12-31" "2026-12-17")"
+eq "parked false-merged → no recommend" "$REC2" ""
+
+# Not false-merged → no recommend even if unparked.
+REC3="$(pec_park_recommend_line "$EMPTY" "heavygee/hapi" "362" "0" "$FM_REASON" "2026-12-31")"
+eq "non-false-merged → no recommend" "$REC3" ""
+
+# Expired park on a false-merged PR → recommend again (human must re-park).
+EXPIRED_FM="$(pec_park_upsert_state "$EMPTY" "heavygee/hapi" "362" "$FM_REASON" "2026-12-01" "watcher" "2026-11-01T00:00:00Z")"
+REC4="$(pec_park_recommend_line "$EXPIRED_FM" "heavygee/hapi" "362" "1" "$FM_REASON" "2026-12-31" "2026-12-17")"
+[[ -n "$REC4" ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: expired park on false-merged should re-recommend" >&2; }
+
+# Must NOT auto-upsert park from the recommend helper (gray-rock wearing park).
+eq "recommend does not mutate state" \
+    "$(printf '%s' "$EMPTY" | jq -c '.park')" \
+    "{}"
+
+# Daily wiring: machine field + queue section, not action-text grep for the gate.
+if grep -q 'falseMerged' "$S" && grep -q 'Q_PARK_RECOMMENDED' "$S"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: daily must read falseMerged and fill Q_PARK_RECOMMENDED" >&2
+fi
+if grep -q 'pec_park_recommend_line' "$S"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: daily must call pec_park_recommend_line" >&2
+fi
+# Gate must not be "action contains FALSE-MERGED" prose scrape.
+if grep -E "PR_BY_REPO_ACTION.*FALSE-MERGED|acts.*FALSE-MERGED|FALSE-MERGED.*grep" "$S" \
+    | grep -vqE '^\s*#'; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: daily must not gate park-recommend on action-text scrape" >&2
+else
+    PASS=$((PASS + 1))
+fi
+# Batch must emit machine falseMerged (not only action prose).
+BATCH="$DIR/hapi-pr-emoji-batch.sh"
+if grep -q 'falseMerged' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: hapi-pr-emoji-batch.sh must emit falseMerged machine field" >&2
+fi
+
 echo "hapi-meta-park: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

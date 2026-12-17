@@ -906,7 +906,7 @@ main() {
     declare -A PR_RELATED PR_HINTS
     declare -A PR_BY_REPO_EMOJI PR_BY_REPO_ACTION PR_BY_REPO_PREPR PR_BY_REPO_HEADREF PR_BY_REPO_EXISTS
     declare -A PR_BY_REPO_RELATED PR_BY_REPO_HINTS
-    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY PR_BY_REPO_DOGFOOD
+    declare -A PR_BY_REPO_BLOCKED PR_BY_REPO_STICKY PR_BY_REPO_DOGFOOD PR_BY_REPO_FALSE_MERGED
     declare -A SESS_PR_EMOJI SESS_PR_ACTION SESS_PR_STICKY
     # Per (chip.repo, number), not one tiann batch keyed by number. Dual chips
     # heavygee#124 + tiann#124 must keep independent classify results.
@@ -964,6 +964,11 @@ main() {
             # have to grep the human-facing action text. Empty for records
             # written by an older emoji-batch — the split falls back then.
             PR_BY_REPO_DOGFOOD["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '.[$p].dogfoodState // ""')"
+            # Machine FALSE-MERGED bit (batch probe) — park-recommended uses this,
+            # never action-text scrape (text-vs-target sweep).
+            PR_BY_REPO_FALSE_MERGED["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '
+                if (.[$p].falseMerged == true) then "1" else "0" end
+            ')"
             PR_BY_REPO_STICKY["$pair_key"]="$(printf '%s' "$batch_json" | jq -r --arg p "$p" '
                 if (.[$p] | has("stickyPing")) then (.[$p].stickyPing | tostring) else empty end
             ')"
@@ -998,12 +1003,13 @@ main() {
 
     # --- per-session: rename + policy ping; build next state ---
     local new_state="$state"
-    local -a Q_WARN Q_MERGED Q_COMPLETE Q_ORPHAN Q_INACTIVE Q_PINGED Q_RENAMED Q_STATUS Q_WAIT_TIANN Q_WAIT_FORK Q_SELF_MERGE Q_DOGFOOD Q_SKIP_RUNNING Q_SKIP_BACKOFF Q_HOLD Q_PARKED Q_PARK_EXPIRED
+    local -a Q_WARN Q_MERGED Q_COMPLETE Q_ORPHAN Q_INACTIVE Q_PINGED Q_RENAMED Q_STATUS Q_WAIT_TIANN Q_WAIT_FORK Q_SELF_MERGE Q_DOGFOOD Q_SKIP_RUNNING Q_SKIP_BACKOFF Q_HOLD Q_PARKED Q_PARK_EXPIRED Q_PARK_RECOMMENDED
     local -a PLAN_ROWS   # for --json
     MD_EMIT_FAILURES=0
     local now_ms=$(( now * 1000 ))
-    local park_today
+    local park_today park_review_suggest
     park_today="$(pec_park_today)"
+    park_review_suggest="$(date -u -d '+14 days' +%Y-%m-%d 2>/dev/null || echo 'YYYY-MM-DD')"
     # Ensure additive park map on older state files (do not touch hold).
     new_state="$(printf '%s' "$new_state" | jq -c '.park = (.park // {})')"
 
@@ -1704,6 +1710,21 @@ main() {
         fi
     done < <(printf '%s' "$new_state" | jq -r '(.park // {}) | keys[]' 2>/dev/null || true)
 
+    # FALSE-MERGED → park-recommended (not auto-park). Machine falseMerged bit
+    # from batch; if not already actively parked, prompt Meta with copy-paste CLI.
+    # Entries stay a human decision — preserves park/hold split and loud expiry.
+    local fm_pair fm_repo fm_pr fm_rec fm_flag
+    for fm_pair in "${!PR_BY_REPO_FALSE_MERGED[@]}"; do
+        fm_flag="${PR_BY_REPO_FALSE_MERGED[$fm_pair]:-0}"
+        [[ "$fm_flag" == "1" ]] || continue
+        fm_repo="${fm_pair%%\#*}"
+        fm_pr="${fm_pair##*\#}"
+        fm_rec="$(pec_park_recommend_line "$new_state" "$fm_repo" "$fm_pr" "1" \
+            "$(pec_park_false_merged_reason)" "$park_review_suggest" "$park_today")"
+        [[ -n "$fm_rec" ]] || continue
+        Q_PARK_RECOMMENDED+=("$fm_rec")
+    done
+
     if [[ "$JSON_OUT" -eq 1 ]]; then
         local plan_json="[]"
         if [[ ${#PLAN_ROWS[@]} -gt 0 ]]; then
@@ -1884,6 +1905,7 @@ _print_queue() {
     _print_section "🛑  OPERATOR HOLD (ack only — do not ping the peer):" "${Q_HOLD[@]:-}"
     _print_section "🅿️  PARKED (Meta deferral — no peer ping until review_by):" "${Q_PARKED[@]:-}"
     _print_section "🅿️  PARK EXPIRED (review_by passed — pinging again):" "${Q_PARK_EXPIRED[@]:-}"
+    _print_section "🅿️  PARK RECOMMENDED (FALSE-MERGED — not peer-actionable; Meta should park):" "${Q_PARK_RECOMMENDED[@]:-}"
     _print_section "⚠️  NEEDS WORK (yours to unblock / direct the peer):" "${Q_WARN[@]:-}"
     _print_section "🔧  MERGED — advise wave cleanup:" "${Q_MERGED[@]:-}"
     _print_section "🧹  COMPLETE — babysit ended:" "${Q_COMPLETE[@]:-}"

@@ -243,3 +243,51 @@ pec_park_list_lines() {
         printf '\n'
     done <<<"$keys"
 }
+
+# pec_park_false_merged_reason → stable short reason for hapi-meta-park --reason.
+# FALSE-MERGED is not peer-actionable: content is not on the base; babysit can
+# only hold carriers until a land vehicle lands. Keep this factual and short
+# enough to paste; Meta may enrich when latching the live entry.
+pec_park_false_merged_reason() {
+    printf '%s' \
+        "FALSE-MERGED: GitHub reports merged but merge commit is not on the PR base (likely absorbed into driver/integration-wip); not peer-actionable - hold carriers until the land vehicle lands; do not resume-work or drop soup"
+}
+
+# pec_park_shell_single_quote S → safely single-quoted for copy-paste
+pec_park_shell_single_quote() {
+    local s="${1:-}"
+    # Close quote, escaped quote, reopen: 'foo'\''bar'
+    s="${s//\'/\'\\\'\'}"
+    printf "'%s'" "$s"
+}
+
+# pec_park_recommend_line STATE REPO PR FALSE_MERGED_01 [REASON] [REVIEW_BY] [TODAY]
+# → one recommendation line with copy-paste hapi-meta-park, or empty.
+#
+# Conservative option (not auto-park): FALSE-MERGED that is not actively parked
+# prompts Meta. Already-parked (active) stays silent. Expired parks re-prompt.
+# Does NOT mutate state. falseMerged is a machine 0/1 - never gate on chip text.
+pec_park_recommend_line() {
+    local state="${1-}" repo="${2:-}" pr="${3:-}" false_merged="${4:-0}" \
+        reason="${5:-}" review_by="${6:-}" today="${7:-}"
+    [[ -n "$state" ]] || state='{}'
+    [[ "$false_merged" == "1" || "$false_merged" == "true" ]] || return 0
+    [[ -n "$repo" && -n "$pr" ]] || return 0
+    today="$(pec_park_today "$today")"
+    if pec_park_is_active "$state" "$repo" "$pr" "$today"; then
+        return 0
+    fi
+    if [[ -z "$reason" ]]; then
+        reason="$(pec_park_false_merged_reason)"
+    fi
+    if [[ -z "$review_by" ]]; then
+        # Default deferral window: two weeks. Meta can shorten when latching.
+        if ! review_by="$(date -u -d '+14 days' +%Y-%m-%d 2>/dev/null)"; then
+            review_by="YYYY-MM-DD"
+        fi
+    fi
+    local qreason
+    qreason="$(pec_park_shell_single_quote "$reason")"
+    printf '%s#%s  park-recommended (FALSE-MERGED, not peer-actionable) - %s\n  -> hapi-meta-park %s#%s --reason %s --review-by %s' \
+        "$repo" "$pr" "$reason" "$repo" "$pr" "$qreason" "$review_by"
+}
