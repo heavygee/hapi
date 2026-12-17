@@ -4235,7 +4235,6 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                         clearance.observedAt,
                         clearance.observedKey,
                         'hub'
-                        { clearedBy: { kind: 'hub' } }
                     )
                     return ack != null
                 }
