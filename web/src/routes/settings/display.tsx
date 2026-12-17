@@ -155,7 +155,6 @@ export default function SettingsDisplayPage() {
         { key: 'agentIcon', labelKey: 'settings.display.sessionHeader.agentIcon' },
         { key: 'project', labelKey: 'settings.display.sessionHeader.project' },
         { key: 'machine', labelKey: 'settings.display.sessionHeader.machine' },
-        { key: 'project', labelKey: 'settings.display.sessionHeader.project' },
         { key: 'lastActive', labelKey: 'settings.display.sessionHeader.lastActive' },
         { key: 'model', labelKey: 'settings.display.sessionHeader.model' },
         { key: 'reasoning', labelKey: 'settings.display.sessionHeader.reasoning' },
