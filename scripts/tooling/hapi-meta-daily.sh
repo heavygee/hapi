@@ -20,6 +20,9 @@
 #      Broom latch recovers even after prev_emoji was overwritten to 🔧 when
 #      Gate A is clean and complete fails only not_archived/no_branch
 #      (mw_broom_latch; dogfood #1598 2026-11-04) — hold alone was not enough.)
+#      Per-PR Meta park (state.park, hapi-meta-park): unexpired review_by
+#      suppresses peer ping without lying via 🧹/🛑; expired parks re-ping
+#      loudly. Distinct from hold (maintainer 🛑). Never key off chip text.
 #      transition / fingerprint / reminder for greens)
 #   5. Reads GitHub notifications for tiann/hapi + heavygee/hapi since a stored
 #      cursor and folds new human comms into the action queue. Never marks read.
@@ -84,6 +87,8 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 source "$SCRIPT_DIR/lib/pr-emoji-core.sh"
 # shellcheck source=lib/pr-hold-core.sh
 source "$SCRIPT_DIR/lib/pr-hold-core.sh"
+# shellcheck source=lib/pr-park-core.sh
+source "$SCRIPT_DIR/lib/pr-park-core.sh"
 # shellcheck source=lib/meta-wave.sh
 source "$SCRIPT_DIR/lib/meta-wave.sh"
 # shellcheck source=lib/dogfood-countdown.sh
@@ -233,8 +238,9 @@ fi
 # ---------------------------------------------------------------------------
 
 md_state_default() {
+    # park is distinct from hold: Meta deferral (reason+review_by) vs maintainer 🛑.
     jq -cn --arg up "$UPSTREAM_REPO" --arg fork "$FORK_REPO" \
-        '{schema:1,last_run:null,notif_cursor:{($up):null,($fork):null},sessions:{},orphan_prs:{},notif_seen:{},hold:{},wave:{status:"idle",id:"w-empty",members:[],collect_started_at:null,collect_deadline_at:null}}'
+        '{schema:1,last_run:null,notif_cursor:{($up):null,($fork):null},sessions:{},orphan_prs:{},notif_seen:{},hold:{},park:{},wave:{status:"idle",id:"w-empty",members:[],collect_started_at:null,collect_deadline_at:null}}'
 }
 
 md_load_state() {
@@ -992,10 +998,14 @@ main() {
 
     # --- per-session: rename + policy ping; build next state ---
     local new_state="$state"
-    local -a Q_WARN Q_MERGED Q_COMPLETE Q_ORPHAN Q_INACTIVE Q_PINGED Q_RENAMED Q_STATUS Q_WAIT_TIANN Q_WAIT_FORK Q_SELF_MERGE Q_DOGFOOD Q_SKIP_RUNNING Q_SKIP_BACKOFF Q_HOLD
+    local -a Q_WARN Q_MERGED Q_COMPLETE Q_ORPHAN Q_INACTIVE Q_PINGED Q_RENAMED Q_STATUS Q_WAIT_TIANN Q_WAIT_FORK Q_SELF_MERGE Q_DOGFOOD Q_SKIP_RUNNING Q_SKIP_BACKOFF Q_HOLD Q_PARKED Q_PARK_EXPIRED
     local -a PLAN_ROWS   # for --json
     MD_EMIT_FAILURES=0
     local now_ms=$(( now * 1000 ))
+    local park_today
+    park_today="$(pec_park_today)"
+    # Ensure additive park map on older state files (do not touch hold).
+    new_state="$(printf '%s' "$new_state" | jq -c '.park = (.park // {})')"
 
     # Ingest 🛑 from chipped (repo, number) pairs only. PAIR_SEEN also
     # includes authored upstream numbers that collide with a fork chip;
@@ -1214,6 +1224,28 @@ main() {
         if [[ "$session_sticky" == "false" ]]; then
             decision="no"
         fi
+        # Meta park (state.park): deferral with review_by. Distinct from hold.
+        # Suppress only when every sticky work PR (⚠️/🔧) on the session is
+        # actively parked (today < review_by). Expired parks do NOT suppress —
+        # they re-ping and surface under PARK EXPIRED. Machine field only.
+        local park_suppress="no" park_emojis="" park_repos_csv="" p_park crepo_park st_park line_park
+        for p_park in $prs; do
+            crepo_park="${SESS_PR_REPO[$sid8:$p_park]:-${PR_REPO[$p_park]:-$UPSTREAM_REPO}}"
+            park_emojis+="${SESS_PR_EMOJI[$sid8:$p_park]:-${PR_BY_REPO_EMOJI[$crepo_park#$p_park]:-${PR_EMOJI[$p_park]:-?}}} "
+            park_repos_csv+="${crepo_park}#${p_park} "
+            st_park="$(pec_park_status "$new_state" "$crepo_park" "$p_park" "$park_today")"
+            if [[ "$st_park" == "active" ]]; then
+                line_park="$(pec_park_format_line "$new_state" "$crepo_park" "$p_park" "$park_today")"
+                Q_PARKED+=("$line_park [$sid8]")
+            elif [[ "$st_park" == "expired" ]]; then
+                line_park="$(pec_park_format_line "$new_state" "$crepo_park" "$p_park" "$park_today")"
+                Q_PARK_EXPIRED+=("$line_park [$sid8]")
+            fi
+        done
+        park_suppress="$(pec_park_session_suppress "$new_state" "$UPSTREAM_REPO" "${park_repos_csv% }" "${park_emojis% }" "$park_today")"
+        if [[ "$park_suppress" == "yes" ]]; then
+            decision="no"
+        fi
         # In-turn skip: session.thinking means the agent is emitting / in a
         # turn (not merely active=true). Injecting "are you done yet?" steers
         # a live turn. Archived/inactive ⚠️ still rouse — chip says work owed.
@@ -1226,7 +1258,7 @@ main() {
             store_fp="$prev_fp"
             Q_SKIP_RUNNING+=("$sid8  $combined  #$(echo "$prs" | tr ' ' ',')  — thinking; skip ping this window")
         fi
-        if [[ "$combined" == "⚠️" && "$DO_PING" -eq 1 && "$session_sticky" == "true" && "$thinking" != "true" && "$decision" == "no" && "$prev_emoji" == "⚠️" ]]; then
+        if [[ "$combined" == "⚠️" && "$DO_PING" -eq 1 && "$session_sticky" == "true" && "$thinking" != "true" && "$decision" == "no" && "$prev_emoji" == "⚠️" && "$park_suppress" != "yes" ]]; then
             Q_SKIP_BACKOFF+=("$sid8  ⚠️  #$(echo "$prs" | tr ' ' ',')  — same blocker; exponential backoff")
         fi
 
@@ -1357,10 +1389,15 @@ main() {
                 '.sessions[$s] = ((.sessions[$s] // {}) + {emoji:$e, fp:$f, last_ping:$lp, ping_streak:$ps, title:$t})')"
         fi
 
-        # action queue rows
+        # action queue rows — actively parked work stays in Q_PARKED only
+        # (visible reason+review_by); do not also spam NEEDS WORK.
         case "$combined" in
             🛑) Q_HOLD+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')") ;;
-            ⚠️) Q_WARN+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')") ;;
+            ⚠️)
+                if [[ "$park_suppress" != "yes" ]]; then
+                    Q_WARN+=("#$(echo "$prs" | tr ' ' ',') [$sid8] $(echo "$acts" | tr '\n' ' ' | sed 's/ *$//')")
+                fi
+                ;;
             # The rmtree brief is the most destructive advice this script emits, so
             # it now leads with an enumeration step rather than assuming "merged"
             # means "nothing left here". TWO near-misses on 2026-12-07, both caught
@@ -1646,6 +1683,27 @@ main() {
         --arg cu "$cursor_up" --arg cf "$cursor_fork" --arg t "$now_iso" \
         '.notif_cursor[$r1]=$cu | .notif_cursor[$r2]=$cf | .last_run=$t')"
 
+    # Surface parks with no owning session this run (still visible; no gray-rock).
+    local park_key_o park_repo_o park_pr_o park_st_o park_line_o park_seen_o
+    while IFS= read -r park_key_o; do
+        [[ -n "$park_key_o" ]] || continue
+        park_repo_o="${park_key_o%%\#*}"
+        park_pr_o="${park_key_o##*\#}"
+        park_seen_o=0
+        for park_line_o in "${Q_PARKED[@]:-}" "${Q_PARK_EXPIRED[@]:-}"; do
+            [[ "$park_line_o" == "$park_repo_o#$park_pr_o "* ]] && park_seen_o=1 && break
+        done
+        [[ "$park_seen_o" -eq 1 ]] && continue
+        park_st_o="$(pec_park_status "$new_state" "$park_repo_o" "$park_pr_o" "$park_today")"
+        park_line_o="$(pec_park_format_line "$new_state" "$park_repo_o" "$park_pr_o" "$park_today")"
+        [[ -n "$park_line_o" ]] || continue
+        if [[ "$park_st_o" == "active" ]]; then
+            Q_PARKED+=("$park_line_o [no session this run]")
+        elif [[ "$park_st_o" == "expired" ]]; then
+            Q_PARK_EXPIRED+=("$park_line_o [no session this run]")
+        fi
+    done < <(printf '%s' "$new_state" | jq -r '(.park // {}) | keys[]' 2>/dev/null || true)
+
     if [[ "$JSON_OUT" -eq 1 ]]; then
         local plan_json="[]"
         if [[ ${#PLAN_ROWS[@]} -gt 0 ]]; then
@@ -1824,6 +1882,8 @@ _print_section() {  # <title> <array-name>
 
 _print_queue() {
     _print_section "🛑  OPERATOR HOLD (ack only — do not ping the peer):" "${Q_HOLD[@]:-}"
+    _print_section "🅿️  PARKED (Meta deferral — no peer ping until review_by):" "${Q_PARKED[@]:-}"
+    _print_section "🅿️  PARK EXPIRED (review_by passed — pinging again):" "${Q_PARK_EXPIRED[@]:-}"
     _print_section "⚠️  NEEDS WORK (yours to unblock / direct the peer):" "${Q_WARN[@]:-}"
     _print_section "🔧  MERGED — advise wave cleanup:" "${Q_MERGED[@]:-}"
     _print_section "🧹  COMPLETE — babysit ended:" "${Q_COMPLETE[@]:-}"
