@@ -2333,7 +2333,31 @@ layers:
   # than #2966's options bag: the CLI ack path on this tip already calls it that
   # way. Resolving the two conventions hunk-by-hunk left the sweep passing both
   # arguments with no comma between them — a syntax error, not a wrong merge.
-  # RE-THINNED by tooling/meta: driver/2966-blocker-resolution @ f5b4ae6d9
+  # UPDATED 2026-12-17 to PR tip 3499b7dae, thinned as 9d9446d16. The feature
+  # changed shape three times after the first thin and each change was better:
+  # (1) gated on hub githubPrAwareness (#1162, default off) so a stock hub makes
+  # no outbound GitHub request unless the operator already asked for GitHub
+  # awareness, with peer clears left ungated so small installs keep the
+  # capability; (2) the CREDENTIAL PATH REMOVED ENTIRELY — zero refs to
+  # GITHUB_TOKEN / GH_TOKEN / resolveGithubToken, with one anonymous issue GET
+  # returning visibility and state atomically. That dissolves the confused-deputy
+  # risk and the go-private cache window instead of bounding them, which is
+  # better than the shorter-TTL answer I had been weighing; (3) backoff is now
+  # observable — entry logged, and the deferred case logged once per window, so
+  # "no clears" cannot read identically to "nothing resolved".
+  # ADDED HERE, NOT UPSTREAM, AND CURRENTLY UNTESTED: a blockerResolutionStopped
+  # flag set in stop() and checked both on entry to reconcileBlockerResolutions
+  # and again immediately before applyClearance. The sweep is launched
+  # fire-and-forget from the inactivity tick, so one already awaiting a GitHub or
+  # peer check when stop() runs can still write after the store closes;
+  # clearInterval only stops NEW sweeps. The two checks straddle the await window
+  # deliberately. Flagged as untested on purpose — the red/green belongs on the
+  # upstream branch so it travels with the feature, and has been requested.
+  # Context: this sweep rides the same 5s inactivity tick as the fleet-wide hub
+  # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
+  # Private-repo/auth support is deliberately NOT here — it became #2969, now
+  # queued separately as driver/github-credential-settings.
+  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ f5b4ae6d9
   # (4 commits vs ff11e9496). Verified on the composed tip: hub typecheck clean,
   # full hub suite 3817 pass / 11 skip / 0 fail across 277 files, and 115 pass on
   # the layer's own three files — the same count the author measures on their
