@@ -898,3 +898,103 @@ Stated plainly so the gaps are not mistaken for completeness:
    packages are green here: shared 830, hub 2976, relay 118, web 5553, cli
    6626. Each package must be run with its OWN script (see the method note);
    measuring cli or web with the wrong runner invents failures.
+
+## Round 7 — upstream `display_links` re-cut (#2741), 2026-12-17
+
+35 conflicted files. Resolved against measured consumer counts, not file-level
+side-picking. The keystone (`shared/src/displayLinks.ts`) is upstream's 347-line
+re-cut plus the three fork-only definitions that still have consumers.
+
+### DECISION THE OPERATOR SHOULD KNOW ABOUT: `texts` survived
+
+Upstream **deliberately dropped** `texts` (exact-copy cards) from display-links in
+favour of HTTP(S) link cards only. This tree **kept** them. Why: `DisplayText` has
+5 live consumers and a complete producer→consumer chain —
+`cli/src/commands/displayLinks.ts` (producer, `--text`) → `normalizeAgent.ts:1123`
+(parse) → `chat/types.ts` → `reducerTimeline` / `reconcile` (state) →
+`ToolMessage.tsx` (render) → `sessionExport/markdown.ts` (export) →
+`web/scripts/fixtures/projection.ts`. Dropping it is a user-visible feature
+removal; keeping it means every future absorb of this module fights the same
+fight. A prior session anticipated the drop (note in `AcpMessageHandler.ts`).
+**If the operator wants upstream's shape, this is the round to say so** — the
+fork-side cost is 8 files and two adapted tests, all listed below.
+
+### Where upstream's side won
+
+- **Redaction predicate.** Callers now use `shouldRedactDisplayLinksToolInput`
+  (hapi-only, `/^hapi_<uuid>_display_links$/`) instead of the fork's
+  `isDisplayLinksToolName` (any `*_display_links`). Blanket-redacting third-party
+  tools was raised as a review Minor on #2741. Safe because
+  `startHappyServer` advertises `hapi_<sessionId>_display_links` (bare names
+  collide across concurrent Cursor overlays, forum 148059), so HAPI's own input —
+  including fork `texts` — is still redacted. **I briefly widened this predicate
+  and reverted it**: I had measured the bare-name registration on the *fork side of
+  a file this absorb replaces*. For a tree mid-absorb the question is what the
+  RESOLVED tree does.
+- **Both predicates kept, deliberately.** Broad = discovery
+  (`buildHapiMcpBridge.ts:133` finds the advertised name; the stdio bridge's
+  `mayPublishDisplayLinks`). Narrow = redaction. Two facts, two predicates.
+- Per-session tool registration, the display-links loopback + auth, angle-bracket
+  href formatting for spaced URLs, and the Settings > Display > Links preference
+  (`useOpenExternalLinksInNewTab`) replacing the fork's hardcoded `_blank`.
+
+### Defects found while resolving (none were conflict markers)
+
+1. `MAX_DISPLAY_TEXT_LENGTH` (8192) — the keystone graft carried
+   `parseDisplayText` / `safeParseDisplayTextsInput` but not the constant they
+   reference. Module referenced an undefined global; only a test run caught it.
+2. `AcpMessageHandler.ts` — **two** `redactIfDisplayLinks` definitions with
+   DIFFERENT bodies (narrow at 13, broad at 156). Declarations hoist, so the
+   later/broad one silently won and would have overridden this round's decision.
+3. `buildHapiMcpBridge.ts` — `enableDisplayLinks` declared twice in one interface
+   and assigned twice in one object literal, duplicated by a **clean** merge.
+4. Pre-existing, from an earlier absorb: 2 copies of
+   `export * from './displayLinks'` in `shared/src/index.ts` and 2 `link-issue`
+   entries in `cli/src/commands/registry.ts`.
+
+**Union is wrong by default in this absorb.** Upstream's conflict sides re-add
+names that already merged cleanly elsewhere (`awarenessPollMs`,
+`enableDisplayLinks`, `HapiMcpToolName`, the registry/index lines above). Every
+"keep both" needs a prior-presence check. 2, 3 and 4 produced no conflict marker.
+
+### Coverage deliberately re-added
+
+Upstream's `markdown.test.ts` replaced the fork's texts assertions wholesale, and
+its `normalizeAgent.test.ts` asserts texts-only payloads are DROPPED. Both were
+adapted rather than deleted, because a kept behaviour with no test is precisely
+how the 0.37.0 absorb silently removed the fork's redaction points.
+### CORRECTION to round 7, same day: `texts` is kept but currently INERT
+
+The entry above says the fork "kept" `texts`. That is true of the consumers and
+false of the feature. Upstream's `cli/src/commands/displayLinks.ts` re-cut (720
+lines) is a strict superset of the fork's exports — including six symbols
+`doctorInlineMedia.ts` now imports — so it was taken wholesale, and with it the
+fork's `--text` flag went away. Verified after the merge: **zero** producers
+remain anywhere (`cli/src/commands/displayLinks.ts`, `hapi-display-links.mjs`,
+`hapi-display-links-hub.mjs`, and the MCP tool schema in `startHappyServer.ts`
+all have no `texts` / `--text`).
+
+So right now the renderer (`DisplayLinksCopyRow`), the export line, the
+ShareTurnDialog privacy guard, the type fields, the reducer/reconcile equality
+code and two adapted tests all exist for data that can never arrive. By this
+seat's own standard — a half-restored feature is worse than an absent one —
+that is not a finished state, and it was NOT a deliberate choice: it is a
+consequence of taking the producer's file wholesale for its unrelated exports.
+
+**Owed: heal 128, restoring the producer path.** Four points:
+1. `parseDisplayLinksArgs` — accept `--text <value> [title]`, return `texts`.
+2. `handleDisplayLinksCommand` — include `texts` in the loopback POST body.
+3. the loopback handler in `startHappyServer.ts` — forward `texts: record.texts`
+   (it currently forwards `urls` and `sessionId` only).
+4. `paintDisplayLinks` — accept `texts`, parse with
+   `safeParseDisplayTextsInput`, include them in the painted record.
+
+Not authored in this round because the rebuild was mid-`--verify` in the remat
+worktree and editing it then would corrupt the run.
+
+**If the operator would rather follow upstream and drop text cards**, the
+inverse is also now cheap and is the permanently cheaper option: delete the 5
+consumers, the two adapted tests, and the `texts` fields. Say which; until then
+the standing intent recorded here is to restore the producer, because losing a
+user-visible affordance as a side effect of a merge is the exact outcome this
+ledger exists to prevent.
