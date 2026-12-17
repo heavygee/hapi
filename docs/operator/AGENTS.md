@@ -359,6 +359,21 @@ Chip thread count excludes GraphQL `isOutdated` unresolved threads (#847: leftov
 ```text
 PR #<N> merged (<tip SHA if known>). Chip shows merged / 🔧 — leave the workstream title alone.
 
+STOP FIRST — verify, and if this brief is WRONG push back LOUDLY. Do not silently refuse.
+  Check both:  git merge-base --is-ancestor <mergeCommit> <base>
+               git cat-file -e <base>:<a product file this PR added>
+  If either fails the PR is FALSE-MERGED: GitHub attributes a head merged into ANY branch
+  (e.g. driver/integration-wip) as that PR's merge, even when the base never moved. Your
+  soup layer / worktree / remote branch may then be the ONLY carriers of unlanded work —
+  do NOT drop, rmtree or self-archive. #362 is the worked case (f4f2f6bb9 merged into a
+  WIP branch; hub/src/upgrade/preMigrateDbSnapshot.ts still absent from main).
+
+If you CANNOT do as instructed — false MERGED, Gate A hold, land not on main, operator
+hold — REPLY TO META with (a) the facts you measured, (b) why the brief is wrong, and
+(c) what Meta must change: fix the chip/classifier, latch 🛑, or clear the false 🔧.
+A silent refusal is invisible to Meta, keeps the hourly pings firing at you, and is
+useless to the operator. Refuse loudly, once, with evidence — then hold your carriers.
+
 Please (prefer ONE cleanup turn — never end a turn after rmtree if reflection/ack still owed):
 1. Drop your soup layer(s) from **repo** `config/driver-manifest.yaml` (# DROPPED comment OK); then `hapi-manifest-mirror-to-config.sh` if you use ~/.config
 2. Exit reflection FIRST (cwd still alive): copy docs/plans/retros/TEMPLATE-exit-reflection.md →
