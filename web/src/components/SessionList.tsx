@@ -3107,14 +3107,24 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         longPressHandlers.onMouseLeave(event)
                         event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
                     }}
-                    data-session-scroll-anchor
                     className={cn(
                         // Upstream layout classes kept verbatim; pl-2.5 becomes pl-2
                         // because the blocked rail below adds the missing 2px.
                         // Selection highlight now lives in CSS, keyed off
                         // aria-current on this element (upstream), so no inline
                         // selected/bg class or duplicate transition-colors here.
-                        'session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
+                        // `session-row-control`, NOT `session-list-item`: this is the
+                        // inner focusable element, and the naming-convention comment
+                        // above is the contract. The 2026-12 absorb put
+                        // `session-list-item` here and left `data-session-scroll-anchor`
+                        // on it too, so the class and the attribute each sat on BOTH
+                        // the outer and the inner div — the exact split that comment
+                        // says caused four separate bugs. `closest('.session-list-item')`
+                        // then resolved to this element, putting role="button" on an
+                        // ANCESTOR rather than a descendant, and SessionListScrollAnchor's
+                        // `.session-list-item[data-session-scroll-anchor]` query could
+                        // match a row's inner control instead of the row.
+                        'session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
                         // Reserve the rail width on every row so blocked rows do
                         // not shift their neighbours when the flag appears.
                         'border-l-2',
