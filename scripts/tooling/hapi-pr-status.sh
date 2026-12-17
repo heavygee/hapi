@@ -60,6 +60,11 @@ BOT_OK=true
 HAS_CLEAN_LABEL=$(gh pr view "$PR" --repo "$REPO" --json labels \
     --jq '[.labels[].name] | contains(["cold-review-clean"])' 2>/dev/null || echo "false")
 
+# Fetched once, up here: dimension 1's Local-CI lookup needs it (fork Actions are
+# dead, #243) and dimension 3's tip-match needs it. Previously only dimension 3
+# fetched it, so a reference from dimension 1 silently read an unset variable.
+HEAD_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+
 echo ""
 echo "  PR #${PR} — ${REPO}"
 echo "  ══════════════════════════════════════"
@@ -89,12 +94,36 @@ else
     rm -f "$CHECKS_ERR"
     CHECK_COUNT="$(printf '%s' "$CHECKS_JSON" | jq 'length')"
     if [[ "$CHECK_COUNT" -eq 0 ]]; then
-        if [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
-            echo "     ~ zero checks returned (empty rollup)"
-            echo "     → PASS (cold-review-clean — operator attested; no rollup)"
+        # Zero check-runs on the fork is the NORMAL state, not an anomaly:
+        # heavygee/hapi Actions have produced nothing since ~2026-10-08 (issue
+        # #243, AGENTS.md:45), and the documented answer is Local CI posting an
+        # `oos-linux/test` COMMIT STATUS — a different API surface that
+        # `gh pr checks` does not read. Consult it before judging, otherwise the
+        # CI dimension is unsatisfiable on every fork PR by construction and
+        # `cold-review-clean` stops being a judgement and becomes an outage mask.
+        LOCAL_CI_STATE=""
+        if [[ -n "$HEAD_SHA" ]]; then
+            LOCAL_CI_STATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/statuses" \
+                --jq 'map(select(.context == "oos-linux/test")) | sort_by(.created_at) | last | .state // empty' \
+                2>/dev/null || true)
+        fi
+        if [[ "$LOCAL_CI_STATE" == "success" ]]; then
+            echo "     ✓ no Actions check-runs, but Local CI status oos-linux/test = success"
+            echo "     → PASS (local CI; fork Actions dead since #243)"
+        elif [[ -n "$LOCAL_CI_STATE" ]]; then
+            echo "     ✗ Local CI status oos-linux/test = ${LOCAL_CI_STATE}"
+            echo "     → FAIL (local CI ran and did not succeed)"
+            CHECKS_OK=false
+            PASS=1
+        elif [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
+            # Distinguish "CI failed" from "CI NEVER RAN" — only the first is a
+            # statement about the change. The label can attest a reviewed change;
+            # it cannot manufacture evidence that never existed, so say which.
+            echo "     ~ no Actions check-runs AND no oos-linux/test status — CI NEVER RAN"
+            echo "     → PASS (cold-review-clean — operator attested; NOTE: masking absent CI, not failing CI)"
         else
-            echo "     ✗ zero checks returned"
-            echo "     → FAIL (empty rollup — refuse to invent PASS)"
+            echo "     ✗ no Actions check-runs AND no oos-linux/test status — CI NEVER RAN"
+            echo "     → FAIL (absent CI is not failing CI; run hapi-local-ci.sh or dispatch Actions)"
             CHECKS_OK=false
             PASS=1
         fi
@@ -194,7 +223,7 @@ fi
 echo ""
 echo "  3. Latest bot verdict"
 
-HEAD_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+# HEAD_SHA hoisted above dimension 1 — do not re-fetch here.
 
 # IMPORTANT: never `gh api --paginate --jq '…|.[0]'` — --jq runs per page and
 # concatenates JSON values, so jq streaming can mix tip + prior-page tip
