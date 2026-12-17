@@ -844,9 +844,6 @@ export function extractSessionNotifySignal(
     }
 }
 
-/** Stable hub identity for #2966 auto-resolution ledger rows. */
-export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
-
 /**
  * Who cleared a blocked footer (#1717 / #2888 / #2966).
  *
@@ -862,6 +859,19 @@ export type OperatorUnblockClearedBy =
     | { kind: 'web' }
     | { kind: 'agent'; sessionId: string }
     | { kind: 'hub' }
+
+/**
+ * Provenance strings keyed by clearedBy.kind. A Record (not a switch) so a
+ * fourth kind is a compile error rather than a silent fall-through to web.
+ */
+export const CLEARED_BY_PROVENANCE = {
+    web: 'hapi-web/session-action-menu',
+    agent: 'hapi-cli/ack-blocked',
+    hub: 'hapi-hub/blocker-resolution'
+} as const satisfies Record<OperatorUnblockClearedBy['kind'], string>
+
+/** Stable hub identity for #2966 auto-resolution ledger rows (actor + provenance). */
+export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
 
 /**
  * Ledger event for an unblock (#1717).
@@ -900,17 +910,19 @@ export function buildOperatorUnblockEvent(input: {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
     const clearedBy = input.clearedBy ?? { kind: 'web' as const }
+    const provenance = CLEARED_BY_PROVENANCE[clearedBy.kind]
 
     // One discriminator → four ledger fields. Keep them in lockstep.
-    // Hub uses principal.kind 'service' (A2A already has it for non-human
-    // non-agent actors with on_behalf_of). source_ref is the hub's stable
-    // identity — NOT the resolved GitHub/session ref that justified the
-    // clear (that lives in reason / auto-resolved: prefix).
+    // Hub: principal.kind 'service' (A2A already has it for non-human
+    // non-agent actors). source_ref is the hub actor identity — not the
+    // accountable owner (that is on_behalf_of) and not the resolved
+    // GitHub/session ref that justified the clear (that lives in the
+    // auto-resolved: reason). Stretching 'agent' to cover the hub would
+    // collapse "a session acted" and "a non-human acted" into one token.
     const attribution = clearedBy.kind === 'agent'
         ? {
             source_kind: 'agent' as const,
             source_ref: clearedBy.sessionId,
-            provenance: 'hapi-cli/ack-blocked' as const,
             principal: {
                 kind: 'agent' as const,
                 id: clearedBy.sessionId,
@@ -921,7 +933,6 @@ export function buildOperatorUnblockEvent(input: {
             ? {
                 source_kind: 'hub' as const,
                 source_ref: HUB_BLOCKER_RESOLUTION_ID,
-                provenance: HUB_BLOCKER_RESOLUTION_ID,
                 principal: {
                     kind: 'service' as const,
                     id: HUB_BLOCKER_RESOLUTION_ID,
@@ -931,7 +942,6 @@ export function buildOperatorUnblockEvent(input: {
             : {
                 source_kind: 'operator' as const,
                 source_ref: principalId,
-                provenance: 'hapi-web/session-action-menu' as const,
                 principal: { kind: 'human' as const, id: principalId }
             }
 
@@ -943,7 +953,7 @@ export function buildOperatorUnblockEvent(input: {
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance: attribution.provenance,
+        provenance,
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,
