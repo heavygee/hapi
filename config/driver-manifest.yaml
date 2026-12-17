@@ -2205,3 +2205,46 @@ layers:
   - branch: driver/resume-missing-workspace
     sentinel: resolveApprovedNewDirectoryCreation
     sentinel_path: cli/src/runner/validateWorkspaceDirectory.ts
+
+  # 2026-12-17 tiann/hapi#2888 — agents cannot mark a session unblocked, because
+  # blocked-ack was web-only. Measured on fe0e73666 before composing: blockedAck
+  # reached hub (8 files) and web (8) but cli ZERO, and the agent-facing MCP tools
+  # are registered in cli (startHappyServer.ts / happyMcpStdioBridge.ts), so no
+  # agent had any path to it. Adds `hapi ack-blocked` plus the ack_blocked MCP
+  # tool, own-session only (it cannot clear another session's block).
+  # RE-THINNED by tooling/meta: feat/2888-ack-blocked @ 34bf39094 sat 3059 commits
+  # behind this tip and conflicted in 25 files as a fat merge; cherry-picking its
+  # 2 commits onto fe0e73666 conflicts in 6, all of them MCP tool-registration
+  # lists where both sides append to the same array. Thin tip:
+  # driver/2888-ack-blocked @ b74b71969 (3 commits vs fe0e73666 — the 2 picks plus
+  # one commit aligning tool-list assertions, which are order-sensitive and come
+  # in three shapes: sorted, registration-order, and the mcp__hapi__-prefixed
+  # output of toClaudeAllowedHapiMcpTools that the branch deliberately leaves be).
+  # ORDER MATTERS: must compose BEFORE driver/blocked-reference-index-2730, which
+  # carries its own copy of this feature plus the `chore: split out #2888` commit
+  # that removes it again (4 ackBlocked files -> 0).
+  # Verified: cli typecheck clean; the 5 affected test files green (123 tests);
+  # full cli suite 7164 pass with one unnamed failure that did not reproduce on a
+  # second run — recorded as unreproduced, not as fixed.
+  # Worktree: ~/coding/hapi/worktrees/2888-ack-blocked (the fat source branch).
+  - branch: driver/2888-ack-blocked
+    sentinel: ACK_BLOCKED_TOOL_NAME
+    sentinel_path: cli/src/modules/ackBlocked/ackBlockedMcp.ts
+
+  # 2026-11-26 blocked-signal census — nothing notifies a session when its blocker
+  # clears. THIS LAYER IS NOT THAT FIX, and the distinction is the point: measured
+  # before composing, its 7 commits touch ZERO product files (hub/web/cli/shared/
+  # relay). Six are docs/plans; one adds the report script. Composing it lands a
+  # live census tool and its write-up, not notify-on-clear behaviour — that code
+  # does not exist on any branch and still has to be written. Queued on the
+  # operator's explicit call with that caveat stated.
+  # The sentinel names the script rather than a producer symbol because there is
+  # no product symbol to name; do not read its presence as the feature being live.
+  # RE-THINNED by tooling/meta: blocked-signal-close-the-loop @ 9c5123e8b was 3440
+  # commits behind the tip. It trial-merged clean even so, but a fat ref is not a
+  # thin layer; its 7 commits cherry-pick onto fe0e73666 with zero conflicts.
+  # Thin tip: driver/blocked-signal-close-the-loop @ 66e2964e4 (2 files).
+  # Worktree: ~/coding/hapi/worktrees/blocked-signal-close-the-loop.
+  - branch: driver/blocked-signal-close-the-loop
+    sentinel: BLOCKING_NOTIFY_STATUSES
+    sentinel_path: scripts/tooling/blocked-sessions-report.mjs
