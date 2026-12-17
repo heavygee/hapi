@@ -106,6 +106,14 @@ import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySumm
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
 const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
+import {
+    createBlockerResolutionSweepState,
+    createGithubIssueFetcher,
+    isBlockerResolutionEnabled,
+    runBlockerResolutionSweep,
+    sessionStillHasBlocker,
+    type BlockerResolutionSweepState,
+} from './blockerResolution'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
 import {
     readAutoBridgeTransientModelErrorsEnabled,
@@ -400,6 +408,8 @@ export class SyncEngine {
     private readonly rpcGateway: RpcGateway
     private readonly overseerEvents: OverseerEventRecorder
     private readonly overseerByNamespace: Map<string, OverseerEntity>
+    /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
+    private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -790,9 +800,10 @@ export class SyncEngine {
         observedAt?: number,
         observedKey?: string,
         /** 'agent' when the CLI/MCP surface cleared its own session's block
-         *  (tiann/hapi#2888). Only changes the ledger posterity record's
+         *  (tiann/hapi#2888); 'hub' when the hub's own blocker-resolution
+         *  sweep cleared it (#2966). Only changes the ledger posterity record's
          *  principal/provenance — never the stored reason/keys shown in the UI. */
-        source?: 'web' | 'agent'
+        source?: 'web' | 'agent' | 'hub'
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -817,12 +828,14 @@ export class SyncEngine {
         const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
         if (!ack) return null
 
-        // The ledger records WHEN THE OPERATOR DECIDED, which is now — not the
+        // The ledger records WHEN THE CLEARER DECIDED, which is now — not the
         // blocker's own timestamp, and not `ack.at`, which is kept monotonic
         // and so may belong to a newer prompt than the one just dismissed.
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
+        // Hub auto-resolution (#2966) reuses this path for status correction
+        // only — same ack chrome, clearedBy: { kind: 'hub' }, never a resume.
         const decidedAt = Date.now()
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
@@ -838,7 +851,11 @@ export class SyncEngine {
                 priorNotify: priorNotify,
                 // Named 'web' by default, set 'agent' only when the CLI/MCP
                 // surface is clearing its own session's block.
-                clearedBy: source === 'agent' ? { kind: 'agent', sessionId } : { kind: 'web' }
+                clearedBy: source === 'agent'
+                    ? { kind: 'agent', sessionId }
+                    : source === 'hub'
+                        ? { kind: 'hub' }
+                        : { kind: 'web' }
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
@@ -4173,6 +4190,58 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
+        // #2966 Variant A: correct stale blocked self-reports when a cited
+        // blocker has cleared. Same tick piggyback as keepalive-idle — no
+        // new scheduler. Status correction only; never auto-resumes.
+        void this.reconcileBlockerResolutions()
+    }
+
+    /**
+     * Read-side blocker-resolution sweep (#2966 Variant A).
+     *
+     * Parses existing notify prose, checks live GitHub / peer state, and
+     * acknowledges via the existing blocked-ack path when every parsed
+     * reference is confidently resolved. Does not persist a durable blocker
+     * reference (no schema) and does not wake the session.
+     *
+     * Piggybacked on the inactivity tick (same comment at expireInactive) —
+     * not a logical part of expiry, shares the 5s cadence to avoid a second
+     * timer. Per-session checks are minutes-scale; see blockerResolution.ts
+     * rate-limit math. Auto-clear reasons use the `auto-resolved:` prefix so
+     * they stay distinguishable from operator acks (known Variant A limit).
+     */
+    private async reconcileBlockerResolutions(): Promise<void> {
+        if (!isBlockerResolutionEnabled()) return
+        const state = this.blockerResolutionSweepState
+        try {
+            await runBlockerResolutionSweep({
+                sessions: this.sessionCache.getSessions(),
+                state,
+                deps: {
+                    // 403/429 → rate_limited; the sweep stamps
+                    // state.githubRateLimitedUntil (30m backoff) and fails closed.
+                    fetchGithubIssue: createGithubIssueFetcher(),
+                    getSession: (sessionId) => this.sessionCache.getSession(sessionId)
+                },
+                getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
+                applyClearance: (clearance) => {
+                    // Ordering guard: never ack a session that has already
+                    // left the blocking footer we evaluated against.
+                    const current = this.sessionCache.getSession(clearance.sessionId)
+                    if (!sessionStillHasBlocker(current, clearance)) return false
+                    const ack = this.acknowledgeSessionBlocked(
+                        clearance.sessionId,
+                        clearance.reason,
+                        clearance.observedAt,
+                        clearance.observedKey,
+                        'hub'
+                    )
+                    return ack != null
+                }
+            })
+        } catch (error) {
+            console.error('[blocker-resolution] sweep failed', error)
+        }
     }
 
     /**
