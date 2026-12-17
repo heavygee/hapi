@@ -4,20 +4,15 @@
  * Thin CLI wrapper around hub/src/upgrade/tunwgPin.ts.
  * Output directory: shared/tools/tunwg/
  *
- * To bump tunwg: change TUNWG_VERSION and TUNWG_LICENSE_COMMIT, then take
- * each asset's sha256 from
- * `gh api repos/tiann/tunwg/releases/tags/<tag> --jq '.assets[] | "\(.name) \(.digest)"'`.
+ * To bump tunwg: change TUNWG_RELEASE_TAG / TUNWG_LICENSE_COMMIT and the
+ * sha256 fields in TUNWG_PINS / TUNWG_LICENSE (lift from upstream
+ * hub/scripts/download-tunwg.ts or `gh api repos/tiann/tunwg/releases/tags/<tag>`),
+ * then verify with a real ensurePinnedTunwgBinary fetch.
  */
 
-import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-    TUNWG_PINS,
-    TUNWG_RELEASE_TAG,
-    assertTunwgDigest,
-    ensurePinnedTunwgBinary,
-} from '../src/upgrade/tunwgPin'
+import { TUNWG_RELEASE_TAG, downloadPinnedTunwgAll } from '../src/upgrade/tunwgPin'
 
 const isWindows = process.platform === 'win32'
 
@@ -32,23 +27,7 @@ async function main(): Promise<void> {
     const toolsDir = join(scriptDir, '..', '..', 'shared', 'tools', 'tunwg')
 
     console.log(`Downloading pinned tunwg binaries (${TUNWG_RELEASE_TAG})...\n`)
-
-    for (const platformKey of Object.keys(TUNWG_PINS) as Array<keyof typeof TUNWG_PINS>) {
-        const pin = TUNWG_PINS[platformKey]
-        const destPath = join(toolsDir, pin.filename)
-        if (existsSync(destPath)) {
-            try {
-                assertTunwgDigest(destPath, pin.sha256)
-                console.log(`Skipping ${pin.filename} (already exists, digest ok)`)
-                continue
-            } catch (error) {
-                console.warn(`Replacing ${pin.filename}: ${error instanceof Error ? error.message : error}`)
-            }
-        }
-        await ensurePinnedTunwgBinary({ toolsDir, platformKey })
-        console.log(`  -> ${pin.filename} (sha256 ok)`)
-    }
-
+    await downloadPinnedTunwgAll({ toolsDir })
     console.log('\nDone!')
 }
 
