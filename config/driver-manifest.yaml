@@ -2450,6 +2450,18 @@ layers:
   # PR branch (upstream/main-based, for review): feat/github-credential-settings.
   # Worktree: ~/coding/hapi/worktrees/github-credential-settings (PR branch),
   #           ~/coding/hapi/worktrees/github-credential-settings-driver (this layer).
-  - branch: driver/github-credential-settings
-    sentinel: startGithubCredentialRecheckTimer
-    sentinel_path: hub/src/config/githubCredential.ts
+  # HELD UNCOMPOSED 2026-12-17 at the layer owner's request (#2969,
+  # /sessions/adb37c1a). Their orchestrator asked to keep a fresh,
+  # not-yet-operator-dogfooded layer out of the soup immediately before a pending
+  # fleet seal. The ask arrived AFTER run 26 had already composed it — a
+  # `- branch:` line committed to fork main IS the compose instruction, and I
+  # rebuilt eleven minutes later. Commented rather than deleted so the entry and
+  # its sentinel survive for whoever un-holds it.
+  # Nothing is wrong with the layer: merged-tip full hub suite 3849 pass / 0 fail
+  # across 279 files, both typechecks clean, and its trial-merge conflicts were
+  # correctly characterised as adjacent-line insertions with both sides kept.
+  # This is sequencing only. UNCOMMENT once the operator has dogfooded it or the
+  # seal has shipped.
+  # - branch: driver/github-credential-settings
+  #   sentinel: startGithubCredentialRecheckTimer
+  #   sentinel_path: hub/src/config/githubCredential.ts
