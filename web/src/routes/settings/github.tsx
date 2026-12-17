@@ -4,7 +4,7 @@ import { ApiError, type GithubCredentialCheckResult, type GithubCredentialStatus
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { getNamespaceFromToken } from '@/lib/namespace'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
