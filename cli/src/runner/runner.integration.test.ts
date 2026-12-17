@@ -907,7 +907,14 @@ if (process.argv[2] === 'runner' && process.argv[3] === 'start-sync') {
    * - Using pkgroll alone: doesn't update compiled configuration.currentCliVersion
    * - Modifying package.json after runner starts: triggers immediate version check on startup
    */
-  it('[takes 1 minute to run] should detect version mismatch and kill old runner', { timeout: 100_000 }, async () => {
+  // This test asserts that a running runner replaces itself when the hub reports a
+  // newer CLI. Deployments that pin runners deliberately set
+  // HAPI_DISABLE_VERSION_HANDOFF=1 (documented in docs/guide/configuration.md and
+  // cli/README.md), and on such a host a live runner answers the probe with its own
+  // version, so the assertion fails for environmental reasons rather than a
+  // regression. Gate it on the same flag the suite already sets for the runners it
+  // spawns (see testEnv above).
+  it.skipIf(process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')('[takes 1 minute to run] should detect version mismatch and kill old runner', { timeout: 100_000 }, async () => {
     // Read current package.json to get version
     const packagePath = path.join(process.cwd(), 'package.json');
     const packageJsonOriginalRawText = readFileSync(packagePath, 'utf8');
