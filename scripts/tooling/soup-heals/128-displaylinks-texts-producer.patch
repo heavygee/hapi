@@ -1,0 +1,191 @@
+# 128-displaylinks-texts-producer
+#
+# Restores the `--text` producer that upstream's #2741 re-cut removed.
+#
+# WHY A HEAL AND NOT A MERGE RESOLUTION: upstream's
+# cli/src/commands/displayLinks.ts (720 lines) is a strict superset of the
+# fork's exports — including six that doctorInlineMedia.ts imports — so the
+# absorb took it wholesale, and the fork's `--text` flag went with it. That left
+# the consumers intact and the producer gone: the renderer
+# (DisplayLinksCopyRow), the export line, the ShareTurnDialog privacy guard, the
+# type fields, the reducer/reconcile equality code and two adapted tests all
+# existed for data nothing could emit. Round 7 of the absorb ledger records that
+# as a half-restored feature, which this seat treats as worse than an absent one.
+#
+# FOUR SEAMS (texts travel CLI -> loopback -> paint; never through the MCP tool,
+# so upstream's parseDisplayLinksToolInput contract is deliberately untouched):
+#   1. parseDisplayLinksArgs   — `--text <value> [title]`, placed BEFORE the
+#      href-required guards because a text card carries no href.
+#   2. the loopback POST body  — carries `texts` only when non-empty.
+#   3. the loopback handler    — forwards `texts: record.texts`; upstream
+#      forwards urls + sessionId only, so without this the payload is accepted
+#      at the socket and silently dropped at the relay.
+#   4. paintDisplayLinks + buildDisplayLinksPayload — validate via
+#      safeParseDisplayTextsInput and emit the key only when non-empty.
+#
+# URL-ONLY PAYLOADS STAY BYTE-IDENTICAL. Every addition is spread-omitted rather
+# than set to undefined: an empty array is truthy, and `texts: undefined`
+# serialises differently — the same trap that made the projection emit
+# "texts": [] and diverge every cross-platform golden fixture.
+#
+# Verified before shipping: typecheck clean in cli/shared/web; shared 992 and
+# web 6048 green; cli's only failure is the quarantined claudeImportGraph flake.
+# Producer chain exercised end to end, including the negative control:
+#   --text VKK gate      -> texts=[{value:VKK,title:gate}]  payload has texts
+#   self --text SECRET   -> sessionArg=self, texts parsed
+#   --text bare          -> texts=[{value:bare}]
+#   https://… Example    -> texts=null, payload has NO texts key   (control)
+#   --text (no value)    -> throws with usage
+diff --git a/cli/src/claude/utils/startHappyServer.ts b/cli/src/claude/utils/startHappyServer.ts
+index c76689c02..015ede32c 100644
+--- a/cli/src/claude/utils/startHappyServer.ts
++++ b/cli/src/claude/utils/startHappyServer.ts
+@@ -57,6 +57,8 @@ import {
+     readDisplayLinksRequestToken,
+ } from '@/claude/utils/displayLinksAuth';
+ import { DISPLAY_LINKS_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
++// FORK: validates `texts` on the loopback path (see paintDisplayLinks).
++import { safeParseDisplayTextsInput } from '@hapi/protocol';
+ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness"
+ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
+ import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
+@@ -186,13 +188,22 @@ function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
+  */
+ export function paintDisplayLinks(
+     client: ApiSessionClient,
+-    args: { urls?: unknown; sessionId?: unknown }
++    args: { urls?: unknown; sessionId?: unknown; texts?: unknown }
+ ): { urlCount: number } {
+     assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
+-    const parsed = parseDisplayLinksToolInput(args);
++    // FORK: `texts` (exact-copy cards) arrive only on the CLI -> loopback path,
++    // never through the MCP tool, so upstream's parseDisplayLinksToolInput
++    // contract is left alone and these are validated separately. A --text
++    // invocation carries no href, so the url parser must be skipped entirely
++    // rather than handed an empty list (it requires at least one).
++    const texts = safeParseDisplayTextsInput(args.texts);
++    const parsed = texts.length > 0 && !Array.isArray(args.urls)
++        ? { urls: [] }
++        : parseDisplayLinksToolInput(args);
+     client.sendAgentMessage(buildDisplayLinksPayload({
+         urls: parsed.urls,
+         id: randomUUID(),
++        ...(texts.length > 0 ? { texts } : {}),
+     }));
+     return { urlCount: parsed.urls.length };
+ }
+@@ -282,6 +293,10 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
+                     const painted = paintDisplayLinks(client, {
+                         urls: record.urls,
+                         sessionId: record.sessionId,
++                        // FORK: forward exact-copy cards. Upstream forwards urls +
++                        // sessionId only, so without this the CLI's --text payload is
++                        // accepted at the socket and silently dropped at the relay.
++                        texts: record.texts,
+                     });
+                     res.writeHead(200, { 'Content-Type': 'application/json' });
+                     res.end(JSON.stringify({
+diff --git a/cli/src/commands/displayLinks.ts b/cli/src/commands/displayLinks.ts
+index a864b3f63..309c1d5a5 100644
+--- a/cli/src/commands/displayLinks.ts
++++ b/cli/src/commands/displayLinks.ts
+@@ -96,6 +96,14 @@ type ParsedDisplayLinksArgs = {
+     sessionArg: string | null
+     href: string
+     title?: string
++    /**
++     * FORK: exact-copy text cards. Upstream's #2741 re-cut dropped `texts`
++     * entirely; this tree keeps them (DisplayText has 5 live consumers, a
++     * renderer, an export path and a ShareTurnDialog privacy guard). They never
++     * travelled through the MCP tool even in the fork — only CLI -> loopback ->
++     * paint — so `parseDisplayLinksToolInput` (upstream's contract) is untouched.
++     */
++    texts?: Array<{ value: string; title?: string }>
+ }
+ 
+ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
+@@ -103,6 +111,24 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
+         return { help: true, sessionArg: null, href: '' }
+     }
+ 
++    // FORK: `--text <value> [title]` paints an exact-copy card and takes NO href.
++    // Placed before the href-required guards below, which would otherwise reject it.
++    const textIndex = args.findIndex((arg) => arg === '--text')
++    if (textIndex !== -1) {
++        const value = args[textIndex + 1]
++        if (value === undefined || value === '' || value.startsWith('--')) {
++            throw new Error('--text needs a value; usage: hapi display-links [<session>|self] --text <value> [title]')
++        }
++        const textTitle = args[textIndex + 2]
++        const sessionArg = textIndex > 0 ? (args[0] ?? null) : null
++        return {
++            help: false,
++            sessionArg,
++            href: '',
++            texts: textTitle ? [{ value, title: textTitle }] : [{ value }],
++        }
++    }
++
+     if (args.some((arg) => arg === '--href' || arg.startsWith('--href='))) {
+         throw new Error('href is positional; usage: hapi display-links [<session>|self] <href> [title]')
+     }
+@@ -636,9 +662,14 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
+         return
+     }
+ 
+-    const toolArgs = parseDisplayLinksToolInput({
+-        urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
+-    })
++    // FORK: a `--text` invocation carries no href, so upstream's url parser (which
++    // requires at least one) must be skipped rather than fed an empty list.
++    const forkTexts = parsed.texts ?? []
++    const toolArgs = parsed.href
++        ? parseDisplayLinksToolInput({
++            urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
++        })
++        : { urls: [] as ReturnType<typeof parseDisplayLinksToolInput>['urls'] }
+ 
+     assertLocalDisplayLinksTarget(parsed.sessionArg)
+     // Normalize once (trim + strip trailing /) and reuse for auth + session GETs.
+@@ -683,6 +714,8 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
+         localToken,
+         {
+             urls: toolArgs.urls,
++            // FORK: omit when empty so url-only payloads stay byte-identical to upstream.
++            ...(forkTexts.length > 0 ? { texts: forkTexts } : {}),
+             sessionId,
+         },
+         () => readDisplayLinksToken(sessionId),
+diff --git a/shared/src/displayLinks.ts b/shared/src/displayLinks.ts
+index a2e6c05e2..d72cd09b6 100644
+--- a/shared/src/displayLinks.ts
++++ b/shared/src/displayLinks.ts
+@@ -70,6 +70,9 @@ export type DisplayLinksPayload = {
+     type: typeof DISPLAY_LINKS_PAYLOAD_TYPE
+     urls: DisplayLink[]
+     id: string
++    /** FORK: exact-copy cards. Absent on url-only payloads so the wire stays
++     *  byte-identical to upstream for everything that does not use them. */
++    texts?: DisplayText[]
+ }
+ 
+ /**
+@@ -351,11 +354,18 @@ export function safeParseDisplayLinksInput(input: unknown): DisplayLink[] {
+ export function buildDisplayLinksPayload(args: {
+     urls: DisplayLink[]
+     id: string
++    /** FORK: omitted when empty — see DisplayLinksPayload.texts. */
++    texts?: DisplayText[]
+ }): DisplayLinksPayload {
+     return {
+         type: DISPLAY_LINKS_PAYLOAD_TYPE,
+         urls: args.urls,
+         id: args.id,
++        // FORK: spread-omit rather than `texts: args.texts`, so a url-only payload
++        // has no `texts` KEY at all. `texts: undefined` would serialise differently
++        // and diverge every cross-platform golden fixture (same trap the projection
++        // hit: an empty array is truthy, so withOptional alone emitted "texts": []).
++        ...(args.texts && args.texts.length > 0 ? { texts: args.texts } : {}),
+     }
+ }
+ 

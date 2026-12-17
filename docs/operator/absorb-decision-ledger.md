@@ -981,7 +981,7 @@ seat's own standard — a half-restored feature is worse than an absent one —
 that is not a finished state, and it was NOT a deliberate choice: it is a
 consequence of taking the producer's file wholesale for its unrelated exports.
 
-**Owed: heal 128, restoring the producer path.** Four points:
+**LANDED as heal `128-displaylinks-texts-producer.patch`** (same day). Four points:
 1. `parseDisplayLinksArgs` — accept `--text <value> [title]`, return `texts`.
 2. `handleDisplayLinksCommand` — include `texts` in the loopback POST body.
 3. the loopback handler in `startHappyServer.ts` — forward `texts: record.texts`
@@ -989,8 +989,12 @@ consequence of taking the producer's file wholesale for its unrelated exports.
 4. `paintDisplayLinks` — accept `texts`, parse with
    `safeParseDisplayTextsInput`, include them in the painted record.
 
-Not authored in this round because the rebuild was mid-`--verify` in the remat
-worktree and editing it then would corrupt the run.
+Authored once the rebuild finished. Applies cleanly to the composed tip
+(`f608c9408`, rc=0 for all three files) — note the first apply-check was run in
+PRIMARY and reported a conflict, which was the wrong baseline: the heal targets
+the post-merge WIP, where upstream's file lives, not fork main's version.
+Verified end to end with a negative control (url-only payloads emit no `texts`
+key at all), so the cross-platform fixtures are unaffected.
 
 **If the operator would rather follow upstream and drop text cards**, the
 inverse is also now cheap and is the permanently cheaper option: delete the 5
