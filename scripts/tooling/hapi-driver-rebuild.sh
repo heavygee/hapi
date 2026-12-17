@@ -498,7 +498,20 @@ if [[ -d "$HEAL_DIR" ]]; then
                 # 109/111/112 were applied and then reverted on every remat, which
                 # is why the Garden/XR chip stayed missing from promoted tips while
                 # its heal looked healthy (2026-11-24).
-                heal_files=$(grep -E '^\+\+\+ b/' "$patch" | sed 's|^+++ b/||')
+                # `|| heal_files=''` is load-bearing, not defensive noise. A heal
+                # that DELETES a file has `+++ /dev/null` and no `+++ b/` line at
+                # all, so this grep matches nothing and returns 1 — and under the
+                # `set -euo pipefail` at the top of this script that status
+                # propagates out of the command substitution to the assignment and
+                # kills the whole rebuild. Silently: no message, no rollback, the
+                # log simply stops mid-loop with earlier heals already committed to
+                # the WIP. That is how heal 122 — the first heal to delete a file —
+                # ended run 17 on 2026-12-17, and the symptom read as a crash in
+                # git rather than a shell-option interaction. Empty heal_files is
+                # the right answer for a pure deletion: the `-n` guard below then
+                # skips the marker check, because a file that is gone cannot carry
+                # markers.
+                heal_files=$(grep -E '^\+\+\+ b/' "$patch" | sed 's|^+++ b/||') || heal_files=''
                 if [[ -n "$heal_files" ]] && git -C "$REMAT" grep -lE '^<<<<<<< |^>>>>>>> ' -- $heal_files >/dev/null 2>&1; then
                     if [[ "$REMAT_MODE" == "tip-forward" ]]; then
                         echo "  WARN: skip $(basename "$patch") (left conflict markers; tip-forward)"
