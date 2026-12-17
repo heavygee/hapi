@@ -151,6 +151,18 @@ Watch-activate: operator external shell only — [`watch-activate-driver.md`](./
 | **`hapi-verify-web-dist`** | after every `--build-web` | Merged `web/src` strings in live `web/dist` |
 | **`hapi-restart-hub`** | after hub/cli/shared rebuild | Live processes loaded new code |
 | Operator proof | feature-specific | Works on `:3006` |
+| **Merged-tree verify** | PR tip far behind its base, before dogfood / self-merge | The **landable artefact** builds — a clean trial merge proves no *textual* conflict, never that the result compiles |
+
+**Merged-tree verify (promoted 2026-12-17 from [#2735 exit reflection](../plans/retros/2026-12-17-open-loops-detector-2735-exit.md)):** when a PR tip is well behind its base, the dogfood evidence and CI were earned against a tree that is **not** the one the merge creates. `git merge-tree --write-tree` exiting 0 means no conflict markers; it says nothing about whether the merged result typechecks or passes. So before merging on an elapsed `dogfooded` grant:
+
+```bash
+git merge <base> --no-edit          # in the worktree, absorb the gap locally
+bun install && bun run typecheck    # then the suites for the packages the PR touches,
+                                    # per-package — the root `bun run test` &&-chains
+git reset --hard <pr-tip>           # discard the local absorb; merge the PR tip untouched
+```
+
+This keeps the **tip-matched review** intact *and* proves the landable artefact. A non-green merged tree is a finding about **decayed dogfood evidence**, not an obstacle to route around. Precedent: #2735 (121 behind, typecheck + 35 tests green) and #2741 (35 behind, typecheck + 319 tests green, hub suite skipped on the stated and verified basis that the diff touches zero `hub/src` files).
 
 **Split ownership (operator 2026-10-13):** feature peer owns the **layer tip + manifest edit**; **Meta tooling** owns **compose** (`hapi-driver-rebuild`). Peers do not self-serve remat — they ping Meta (see § Soup promotion).
 
