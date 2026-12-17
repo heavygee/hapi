@@ -84,7 +84,6 @@ ARTIFACT_KEY="$RETRO"
 [[ -n "$SKIP" ]] && ARTIFACT_KEY="skip:$SKIP"
 HASH=$(printf '%s' "$ARTIFACT_KEY" | sha256sum | awk '{print $1}')
 PR_PART="${PR:-0}"
-IDEM="exit-reflection:${SESSION_ID}:${PR_PART}:${HASH}"
 # The ROLE is part of the dedupe identity, not decoration. Canon requires TWO
 # emits per reflection — the peer's on writing the retro (judgment defaults
 # `pending`) and Meta's judgment (`--judgment applied`). Keyed on session+PR
@@ -108,6 +107,17 @@ case "$JUDGMENT" in
     applied|none) ROLE="meta" ;;
     *)            ROLE="peer" ;;
 esac
+# BOTH keys carry the role. The hub dedupes on idempotencyKey — the store's
+# getByIdempotencyKey/findByIdempotencyKey is what returns `deduped` — so roling
+# only the dedupeKey (my first attempt at this fix) changed nothing: IDEM was
+# still session+PR+content-hash, identical for both emitters whenever the retro
+# text is identical, which is the normal case when Meta judges a retro it did not
+# rewrite. That also explains why two reflections with identical flags behaved
+# differently minutes apart: the hash derives from the artifact text, so a Meta
+# emit whose text happened to differ got a fresh row while an identical one was
+# suppressed. The observable symptom was a tool printing judgment=applied while
+# the stored row kept "Meta bar: pending".
+IDEM="exit-reflection:${SESSION_ID}:${PR_PART}:${ROLE}:${HASH}"
 DEDUPE="exit-reflection:${SESSION_ID}:${PR_PART}:${ROLE}"
 
 # Taxonomy (plan): skip/none → completed + attention 0 unless Meta marked applied
