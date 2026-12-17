@@ -28,6 +28,32 @@ set -euo pipefail
 
 export GH_HOST=github.com
 
+# Match the estate's own runner environment. Automatic version handoff (a runner
+# replacing itself when the hub reports a newer CLI) is disabled estate-wide by
+# deliberate policy — set in ~/.config/systemd/user/hapi-runner.service, in
+# hapi-runner-oos.service.d/{10-resilience,soup-handoff}.conf ("soup hosts must
+# not chase hub"), in hapi-runner-stars.service, in
+# hapi-hub-oos.service.d/50-soup-primary-layer-b.conf, and prescribed 3x in
+# docs/operator/runner-systemd.md.
+#
+# runner.integration.test.ts is the test FOR that behaviour, so on this box it
+# failed deterministically: it asserts the handoff version and instead received
+# 0.37.3, the live estate CLI version, because a production runner is alive to
+# answer. Not a flake — reproducible on an unedited tip.
+#
+# The test ships `it.skipIf(process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')`
+# (runner.integration.test.ts:917) for exactly this case, and the suite already
+# sets the same variable for its own spawned child at :278 — the outer process
+# simply never got it. Supported knob, documented in docs/guide/configuration.md
+# and cli/README.md; not a waiver.
+#
+# COVERAGE COST, stated rather than hidden: fork CI no longer exercises the
+# version-handoff path at all. That is a real loss and it is already this
+# estate's posture everywhere. The loss stays auditable because skipIf reports a
+# skipped count rather than vanishing. If that path ever needs coverage again it
+# wants a dedicated quiet box with no live runner, not this harness.
+export HAPI_DISABLE_VERSION_HANDOFF=1
+
 REPO="${HAPI_LOCAL_CI_REPO:-heavygee/hapi}"
 ROOT="${HAPI_LOCAL_CI_ROOT:-/work/hapi-local-ci}"
 STATE="${HAPI_LOCAL_CI_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/hapi-local-ci}"
