@@ -297,3 +297,30 @@ for a category — and it was written into this file as fact within the hour.
 Before claiming a launcher/environment asymmetry, find a run on each path and
 compare their suite logs; an environ sample from one process is not that.
 
+### The handoff export does NOT fix upstream-based PR tips
+
+`bcd137f36` exports `HAPI_DISABLE_VERSION_HANDOFF=1` so the version-mismatch test
+takes its `skipIf` branch. **That guard is fork-local.**
+
+```
+fork origin/main :917   it.skipIf(process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')(…)
+upstream/main    :910   it('[takes 1 minute to run] should detect version mismatch…', …)
+```
+
+So the export only helps tips that **carry** the guard — fork-main SHAs. A
+cold-review stage PR branched from `upstream/main` still runs the test and still
+fails it deterministically, because a live `0.37.3` runner answers the assertion.
+Verified 2026-12-17 on `1152b1b6f` after the fix: e2e and units green, that test
+executed and failed. The green run quoted as proof (`d0c978985`) was a fork-main
+SHA; it proved the propagation, not the coverage of the fix.
+
+**Do not "fix" this with a harness-side file or test-name exclusion.** That makes
+the gate green by making the loss unobservable — there is no skipped count for a
+test that was filtered out — and excluding the file costs the other 24 runner
+lifecycle tests. The whole reason `skipIf` is acceptable is that it reports
+`2 skipped`.
+
+The real fix is to get the guard onto the tip: it gates an env var upstream
+already documents (`docs/guide/configuration.md`, `cli/README.md`) and already
+sets for its own spawned child at `:278`, so it is an upstream change, not a
+fork shim.
