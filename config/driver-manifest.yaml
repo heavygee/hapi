@@ -634,7 +634,27 @@ layers:
   # #1273 layer above (now DROPPED / merged as #1274), so this should merge clean under the pin.
   # Drop when upstream PR merges.
   # Worktree: ~/coding/hapi/worktrees/fue-app-shell-onboarding @ feat/fue-app-shell-onboarding
+  # SENTINEL ADDED 2026-12-17 after a measured content loss. This layer had NO
+  # sentinel, and that is exactly how it lost 4 of its 6 composer FUEs silently:
+  # fe4547483 IS an ancestor of the tip (so the layer reads as composed) while
+  # its content in ComposerButtons.tsx is gone — overwritten by upstream's later
+  # rewrites of that file (#2684 Queue/Steer, #2620 chat shortcuts). Ancestry
+  # containment is not presence, and with no sentinel nothing said so.
+  # LOST, confirmed by diffing fe4547483 against the tip: the wrapper components
+  # PerSessionSettingsButton / SwitchToRemoteButton / ScheduleButton and their
+  # ids composer-per-session-settings / composer-switch-remote /
+  # composer-schedule-send, plus the voice-start morph FUE. The buttons now
+  # render as plain inline <button>s with no useFue/FueDot/FueCallout at all.
+  # SURVIVING: scratchlist-toggle, composer-terminal-to-agent,
+  # session-outline-toggle, and the 3-step shell tour.
+  # The sentinel below names a SURVIVOR deliberately — a sentinel must name
+  # something present or the gate blocks every remat. Add sentinels for the
+  # three lost ids once they are re-grafted onto upstream's current
+  # ComposerButtons.tsx; until then this guards only the layer's core.
+  # Loss predates the 2026-12 absorb: b4042ac94 already lacked them.
   - branch: feat/fue-app-shell-onboarding
+    sentinel: session-outline-toggle
+    sentinel_path: web/src/components/SessionHeader.tsx
 
   # DROPPED 2026-08-04: feat/in-progress-section-optional MERGED as tiann/hapi#1350
   # (Fixes #1347 — optional pin In progress, default off)
@@ -691,20 +711,19 @@ layers:
   # - branch: driver/garden-voice-orb-routing
 
 
-  # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392
-  # (Fixes #1384; was PARKED for tip-forward proper-lockfile; squash tip 28df974ed)
-
-  # DROPPED 2026-08-07: feat/storage-usage-pie-chart — MERGED as tiann/hapi#1383
-  # (was active soup layer; tip-forward would re-absorb squash tip incorrectly)
-
-  # DROPPED 2026-08-07: feat/session-attention-filter — MERGED as tiann/hapi#1400 (Fixes #1394)
-
-  # tiann/hapi#1395 — session header project/path (sidebar-style display name; default on).
-  # Extends #1267 configurable header metadata. Web-only. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
-  # Worktree: ~/coding/hapi/worktrees/session-header-project-path @ feat/session-header-project-path
-  # Tip: 888b382ed (origin/feat/session-header-project-path)
-  - branch: feat/session-header-project-path
+  # DROPPED 2026-12-17: feat/session-header-project-path — the layer became a
+  # NO-OP. Measured: the branch @ 888b382ed is a strict ANCESTOR of tip
+  # 94b8cc729, 0 unique commits and 0 differing product files, and the tip
+  # already renders sessionHeader.project (4 refs in web/src). Its content
+  # reached the tree through the fork-main absorb, not through this layer, so
+  # every remat was merging a branch whose changes were already present.
+  # Upstream tiann/hapi#1395 was already CLOSED via upstream #1635; the layer
+  # author confirmed no behavioural difference, commented the absorb on that
+  # issue, and deleted origin/feat/session-header-project-path.
+  # Note for the pattern: its own entry carried "do NOT open upstream PR until
+  # operator dogfood OK on :3006" and the feature shipped WITHOUT that gate
+  # being cleared — it arrived via upstream instead. A dogfood hold does not
+  # hold anything once upstream ships the same behaviour.
 
   # DROPPED 2026-08-08: driver/web-pinned-sessions MERGED as tiann/hapi#1115
   # (3da9f7780). Was: persistent project/global pinned sessions (pin→v22 dual columns).
@@ -713,11 +732,30 @@ layers:
   # (bdf8da1d5a84). Was: preserve composer drafts across inactive resume.
 
   # tiann/hapi#1403 — expanded composer: plain Enter = newline (Ctrl/Cmd+Enter sends).
-  # Web-only. Collapsed still honors composerEnterBehavior. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Web-only. Collapsed still honors composerEnterBehavior.
+  # DOGFOODED 2026-12-17 on :3006 (session f34d2f74) — expanded Enter=newline + collapsed Enter=send.
+  # Upstream PR: tiann/hapi#2968 (label dogfooded). Tip rebased: 282fead02.
   # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
-  # Tip: 9011417f0 (origin/feat/composer-expand-enter-newline)
-  - branch: feat/composer-expand-enter-newline
+  # REPOINTED 2026-12-17: was `feat/composer-expand-enter-newline`. That branch
+  # was rebased onto current upstream/main for upstream PR tiann/hapi#2968, which
+  # changed its lineage and broke the soup merge — remat run 23 failed with
+  # CONFLICT (add/add) on HappyComposer.expandEnter.test.tsx and CONFLICT
+  # (content) on HappyComposer.tsx. The add/add is the tell: the soup already
+  # carries the pre-rebase copy of that file, so the rebased branch re-adds it
+  # from a different lineage. Live tip was left UNCHANGED at 94b8cc729.
+  # Measured both refs against the tip: pre-rebase 9011417f0 trial-merges CLEAN
+  # (0 conflicts); the rebased tip conflicts in 2 files. So the manifest now
+  # tracks `driver/1403-composer-expand-enter` @ 9011417f0 — same content, soup
+  # lineage — and the upstream PR keeps its own rebased branch.
+  # THIS IS A HOLDING FIX, not the end state: the layer owner should re-thin onto
+  # the current soup tip so the manifest tracks one lineage again. Until then the
+  # soup and the PR carry the same change on two different bases.
+  # The general trap, worth naming: rebasing a composed layer's branch for an
+  # upstream PR silently breaks the soup, because the manifest tracks the BRANCH
+  # NAME and a rebase moves it to a lineage the soup has never seen. DOGFOODED
+  # 2026-12-17 and PR-opened is good work; the rebase that followed is what broke
+  # the kitchen, and nothing warned about it.
+  - branch: driver/1403-composer-expand-enter
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
@@ -2295,3 +2333,35 @@ layers:
   - branch: driver/2966-blocker-resolution
     sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
     sentinel_path: hub/src/sync/blockerResolution.ts
+
+  # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
+  # left queued. Two things in one layer because they touch the same module.
+  # SEAM: ensurePinnedTunwgBinary had no injection point, so 5 of the 7 cases in
+  # upstream's excised hub/scripts/download-tunwg.test.ts could not be ported —
+  # they drive a fake fetch. Adds ensureVerifiedPinnedFile + fetchImpl
+  # (temp+rename, fails closed without clobbering the destination) and ports all
+  # five: pinned-tag-never-releases/latest, keeps a matching file without
+  # downloading, replaces a mismatched file, keeps a mismatched file when the
+  # replacement also mismatches, and all-platforms-plus-licence. Coverage on
+  # hub/src/upgrade/tunwgPin.test.ts goes 3 -> 8. THE COVERAGE DEBT RECORDED
+  # AGAINST HEAL 122 IS NOW PAID; the heal itself is still needed, because
+  # upstream's test targets a module this fork relocated.
+  # PIN: v26.01.13+359bfa2 -> v26.08.03+122a6d0, seven months of catch-up.
+  # I had flagged this as needing digests recomputed from the release assets.
+  # That was WRONG and is corrected here: upstream already publishes the sha256
+  # for all five assets and its platform keys match this fork's exactly, so it
+  # is a transcription. I re-verified all five against
+  # origin/main:hub/scripts/download-tunwg.ts independently of the author.
+  # Not merely transcribed — VERIFIED AGAINST THE REAL ASSET. A live
+  # ensurePinnedTunwgBinary run for x64-linux fetched 11444386 bytes and hashed
+  # to c1a7e08d...5635768, matching upstream's published digest. That matters
+  # because a wrong digest is caught at fetch time by assertTunwgDigest, so the
+  # pin's whole value is that it fails closed.
+  # NOT an upstream PR: hub/src/upgrade/ does not exist on upstream/main, so the
+  # seam cannot be offered there in this location. Fork PR heavygee/hapi#391.
+  # Verified on the composed tip: hub typecheck clean, tunwgPin 8 pass / 0 fail.
+  # RE-THINNED onto the live tip: driver/tunwg-seam-and-pin @ acb40edfd (1 commit).
+  # Worktree: ~/coding/hapi/worktrees/tunwg-seam-and-pin.
+  - branch: driver/tunwg-seam-and-pin
+    sentinel: ensureVerifiedPinnedFile
+    sentinel_path: hub/src/upgrade/tunwgPin.ts
