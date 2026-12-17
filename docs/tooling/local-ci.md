@@ -154,6 +154,7 @@ Diagnose with **one status count plus one grep**:
 | `statuses=0` | **defer** | Never started. `hapi-local-ci.sh:237-243` sees `hapi-driver-status` exit 75 (busy), prints `defer … retrying next tick` and returns **before** the `pending` post at `:143` — the silence is deliberate and commented at `:225` ("Deliberately BEFORE any post_status"). |
 | `statuses=1` (`pending`) **+ `exit=143`** in the job log | **supersession** | It started and was **SIGTERMed by a successor** taking the same `local-ci-<pr>` job key. It then *tried* to record the failure and the framework **rejected the write**: `failed to mark job failed: Job run mismatch: expectedRunId does not match the current run`. Not unreported — refused. |
 | `statuses=2` | ran and reported | Normal: `pending` then `success`/`failure`. |
+| `statuses=2` **`failure` at a step whose test file no longer exists** | false red | A named filter outliving its file. vitest exits 1 on "No test files found", so after `set -e` landed (`a72152ff7`) every tip that cleared unit suites went red there. Found 2026-12-17 for `cli/src/codex/utils/codexMcpProxy.test.ts`, deleted upstream in `175b768ff`; fixed in `97c0cf6fb`. **Do not re-add named test-file filters to this script** — a path is a claim about another repo's layout, and it fails closed-looking (red) rather than absent. |
 
 ```bash
 gh api "repos/heavygee/hapi/commits/<sha>/statuses" --jq 'length'
