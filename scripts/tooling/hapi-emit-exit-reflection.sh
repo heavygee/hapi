@@ -85,7 +85,30 @@ ARTIFACT_KEY="$RETRO"
 HASH=$(printf '%s' "$ARTIFACT_KEY" | sha256sum | awk '{print $1}')
 PR_PART="${PR:-0}"
 IDEM="exit-reflection:${SESSION_ID}:${PR_PART}:${HASH}"
-DEDUPE="exit-reflection:${SESSION_ID}:${PR_PART}"
+# The ROLE is part of the dedupe identity, not decoration. Canon requires TWO
+# emits per reflection — the peer's on writing the retro (judgment defaults
+# `pending`) and Meta's judgment (`--judgment applied`). Keyed on session+PR
+# alone they collide, so Meta's emit deduped against the peer's and was silently
+# suppressed: the tool printed `judgment=applied` from its own local variable
+# while the stored row kept `Meta bar: pending` forever, because SUMMARY is only
+# written when the event is created, not on a dedupe hit.
+# One key standing in for two distinct facts — "a reflection was written" and
+# "Meta judged it" — failing silently, in the tool whose whole job is closing
+# that loop. Found by the Meta PR watcher while closing Gate A' on #2735.
+# NOTE this does NOT clear the back-catalogue: rows already written with
+# judgment=pending also carry operatorActionRequired=1, and nothing retroactively
+# clears them. Doing that needs dedupe-hit UPDATE semantics (summary, judgment,
+# attentionCandidate, operatorActionRequired) hub-side — /api/system-events has
+# no PATCH route today — or an improve-loop query that prefers the meta row.
+# Role comes from the judgment VALUE, not from whether --judgment was passed:
+# the peer's skip path passes `--judgment skip` explicitly (see usage above), so
+# "was the flag given" does not separate the two emitters. `pending` and `skip`
+# are peer states; `applied` and `none` are Meta's verdict on the retro.
+case "$JUDGMENT" in
+    applied|none) ROLE="meta" ;;
+    *)            ROLE="peer" ;;
+esac
+DEDUPE="exit-reflection:${SESSION_ID}:${PR_PART}:${ROLE}"
 
 # Taxonomy (plan): skip/none → completed + attention 0 unless Meta marked applied
 # promote ≠ none → attention 1; operatorActionRequired while judgment=pending
