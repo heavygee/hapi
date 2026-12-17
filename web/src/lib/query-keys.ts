@@ -65,4 +65,5 @@ export const queryKeys = {
     sessionSystemEvents: (sessionId: string, filter: string) => ['session-system-events', sessionId, filter] as const,
     features: ['features'] as const,
     kitchenStatus: ['kitchen-status'] as const,
+    githubCredential: ['github-credential'] as const,
 }

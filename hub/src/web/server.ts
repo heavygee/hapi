@@ -49,6 +49,7 @@ import { createVoiceRoutes } from './routes/voice'
 import { createSystemEventsRoutes } from './routes/systemEvents'
 import { createInboxItemsRoutes } from './routes/inboxItems'
 import { createOverseerRoutes } from './routes/overseer'
+import { createGithubCredentialRoutes } from './routes/githubCredential'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createWorkGraphRoutes } from './routes/workGraph'
 import { createHapiInlineRoutes } from './hapi-inline/routes'
@@ -487,6 +488,7 @@ export function createWebApp(options: {
     app.route('/api', createSystemEventsRoutes(options.getSyncEngine))
     app.route('/api', createInboxItemsRoutes(options.getSyncEngine))
     app.route('/api', createOverseerRoutes(options.getSyncEngine))
+    app.route('/api', createGithubCredentialRoutes({ dataDir: configuration.dataDir }))
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))
     app.route('/api', createDoctorRoutes(options.getSyncEngine))

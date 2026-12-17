@@ -225,6 +225,28 @@ export class ApiError extends Error {
     }
 }
 
+export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
+
+export interface GithubCredentialCheck {
+    result: GithubCredentialCheckResult
+    login: string | null
+    /** ISO 8601, or null when GitHub reported no expiry. */
+    expiresAt: string | null
+    visibleRepoCount: number | null
+    visibleRepos: string[]
+    hasMoreRepos: boolean
+    classicScopes: string[] | null
+    error: string | null
+    checkedAt: string
+}
+
+export interface GithubCredentialStatus {
+    configured: boolean
+    hint: string | null
+    broadScopeWarning: boolean
+    check: GithubCredentialCheck | null
+}
+
 // Chunk the visible-session scope so one oversized POST body cannot be rejected
 // outright. The hub refuses a scope it cannot serialize ("sessionIds too large",
 // 400) — this is the client half: split, fire in parallel, merge back into one
@@ -1997,6 +2019,29 @@ export class ApiClient {
         return await this.request('/api/voice/transcription/credentials', {
             method: 'PUT',
             body: JSON.stringify(update),
+        })
+    }
+
+    async fetchGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential')
+    }
+
+    async setGithubCredential(token: string): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'PUT',
+            body: JSON.stringify({ token }),
+        })
+    }
+
+    async clearGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'DELETE',
+        })
+    }
+
+    async recheckGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential/recheck', {
+            method: 'POST',
         })
     }
 
