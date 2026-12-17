@@ -100,6 +100,46 @@ detector keyed on text will match them.
 | `hapi-meta-daily.sh` ✅ queue split on chip phrases | **FIXED** (below) |
 | `hapi-cull-orphan-test-hubs.sh:144` | checked — **not exploitable** |
 | `lib/driver-remat-hold.sh:397` lease liveness | **left, bounded** (below) |
+| `lib/driver-dist-guard-patterns.sh:55` rebuild-without-`--build-web` | **FOUND 2026-12-17, not yet fixed** (below) |
+
+### Found 2026-12-17: the sixth instance, in a file this sweep already fixed
+
+This sweep narrowed the *stack-switch* class in
+`lib/driver-dist-guard-patterns.sh` to invocation. It did not touch the
+**rebuild-without-`--build-web`** class twelve lines earlier in the same file,
+and that class has the same defect in milder form:
+
+```sh
+if printf '%s' "$lc" | grep -qE '(^|[[:space:]|&;])hapi-driver-rebuild([[:space:]]|$)'; then
+    if ! printf '%s' "$lc" | grep -qF -- '--build-web'; then
+```
+
+The boundary anchors look like a narrowing, and they are — they rule out
+`foo-hapi-driver-rebuild-bar`. What they cannot rule out is the tool name in
+**argument** position, because after a space an argument is indistinguishable
+from a command. `pgrep -f hapi-driver-rebuild` is refused as "a full manifest
+rebuild", and so is any `grep`, `echo`, comment or loop list naming the tool
+without `--build-web` beside it.
+
+Hit live while this seat was checking whether a rebuild was still running
+during the 2026-12 absorb — a read-only liveness probe, refused as a production
+mutation. The guard's own note ("re-run the operation as a single minimal
+command") is what unblocked it, which is the note earning its place; the fix was
+to ask `hapi-driver-status` instead, which is the better probe anyway.
+
+**Deliberately not fixed in the same turn it was found.** The remedy is the one
+already written for the sibling class — match command position after stripping
+env assignments and wrappers — but this is a production safety guard whose
+failure mode on the permissive side is the #921 partial-merge disaster it
+exists to prevent. It gets its own red/green pass, not a side edit during an
+absorb with a rebuild in flight.
+
+The generalisable bit, which is why this is worth a section rather than a row:
+**a guard narrowed once is not a narrowed guard.** The 2026-12-11 pass fixed
+the class that had just bitten and left its neighbour in the same file, exactly
+as the 2026-11-29 pass had narrowed the git class and left the stack-switch
+class for this sweep to find. Each pass fixes the instance that produced the
+incident. Enumerate every class in the file instead.
 
 ### Fixed: a queue split keyed on display text
 
