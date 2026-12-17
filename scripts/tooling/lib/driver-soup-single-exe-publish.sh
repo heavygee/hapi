@@ -365,6 +365,31 @@ driver_soup_single_exe_publish_github_release() {
         return 1
     fi
 
+    # POST-CONDITION: a successful upload is not a published release. On
+    # 2026-12-17 the publish step hit HTTP 500 after all 7 assets had uploaded,
+    # the draft cleanup ALSO 500'd, and the retry then printed "mirror OK" with
+    # rc=0 while the release was still a DRAFT and /releases/latest still
+    # resolved to the PREVIOUS tag. Consumers fetch
+    # releases/latest/download/..., so a draft mirror serves the old soup while
+    # the tool reports success — the silent half of "a promote that publishes
+    # nothing". This file already knows drafts can orphan (see the
+    # delete-then-recreate note and the orphaned-draft healing below); the OK
+    # path just never checked. Assert the outcome, don't assume it.
+    if [[ "$(gh release view "$tag" --repo "$repo" --json isDraft -q '.isDraft' 2>/dev/null)" == "true" ]]; then
+        echo "soup-artifact: release $tag uploaded but still DRAFT — publishing"
+        if ! gh release edit "$tag" --repo "$repo" --draft=false >/dev/null 2>&1; then
+            echo "ERROR: soup-artifact: $tag is a DRAFT and could not be published." >&2
+            echo "       Assets are uploaded but releases/latest still serves the previous tag." >&2
+            echo "       Fix: gh release edit $tag --repo $repo --draft=false" >&2
+            return 1
+        fi
+    fi
+    _latest_tag="$(gh api "repos/${repo}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+    if [[ -n "$_latest_tag" && "$_latest_tag" != "$tag" ]]; then
+        echo "WARNING: soup-artifact: releases/latest is '$_latest_tag', not '$tag' —" >&2
+        echo "         download/latest consumers will fetch the older soup." >&2
+    fi
+
     echo "soup-artifact: GitHub Releases mirror OK"
     echo "soup-artifact: latest linux x64: https://github.com/${repo}/releases/latest/download/hapi-linux-x64-baseline"
     echo "soup-artifact: manifest: https://github.com/${repo}/releases/latest/download/manifest.json"
