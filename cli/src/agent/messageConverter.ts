@@ -177,13 +177,17 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
             };
         case 'error':
             return { type: 'error', message: message.message };
-        case 'turn_complete':
-            // Hub-visible settlement for specific call ids (derivedToolWork /
-            // archive). Chat normalize returns null for this type (no UI row).
-            // Scope by settledCallIds so an OpenCode parent cancel cannot
-            // close a still-running child tool call that landed earlier.
-            // childSessionId/childStatus keep Archive blocked while a child is
-            // running between tool calls (#2668).
+        case 'turn_complete': {
+            // Hub-visible settlement / child-lifecycle markers only. ACP emits
+            // stopReason on every normal turn — storing those blank markers
+            // would burn TOOL_CALL_UPSERT_LOOKBACK slots with no archive value
+            // (#2668 Major A). Chat normalize already returns null (no UI row).
+            const hasSettlement = Boolean(
+                (message.settledCallIds && message.settledCallIds.length > 0)
+                || message.childSessionId
+                || message.childStatus
+            )
+            if (!hasSettlement) return null
             return {
                 type: 'turn-complete',
                 stopReason: message.stopReason,
@@ -193,7 +197,8 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
                     : {}),
                 ...(message.childSessionId ? { childSessionId: message.childSessionId } : {}),
                 ...(message.childStatus ? { childStatus: message.childStatus } : {}),
-            };
+            }
+        }
         default: {
             // Unreachable while every AgentMessage variant is handled above —
             // the `never` binding is what enforces that at compile time. The

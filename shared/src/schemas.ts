@@ -324,8 +324,9 @@ export const MetadataSchema = z.object({
     childToolWork: z.object({
         running: z.array(z.string().min(1)).default([]),
         settled: z.array(z.string().min(1)).default([]),
-        // Verified ACP call ids (tool results / scoped turn-complete). Survives
-        // rewind that drops the result while retaining the start (#2668).
+        // Verified *child-scoped* ACP call ids (and one-shot worker-exit
+        // retirements). Survives rewind that drops the result while retaining
+        // the start. Must not grow on every foreground tool result (#2668).
         settledCallIds: z.array(z.string().min(1)).default([]),
     }).optional(),
     // 'running' | 'idle' | 'archived' (see shared/src/sessionLifecycle.ts).

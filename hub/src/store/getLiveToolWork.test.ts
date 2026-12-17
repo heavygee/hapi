@@ -235,7 +235,14 @@ describe('getLiveToolWork', () => {
         const dbPath = join(dir, 'hub.db')
         try {
             const store = new Store(dbPath)
-            const session = makeSession(store, 'live-work-child-restart')
+            // Full transcript rebuild is OpenCode-only; missing flavor must not
+            // inherit that path (#2668 cold-review).
+            const session = store.sessions.getOrCreateSession(
+                'live-work-child-restart',
+                { path: '/tmp/live-work-child-restart', flavor: 'opencode' },
+                null,
+                'default',
+            )
             const sessionId = session.id
             store.messages.upsertToolCallMessage(sessionId, {
                 role: 'agent',
@@ -259,6 +266,42 @@ describe('getLiveToolWork', () => {
             // New process / hub restart: cold WeakMap, same durable DB.
             const restarted = new Store(dbPath)
             expect(restarted.messages.getLiveToolWork(sessionId)).toBe(true)
+            restarted.close()
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('does not full-replay child work for flavor-less sessions (#2668 cold-review)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-live-work-null-flavor-'))
+        const dbPath = join(dir, 'hub.db')
+        try {
+            const store = new Store(dbPath)
+            const session = makeSession(store, 'live-work-null-flavor-restart')
+            const sessionId = session.id
+            store.messages.upsertToolCallMessage(sessionId, {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'child-null-flavor',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                        childSessionId: 'ses_child',
+                    },
+                },
+            }, 'child-null-flavor')
+            for (let i = 0; i < 210; i += 1) {
+                store.messages.addMessage(sessionId, agentMessageContent(`filler-${i}`))
+            }
+            store.close()
+
+            // Nullish flavor skips OpenCode full replay — lookback-evicted open
+            // child is not resurrected from transcript alone.
+            const restarted = new Store(dbPath)
+            expect(restarted.messages.getLiveToolWork(sessionId)).toBe(false)
             restarted.close()
         } finally {
             rmSync(dir, { recursive: true, force: true })
@@ -538,5 +581,103 @@ describe('getLiveToolWork', () => {
         // Destination must see the moved running child — not keep the empty rebuild.
         expect(store.messages.getLiveToolWork(dest.id)).toBe(true)
         store.close()
+    })
+
+    it('does not grow durable settledCallIds on foreground tool results (#2668 Blocker)', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'live-work-ledger-cap',
+            { path: '/tmp/live-work-ledger-cap', flavor: 'opencode' },
+            null,
+            'default',
+        )
+        for (let i = 0; i < 40; i += 1) {
+            const callId = `fg-${i}`
+            store.messages.addMessage(session.id, toolCallContent(callId, { status: 'in_progress' }))
+            store.messages.addMessage(session.id, toolCallResultContent(callId, { ok: true }))
+        }
+        const meta = store.sessions.getSession(session.id)?.metadata as
+            | { childToolWork?: { settledCallIds?: string[] } }
+            | undefined
+        expect(meta?.childToolWork?.settledCallIds ?? []).toEqual([])
+
+        // Child-scoped results still latch into the durable ledger.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'tool-call',
+                    callId: 'child-1',
+                    name: 'Shell',
+                    status: 'in_progress',
+                    childSessionId: 'ses_child',
+                },
+            },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'tool-call-result',
+                    callId: 'child-1',
+                    output: { ok: true },
+                    childSessionId: 'ses_child',
+                },
+            },
+        })
+        const afterChild = store.sessions.getSession(session.id)?.metadata as
+            | { childToolWork?: { settledCallIds?: string[] } }
+            | undefined
+        expect(afterChild?.childToolWork?.settledCallIds).toEqual(['child-1'])
+        store.close()
+    })
+
+    it('closes live-work on a queued (uninvoked) human prompt (#2668 Major C)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-queued-prompt')
+        store.messages.addMessage(session.id, toolCallContent('queued-open', { status: 'in_progress' }))
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+        store.messages.addMessage(
+            session.id,
+            { role: 'user', content: { type: 'text', text: 'follow up' } },
+            'queued-local-1',
+        )
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('persists worker-exit retirement for non-OpenCode flavors across restart (#2668 Major B)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-live-work-retire-cursor-'))
+        const path = join(dir, 'hub.db')
+        try {
+            const store = new Store(path)
+            const session = store.sessions.getOrCreateSession(
+                'cursor-retire-durable',
+                { path: '/tmp/cursor-retire', flavor: 'cursor' },
+                null,
+                'default',
+            )
+            store.messages.addMessage(session.id, toolCallContent('cursor-orphan', { status: 'in_progress' }))
+            expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+            expect(store.messages.retireOpenChildToolWork(session.id)).toBe(true)
+            expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+            const meta = store.sessions.getSession(session.id)?.metadata as
+                | { childToolWork?: { settledCallIds?: string[] } }
+                | undefined
+            expect(meta?.childToolWork?.settledCallIds).toEqual(
+                expect.arrayContaining(['cursor-orphan']),
+            )
+            store.close()
+
+            const restarted = new Store(path)
+            // Durable latch alone must clear live-work even if the worker-exit
+            // turn-complete row were missing from lookback.
+            expect(restarted.messages.getLiveToolWork(session.id)).toBe(false)
+            restarted.close()
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 })

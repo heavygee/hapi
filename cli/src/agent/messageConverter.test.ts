@@ -290,6 +290,32 @@ describe('convertAgentMessage', () => {
         });
     });
 
+    it('drops bare turn_complete markers that carry no settlement fields (#2668)', () => {
+        expect(convertAgentMessage({
+            type: 'turn_complete',
+            stopReason: 'end_turn',
+        })).toBeNull();
+        expect(convertAgentMessage({
+            type: 'turn_complete',
+            stopReason: 'cancelled',
+            settledCallIds: ['call-1'],
+        })).toMatchObject({
+            type: 'turn-complete',
+            stopReason: 'cancelled',
+            settledCallIds: ['call-1'],
+        });
+        expect(convertAgentMessage({
+            type: 'turn_complete',
+            stopReason: 'running',
+            childSessionId: 'ses_child',
+            childStatus: 'running',
+        })).toMatchObject({
+            type: 'turn-complete',
+            childSessionId: 'ses_child',
+            childStatus: 'running',
+        });
+    });
+
     it('converts generated_image messages into generated-image wire payloads', () => {
         const converted = convertAgentMessage({
             type: 'generated_image',
