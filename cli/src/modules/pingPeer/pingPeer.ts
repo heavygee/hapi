@@ -14,11 +14,15 @@ import axios, { type AxiosInstance } from 'axios'
 import {
     extractAssistantPlainText,
     getPermissionModesForFlavor,
+    isMachineScopedNativeId,
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
+    HAPI_PEER_DELIVERY_HEADER,
+    HAPI_PEER_DELIVERY_HEADER_VALUE,
     type MessageDeliveryMode,
 } from '@hapi/protocol'
+import { isSessionId } from '@hapi/protocol/apiTypes'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
@@ -73,7 +77,9 @@ export type PingPeerSessionSummary = {
         flavor?: string | null
         path?: string | null
         machineId?: string | null
+        agentSessionId?: string
         lifecycleState?: string | null
+        supersededBySessionId?: string
         piSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
@@ -93,6 +99,13 @@ export type PingPeerOptions = {
      * targets are refused so stale/unrelated peers are not relaunched.
      */
     wake?: boolean
+    /**
+     * Calling session id (MCP / HAPI_SESSION_ID). When set, uses
+     * `POST /cli/sessions/:source/peer-messages` for a soft nametag chip/From
+     * line (#1203). Same namespace-token trust as other CLI session routes —
+     * not a proof. Bare `hapi ping-peer` omits this → unattributed peer rows.
+     */
+    authenticatedSourceSessionId?: string
     waitActiveSecs?: number
     /**
      * Fresh spawn: poll until active instead of POST /resume on the first
@@ -243,6 +256,110 @@ export function authHeaders(jwt: string): Record<string, string> {
     })
 }
 
+function readAgentSessionId(session: PingPeerSessionSummary): string {
+    const raw = session.metadata?.agentSessionId
+    return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function readAgentSessionScope(session: PingPeerSessionSummary): string | null {
+    const agentSessionId = readAgentSessionId(session).toLowerCase()
+    const flavor = session.metadata?.flavor?.trim().toLowerCase() ?? ''
+    if (!agentSessionId || !flavor) {
+        return null
+    }
+    // Mirror hub native-id boundaries (Pi + OpenCode + other machine-scoped flavors).
+    // Missing machineId still groups by flavor+id so same-thread hub churn can
+    // resolve; distinct machineIds keep separate scopes and stay ambiguous.
+    if (isMachineScopedNativeId(flavor)) {
+        const machineId = session.metadata?.machineId?.trim().toLowerCase() ?? ''
+        return machineId
+            ? `${flavor}:${machineId}:${agentSessionId}`
+            : `${flavor}:?:${agentSessionId}`
+    }
+    return `${flavor}:${agentSessionId}`
+}
+
+function formatPeerResolveHint(session: PingPeerSessionSummary): string {
+    const name = session.metadata?.name?.trim() || resolvePeerSessionLabel(session)
+    const agentSessionId = readAgentSessionId(session)
+    const hubShort = session.id.slice(0, 8)
+    const agentPart = agentSessionId
+        ? ` agentSessionId=${agentSessionId.length > 12 ? `${agentSessionId.slice(0, 12)}…` : agentSessionId}`
+        : ''
+    const flavorPart = session.metadata?.flavor
+        ? ` flavor=${session.metadata.flavor}`
+        : ''
+    const machinePart = session.metadata?.machineId
+        ? ` machineId=${session.metadata.machineId}`
+        : ''
+    return `name="${name}" hubId=${hubShort}…${flavorPart}${machinePart}${agentPart}`
+}
+
+function sortPeersActiveThenUpdated(sessions: PingPeerSessionSummary[]): PingPeerSessionSummary[] {
+    return [...sessions].sort((a, b) => {
+        const aActive = a.active ? 0 : 1
+        const bActive = b.active ? 0 : 1
+        if (aActive !== bActive) {
+            return aActive - bActive
+        }
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+}
+
+function throwPeerResolveNotFound(trimmed: string, sessions: PingPeerSessionSummary[]): never {
+    const sample = sessions.slice(0, 3).map(formatPeerResolveHint).join('; ')
+    const hint = sample ? ` Sample: ${sample}.` : ''
+    throw new PingPeerError(
+        'not_found',
+        `no session matching '${trimmed}'. Try a longer hub id prefix or agentSessionId prefix.${hint}`
+    )
+}
+
+function throwPeerResolveAmbiguous(
+    trimmed: string,
+    matches: PingPeerSessionSummary[],
+    kind: string
+): never {
+    const sample = matches.slice(0, 5).map(formatPeerResolveHint).join('; ')
+    throw new PingPeerError(
+        'ambiguous',
+        `'${trimmed}' matches ${matches.length} sessions by ${kind} (${sample}${matches.length > 5 ? '; …' : ''}); use a longer prefix`
+    )
+}
+
+function pickAgentSessionMatch(
+    matches: PingPeerSessionSummary[],
+    trimmed: string,
+    kind: string
+): PingPeerSessionSummary {
+    if (matches.length === 0) {
+        throw new PingPeerError('not_found', `no session matching '${trimmed}'`)
+    }
+    if (matches.length === 1) {
+        return matches[0]!
+    }
+    const scopes = matches.map(readAgentSessionScope)
+    if (scopes.some((scope) => scope === null) || new Set(scopes).size > 1) {
+        throwPeerResolveAmbiguous(trimmed, matches, kind)
+    }
+    const sorted = sortPeersActiveThenUpdated(matches)
+    const top = sorted[0]!
+    const tied = sorted.filter(
+        (session) =>
+            session.active === top.active
+            && (session.updatedAt ?? 0) === (top.updatedAt ?? 0)
+    )
+    if (tied.length > 1) {
+        throwPeerResolveAmbiguous(trimmed, tied, kind)
+    }
+    return top
+}
+
+/**
+ * Resolve a peer session by hub id prefix or durable `metadata.agentSessionId`.
+ * Hub ids are ephemeral; agentSessionId survives hub-row churn (#1203).
+ * POST/resume always use the resolved hub `id` (current row).
+ */
 export function resolveSessionByPrefix(
     sessions: PingPeerSessionSummary[],
     prefix: string
@@ -252,24 +369,133 @@ export function resolveSessionByPrefix(
         throw new PingPeerError('bad_args', 'session id prefix is required')
     }
 
-    const exact = sessions.filter((session) => session.id === trimmed)
-    if (exact.length === 1) {
-        return exact[0]!
+    const exactHub = sessions.filter((session) => session.id === trimmed)
+    if (exactHub.length === 1) {
+        return exactHub[0]!
     }
 
-    const matches = sessions.filter((session) => session.id.startsWith(trimmed))
-    if (matches.length === 0) {
-        throw new PingPeerError('not_found', `no session matching prefix '${trimmed}'`)
+    const hubPrefixMatches = sessions.filter((session) => session.id.startsWith(trimmed))
+    if (hubPrefixMatches.length === 1) {
+        return hubPrefixMatches[0]!
     }
-    if (matches.length > 1) {
-        const sample = matches.slice(0, 5).map((session) => session.id.slice(0, 8)).join(', ')
-        throw new PingPeerError(
-            'ambiguous',
-            `prefix '${trimmed}' matches ${matches.length} sessions (${sample}${matches.length > 5 ? ', ...' : ''}); use a longer prefix`
-        )
+    if (hubPrefixMatches.length > 1) {
+        throwPeerResolveAmbiguous(trimmed, hubPrefixMatches, 'hub id prefix')
     }
-    return matches[0]!
+
+    const needleLower = trimmed.toLowerCase()
+    const agentExact = sessions.filter(
+        (session) => readAgentSessionId(session).toLowerCase() === needleLower
+    )
+    if (agentExact.length > 0) {
+        return pickAgentSessionMatch(agentExact, trimmed, 'agentSessionId')
+    }
+
+    const agentPrefixMatches = sessions.filter((session) =>
+        readAgentSessionId(session).toLowerCase().startsWith(needleLower)
+    )
+    if (agentPrefixMatches.length > 0) {
+        return pickAgentSessionMatch(agentPrefixMatches, trimmed, 'agentSessionId prefix')
+    }
+
+    throwPeerResolveNotFound(trimmed, sessions)
 }
+
+function buildPeerSessionNotFoundError(prefix: string): PingPeerError {
+    return new PingPeerError(
+        'not_found',
+        `no session matching '${prefix}'. The id may have been merged or superseded — try list_peers for the current id.`
+    )
+}
+
+async function followSupersessionChain(
+    session: PingPeerSessionSummary,
+    sessions: PingPeerSessionSummary[],
+    fetchSession?: (sessionId: string) => Promise<PingPeerSessionSummary | null>
+): Promise<PingPeerSessionSummary> {
+    let current = session
+    const seen = new Set<string>()
+    for (let depth = 0; depth < 10; depth += 1) {
+        if (seen.has(current.id)) {
+            return current
+        }
+        seen.add(current.id)
+
+        // GET /api/sessions summaries omit supersededBySessionId — hydrate first.
+        if (fetchSession) {
+            const hydrated = await fetchSession(current.id)
+            if (hydrated) {
+                current = {
+                    ...current,
+                    ...hydrated,
+                    metadata: {
+                        ...(current.metadata ?? {}),
+                        ...(hydrated.metadata ?? {})
+                    }
+                }
+            }
+        }
+
+        const replacement = current.metadata?.supersededBySessionId?.trim()
+        if (!replacement || replacement === current.id) {
+            return current
+        }
+        const inList = sessions.find((row) => row.id === replacement)
+        if (inList) {
+            current = inList
+            continue
+        }
+        if (fetchSession) {
+            const fetched = await fetchSession(replacement)
+            if (fetched) {
+                current = fetched
+                continue
+            }
+        }
+        return current
+    }
+    return current
+}
+
+export type ResolvePeerSessionTargetOptions = {
+    fetchSession?: (sessionId: string) => Promise<PingPeerSessionSummary | null>
+}
+
+/**
+ * Resolve a peer for inspect_peer / ping_peer: hub/agentSessionId match, then
+ * follow supersededBySessionId (OpenCode /clear). Titles are not identities.
+ */
+export async function resolvePeerSessionTarget(
+    sessions: PingPeerSessionSummary[],
+    prefix: string,
+    options: ResolvePeerSessionTargetOptions = {}
+): Promise<PingPeerSessionSummary> {
+    let matched: PingPeerSessionSummary | null = null
+
+    try {
+        matched = resolveSessionByPrefix(sessions, prefix)
+    } catch (error) {
+        if (!(error instanceof PingPeerError)) {
+            throw error
+        }
+        if (error.code === 'ambiguous') {
+            throw error
+        }
+        if (error.code !== 'not_found') {
+            throw error
+        }
+    }
+
+    if (!matched && isSessionId(prefix) && options.fetchSession) {
+        matched = await options.fetchSession(prefix)
+    }
+
+    if (!matched) {
+        throw buildPeerSessionNotFoundError(prefix)
+    }
+
+    return followSupersessionChain(matched, sessions, options.fetchSession)
+}
+
 
 async function listSessions(
     apiUrl: string,
@@ -339,6 +565,22 @@ async function getSession(
         throw new PingPeerError('not_found', `failed to load session ${sessionId} (${detail})`)
     }
     return response.data.session as PingPeerSessionSummary
+}
+
+async function tryGetSession(
+    apiUrl: string,
+    jwt: string,
+    sessionId: string,
+    http: AxiosInstance
+): Promise<PingPeerSessionSummary | null> {
+    try {
+        return await getSession(apiUrl, jwt, sessionId, http)
+    } catch (error) {
+        if (error instanceof PingPeerError && error.code === 'not_found') {
+            return null
+        }
+        throw error
+    }
 }
 
 async function resumeSession(
@@ -453,7 +695,10 @@ async function sendMessage(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
         {
-            headers: authHeaders(jwt),
+            headers: {
+                ...authHeaders(jwt),
+                [HAPI_PEER_DELIVERY_HEADER]: HAPI_PEER_DELIVERY_HEADER_VALUE
+            },
             timeout: 30_000,
             validateStatus: () => true
         }
@@ -493,6 +738,92 @@ async function sendMessage(
             const detail = error instanceof Error ? error.message : String(error)
             // POST acceptance already owns one row; never resend after a failed or uncertain steer.
             // Auto keeps the queued receipt but reports why the steer did not happen.
+            if (autoSteerFallback) {
+                const steerNote = hubRejection !== null
+                    ? `steer rejected by hub: ${detail}`
+                    : `steer not confirmed; delivery unresolved: ${detail}`
+                onProgress?.(hubRejection !== null
+                    ? `${steerNote}; message stays queued as ${localId}`
+                    : `${steerNote}; message accepted as ${localId}`)
+                return { delivery: 'accepted', steerNote }
+            }
+            throw new PingPeerError(
+                'send_failed',
+                `Message accepted (localId=${localId}), but steer was not confirmed: ${detail}. ` +
+                'It may remain queued or already be consumed; inspect the target before retrying. Do not resend automatically.'
+            )
+        }
+    }
+    const detail = typeof response.data?.error === 'string'
+        ? response.data.error
+        : typeof response.data?.code === 'string'
+            ? response.data.code
+            : `HTTP ${response.status}`
+    if (deliveryMode === 'steer') {
+        throw unconfirmedSendError(localId, detail)
+    }
+    throw new PingPeerError('send_failed', `send failed: ${detail}`)
+}
+
+/**
+ * Attributed peer send: CLI token + path source id. Hub ignores any body
+ * sourceSessionId and fills sourceName from the store. localId + deliveryMode
+ * match the unattributed JWT path so steer confirmation stays available.
+ */
+async function sendAttributedPeerMessage(
+    apiUrl: string,
+    cliToken: string,
+    sourceSessionId: string,
+    targetSessionId: string,
+    message: string,
+    localId: string,
+    http: AxiosInstance,
+    jwt: string,
+    deliveryMode: MessageDeliveryMode,
+    autoSteerFallback = false,
+    onProgress?: (message: string) => void
+): Promise<{ delivery: PingPeerResult['delivery']; steerNote?: string }> {
+    const response = await http.post(
+        `${apiUrl}/cli/sessions/${encodeURIComponent(sourceSessionId)}/peer-messages`,
+        // Omit deliveryMode: Pi hub-native-steers body deliveryMode=steer on
+        // emit, which races the follow-up /steer confirmation (false send_failed).
+        // Match unattributed JWT sends: queue row + optional /steer ACK.
+        { targetSessionId, text: message, localId },
+        {
+            headers: buildHubRequestHeaders({
+                Authorization: `Bearer ${cliToken}`,
+                'Content-Type': 'application/json'
+            }),
+            timeout: 30_000,
+            validateStatus: () => true
+        }
+    ).catch((error: unknown) => {
+        // Transport uncertainty applies in every mode — hub may already have the row.
+        const detail = error instanceof Error ? error.message : String(error)
+        throw unconfirmedSendError(localId, detail)
+    })
+    if (response.status >= 200 && response.status < 300 && response.data?.ok === true) {
+        if (deliveryMode !== 'steer') return { delivery: 'accepted' }
+        let hubRejection: string | null = null
+        try {
+            const steer = await http.post(
+                `${apiUrl}/api/sessions/${encodeURIComponent(targetSessionId)}/messages/${encodeURIComponent(localId)}/steer`,
+                {},
+                { headers: authHeaders(jwt), timeout: 30_000, validateStatus: () => true }
+            )
+            if (steer.status >= 200 && steer.status < 300) {
+                if (steer.data?.status === 'steered') return { delivery: 'steered' }
+                if (steer.data?.status === 'invoked') return { delivery: 'invoked' }
+            }
+            const rejection: string = typeof steer.data?.error === 'string' ? steer.data.error : `HTTP ${steer.status}`
+            const refusedBeforeDispatch = (steer.status >= 400 && steer.status < 500)
+                || (steer.status >= 200 && steer.status < 300
+                    && steer.data?.status === 'failed' && steer.data?.localId == null)
+            if (refusedBeforeDispatch) hubRejection = rejection
+            throw new Error(rejection)
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            // Preserve the accepted receipt for auto; explicit steer stays unconfirmed.
             if (autoSteerFallback) {
                 const steerNote = hubRejection !== null
                     ? `steer rejected by hub: ${detail}`
@@ -743,9 +1074,21 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     const onProgress = options.onProgress
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    const matched = knownSessionId
-        ? await getSession(apiUrl, jwt, knownSessionId, http)
-        : resolveSessionByPrefix(await listSessions(apiUrl, jwt, http), prefix)
+    const fetchSession = (sessionId: string) => tryGetSession(apiUrl, jwt, sessionId, http)
+    let matched: PingPeerSessionSummary
+    if (knownSessionId) {
+        matched = await followSupersessionChain(
+            await getSession(apiUrl, jwt, knownSessionId, http),
+            [],
+            fetchSession
+        )
+    } else {
+        matched = await resolvePeerSessionTarget(
+            await listSessions(apiUrl, jwt, http),
+            prefix,
+            { fetchSession }
+        )
+    }
     const name = resolvePeerSessionLabel(matched)
     onProgress?.(`resolved ${matched.id}  active=${matched.active}  name="${name}"`)
 
@@ -809,9 +1152,28 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
         throw new PingPeerError('bad_args', steeringError)
     }
 
-    onProgress?.(`sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''})...`)
+    const sourceId = options.authenticatedSourceSessionId?.trim() ?? ''
+    const attributed = Boolean(sourceId && isSessionId(sourceId))
+    const attributionTag = attributed ? ', attributed' : ', unattributed'
+    onProgress?.(
+        `sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''}${attributionTag})...`
+    )
     const localId = createPeerMessageLocalId()
-    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress)
+    const sent = attributed
+        ? await sendAttributedPeerMessage(
+            apiUrl,
+            accessToken,
+            sourceId,
+            matched.id,
+            message,
+            localId,
+            http,
+            jwt,
+            deliveryMode,
+            requestedDeliveryMode === 'auto',
+            onProgress
+        )
+        : await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress)
     // Auto queued without trying: say why, so a caller can tell it from a steer that failed.
     const steerNote = sent.steerNote ?? (requestedDeliveryMode === 'auto' && deliveryMode === 'queue'
         ? `steer not attempted: ${resumed ? 'target was just resumed' : !matched.active ? 'target was not active' : ineligibility ? AUTO_NOT_ATTEMPTED[ineligibility] : 'steering unavailable'}`
@@ -1138,7 +1500,9 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const sessions = await listSessions(apiUrl, jwt, http)
-    const matched = resolveSessionByPrefix(sessions, prefix)
+    const matched = await resolvePeerSessionTarget(sessions, prefix, {
+        fetchSession: (sessionId) => tryGetSession(apiUrl, jwt, sessionId, http)
+    })
     const live = await getSession(apiUrl, jwt, matched.id, http)
     const meta = live.metadata ?? matched.metadata ?? null
     const [fetched, machineLabels] = await Promise.all([
@@ -1241,7 +1605,9 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const sessions = await listSessions(apiUrl, jwt, http)
-    const matched = resolveSessionByPrefix(sessions, prefix)
+    const matched = await resolvePeerSessionTarget(sessions, prefix, {
+        fetchSession: (sessionId) => tryGetSession(apiUrl, jwt, sessionId, http)
+    })
     const live = await getSession(apiUrl, jwt, matched.id, http)
     // Hub treats a missing flavor as claude; mirror it so the allowed list matches.
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
