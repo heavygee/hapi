@@ -101,6 +101,7 @@ detector keyed on text will match them.
 | `hapi-cull-orphan-test-hubs.sh:144` | checked — **not exploitable** |
 | `lib/driver-remat-hold.sh:397` lease liveness | **left, bounded** (below) |
 | `lib/driver-dist-guard-patterns.sh:55` rebuild-without-`--build-web` | **FOUND 2026-12-17, not yet fixed** (below) |
+| `hapi-pr-status.sh:386` upstream `cold-review-clean` | **FOUND + FIXED 2026-12-17** (below) |
 
 ### Found 2026-12-17: the sixth instance, in a file this sweep already fixed
 
@@ -212,6 +213,68 @@ merely names the path carries none of those, so prose cannot reach the kill.
 Worth knowing anyway: condition three classifies **any** non-3006 loopback hub
 as a test hub, which includes peer-stack hubs. That is a different question from
 this sweep and is not a text-matching bug.
+
+
+### Found and fixed 2026-12-17: a merge gate that failed toward CLEAN
+
+Raised by the Meta PR watcher, who measured it rather than inferred it, and who
+held their PR as bot-dimension unverified regardless of what the tool said.
+
+`hapi-pr-status.sh` has two surfaces. The **fork** branch gated the operator's
+`cold-review-clean` label correctly:
+
+```sh
+elif [[ "$HAS_CLEAN_LABEL" == "true" ]] && $TIP_MATCHED; then
+```
+
+The **upstream** branch did not gate it at all:
+
+```sh
+if [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
+```
+
+and that was the **first** condition in the chain, so it pre-empted everything
+after it — including the "no bot review found → UNKNOWN" arm. `TIP_MATCHED` was
+never even computed on that path, so the condition could not have been written
+without adding the comparison first.
+
+The predicate conflated **"the label exists"** with **"the label applies to this
+tip"**. Failing silently is the usual property of this class; failing silently
+**toward PASS on a merge gate** is worse, because the output is what peers hand
+up as bot-dimension evidence. One did exactly that an hour before the report —
+in good faith, having *disclosed* that the tip-matched re-review was missing —
+and the tool told them CLEAN anyway.
+
+The sharpest detail: **this file's own header had the rule the whole time.**
+Lines 24-25 say the label applies "only after a tip-matched wave" and "does NOT
+excuse a tip" ahead; line 192 repeats it. The documentation was correct and only
+one of the two code paths implemented it. A rule stated in a comment and
+implemented in one branch of two is indistinguishable, from the outside, from a
+rule that is enforced.
+
+Fixed by computing the tip-match on the upstream path from the review's
+**`commit_id`** — the authoritative association for a formal review, not the
+"Reviewed commit" prose, which upstream reviews need not carry — and then
+gating. When the label is stale the dimension now FAILS and names the
+actionable fact rather than printing a bare FAIL:
+
+```
+✗ cold-review-clean label present but STALE — it does not apply to this tip
+  reviewed 282fead02d72, tip ae8d0fa26361
+→ FAIL (label does not excuse a tip that moved past the bot)
+```
+
+Proved on the pre-fix state, per this doc's own standard that a guard which no
+longer matches the defect is indistinguishable from a tree that no longer has
+it: `tiann/hapi#2968` printed `✅ CLEAN` before and `❌ NOT clean` after, with
+the same SHAs the reporter measured. Two positive controls confirm the blast
+radius is contained — an upstream PR without the label still reaches
+`UNKNOWN`, and the fork path still parses its Codex comment unchanged.
+
+Open question the reporter raised and I have not answered: how long the
+upstream branch has been passing on the label alone, and whether it predates
+`pr-review-loop.md:473` being written. Worth knowing, because it bounds how much
+historical "bot dimension CLEAN" evidence is worthless.
 
 ## Left in place: remat lease liveness
 

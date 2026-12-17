@@ -383,9 +383,40 @@ else
     CLEAN_REGEX="No findings|No high-confidence|No issues found|No reportable (code )?issues found|No additional actionable|No actionable|No Blocker, Major, Minor, or Nit findings|No Blocker[[:space:]].*findings|\*\*Findings\*\*[[:space:]]*- None"
     BOT_DESC="github-actions[bot] review"
 
-    if [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
-        echo "     ✓ cold-review-clean label present (operator override)"
+    # Tip-match for the UPSTREAM surface. The fork path above already gates the
+    # label on $TIP_MATCHED; this path did not compute a tip-match at all, so the
+    # label short-circuited every other check — including "no bot review found" —
+    # and any PR carrying a stale `cold-review-clean` read CLEAN no matter what
+    # had landed on the tip since. That is one predicate standing in for two
+    # facts ("the label exists" vs "the label applies to THIS tip"), failing
+    # silently toward PASS, which is the dangerous direction for a merge gate.
+    # This file's own header has said "tip-matched wave only" since it was
+    # written (lines 24-25, 192); only the fork branch implemented it.
+    # commit_id is the authoritative association for a formal review — do not
+    # infer it from "Reviewed commit" prose, which upstream reviews need not carry.
+    UP_REVIEWED_SHA=$(printf '%s' "$LATEST_BOT" | jq -r '.commit_id // empty' 2>/dev/null || true)
+    UP_TIP_MATCHED=false
+    if [[ -n "$HEAD_SHA" && -n "$UP_REVIEWED_SHA" ]]; then
+        if [[ "$HEAD_SHA" == "$UP_REVIEWED_SHA"* || "$UP_REVIEWED_SHA" == "$HEAD_SHA"* ]]; then
+            UP_TIP_MATCHED=true
+        fi
+    fi
+
+    if [[ "$HAS_CLEAN_LABEL" == "true" ]] && $UP_TIP_MATCHED; then
+        echo "     ✓ cold-review-clean label present (operator override on tip-matched review)"
         echo "     → PASS"
+    elif [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
+        # Name the actionable fact, not a bare FAIL: the reader needs to know the
+        # label is stale and against WHAT, so they can re-request a wave.
+        echo "     ✗ cold-review-clean label present but STALE — it does not apply to this tip"
+        if [[ -n "$UP_REVIEWED_SHA" ]]; then
+            echo "       reviewed ${UP_REVIEWED_SHA:0:12}, tip ${HEAD_SHA:0:12}"
+        else
+            echo "       no ${BOT_DESC} with a commit_id found; tip ${HEAD_SHA:0:12}"
+        fi
+        echo "     → FAIL (label does not excuse a tip that moved past the bot)"
+        BOT_OK=false
+        PASS=1
     elif [[ "$LATEST_BOT" == "null" || -z "$LATEST_BOT" ]]; then
         echo "     ? No ${BOT_DESC} found"
         echo "     → UNKNOWN"
