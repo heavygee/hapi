@@ -828,14 +828,14 @@ export class SyncEngine {
         const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
         if (!ack) return null
 
-        // The ledger records WHEN THE OPERATOR DECIDED, which is now — not the
+        // The ledger records WHEN THE CLEARER DECIDED, which is now — not the
         // blocker's own timestamp, and not `ack.at`, which is kept monotonic
         // and so may belong to a newer prompt than the one just dismissed.
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
         // Hub auto-resolution (#2966) reuses this path for status correction
-        // only — same ack chrome, distinct provenance, never a resume.
+        // only — same ack chrome, clearedBy: { kind: 'hub' }, never a resume.
         const decidedAt = Date.now()
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
@@ -4235,6 +4235,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                         clearance.observedAt,
                         clearance.observedKey,
                         'hub'
+                        { clearedBy: { kind: 'hub' } }
                     )
                     return ack != null
                 }
