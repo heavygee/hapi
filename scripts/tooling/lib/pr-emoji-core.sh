@@ -488,6 +488,41 @@ pec_is_cold_review_stage() {
     return 1
 }
 
+# pec_tsv_undash S → empty string if S is the empty-field sentinel "-", else S.
+# Pair with emitters that write "-" for empty optional TSV fields. bash `read`
+# with IFS=$'\t' collapses consecutive tabs (tab is IFS *whitespace*), so a
+# blank labels or body field shifts title into body and leaves title empty —
+# which made pec_is_cold_review_stage see '' '' and fall through to the generic
+# "rebase (merge state dirty)" on unlabeled stage PRs (heavygee/hapi#393,
+# 2026-12-17). Same class as _fetch_review_signals' "-" sentinel.
+pec_tsv_undash() {
+    local s="${1-}"
+    if [[ "$s" == "-" ]]; then
+        printf ''
+    else
+        printf '%s' "$s"
+    fi
+}
+
+# pec_pr_classify_row_parse TSV_LINE
+# Parses the 8-field classify_one PR row (state, merged, merge_state, head_ref,
+# draft, labels, body, title). Optional empties MUST already be "-" in the
+# line. Prints eight lines (undashed). Pure — for unit tests + batch.
+pec_pr_classify_row_parse() {
+    local line="${1-}"
+    local pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title
+    IFS=$'\t' read -r pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title <<<"$line"
+    printf '%s\n' \
+        "$(pec_tsv_undash "$pr_state")" \
+        "$(pec_tsv_undash "$pr_json")" \
+        "$(pec_tsv_undash "$merge_state")" \
+        "$(pec_tsv_undash "$head_ref")" \
+        "$(pec_tsv_undash "$draft_flag")" \
+        "$(pec_tsv_undash "$labels_csv")" \
+        "$(pec_tsv_undash "$pr_body")" \
+        "$(pec_tsv_undash "$pr_title")"
+}
+
 pec_decide_emoji() {
     local exists="$1" merged="$2" closed="$3" checks_ok="$4" checks_pending="$5" \
         checks_seen="$6" threads_n="$7" bot_clean="$8" bot_major="$9" \

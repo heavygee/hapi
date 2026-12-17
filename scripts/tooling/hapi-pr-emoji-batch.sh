@@ -397,8 +397,25 @@ classify_one() {
     # network) — the latter must NOT masquerade as pre-PR. Guard the command
     # substitution in an `if` so `set -e` does not kill us on the 404 exit.
     local err_out rc=0
+    # Optional TSV fields (labels, body, title, head.ref) MUST emit "-" when
+    # empty. bash `IFS=$'\t' read` collapses consecutive tabs, so an unlabeled
+    # PR shifted body→labels and title→body and left title empty — then
+    # pec_is_cold_review_stage got '' '' and fell through to "rebase (merge
+    # state dirty)" on a stage PR (heavygee/hapi#393 vs labeled #389).
+    # Same sentinel rule as _fetch_review_signals (see comment there).
     if err_out="$(gh_t api "repos/${REPO}/pulls/${n}" \
-        --jq '[.state, (.merged|tostring), (.mergeable_state // "unknown"), (.head.ref // ""), (.draft|tostring), ([.labels[].name]|join("|")), ((.body // "")|gsub("[\t\n\r]";" ")), ((.title // "")|gsub("[\t\n\r]";" "))] | @tsv' 2>&1)"; then
+        --jq '
+          [
+            .state,
+            (.merged|tostring),
+            (.mergeable_state // "unknown"),
+            (if ((.head.ref // "")|length) == 0 then "-" else .head.ref end),
+            (.draft|tostring),
+            (if ([.labels[].name]|length) == 0 then "-" else ([.labels[].name]|join("|")) end),
+            (if ((.body // "")|length) == 0 then "-" else ((.body // "")|gsub("[\t\n\r]";" ")) end),
+            (if ((.title // "")|length) == 0 then "-" else ((.title // "")|gsub("[\t\n\r]";" ")) end)
+          ] | @tsv
+        ' 2>&1)"; then
         rc=0
     else
         rc=$?
@@ -423,7 +440,17 @@ classify_one() {
 
     exists=1
     local head_ref="" draft_flag="" labels_csv="" pr_body="" pr_title=""
-    IFS=$'\t' read -r pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title <<< "$err_out"
+    # Pure parse (undashes "-"); keeps title/body aligned for stage detection.
+    {
+        IFS= read -r pr_state
+        IFS= read -r pr_json
+        IFS= read -r merge_state
+        IFS= read -r head_ref
+        IFS= read -r draft_flag
+        IFS= read -r labels_csv
+        IFS= read -r pr_body
+        IFS= read -r pr_title
+    } < <(pec_pr_classify_row_parse "$err_out")
     [[ "$pr_json" == "true" ]] && merged=1
     [[ "$pr_state" == "closed" && "$merged" -eq 0 ]] && closed=1
     # GitHub's mergeable_state is a CACHED computation and lags pushes — on
@@ -774,7 +801,7 @@ export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _em
     pec_decide_emoji pec_gate_draft_blocked pec_labels_csv_has \
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
     pec_default_sticky_ping pec_checks_inherited_action pec_is_cold_review_stage \
-    pec_trim_ws \
+    pec_trim_ws pec_tsv_undash pec_pr_classify_row_parse \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \

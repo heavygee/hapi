@@ -799,5 +799,52 @@ else
     echo "FAIL: pec_is_cold_review_stage missing or looks at labels" >&2
 fi
 
+# ---------------------------------------------------------------------------
+# TSV empty-field sentinel (heavygee/hapi#393, 2026-12-17).
+# Unlabeled stage PR: labels field empty → consecutive tabs → bash read
+# collapses → title lands empty → stage detector silent → false "rebase".
+# Emit "-" for empty optionals; undash after parse.
+# ---------------------------------------------------------------------------
+eq "undash hyphen → empty" "$(pec_tsv_undash '-')" ""
+eq "undash keeps text" "$(pec_tsv_undash 'cold-review-stage')" "cold-review-stage"
+
+# #393 shape: no labels, body present, [cold-review] title — with sentinels.
+ROW393=$'open\tfalse\tdirty\ttest/branch\tfalse\t-\tNot for merge body here\t[cold-review] test(cli): skip version handoff'
+mapfile -t F393 < <(pec_pr_classify_row_parse "$ROW393")
+eq "393-shape title preserved" "${F393[7]}" "[cold-review] test(cli): skip version handoff"
+eq "393-shape labels empty" "${F393[5]}" ""
+eq "393-shape body kept" "${F393[6]}" "Not for merge body here"
+ok_crs_393="$(pec_is_cold_review_stage "${F393[7]}" "${F393[6]}" && echo yes || echo no)"
+eq "393-shape still STAGE after parse" "$ok_crs_393" "yes"
+
+# The unfixed collapse: empty labels WITHOUT sentinel shifts fields.
+ROW_BUG=$'open\tfalse\tdirty\ttest/branch\tfalse\t\tNot for merge body\t[cold-review] title'
+mapfile -t FBUG < <(pec_pr_classify_row_parse "$ROW_BUG")
+# Parser cannot invent missing columns — documents why emitter must use "-".
+[[ "${FBUG[7]}" != "[cold-review] title" ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: expected collapsed row to lose title (sentinel contract)" >&2; }
+
+# #389 shape: labeled, still parses.
+ROW389=$'open\tfalse\tdirty\tfix/x\tfalse\tcold-review-stage\tbody text\t[cold-review] sticky orphan'
+mapfile -t F389 < <(pec_pr_classify_row_parse "$ROW389")
+eq "389-shape title" "${F389[7]}" "[cold-review] sticky orphan"
+eq "389-shape labels" "${F389[5]}" "cold-review-stage"
+
+# Batch jq must emit "-" for empty labels (wiring, not prose).
+BATCH="$(cd "$(dirname "$LIB")" && pwd)/hapi-pr-emoji-batch.sh"
+if grep -q 'then "-" else (\[\.labels' "$BATCH" \
+    || grep -q 'length) == 0 then "-"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch jq must emit - for empty optional TSV fields" >&2
+fi
+if grep -q 'pec_pr_classify_row_parse' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch must parse via pec_pr_classify_row_parse" >&2
+fi
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1
