@@ -1012,7 +1012,11 @@ layers:
   # Rebuild: hub + cli + shared (schema) — full remat/seal for dogfood.
   # Worktree: ~/coding/hapi/worktrees/a2a-2251-strict
   # Tip: 87381a5f6 (cherry-picks of f4d9358f5 + 90b9066d2 onto soup tip; drop steer-only test)
+  # Sentinel: real export (not a comment / filename). Prior sweep false-positive
+  # was pingPeerOptions prose in a deleted test — do not reuse that.
   - branch: driver/a2a-2251-strict-delta
+    sentinel: CliPeerDeliverRequestSchema
+    sentinel_path: shared/src/apiTypes.ts
 
 
   # DROPPED 2026-12-11: tiann/hapi#1717 / PR #2520 merged to upstream main as
