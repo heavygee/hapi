@@ -583,6 +583,64 @@ describe('getLiveToolWork', () => {
         store.close()
     })
 
+    it('transfers durable settled childToolWork with mergeSessionMessages (#2668)', () => {
+        const store = makeStore()
+        const source = store.sessions.getOrCreateSession(
+            'live-work-merge-ledger-src',
+            { path: '/tmp/live-work-merge-ledger-src', flavor: 'opencode' },
+            null,
+            'default',
+        )
+        const dest = store.sessions.getOrCreateSession(
+            'live-work-merge-ledger-dst',
+            { path: '/tmp/live-work-merge-ledger-dst', flavor: 'opencode' },
+            null,
+            'default',
+        )
+
+        store.messages.addMessage(source.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'running',
+                    childSessionId: 'ses_ledger',
+                    childStatus: 'running',
+                },
+            },
+        })
+        const boundary = store.messages.addMessage(source.id, {
+            role: 'user',
+            content: { type: 'text', text: 'rewind here' },
+        })
+        store.messages.addMessage(source.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'turn-complete',
+                    stopReason: 'completed',
+                    childSessionId: 'ses_ledger',
+                    childStatus: 'completed',
+                },
+            },
+        })
+        // Drop the terminal marker; durable settlement remains on source.
+        store.messages.truncateOpenCodeRewind(source.id, boundary.seq, boundary.id)
+        expect(store.messages.getLiveToolWork(source.id)).toBe(false)
+
+        store.messages.mergeSessionMessages(source.id, dest.id)
+        const destMeta = store.sessions.getSession(dest.id)?.metadata as
+            | { childToolWork?: { settled?: string[] } }
+            | undefined
+        expect(destMeta?.childToolWork?.settled).toEqual(expect.arrayContaining(['ses_ledger']))
+        // Without the ledger transfer, dest would rebuild from the retained
+        // running marker and stick Archive open.
+        expect(store.messages.getLiveToolWork(dest.id)).toBe(false)
+        store.close()
+    })
+
     it('does not grow durable settledCallIds on foreground tool results (#2668 Blocker)', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

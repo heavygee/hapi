@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { mergeSessionMetadataForSessionMerge } from './sessionCache'
+import { mergeChildToolWorkMetadata, mergeSessionMetadataForSessionMerge } from './sessionCache'
 
 const prRef = {
     kind: 'github_pr' as const,
@@ -70,5 +70,39 @@ describe('mergeSessionMetadataForSessionMerge externalRefs', () => {
         const merged = mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata) as Record<string, unknown>
 
         expect(merged.externalRefs).toEqual([])
+    })
+
+    it('carries childToolWork from the old row when the new row omits it (#2668)', () => {
+        const oldMetadata = {
+            path: '/old',
+            childToolWork: {
+                running: [],
+                settled: ['ses_done'],
+                settledCallIds: ['call-1'],
+            },
+        }
+        const newMetadata = {
+            path: '/new',
+            flavor: 'opencode',
+        }
+
+        const merged = mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata) as Record<string, unknown>
+        expect(merged.childToolWork).toEqual({
+            running: [],
+            settled: ['ses_done'],
+            settledCallIds: ['call-1'],
+        })
+    })
+
+    it('unions childToolWork when both rows have a ledger (#2668)', () => {
+        const merged = mergeChildToolWorkMetadata(
+            { running: ['ses_a'], settled: [], settledCallIds: ['c1'] },
+            { running: ['ses_a', 'ses_b'], settled: ['ses_a'], settledCallIds: ['c2'] },
+        )
+        expect(merged).toEqual({
+            running: ['ses_b'],
+            settled: ['ses_a'],
+            settledCallIds: ['c1', 'c2'],
+        })
     })
 })

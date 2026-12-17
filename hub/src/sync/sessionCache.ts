@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
+<<<<<<< HEAD
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+=======
+import { isDeepStrictEqual } from 'node:util'
+import { mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey } from '@hapi/protocol'
+>>>>>>> 30f9c37c0 (fix(hub): transfer childToolWork ledger on session history merge)
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -221,7 +226,69 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // Hub-owned OpenCode child ledger (#2668). Resume/dedup must not drop
+    // verified settlements that exist only on the source row — otherwise a
+    // rewind that already lost its terminal marker resurrects sticky orphans
+    // after the history move.
+    const mergedChildToolWork = mergeChildToolWorkMetadata(oldObj.childToolWork, newObj.childToolWork)
+    if (mergedChildToolWork !== undefined) {
+        if (!isDeepStrictEqual(mergedChildToolWork, newObj.childToolWork ?? null)) {
+            if (mergedChildToolWork === null) {
+                delete merged.childToolWork
+            } else {
+                merged.childToolWork = mergedChildToolWork
+            }
+            changed = true
+        }
+    }
+
     return changed ? merged : newMetadata
+}
+
+type ChildToolWorkBlob = {
+    running?: unknown
+    settled?: unknown
+    settledCallIds?: unknown
+}
+
+function stringIdList(value: unknown): string[] {
+    if (!Array.isArray(value)) return []
+    return value.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/** Union two durable childToolWork blobs. Settled ids win over running. */
+export function mergeChildToolWorkMetadata(
+    oldWork: unknown,
+    newWork: unknown,
+): ChildToolWorkBlob | null | undefined {
+    const oldObj = oldWork && typeof oldWork === 'object' ? oldWork as ChildToolWorkBlob : null
+    const newObj = newWork && typeof newWork === 'object' ? newWork as ChildToolWorkBlob : null
+    if (!oldObj && !newObj) return undefined
+    if (oldObj && !newObj) return {
+        running: stringIdList(oldObj.running),
+        settled: stringIdList(oldObj.settled),
+        settledCallIds: stringIdList(oldObj.settledCallIds),
+    }
+    if (!oldObj && newObj) return undefined
+
+    const settled = new Set([
+        ...stringIdList(oldObj!.settled),
+        ...stringIdList(newObj!.settled),
+    ])
+    const settledCallIds = new Set([
+        ...stringIdList(oldObj!.settledCallIds),
+        ...stringIdList(newObj!.settledCallIds),
+    ])
+    const running = new Set([
+        ...stringIdList(oldObj!.running),
+        ...stringIdList(newObj!.running),
+    ])
+    for (const id of settled) running.delete(id)
+    return {
+        running: [...running].sort(),
+        settled: [...settled].sort(),
+        settledCallIds: [...settledCallIds].sort(),
+    }
 }
 
 /**

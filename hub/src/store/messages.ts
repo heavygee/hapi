@@ -868,6 +868,48 @@ function applyDurableChildToolWork(state: ChildToolCallState, durable: DurableCh
     }
 }
 
+/** Union source durable childToolWork into dest, then clear source (#2668). */
+function transferDurableChildToolWork(db: Database, fromSessionId: string, toSessionId: string): void {
+    const from = readDurableChildToolWork(db, fromSessionId)
+    if (!from) return
+    const to = readDurableChildToolWork(db, toSessionId)
+    const settled = new Set([...(to?.settled ?? []), ...from.settled])
+    const settledCallIds = new Set([...(to?.settledCallIds ?? []), ...from.settledCallIds])
+    const running = new Set([...(to?.running ?? []), ...from.running])
+    for (const id of settled) running.delete(id)
+    const next: DurableChildToolWork = {
+        running: [...running].sort(),
+        settled: [...settled].sort(),
+        settledCallIds: [...settledCallIds].sort(),
+    }
+    const destRow = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(toSessionId) as
+        | { metadata: string | null }
+        | undefined
+    if (!destRow) return
+    const destPrior = safeJsonParse(destRow.metadata)
+    const destMeta = isRecord(destPrior) ? { ...destPrior } : {}
+    destMeta.childToolWork = next
+    prepareCached(db, `
+        UPDATE sessions
+        SET metadata = ?, metadata_version = metadata_version + 1, seq = seq + 1
+        WHERE id = ?
+    `).run(JSON.stringify(destMeta), toSessionId)
+
+    const srcRow = prepareCached(db, 'SELECT metadata FROM sessions WHERE id = ?').get(fromSessionId) as
+        | { metadata: string | null }
+        | undefined
+    if (!srcRow) return
+    const srcPrior = safeJsonParse(srcRow.metadata)
+    if (!isRecord(srcPrior) || srcPrior.childToolWork === undefined) return
+    const srcMeta = { ...srcPrior }
+    delete srcMeta.childToolWork
+    prepareCached(db, `
+        UPDATE sessions
+        SET metadata = ?, metadata_version = metadata_version + 1, seq = seq + 1
+        WHERE id = ?
+    `).run(JSON.stringify(srcMeta), fromSessionId)
+}
+
 function noteChildScopedSettlement(state: ChildToolCallState, callId: string): void {
     state.settledChildCallIds.add(callId)
 }
@@ -2574,6 +2616,11 @@ export function mergeSessionMessages(
             `).run(fromSessionId, toSessionId, fromSessionId)
             bumpMessageEpoch(db, fromSessionId)
             bumpMessageEpoch(db, toSessionId)
+            // Transfer hub-owned childToolWork with the history move. Settled
+            // latches that exist only in source metadata (rewind dropped the
+            // terminal) must follow the transcript or Archive sticks on dest
+            // (#2668 Codex P2).
+            transferDurableChildToolWork(db, fromSessionId, toSessionId)
             // History move can place running-child markers (or settled latches)
             // into a destination whose child-work cache was already rebuilt —
             // force both sides to rebuild on next live-work check (#2668).
