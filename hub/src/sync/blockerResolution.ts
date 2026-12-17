@@ -23,37 +23,57 @@
  * guessing. A proper typed distinction belongs on the structured blocker
  * reference (Variant B), not here.
  *
- * ## Enablement — token required (not merely "not opted out")
+ * ## Enablement — peer always; GitHub behind existing opt-in
  *
- * Default is **on only when `GITHUB_TOKEN` or `GH_TOKEN` resolves to a
- * non-empty value**. Unauthenticated GitHub REST is 60 requests/hour; with
- * `MAX_PER_TICK=2` the theoretical floor is 1,440/hour, so a token-less hub
- * would spend its life inside the 30-minute backoff — "enabled" while
- * effectively inert. That collapses two facts into one predicate. Explicit
- * `HAPI_BLOCKER_RESOLUTION=0|false|off` still forces off even when a token
- * is present.
+ * The sweep itself defaults **on**. Explicit
+ * `HAPI_BLOCKER_RESOLUTION=0|false|off` is a **kill switch** for the whole
+ * feature (peer + GitHub), not how you opt into GitHub traffic.
+ *
+ * **Peer-session** clears run for everyone — internal lookup, no network.
+ *
+ * **GitHub** checks run only when hub setting `githubPrAwareness` is on
+ * (tiann/hapi#1162 / settings UI — **default off**). That is the operator's
+ * existing declaration that their work lives on GitHub; this feature reuses
+ * it rather than minting a parallel switch. A stock hub therefore makes
+ * **no** outbound GitHub requests.
+ *
+ * ## Auth boundary — anonymous item GET only (Variant A)
+ *
+ * Variant A uses **no GitHub credential at all**. A single unauthenticated
+ * `GET /repos/{owner}/{repo}/issues/{n}` both establishes public visibility
+ * and reads state atomically — there is no cached authorisation verdict that
+ * can go stale (a private-during-TTL hole). Private and nonexistent items
+ * both 404 anonymously, so the response is not an existence oracle either.
+ * There is no `Authorization` header anywhere in this feature; authenticated
+ * / private-item checks belong with a managed credential + namespace grant
+ * (#2969), not here.
+ *
+ * A per-repo cooldown ({@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS}) sits
+ * beside the per-session one so one chatty footer cannot enumerate the
+ * hub's anonymous budget across many repos.
  *
  * ## Rate limit math (why the cooldown is load-bearing)
  *
  * The inactivity tick fires every 5s (`syncEngine` `setInterval(..., 5_000)`).
- * Authenticated GitHub REST allows 5,000 requests/hour. Checking 10 sessions
- * every tick would be 7,200/hour — over the budget before anything else on
- * the box uses the token. Defaults below keep worst-case GitHub traffic well
- * under that ceiling (figures assume a resolvable token — see enablement):
+ * Unauthenticated GitHub REST is **60 requests/hour per IP** (shared with
+ * anything else on the box). Defaults below keep opted-in traffic under that:
  *
  * - at most {@link BLOCKER_RESOLUTION_MAX_PER_TICK} probes per 5s tick
  * - each session rechecked at most once per
- *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (15 minutes)
+ *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (60 minutes) when GitHub
+ *   checks are on — ~1N/hour; peer-only uses
+ *   {@link BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS} (15 minutes)
+ * - each repo re-spent at most once per
+ *   {@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS} (15 minutes)
  * - on HTTP 403 / 429: fail closed for that ref AND set a global
- *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes) during which
- *   further GitHub GETs are skipped
+ *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes)
  *
- * The two limits bind at different scales: the 15m cooldown wants ~4N
- * checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour. They cross
- * near N≈360 blocked sessions — past that the per-tick cap binds first and the
- * effective interval stretches beyond 15m. Deliberate: slower detection still
- * beats today's never, and the census that motivated this was 118 (~3×
- * headroom). Do not raise MAX_PER_TICK without redoing the GitHub budget math.
+ * At 60m cadence the anonymous ceiling covers ~60 sessions comfortably. The
+ * motivating census was 118 blocked — at that size each session is checked
+ * roughly every two hours rather than hourly. For a symptom of "the blocker
+ * cleared hours ago", that is adequate. Do not raise MAX_PER_TICK without
+ * redoing the GitHub budget math. The 5,000/h authenticated path is
+ * intentionally absent from V1.
  */
 
 import {
@@ -74,10 +94,16 @@ import {
 } from './blockerReference'
 
 /**
- * Per-session cooldown between live checks (in-memory only — not durable).
- * Minutes-scale on purpose: see file-level rate-limit math.
+ * Per-session cooldown when GitHub checks are enabled (githubPrAwareness on).
+ * 60 minutes — anonymous 60/h IP budget → ~1N checks/hour. In-memory only.
  */
-export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 15 * 60 * 1000
+export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 60 * 60 * 1000
+
+/**
+ * Per-session cooldown for the peer-only path (githubPrAwareness off). No
+ * network; 15 minutes is fine.
+ */
+export const BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS = 15 * 60 * 1000
 
 /** Cap probes per 5s inactivity tick. */
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
@@ -87,6 +113,12 @@ export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
  * skip further GitHub GETs until this window elapses.
  */
 export const BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000
+
+/**
+ * Per-repo cooldown between anonymous issue GETs. Bounds enumeration from
+ * agent-named repos across the hub's shared anonymous budget.
+ */
+export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = 15 * 60 * 1000
 
 /**
  * Stable machine-readable prefix on `blocked_ack_reason` for hub auto-clears.
@@ -107,11 +139,30 @@ export type GithubIssueFetchResult =
     | { kind: 'rate_limited' }
 
 export type BlockerResolutionDeps = {
-    /** Live GitHub issues GET (works for PRs too). Injected for tests. */
+    /**
+     * Live GitHub issues GET (works for PRs too). Production fetcher is
+     * anonymous-only; injected stubs stand in for that path. Not called when
+     * {@link githubChecksEnabled} is false.
+     */
     fetchGithubIssue: (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult>
-    /** Look up a peer session by id. Injected for tests. */
-    getSession: (sessionId: string) => Session | null | undefined
+    /**
+     * Look up a peer session by id **and namespace**. Signature requires the
+     * namespace so call sites cannot wire an unscoped hub-wide lookup (confused
+     * deputy: prose-named peer id + privileged read → ack disclosure).
+     */
+    getSession: (sessionId: string, namespace: string) => Session | null | undefined
+    /**
+     * When false, GitHub refs resolve as `unknown` with **no** network
+     * (hub `githubPrAwareness` off — default). Peer refs still resolve.
+     * Defaults to true so unit tests that inject a fetcher exercise the
+     * GitHub path without plumbing the setting.
+     */
+    githubChecksEnabled?: boolean
     now?: number
+}
+
+export function githubRepoKey(owner: string, repo: string): string {
+    return `${owner.toLowerCase()}/${repo.toLowerCase()}`
 }
 
 export type BlockerClearance = {
@@ -210,9 +261,15 @@ export function resolveSessionBlocker(
 
 export async function checkBlockerReference(
     ref: BlockerReference,
-    deps: BlockerResolutionDeps
+    deps: BlockerResolutionDeps,
+    /**
+     * Namespace of the blocked session under evaluation. Peer lookups are
+     * scoped to this namespace — never hub-wide.
+     */
+    namespace: string
 ): Promise<BlockerResolutionVerdict> {
     if (ref.kind === 'github') {
+        if (deps.githubChecksEnabled === false) return 'unknown'
         try {
             const result = await deps.fetchGithubIssue(ref)
             if (result.kind === 'rate_limited' || result.kind === 'miss') {
@@ -223,7 +280,7 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
-    return resolveSessionBlocker(deps.getSession(ref.sessionId))
+    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace))
 }
 
 function formatRef(ref: BlockerReference): string {
@@ -271,7 +328,7 @@ export async function evaluateBlockedSession(
 
     const verdicts: Array<{ ref: BlockerReference; verdict: BlockerResolutionVerdict }> = []
     for (const ref of refs) {
-        const verdict = await checkBlockerReference(ref, deps)
+        const verdict = await checkBlockerReference(ref, deps, session.namespace)
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') return null
     }
@@ -286,57 +343,67 @@ export async function evaluateBlockedSession(
 }
 
 export type DefaultGithubFetchOptions = {
-    token?: string | null
     fetchImpl?: typeof fetch
     /** Called when GitHub returns 403 or 429 so the sweep can back off globally. */
     onRateLimited?: () => void
+    /** Shared with sweep state — last network spend per repo. */
+    repoLastNetworkAt?: Map<string, number>
+    now?: () => number
+    repoCooldownMs?: number
+}
+
+const ANONYMOUS_GITHUB_HEADERS: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'hapi-hub-blocker-resolution'
 }
 
 /**
  * Default github.com issues GET. Works for PRs (Issues API returns them with
  * `pull_request` set). `closed` covers both merged and closed-unmerged.
  *
+ * **Always anonymous** — visibility and state in one request. No credential,
+ * no Authorization header, no separate publicness cache (Variant A).
+ *
  * 403 / 429 → `rate_limited` (fail closed + caller backs off).
- * Any other non-OK / parse failure → `miss` (fail closed for that ref only).
+ * 404 / any other non-OK / parse failure → `miss` (private-or-absent and
+ * nonexistent are indistinguishable anonymously — no oracle).
  */
-export function resolveGithubToken(
-    env: Record<string, string | undefined> = process.env
-): string | null {
-    for (const key of ['GITHUB_TOKEN', 'GH_TOKEN'] as const) {
-        const raw = env[key]
-        if (typeof raw !== 'string') continue
-        const trimmed = raw.trim()
-        if (trimmed.length > 0) return trimmed
-    }
-    return null
-}
-
 export function createGithubIssueFetcher(
     options: DefaultGithubFetchOptions = {}
 ): (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult> {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch
-    const token = options.token === undefined
-        ? resolveGithubToken()
-        : (typeof options.token === 'string' && options.token.trim().length > 0
-            ? options.token.trim()
-            : null)
+    const repoLastNetworkAt = options.repoLastNetworkAt ?? new Map<string, number>()
+    const repoCooldownMs = options.repoCooldownMs ?? BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
+    const nowFn = options.now ?? Date.now
 
     return async (ref) => {
         if (ref.host !== 'github.com') return { kind: 'miss' }
-        const url = `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
-        const headers: Record<string, string> = {
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'hapi-hub-blocker-resolution'
+
+        const repoKey = githubRepoKey(ref.owner, ref.repo)
+        const now = nowFn()
+        const lastNetwork = repoLastNetworkAt.get(repoKey) ?? 0
+        if (now - lastNetwork < repoCooldownMs) {
+            return { kind: 'miss' }
         }
-        if (token) headers.Authorization = `Bearer ${token}`
+
+        const url =
+            `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
         let response: Response
         try {
-            response = await fetchImpl(url, { headers })
+            repoLastNetworkAt.set(repoKey, now)
+            response = await fetchImpl(url, { headers: ANONYMOUS_GITHUB_HEADERS })
         } catch {
             return { kind: 'miss' }
         }
         if (response.status === 403 || response.status === 429) {
+            // Shared per-IP anonymous bucket — something else on the box may
+            // have exhausted it.
+            console.warn('[blocker-resolution] anonymous issue GET rate-limited', {
+                repo: repoKey,
+                number: ref.number,
+                status: response.status
+            })
             options.onRateLimited?.()
             return { kind: 'rate_limited' }
         }
@@ -357,10 +424,24 @@ export type BlockerResolutionSweepState = {
     lastCheckedAt: Map<string, number>
     /** Epoch ms until which GitHub GETs are skipped after 403/429. */
     githubRateLimitedUntil: number
+    /**
+     * Last `githubRateLimitedUntil` value we logged as an active backoff.
+     * Keeps the "in backoff" warning to once per window so a 5s tick does
+     * not spam — but still distinguishes quiet-from-rate-limit from
+     * quiet-because-nothing-resolved.
+     */
+    loggedRateLimitedUntil: number
+    /** Last anonymous GitHub network spend per owner/repo. */
+    repoLastNetworkAt: Map<string, number>
 }
 
 export function createBlockerResolutionSweepState(): BlockerResolutionSweepState {
-    return { lastCheckedAt: new Map(), githubRateLimitedUntil: 0 }
+    return {
+        lastCheckedAt: new Map(),
+        githubRateLimitedUntil: 0,
+        loggedRateLimitedUntil: 0,
+        repoLastNetworkAt: new Map()
+    }
 }
 
 export type RunBlockerResolutionSweepInput = {
@@ -397,6 +478,19 @@ export async function runBlockerResolutionSweep(
     const cleared: BlockerClearance[] = []
     let checked = 0
 
+    // Observable degradation: "no clears" while in backoff must not look
+    // identical to "nothing resolved". Log once per backoff window.
+    if (
+        now < input.state.githubRateLimitedUntil
+        && input.state.loggedRateLimitedUntil !== input.state.githubRateLimitedUntil
+    ) {
+        console.warn('[blocker-resolution] GitHub checks deferred — in global backoff', {
+            until: input.state.githubRateLimitedUntil,
+            remainingMs: input.state.githubRateLimitedUntil - now
+        })
+        input.state.loggedRateLimitedUntil = input.state.githubRateLimitedUntil
+    }
+
     const deps: BlockerResolutionDeps = {
         ...input.deps,
         now,
@@ -407,10 +501,17 @@ export async function runBlockerResolutionSweep(
             const result = await input.deps.fetchGithubIssue(ref)
             if (result.kind === 'rate_limited') {
                 const backoff = input.rateLimitBackoffMs ?? BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS
-                input.state.githubRateLimitedUntil = Math.max(
-                    input.state.githubRateLimitedUntil,
-                    now + backoff
-                )
+                const until = Math.max(input.state.githubRateLimitedUntil, now + backoff)
+                if (until !== input.state.githubRateLimitedUntil) {
+                    console.warn('[blocker-resolution] entering global GitHub backoff', {
+                        until,
+                        backoffMs: backoff,
+                        repo: `${ref.owner}/${ref.repo}`,
+                        number: ref.number
+                    })
+                    input.state.loggedRateLimitedUntil = 0
+                }
+                input.state.githubRateLimitedUntil = until
             }
             return result
         }
@@ -464,8 +565,9 @@ export async function runBlockerResolutionSweep(
 }
 
 /**
- * On only when a GitHub token is resolvable (and not explicitly killed).
- * See module header — unauthenticated default-on would be "enabled but inert".
+ * Kill switch for the whole sweep (peer + GitHub). Default on.
+ * Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off. GitHub network
+ * is gated separately by hub `githubPrAwareness` — see module header.
  */
 export function isBlockerResolutionEnabled(
     env: Record<string, string | undefined> = process.env
@@ -477,7 +579,25 @@ export function isBlockerResolutionEnabled(
             return false
         }
     }
-    return resolveGithubToken(env) != null
+    return true
+}
+
+export type BlockerResolutionIntervalOptions = {
+    /** Hub `githubPrAwareness`. When false, peer-only path uses the 15m cadence. */
+    githubChecksEnabled?: boolean
+}
+
+/**
+ * Per-session check interval. Peer-only (github checks off): 15m.
+ * With githubPrAwareness on: 60m (anonymous 60/h budget).
+ */
+export function blockerResolutionCheckIntervalMs(
+    options: BlockerResolutionIntervalOptions = {}
+): number {
+    if (options.githubChecksEnabled === false) {
+        return BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS
+    }
+    return BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
 }
 
 // Re-export parse helpers so tests / callers can import from one place.

@@ -100,13 +100,16 @@ import {
     defaultProvenanceMessageScanOptions,
     type ProvenanceMessageScanOptions,
 } from '@hapi/protocol/provenanceMessageAudit'
-import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage, deliveredOperatorReplyAt, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, isDeliveredOperatorReply } from './workGraphNotifyIngest'
+import { type OperatorUnblockClearedBy, buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage, deliveredOperatorReplyAt, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, isDeliveredOperatorReply } from './workGraphNotifyIngest'
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
 const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
+
+type BlockedAckSource = OperatorUnblockClearedBy['kind']
 import {
+    blockerResolutionCheckIntervalMs,
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
     isBlockerResolutionEnabled,
@@ -411,6 +414,16 @@ export class SyncEngine {
     /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
     private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
     private inactivityTimer: NodeJS.Timeout | null = null
+    /**
+     * Set by stop(). The #2966 blocker-resolution sweep is launched
+     * fire-and-forget from the inactivity tick (`void this.reconcileBlockerResolutions()`),
+     * so a sweep that began before stop() can still be awaiting a GitHub or peer
+     * check when the store closes, and would then touch sessionCache/store after
+     * close. stop() clears the interval, which prevents NEW sweeps; this flag is
+     * what stops an IN-FLIGHT one. Checked on entry and again immediately before
+     * applying a clearance, because the await window spans both.
+     */
+    private blockerResolutionStopped = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -659,6 +672,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.blockerResolutionStopped = true
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -799,11 +813,11 @@ export class SyncEngine {
         reason: string,
         observedAt?: number,
         observedKey?: string,
-        /** 'agent' when the CLI/MCP surface cleared its own session's block
-         *  (tiann/hapi#2888); 'hub' when the hub's own blocker-resolution
-         *  sweep cleared it (#2966). Only changes the ledger posterity record's
-         *  principal/provenance — never the stored reason/keys shown in the UI. */
-        source?: 'web' | 'agent' | 'hub'
+        /**
+         * Who cleared the block (#1717 / #2888 / #2966). Defaults to web.
+         * Hub auto-resolution passes `'hub'`; agent self-clear passes `'agent'`.
+         */
+        source: BlockedAckSource = 'web'
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -835,8 +849,13 @@ export class SyncEngine {
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
         // Hub auto-resolution (#2966) reuses this path for status correction
-        // only — same ack chrome, clearedBy: { kind: 'hub' }, never a resume.
+        // only — same ack chrome, source 'hub', never a resume.
         const decidedAt = Date.now()
+        const clearedBy: OperatorUnblockClearedBy = source === 'agent'
+            ? { kind: 'agent', sessionId }
+            : source === 'hub'
+                ? { kind: 'hub' }
+                : { kind: 'web' }
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
                 sessionId,
@@ -849,13 +868,7 @@ export class SyncEngine {
                 // prior fields cannot be matched back to what was dismissed.
                 observedKey: observedKey ?? null,
                 priorNotify: priorNotify,
-                // Named 'web' by default, set 'agent' only when the CLI/MCP
-                // surface is clearing its own session's block.
-                clearedBy: source === 'agent'
-                    ? { kind: 'agent', sessionId }
-                    : source === 'hub'
-                        ? { kind: 'hub' }
-                        : { kind: 'web' }
+                clearedBy
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
@@ -4211,20 +4224,45 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
      * they stay distinguishable from operator acks (known Variant A limit).
      */
     private async reconcileBlockerResolutions(): Promise<void> {
+        if (this.blockerResolutionStopped) return
         if (!isBlockerResolutionEnabled()) return
         const state = this.blockerResolutionSweepState
+        // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
+        // make no outbound GitHub requests. Peer clears stay ungated.
+        // Tests may fire expireInactive before createConfiguration(); match the
+        // setting default (off) rather than throwing mid-suite.
+        let githubChecksEnabled = false
+        try {
+            githubChecksEnabled = getConfiguration().githubPrAwareness
+        } catch {
+            githubChecksEnabled = false
+        }
         try {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
                 state,
+                // Peer-only: 15m. With awareness on: 60m (anonymous 60/h).
+                intervalMs: blockerResolutionCheckIntervalMs({ githubChecksEnabled }),
                 deps: {
+                    githubChecksEnabled,
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
-                    fetchGithubIssue: createGithubIssueFetcher(),
-                    getSession: (sessionId) => this.sessionCache.getSession(sessionId)
+                    // Always-anonymous issue GET — no credential in Variant A.
+                    fetchGithubIssue: createGithubIssueFetcher({
+                        repoLastNetworkAt: state.repoLastNetworkAt
+                    }),
+                    // Namespace-required port — prose-named peer ids must not
+                    // cross namespace boundaries (confused deputy).
+                    getSession: (sessionId, namespace) =>
+                        this.sessionCache.getSessionByNamespace(sessionId, namespace)
                 },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
+                    // Teardown guard: the sweep may have been awaiting a GitHub
+                    // or peer check while stop() ran, so re-check here as well as
+                    // on entry — this is the point that would write to a closed
+                    // store, and the await window sits between the two checks.
+                    if (this.blockerResolutionStopped) return false
                     // Ordering guard: never ack a session that has already
                     // left the blocking footer we evaluated against.
                     const current = this.sessionCache.getSession(clearance.sessionId)
