@@ -3396,7 +3396,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             if (!source || !latest) break
             const result = this.store.sessions.updateSessionMetadata(
                 newSessionId,
-                this.mergeSessionMetadata(source.metadata, latest.metadata),
+                this.mergeSessionMetadata(
+                    source.metadata,
+                    latest.metadata,
+                    // #2147: when the old row SURVIVES this merge its refs are never lost
+                    // either way, so an over-cap union must skip that one field rather than
+                    // throw and abandon every other field this function would have merged.
+                    // Fork main restructured the transfer path and stopped passing the
+                    // option; the fork's own test asserts the skip.
+                    deleteOldSession ? undefined : { onExternalRefsCapExceeded: 'skip' }
+                ),
                 latest.metadataVersion,
                 namespace,
                 { touchUpdatedAt: false, inheritTitleLockFrom: deleteOldSession ? oldSessionId : undefined }
