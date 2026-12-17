@@ -691,20 +691,19 @@ layers:
   # - branch: driver/garden-voice-orb-routing
 
 
-  # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392
-  # (Fixes #1384; was PARKED for tip-forward proper-lockfile; squash tip 28df974ed)
-
-  # DROPPED 2026-08-07: feat/storage-usage-pie-chart — MERGED as tiann/hapi#1383
-  # (was active soup layer; tip-forward would re-absorb squash tip incorrectly)
-
-  # DROPPED 2026-08-07: feat/session-attention-filter — MERGED as tiann/hapi#1400 (Fixes #1394)
-
-  # tiann/hapi#1395 — session header project/path (sidebar-style display name; default on).
-  # Extends #1267 configurable header metadata. Web-only. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
-  # Worktree: ~/coding/hapi/worktrees/session-header-project-path @ feat/session-header-project-path
-  # Tip: 888b382ed (origin/feat/session-header-project-path)
-  - branch: feat/session-header-project-path
+  # DROPPED 2026-12-17: feat/session-header-project-path — the layer became a
+  # NO-OP. Measured: the branch @ 888b382ed is a strict ANCESTOR of tip
+  # 94b8cc729, 0 unique commits and 0 differing product files, and the tip
+  # already renders sessionHeader.project (4 refs in web/src). Its content
+  # reached the tree through the fork-main absorb, not through this layer, so
+  # every remat was merging a branch whose changes were already present.
+  # Upstream tiann/hapi#1395 was already CLOSED via upstream #1635; the layer
+  # author confirmed no behavioural difference, commented the absorb on that
+  # issue, and deleted origin/feat/session-header-project-path.
+  # Note for the pattern: its own entry carried "do NOT open upstream PR until
+  # operator dogfood OK on :3006" and the feature shipped WITHOUT that gate
+  # being cleared — it arrived via upstream instead. A dogfood hold does not
+  # hold anything once upstream ships the same behaviour.
 
   # DROPPED 2026-08-08: driver/web-pinned-sessions MERGED as tiann/hapi#1115
   # (3da9f7780). Was: persistent project/global pinned sessions (pin→v22 dual columns).
