@@ -712,10 +712,10 @@ layers:
   # (bdf8da1d5a84). Was: preserve composer drafts across inactive resume.
 
   # tiann/hapi#1403 — expanded composer: plain Enter = newline (Ctrl/Cmd+Enter sends).
-  # Web-only. Collapsed still honors composerEnterBehavior. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Web-only. Collapsed still honors composerEnterBehavior.
+  # DOGFOODED 2026-12-17 on :3006 (session f34d2f74) — expanded Enter=newline + collapsed Enter=send.
+  # Upstream PR: tiann/hapi#2968 (label dogfooded). Tip rebased: 282fead02.
   # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
-  # Tip: 9011417f0 (origin/feat/composer-expand-enter-newline)
   - branch: feat/composer-expand-enter-newline
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
