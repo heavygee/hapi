@@ -7,6 +7,7 @@ import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
 import { readAgentTitlePolicy } from './config/agentTitlePolicy'
+import { startGithubCredentialRecheckTimer } from './config/githubCredential'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
@@ -149,6 +150,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let tunnelManager: TunnelManager | null = null
     let upstreamSealSubscriber: UpstreamSealSubscriber | null = null
     let disposeFleetUpgradeAlertWebhook: (() => void) | null = null
+    let stopGithubCredentialRecheck: (() => void) | null = null
 
     let cachedUpgradeOffer: {
         at: number
@@ -357,6 +359,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // (CLI reconnect uses Socket.IO + GET /cli/sessions/:id, which never hit hub-settings).
     const agentTitlePolicy = await readAgentTitlePolicy(config.dataDir)
     console.log(`[Hub] agentTitlePolicy: ${agentTitlePolicy}`)
+
+    // Re-validate a saved GitHub credential periodically so expiry/scope
+    // drift surfaces on its own rather than only at the next settings visit.
+    stopGithubCredentialRecheck = startGithubCredentialRecheckTimer(config.dataDir)
 
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
@@ -786,6 +792,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             upstreamSealSubscriber = null
             disposeFleetUpgradeAlertWebhook?.()
             disposeFleetUpgradeAlertWebhook = null
+            stopGithubCredentialRecheck?.()
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()
