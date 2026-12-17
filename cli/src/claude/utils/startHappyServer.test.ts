@@ -137,8 +137,8 @@ describe('startHappyServer skill_lookup', () => {
         // 17 entries for 14 tools, which could never equal a sorted 14-element
         // array no matter what the server registered.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
-            'archive_peer',
             'ack_blocked',
+            'archive_peer',
             'change_title',
             'display_image',
             'display_media',
@@ -540,18 +540,18 @@ describe('startHappyServer skill_lookup', () => {
             'archive_peer',
             'session_job',
             'session_waiting',
+            'ack_blocked',
             'ferry_list',
             'ferry_export',
             'ferry_import',
             'ferry_deliver',
-            'ack_blocked',
         ])
         // Same fork tools as the catalog above, and the two lists now agree —
         // which is the point of asserting both: the served set is what a client
         // can actually call, the catalog is what we advertise.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
-            'archive_peer',
             'ack_blocked',
+            'archive_peer',
             'display_image',
             'display_media',
             'display_video',
@@ -1831,11 +1831,11 @@ describe('startHappyServer peer tools kill switch', () => {
             'search_content',
             'session_job',
             'session_waiting',
+            'ack_blocked',
             'ferry_list',
             'ferry_export',
             'ferry_import',
             'ferry_deliver',
-            'ack_blocked',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
@@ -1850,6 +1850,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_media',
             'session_job',
             'session_waiting',
+            'ack_blocked',
         ]))
     })
 

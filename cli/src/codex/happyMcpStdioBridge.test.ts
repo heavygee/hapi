@@ -188,6 +188,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
 
         // Defaults include peer + session_job + session_waiting + search_content; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+                'ack_blocked',
                 'archive_peer',
                 'change_title',
                 'display_image',
@@ -418,6 +419,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             // rewrote this to the stripped list, which quietly destroyed the
             // control: the test would then pass whether filtering worked or not.)
             expect([...harness.tools.keys()].sort()).toEqual([
+                'ack_blocked',
                 'archive_peer',
                 'change_title',
                 'display_image',
@@ -457,6 +459,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             // link_pr is gone from this list: it is opt-in now, added via --tools
             // after the hub awareness probe, matching startHappyServer.ts.
             expect([...harness.tools.keys()].sort()).toEqual([
+                'ack_blocked',
                 'change_title',
                 'display_image',
                 'display_media',
