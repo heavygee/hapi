@@ -3,6 +3,10 @@
  *
  * Thin CLI wrapper around hub/src/upgrade/tunwgPin.ts.
  * Output directory: shared/tools/tunwg/
+ *
+ * To bump tunwg: change TUNWG_VERSION and TUNWG_LICENSE_COMMIT, then take
+ * each asset's sha256 from
+ * `gh api repos/tiann/tunwg/releases/tags/<tag> --jq '.assets[] | "\(.name) \(.digest)"'`.
  */
 
 import { existsSync } from 'node:fs'

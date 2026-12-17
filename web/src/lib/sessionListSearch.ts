@@ -1,9 +1,5 @@
 import type { SessionSummary } from '@/types/api'
-import {
-    getPrimaryGithubPrRef,
-    isWildcardSearch,
-    matchesSearchQuery,
-} from '@hapi/protocol'
+import { getPrimaryGithubPrRef, isWildcardSearch, matchesSearchQuery, compareSessionsByOrderKeyDesc } from '@hapi/protocol'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 
@@ -80,6 +76,8 @@ export function collectSessionSearchFields(
         session.metadata?.worktree?.basePath,
         session.metadata?.worktree?.worktreePath,
     ].filter((part): part is string => typeof part === 'string' && part.length > 0)
+
+    const prRef = getPrimaryGithubPrRef(session.metadata?.externalRefs)
 
     return {
         title: [getSessionTitle(session)].filter(Boolean),

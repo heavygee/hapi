@@ -2189,3 +2189,19 @@ layers:
   - branch: driver/fleet-blocked-triage
     sentinel: cn('h-4 w-4', props.className)
     sentinel_path: web/src/components/icons.tsx
+
+  # 2026-12-15 tiann/hapi#2950 — resuming a session whose workspace directory
+  # was deleted (e.g. `git worktree remove`) silently mkdir'd an empty folder
+  # and launched the agent there instead of refusing. Thin tip cut directly
+  # from driver HEAD b4042ac94: driver/resume-missing-workspace @ f901af963
+  # (1 commit / 4 files vs merge-base). CLI-only: no web/dist rebuild needed.
+  # resolveApprovedNewDirectoryCreation() in validateWorkspaceDirectory.ts
+  # defaults approvedNewDirectoryCreation to false when the spawn carries
+  # existingSessionId or resumeSessionId (resume signals) instead of the old
+  # unconditional true in spawnSessionOnce.
+  # Upstream PR: tiann/hapi#2953 (fix/resume-missing-workspace off upstream/main).
+  # Worktrees: ~/coding/hapi/worktrees/resume-missing-workspace (upstream PR branch),
+  # ~/coding/hapi/worktrees/resume-missing-workspace-soup (this layer).
+  - branch: driver/resume-missing-workspace
+    sentinel: resolveApprovedNewDirectoryCreation
+    sentinel_path: cli/src/runner/validateWorkspaceDirectory.ts

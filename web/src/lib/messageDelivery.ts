@@ -1,12 +1,11 @@
 import type { MessageDeliveryMode } from '@hapi/protocol'
 
 /**
- * The one-shot UI intent associated with a composer submission.  It is not
- * the wire delivery mode: `default` is resolved against the current session
- * state at the SessionChat boundary, while `queue` is an explicit operator
- * request not to steer an in-flight Pi turn.
+ * The one-shot UI intent associated with a composer submission. `default`
+ * follows the hub's follow-up default; `queue` and `steer` override it for
+ * this message only.
  */
-export type ComposerSendIntent = 'default' | 'queue'
+export type ComposerSendIntent = 'default' | MessageDeliveryMode
 
 /** Structural shape shared by React's mutable ref and the runtime adapter. */
 export type ComposerSendIntentRef = { current: ComposerSendIntent }

@@ -250,9 +250,28 @@ When a PR merges on `tiann/hapi`, do **not** stop at "congrats, archive yourself
 | **1. Notify** | Meta / orchestrator on sweep | Reopen named PR session if archived; post MERGED brief (chip already shows `merged` / 🔧). Keep workstream title — **do not** rename to `🔧PR #N MERGED: …`. Classifier action string encodes the cleanup checklist. |
 | **2. Drop soup layer(s)** | **Feature peer** (owner of the layer) | Edit **repo** `config/driver-manifest.yaml`: remove the `- branch:` entry (leave a `# DROPPED YYYY-MM-DD: … MERGED as #N` comment). Mirror to ~/.config with `scripts/tooling/hapi-manifest-mirror-to-config.sh` if your workflow reads ~/.config. Pre-commit runs `hapi-manifest-drop-gate.sh` — refuses dropping layers whose `heavygee/hapi` PR is still OPEN unless operator names the branch (`HAPI_MANIFEST_DROP_OPEN_PR=1` + TTY). If remat SKIP forced a **rescue thin** layer (`driver/<feature>-delta` beside fat `driver/<feature>`), drop **both** when the upstream PR merges. Do **not** hand-edit `~/coding/hapi/driver`. Do **not** each fire a full rebuild during a multi-PR merge wave. |
 | **3. Exit reflection** | **Feature peer** (while cwd still alive) | See **§ Exit reflection** below — write retro (or honest `skip:`) **before** removing the worktree. Same turn as the rest of cleanup when possible. |
-| **4. Clean worktree + branch** | **Feature peer** | From mirror: `git worktree remove ~/coding/hapi/worktrees/<name>` (or `--force` if dirty junk only); delete local branch; `git push origin --delete <branch>` when the remote tip is fully in `upstream/main`. Confirm with `hapi-branch-audit --quiet` (expect no `MERGED` row for that branch). **Leave an empty cwd husk** (directory, no `.git`) at the old session path until Meta archives — a missing cwd makes the next Claude spawn fail with a misleading `posix_spawn '…/claude' ENOENT`. Gate A (`mw_worktree_present`) requires `.git`, so husks stay clean. |
+| **4. Clean worktree + branch** | **Feature peer** | From mirror: `git worktree remove ~/coding/hapi/worktrees/<name>` (or `--force` if dirty junk only); delete local branch; `git push origin --delete <branch>` when the remote tip is fully in `upstream/main`. Confirm with `hapi-branch-audit --quiet` (expect no `MERGED` row for that branch). **Leave an empty cwd husk** (directory, no `.git`) at the old session path until Meta archives — a missing cwd makes the next Claude spawn fail with a misleading `posix_spawn '…/claude' ENOENT`. Gate A (`mw_worktree_present`) requires `.git`, so husks stay clean. **"Until Meta archives" is the whole contract, and step 6 is the only thing enforcing it** — see the note below. |
 | **5. Rematerialize soup** | Meta tooling bot (unlocked by Meta daily) **or** operator — **once per wave** | Gate A: owned peers only (layer gone + worktree gone). Orphans never block. Meta daily collects ~30m then unlock-pings Meta tooling on the hourly Europe/London ping windows. Manual mid-window rebuilds are fine — unlock defers while `hapi-driver-status --quiet` is busy (75). Then: `hapi-sync-fork-main` + `git push origin main` → `hapi-driver-status --quiet` → `hapi-driver-rebuild --build-web --verify` → `hapi-verify-web-dist` → `hapi-restart-hub` if hub/cli changed. Meta CLI never rebuilds itself. |
-| **6. Archive / idle the peer session** | Prefer **meta** after peer acks idle; peer only if turn is already done | See **Stand down without self-immolation** below. |
+| **6. Archive / idle the peer session** | Prefer **meta** after peer acks idle; peer only if turn is already done | See **Stand down without self-immolation** below. **Audit gate:** `hapi-session-cwd-audit.sh` — a session left non-archived on a removed worktree is the defect this step exists to prevent. |
+
+#### Removing a worktree is a session migration (2026-12-15)
+
+`git worktree remove` orphans **every** session whose `metadata.path` is under it. Step 4's "leave a husk until Meta archives" had no gate behind it, and on 2026-12-15 an audit found **335 sessions** across two hosts sitting on removed worktrees — 299 gone outright, 36 husks. 334 were repaired by re-pointing to a live repo root.
+
+Two things make this worse than it sounds, both verified by reproduction rather than reading:
+
+- **Resume does not fail.** The runner defaults `approvedNewDirectoryCreation` to `true` and the hub never sends the field, so a missing cwd is **created**, not refused: the agent launches in an empty non-git directory with no repo, branch or history, and the only message says *"The path … did not exist. We created a new folder and spawned a new session there"* — written for a new spawn, actively wrong on a resume. The session looks like it works and is inert.
+- **HAPI builds the husk, not the IDE.** The Cursor MCP + notify-rule overlays `mkdir -p` the dead path and write `.cursor/` into it. `meta-wave.sh` blamed "Cursor/IDE" from August until this was traced, which is why the producer was never fixed.
+
+So, in the same cleanup turn as step 4:
+
+```bash
+scripts/tooling/hapi-session-cwd-audit.sh                      # this host
+scripts/tooling/hapi-session-cwd-audit.sh --host <other> --stat-via <ssh>
+scripts/tooling/hapi-session-cwd-repair.mjs --from-audit <json> [--apply]
+```
+
+Repair is path-only and writes through the hub's `/cli` `update-metadata`, never the DB directly — **a direct `UPDATE sessions` is invisible to the running hub and can be overwritten by its cached copy.** Same rule family as [ADR-003](../adr/0003-session-metadata-schema-changes-are-migrations.md): a change to what a session *points at* is a data migration, with the same silent, unbounded discovery delay ending at the operator clicking a dead session.
 
 ### Exit reflection (Gate A' — knowledge cleanup)
 

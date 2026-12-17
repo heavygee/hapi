@@ -59,6 +59,8 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
     public var groupLeaderId: String?
     /// Native agent session id resolved per flavor by the hub.
     public var agentSessionId: String?
+    /// Raw native id identity the hub deduplicates this row by; absent for Kimi, DSH and rows without an id.
+    public var nativeIdDedup: NativeIdDedupIdentity?
     public var lifecycleState: String?
     public var hapiMcpUrl: String?
 
@@ -71,6 +73,7 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         worktree: WorktreeMetadata? = nil,
         groupLeaderId: String? = nil,
         agentSessionId: String? = nil,
+        nativeIdDedup: NativeIdDedupIdentity? = nil,
         lifecycleState: String? = nil,
         hapiMcpUrl: String? = nil
     ) {
@@ -82,6 +85,7 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         self.worktree = worktree
         self.groupLeaderId = groupLeaderId
         self.agentSessionId = agentSessionId
+        self.nativeIdDedup = nativeIdDedup
         self.lifecycleState = lifecycleState
         self.hapiMcpUrl = hapiMcpUrl
     }

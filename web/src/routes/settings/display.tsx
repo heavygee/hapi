@@ -152,6 +152,8 @@ export default function SettingsDisplayPage() {
     const sessionHeaderOptions: ReadonlyArray<{ key: SessionHeaderMetadataKey; labelKey: string }> = [
         { key: 'showLabels', labelKey: 'settings.display.sessionHeader.showLabels' },
         { key: 'agent', labelKey: 'settings.display.sessionHeader.agent' },
+        { key: 'agentIcon', labelKey: 'settings.display.sessionHeader.agentIcon' },
+        { key: 'project', labelKey: 'settings.display.sessionHeader.project' },
         { key: 'machine', labelKey: 'settings.display.sessionHeader.machine' },
         { key: 'project', labelKey: 'settings.display.sessionHeader.project' },
         { key: 'lastActive', labelKey: 'settings.display.sessionHeader.lastActive' },

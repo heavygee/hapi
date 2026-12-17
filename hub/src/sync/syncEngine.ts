@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, buildOverseerSessionIdentity, deriveSeverity, hasActiveSteeringTurn, isBlockedNotifyStatus, isKnownFlavor, isLiveLifecycleState, isSteeringSupportedForSession, matchesClaudeSessionId, mergeEventPayloadWithSession, notifyBlockerKey, operatorPinIdempotencyKey, type InboxOperatorAction, type LocalResumeTarget, type ResumableSession, type SessionEndReason, type SessionReadStateRequest } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, buildOverseerSessionIdentity, deriveSeverity, hasActiveSteeringTurn, isBlockedNotifyStatus, isKnownFlavor, isLiveLifecycleState, isSteeringSupportedForSession, matchesClaudeSessionId, mergeEventPayloadWithSession, notifyBlockerKey, operatorPinIdempotencyKey, type InboxOperatorAction, type LocalResumeTarget, type ResumableSession, type SessionEndReason, type SessionReadStateRequest, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, isSameNativeIdDedupIdentity, resolveNativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -100,13 +100,12 @@ import {
     defaultProvenanceMessageScanOptions,
     type ProvenanceMessageScanOptions,
 } from '@hapi/protocol/provenanceMessageAudit'
-import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage } from './workGraphNotifyIngest'
+import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage, deliveredOperatorReplyAt, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, isDeliveredOperatorReply } from './workGraphNotifyIngest'
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
 const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { deliveredOperatorReplyAt, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, isDeliveredOperatorReply } from './workGraphNotifyIngest'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
 import {
     readAutoBridgeTransientModelErrorsEnabled,
@@ -424,6 +423,13 @@ export class SyncEngine {
     private readonly piUnexpectedTempOriginalIds = new Map<string, string>()
     /** Serialize scratchlist uploads per session so disk-byte caps cannot race. */
     private readonly scratchlistUploadTails = new Map<string, Promise<unknown>>()
+    private readonly recoverNativeIdFromMessages: Record<
+        NativeIdRecoverySource,
+        (sessionId: string, namespace: string, field: NativeSessionIdField) => string | null
+    > = {
+        [NativeIdRecovery.Claude]: (sessionId, namespace, field) => this.recoverClaudeSessionIdFromMessages(sessionId, namespace, field),
+        [NativeIdRecovery.Codex]: (sessionId, namespace, field) => this.recoverCodexSessionIdFromMessages(sessionId, namespace, field),
+    }
     /** Coalesce duplicate clear requests so retries cannot spawn two fresh sessions. */
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
@@ -1689,7 +1695,8 @@ export class SyncEngine {
         }
 
         const metadata = access.session.metadata
-        if (metadata?.flavor !== 'cursor' || !metadata.path || !metadata.cursorSessionId) {
+        const nativeSessionId = getNativeSessionId(metadata, metadata?.flavor)
+        if (getNativeChatStore(metadata?.flavor) !== 'cursor' || !metadata?.path || !nativeSessionId) {
             return {
                 type: 'error',
                 message: 'Cursor resume metadata is unavailable',
@@ -1710,7 +1717,7 @@ export class SyncEngine {
             const status = await this.rpcGateway.getCursorChatStoreStatus(
                 targetMachine.id,
                 metadata.path,
-                metadata.cursorSessionId,
+                nativeSessionId,
                 metadata.homeDir
             )
             return { type: 'success', status }
@@ -4797,7 +4804,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     private async waitForExactNativeForkBound(
         childId: string,
         expectedNativeSessionId: string,
-        metadataKey: 'grokSessionId' | 'piSessionId' | 'opencodeSessionId' | 'codexSessionId',
+        metadataKey: NativeSessionIdField,
         requireSessionReady: boolean,
         timeoutMs: number = 60_000
     ): Promise<boolean> {
@@ -5652,18 +5659,19 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     .filter(([localId]) => copiedLocalIds.has(localId))
             )
         }
+        const nativeIdField = getNativeSessionIdField(flavor)
         if (flavor === 'codex') {
-            childMetadata.codexSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'opencode') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
         } else if (flavor === 'grok') {
-            childMetadata.grokSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'pi') {
-            childMetadata.piSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'claude') {
             // Child will bind the forked Claude id after --fork-session starts.
-            childMetadata.claudeSessionId = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
         }
 
         // A Pi native fork already carries the branch's authoritative model and
@@ -5752,7 +5760,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // bound to the exact forked native id.
             if (flavor === 'grok') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'grokSessionId', false
+                    childId, rpcResult.nativeSessionId, nativeIdField, false
                 )
                 if (!bound) {
                     throw new Error('Grok fork could not load the forked native session')
@@ -5761,7 +5769,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
             if (flavor === 'pi') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'piSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('Pi fork could not load the exact native session before ready')
@@ -5773,7 +5781,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 // initialize, so only the validated session-ready fence proves
                 // the forked native session actually loaded.
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'opencodeSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('OpenCode fork could not load the forked native session')
@@ -7569,28 +7577,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             return null
         }
 
+        // Only the resolved flavor's declared id is honored; a stale id from
+        // another flavor cannot become this session's resume target.
         const flavor = this.resolveFlavor(session)
-        if (flavor === 'codex') {
-            return metadata.codexSessionId ?? this.recoverCodexSessionIdFromMessages(session.id, namespace)
-        }
-        if (flavor === 'gemini') return metadata.geminiSessionId ?? null
-        if (flavor === 'opencode') return metadata.opencodeSessionId ?? null
-        if (flavor === 'grok') return metadata.grokSessionId ?? null
-        if (flavor === 'agy') return metadata.agySessionId ?? null
-        if (flavor === 'cursor') return metadata.cursorSessionId ?? null
-        if (flavor === 'kimi') return metadata.kimiSessionId ?? null
-        if (flavor === 'copilot') return metadata.copilotSessionId ?? null
-        if (flavor === 'pi') return metadata.piSessionId ?? null
-        // The official DSH ACP server creates fresh sessions only; never fall
-        // through to a stale Claude id and advertise a false resume path.
-        // Upstream now returns the recorded DSH id when there is one, which
-        // honours that same rule — the guard was against the CLAUDE fallthrough,
-        // not against DSH resume — and adds the native resume the fork's
-        // `return null` silently refused.
-        if (flavor === 'dsh') return metadata.dshSessionId ?? null
-        if (flavor === 'museai') return metadata.museaiSessionId ?? null
+        const nativeId = getNativeSessionId(metadata, flavor)
+        if (nativeId !== undefined) return nativeId
 
-        return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
+        const recovery = getNativeIdRecoverySource(flavor)
+        if (recovery === null) return null
+        return this.recoverNativeIdFromMessages[recovery](session.id, namespace, getNativeSessionIdField(flavor))
     }
 
     resolveLocalResumeTarget(sessionId: string, namespace: string): LocalResumeTargetResult {
@@ -8206,7 +8201,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             }
         }
 
-        if (flavor === 'cursor' && resumeToken) {
+        if (getNativeChatStore(flavor) === 'cursor' && resumeToken) {
             try {
                 const chatStatus = await this.rpcGateway.getCursorChatStoreStatus(
                     targetMachine.id,
@@ -8851,18 +8846,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         return { type: 'success' }
     }
 
-    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const found = this.extractClaudeSessionId(messages[i].content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'claudeSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
 
-    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const content = messages[i].content
@@ -8871,7 +8866,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             const found = this.extractCodexParentThreadId(content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'codexSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
@@ -8952,7 +8947,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     private persistRecoveredAgentSessionId(
         sessionId: string,
         namespace: string,
-        field: 'claudeSessionId' | 'codexSessionId',
+        field: NativeSessionIdField,
         agentSessionId: string
     ): string {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -8994,20 +8989,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
+        // Compare the identity dedup would match on, not raw fields: a patch
+        // that only records the missing machine of a machine-scoped row, or
+        // changes its runtime binding, makes it match different rows.
         const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
         const nextDsh = resolveConfirmedDshIdentity(next)
         return prevDsh?.machineId === nextDsh?.machineId
             && prevDsh?.sessionId === nextDsh?.sessionId
-            && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
-            && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
-            && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
-            && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
-            && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
-            && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
-            && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
-            && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
-            && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
-            && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
+            && isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(prev), resolveNativeIdDedupIdentity(next))
     }
 
     private canRunCursorDedup(session: Session): boolean {
@@ -9291,7 +9280,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // DSH dedup starts only from the confirmed publish in
             // session-updated. Keepalive, end and expiry must not collapse a
             // row before ACP has confirmed its native id.
-            if (session.metadata.flavor === 'dsh') return
+            if (getNativeIdDedupPolicy(session.metadata.flavor) === 'confirmed-dsh') return
             if (!this.canRunCursorDedup(session)) {
                 return
             }

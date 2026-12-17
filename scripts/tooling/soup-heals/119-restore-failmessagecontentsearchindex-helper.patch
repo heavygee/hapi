@@ -1,0 +1,23 @@
+diff --git a/hub/src/store/messages.test.ts b/hub/src/store/messages.test.ts
+index da569b9ac..e672fb440 100644
+--- a/hub/src/store/messages.test.ts
++++ b/hub/src/store/messages.test.ts
+@@ -5,6 +5,18 @@ import { MessageService } from '../sync/messageService'
+ import type { EventPublisher } from '../sync/eventPublisher'
+ import type { Server } from 'socket.io'
+ import { Store } from './index'
++import type { Database } from 'bun:sqlite'
++
++function failMessageContentSearchIndex(store: Store): void {
++    const db = (store as unknown as { db: Database }).db
++    db.exec(`
++        CREATE TRIGGER fail_message_content_search_index
++        BEFORE INSERT ON message_content_search_lookup
++        BEGIN
++            SELECT RAISE(ABORT, 'forced message content search index failure');
++        END
++    `)
++}
+ 
+ const noopIo = {
+     of: (_ns: string) => ({

@@ -1,7 +1,7 @@
 import type { AgentState, AttachedJob, ExternalRef, Metadata, Session, TodoItem, WorktreeMetadata } from './schemas'
 import type { SessionReadState } from './sessionReadState'
 import type { ConversationHistoryCapabilities } from './conversationHistory'
-import { isKnownFlavor } from './flavors'
+import { getLegacyNativeIdFieldsInDisplayOrder, getNativeSessionId, isKnownFlavor, resolveNativeIdDedupIdentity, type NativeIdDedupIdentity } from './flavors'
 import type { SessionBlockedAck, SessionNotifySignal } from './notifyAttention'
 import { requestBlockerKey } from './notifyAttention'
 import type { AgentFlavor } from './modes'
@@ -131,9 +131,17 @@ export type SessionSummaryMetadata = {
     worktree?: WorktreeMetadata
     /** Leader of this session's group; absent for leaders and ungrouped sessions. */
     groupLeaderId?: string
+    /** Native id shown and resumed; for a row without a known flavor its source field is not kept. */
     agentSessionId?: string
     /** Native Claude transcript id when flavor is claude (not the flattened agentSessionId). */
     claudeSessionId?: string
+    /**
+     * Raw native id identity the hub deduplicates this row by, resolved from
+     * full metadata. Absent for Kimi, DSH and rows without an id: clients
+     * never collapse those. The hub merges confirmed DSH duplicates itself,
+     * and clients show both rows until it does.
+     */
+    nativeIdDedup?: NativeIdDedupIdentity
     codexImportedAt?: number | null
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
@@ -448,16 +456,13 @@ const AGENT_SESSION_ID_FIELD_BY_FLAVOR: Partial<Record<AgentFlavor, keyof Metada
     dsh: 'dshSessionId',
     museai: 'museaiSessionId'
 }
+// Legacy fallback only applies when the stored flavor is missing or unknown.
+const LEGACY_AGENT_SESSION_ID_FIELDS = getLegacyNativeIdFieldsInDisplayOrder()
 
 function getSummaryAgentSessionId(metadata: Metadata): string | undefined {
-    const flavor = metadata.flavor
-    if (isKnownFlavor(flavor)) {
-        const flavorField = AGENT_SESSION_ID_FIELD_BY_FLAVOR[flavor]
-        if (!flavorField) return undefined
-        const flavorSessionId = metadata[flavorField]
-        return typeof flavorSessionId === 'string' && flavorSessionId.trim()
-            ? flavorSessionId.trim()
-            : undefined
+    if (isKnownFlavor(metadata.flavor)) {
+        const flavorSessionId = getNativeSessionId(metadata, metadata.flavor)
+        return flavorSessionId?.trim() || undefined
     }
 
     // Legacy fallback only applies when the stored flavor is missing or unknown.
@@ -473,6 +478,11 @@ function getSummaryAgentSessionId(metadata: Metadata): string | undefined {
         ?? metadata.dshSessionId
         ?? metadata.museaiSessionId
         ?? undefined
+    for (const field of LEGACY_AGENT_SESSION_ID_FIELDS) {
+        const legacySessionId = metadata[field]
+        if (legacySessionId !== undefined) return legacySessionId
+    }
+    return undefined
 }
 
 export function toSessionSummaryMetadata(metadata: Metadata | null | undefined): SessionSummaryMetadata | null {
@@ -491,6 +501,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
         claudeSessionId: metadata.claudeSessionId ?? undefined,
+        nativeIdDedup: resolveNativeIdDedupIdentity(metadata) ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,

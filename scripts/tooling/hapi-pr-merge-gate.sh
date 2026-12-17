@@ -447,7 +447,8 @@ if [ "$REPO" = "$UPSTREAM_REPO" ]; then
         pass "LANE B via dogfooded (window elapsed; label-as-intent — discussions/2083)"
     elif ! _laneb_find_grant "$PR"; then
         fail "LANE B: no operator authorisation for $UPSTREAM_REPO#$PR (agents are prepare-only)"
-        echo "         dogfooded: wait for 48h window, or grant: hapi-laneb-authorise $PR $HEAD" >&2
+        echo "         $(dogfood_authorisation_note)" >&2
+        echo "         so either wait out the window, or grant: hapi-laneb-authorise $PR $HEAD" >&2
     else
         TOKSHA=$(awk -F= '/^head=/{print $2}' <<<"$LANEB_GRANT_CONTENT")
         TOKEXP=$(awk -F= '/^expires=/{print $2}' <<<"$LANEB_GRANT_CONTENT")

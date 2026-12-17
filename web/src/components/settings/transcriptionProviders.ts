@@ -13,8 +13,9 @@ export type DictationProviderPreset = typeof DICTATION_PROVIDER_PRESETS[number]
  * Providers offered in the dictation credential onboard panel: the curated
  * hosted presets, plus OpenAI-compatible as the always-available generic
  * endpoint escape hatch (local Whisper / faster-whisper / any
- * `/v1/audio/transcriptions` server), and Deepgram when credentials already
- * exist so an existing key stays rotatable/clearable from the UI.
+ * `/v1/audio/transcriptions` server — base URL and model are required, the
+ * API key is optional), and Deepgram when credentials already exist so an
+ * existing key stays rotatable/clearable from the UI.
  */
 export function dictationOnboardProviders(
     includeDeepgram: boolean
@@ -22,6 +23,6 @@ export function dictationOnboardProviders(
     return [
         ...DICTATION_PROVIDER_PRESETS,
         ...(includeDeepgram ? ['deepgram' as const] : []),
-        'openai-compatible',
+        'openai-compatible' as const,
     ]
 }
