@@ -729,8 +729,15 @@ classify_one() {
         checks_inherited="$(_base_checks_failing "$n")"
     fi
 
+    # Cold-review stage: title/body seam (not positional 20). Env read by
+    # pec_decide_emoji so merge_bad names fork main instead of saying "rebase".
+    unset PEC_COLD_REVIEW_STAGE
+    if pec_is_cold_review_stage "$pr_title" "$pr_body"; then
+        export PEC_COLD_REVIEW_STAGE=1
+    fi
     decided="$(pec_decide_emoji 1 0 0 "$checks_ok" "$checks_pending" "$checks_seen" \
         "$threads_n" "$bot_clean" "$bot_major" "$bot_has_body" "$merge_bad" 0 "$review_changes" 0 "$has_crc" "$bot_stale" "$merge_state" "$checks_inherited")"
+    unset PEC_COLD_REVIEW_STAGE
     emoji="${decided%%$'\t'*}"
     action="${decided#*$'\t'}"
     local merge_lane="" dogfood_state=""
@@ -766,7 +773,8 @@ export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _em
     _gate_a_related_refs _gate_a_branch_hints \
     pec_decide_emoji pec_gate_draft_blocked pec_labels_csv_has \
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
-    pec_default_sticky_ping pec_checks_inherited_action \
+    pec_default_sticky_ping pec_checks_inherited_action pec_is_cold_review_stage \
+    pec_trim_ws \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \

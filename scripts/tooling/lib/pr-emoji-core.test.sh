@@ -740,5 +740,64 @@ eq "pending beats own red"               "$(ci 0 1)" "CI running"
 eq "arg 18 omitted keeps old behaviour" \
     "$(action_of "$(pec_decide_emoji 1 0 0 0 0 1 0 1 0 0 0 0)")" "fix failing CI"
 
+# ---------------------------------------------------------------------------
+# Cold-review stage: mergeStateStatus is vs the PR's own base (fork main), but
+# stage PRs land on upstream/main. Naming the wrong base is honest; saying
+# "rebase" is a false instruction (heavygee/hapi#389, 2026-12-17).
+# Detector matches hapi-fork-codex-debt.sh: title ^[cold-review] OR body
+# "Not for merge" — NOT the cold-review-stage label (1/7 coverage).
+# ---------------------------------------------------------------------------
+ok_crs() { pec_is_cold_review_stage "$1" "${2:-}" && echo yes || echo no; }
+eq "stage: title [cold-review]" "$(ok_crs '[cold-review] sticky orphan')" "yes"
+eq "stage: title with leading space" "$(ok_crs '  [cold-review] x')" "yes"
+eq "stage: body Not for merge" "$(ok_crs 'feat: something' '## Notes\nNot for merge — fork stage only.')" "yes"
+eq "stage: normal title/body → no" "$(ok_crs 'feat: land upstream' 'Ready for review')" "no"
+eq "stage: label-looking title without prefix → no" "$(ok_crs 'cold-review-stage: not a title marker')" "no"
+eq "stage: cold-review-clean mention in body alone → no" \
+    "$(ok_crs 'fix: threads' 'Apply cold-review-clean after tip match')" "no"
+
+# Non-stage dirty still says rebase (regression pin).
+eq "non-stage dirty still rebase" "$(ms dirty)" "rebase (merge state dirty)"
+
+# Stage via env (NOT positional 20 - that scar at :484). Name the base; do not suppress.
+# Env prefix must wrap pec_decide_emoji itself — prefixing action_of does not
+# reach the command-substitution child (classic bash footgun).
+ms_stage() {
+    action_of "$(PEC_COLD_REVIEW_STAGE=1 pec_decide_emoji 1 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 "$1")"
+}
+eq "stage dirty names fork base" "$(ms_stage dirty)" \
+    "dirty vs fork main; stage PR lands on upstream/main"
+eq "stage behind names fork base" "$(ms_stage behind)" \
+    "behind fork main; stage PR lands on upstream/main"
+eq "stage unknown stays honest unknown" "$(ms_stage unknown)" \
+    "merge state unknown — recheck before trusting"
+# Env unset → historical rebase wording (callers that never export must not flip).
+unset PEC_COLD_REVIEW_STAGE
+eq "no stage env keeps rebase dirty" "$(ms dirty)" "rebase (merge state dirty)"
+# Must not invent positional 20 in the decide signature (env seam, like
+# PEC_MERGED_ON_BASE). Count "${20" inside the function body only.
+if sed -n '/^pec_decide_emoji()/,/^}/p' "$LIB/pr-emoji-core.sh" | grep -F '${20' >/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: pec_decide_emoji must not grow positional 20 for cold-review stage" >&2
+else
+    PASS=$((PASS + 1))
+fi
+# Batch must export the env from the shared predicate (title/body available there).
+BATCH="$(cd "$(dirname "$LIB")" && pwd)/hapi-pr-emoji-batch.sh"
+if grep -q 'PEC_COLD_REVIEW_STAGE' "$BATCH" && grep -q 'pec_is_cold_review_stage' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: hapi-pr-emoji-batch must set PEC_COLD_REVIEW_STAGE via pec_is_cold_review_stage" >&2
+fi
+# Shared predicate must exist and must not inspect labels.
+if declare -F pec_is_cold_review_stage >/dev/null \
+    && ! grep -E 'cold-review-stage|labels' <<<"$(declare -f pec_is_cold_review_stage)" >/dev/null; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: pec_is_cold_review_stage missing or looks at labels" >&2
+fi
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

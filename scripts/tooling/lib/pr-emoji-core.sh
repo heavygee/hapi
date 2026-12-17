@@ -472,6 +472,22 @@ pec_checks_inherited_action() {
     printf '%s' "CI red on the base too — not this PR's to fix; recheck when base is green"
 }
 
+# pec_is_cold_review_stage TITLE [BODY] → rc 0 if this is a fork cold-review
+# stage PR (Codex pass; lands via a *new* PR on tiann/hapi, not fork main).
+#
+# Canon matches hapi-fork-codex-debt.sh: title starts with `[cold-review]` OR
+# body contains `Not for merge`. Do NOT key off the `cold-review-stage` label —
+# measured 2026-12-17 across 62 open fork PRs that label covers 1/7 stages.
+# Shared so callers stop re-deciding the rule.
+pec_is_cold_review_stage() {
+    local title body
+    title="$(pec_trim_ws "${1:-}")"
+    body="${2:-}"
+    [[ "$title" == "[cold-review]"* ]] && return 0
+    [[ "$body" == *"Not for merge"* ]] && return 0
+    return 1
+}
+
 pec_decide_emoji() {
     local exists="$1" merged="$2" closed="$3" checks_ok="$4" checks_pending="$5" \
         checks_seen="$6" threads_n="$7" bot_clean="$8" bot_major="$9" \
@@ -568,13 +584,32 @@ pec_decide_emoji() {
     # "merge state dirty", which is a false statement for three of them. An
     # indeterminate state reported as a definite one sent a peer chasing a
     # clean PR (tiann/hapi#2147, 2026-11-21). Caller passes the raw state.
+    #
+    # Cold-review stage (PEC_COLD_REVIEW_STAGE=1, set by caller via
+    # pec_is_cold_review_stage — NOT a new positional; see :484 scar): GitHub's
+    # mergeStateStatus is vs the PR's own base (fork main), but stage PRs exist
+    # to earn cold-review-clean then land via a *new* PR on upstream/main.
+    # "rebase (merge state dirty)" is then a false instruction (heavygee/hapi#389).
+    # Name the wrong base; do NOT suppress — an operator-directed fork merge can
+    # make that conflict live (#386).
+    local cold_review_stage=0
+    [[ "${PEC_COLD_REVIEW_STAGE:-}" == "1" ]] && cold_review_stage=1
     if [[ "$merge_bad" == "1" ]]; then
-        case "$merge_state_raw" in
-            dirty)   parts+=("rebase (merge state dirty)") ;;
-            behind)  parts+=("rebase (behind base)") ;;
-            unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
-            *)       parts+=("rebase (merge state ${merge_state_raw})") ;;
-        esac
+        if [[ "$cold_review_stage" -eq 1 ]]; then
+            case "$merge_state_raw" in
+                dirty)   parts+=("dirty vs fork main; stage PR lands on upstream/main") ;;
+                behind)  parts+=("behind fork main; stage PR lands on upstream/main") ;;
+                unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
+                *)       parts+=("merge state ${merge_state_raw} vs fork main; stage PR lands on upstream/main") ;;
+            esac
+        else
+            case "$merge_state_raw" in
+                dirty)   parts+=("rebase (merge state dirty)") ;;
+                behind)  parts+=("rebase (behind base)") ;;
+                unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
+                *)       parts+=("rebase (merge state ${merge_state_raw})") ;;
+            esac
+        fi
     fi
     [[ "$review_changes" == "1" ]] && parts+=("address CHANGES_REQUESTED review")
     if [[ "$checks_ok" == "0" && "$checks_pending" == "1" ]]; then
