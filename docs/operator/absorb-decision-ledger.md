@@ -700,6 +700,36 @@ biting in the other direction: the options list is a shared list both sides add
 to, but the ordering around `project` was a *rewrite*, and unioning a rewrite
 duplicates.
 
+### Heal 118 broke its own consumer (heal 126)
+
+Worth its own row because it is the same class as everything above, authored by
+the fix rather than by the merge. Heal 118 added `museaiSessionId` to
+`NativeSessionIdField` and gave museai the six native-id properties fork main's
+`defineFlavor` requires. `shared/src/flavors.test.ts` keeps its **own**
+declaration `TABLE` of every flavor and asserts `getNativeIdFields()` matches it
+exactly, so adding a field to the registry without adding its row makes that
+assertion fail — producer updated, consumer not.
+
+Caught only in the `shared` suite, which is the point: the earlier attempts
+never reached it, because hub failed first. Five packages run in this gate and
+the pre-flight for the previous attempt verified **two** — a tree was
+resubmitted on partial measurement and a full cycle was spent learning that.
+All five are now run locally before any resubmit: hub 3779/0, web 519 files
+6029/0 (+1 expected), shared 970/0, relay 118/0, cli 7140/0 (39 skipped).
+
+The row's values were read out of the museai spec rather than quoted from this
+ledger: `nativeIdDedupPolicy: null`, `machineScopedNativeId: false`, and null
+for recovery/transcript/chatStore/binding. The comment above the table also
+claimed "Only gemini keeps one identity across machines", which museai now makes
+false — corrected in the same heal, because a comment asserting a uniqueness
+that no longer holds is exactly the kind that outlives its code.
+
+Checked the other enumerations museai could have been missing from. The one
+that matters, `shared/src/schemas.ts`, already carries
+`museaiSessionId: z.string().optional()` — had it not, zod would have stripped
+every Muse.ai id silently, which is the same failure mode as the `aroundId`
+row in section A.
+
 ### Verification standard used this round
 
 0 conflict markers in the worktree **and** 0 unmerged index entries — both,
