@@ -304,19 +304,38 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(within(pill).getByText('2')).toBeTruthy()
     })
 
-    it('narrows to blocked work through a real toggle button', () => {
+    it('narrows to blocked work through the Sort-and-filter menu (tiann/hapi#1996 fold)', () => {
+        // The standalone toolbar lens is gone — "Blocked only" now lives in
+        // the combined Sort-and-filter menu, alongside unread/active/working.
         renderList([blocked('stuck-one'), blocked('stuck-two'), makeSession({ id: 'fine-one' })])
 
         // 'fine-one' is an inactive, unpinned session, so its directory group
         // starts collapsed — expand it to see the row before narrowing.
         fireEvent.click(screen.getByTitle('/home/ubuntu'))
-
-        const toggle = screen.getByTestId('blocked-lens-toggle')
-        expect(toggle.getAttribute('aria-pressed')).toBe('false')
         expect(screen.getByText('fine-one')).toBeTruthy()
 
-        // A native button, so keyboard and assistive activation reach the lens
-        // that `aria-pressed` advertises.
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' })).toHaveAttribute('aria-checked', 'false')
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+
+        // The menu itself stays open across a checkbox toggle (matching the
+        // other filter rows), so re-check in place rather than reopening.
+        expect(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.queryByText('fine-one')).toBeNull()
+        expect(screen.getAllByTestId('session-blocked-chip')).toHaveLength(2)
+    })
+
+    it('still offers the blocked lens from the search bar when expanded (tiann/hapi#1996 fold)', () => {
+        // The search-expanded escape hatch survives the fold: that toolbar
+        // unmounts the combined menu along with the rest of the actions row,
+        // so this is the only way to reach the lens while search is open.
+        renderList([blocked('stuck-one'), blocked('stuck-two'), makeSession({ id: 'fine-one' })])
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        const toggle = screen.getByTestId('blocked-lens-toggle')
+        expect(toggle.getAttribute('aria-pressed')).toBe('false')
+
         fireEvent.click(toggle)
 
         expect(screen.getByTestId('blocked-lens-toggle').getAttribute('aria-pressed')).toBe('true')

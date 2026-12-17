@@ -380,6 +380,7 @@ describe('SessionList machine filter', () => {
             'Activenow',
             'Workingonly',
             'Withdraftsonly',
+            'Blockedonly',
             'All(2)',
             'Mint(1)',
             'Teemo(1)'
@@ -410,7 +411,8 @@ describe('SessionList session filter menu', () => {
             'Updated date',
             'Active now',
             'Working only',
-            'With drafts only'
+            'With drafts only',
+            'Blocked only'
         ])
 
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
