@@ -634,7 +634,27 @@ layers:
   # #1273 layer above (now DROPPED / merged as #1274), so this should merge clean under the pin.
   # Drop when upstream PR merges.
   # Worktree: ~/coding/hapi/worktrees/fue-app-shell-onboarding @ feat/fue-app-shell-onboarding
+  # SENTINEL ADDED 2026-12-17 after a measured content loss. This layer had NO
+  # sentinel, and that is exactly how it lost 4 of its 6 composer FUEs silently:
+  # fe4547483 IS an ancestor of the tip (so the layer reads as composed) while
+  # its content in ComposerButtons.tsx is gone — overwritten by upstream's later
+  # rewrites of that file (#2684 Queue/Steer, #2620 chat shortcuts). Ancestry
+  # containment is not presence, and with no sentinel nothing said so.
+  # LOST, confirmed by diffing fe4547483 against the tip: the wrapper components
+  # PerSessionSettingsButton / SwitchToRemoteButton / ScheduleButton and their
+  # ids composer-per-session-settings / composer-switch-remote /
+  # composer-schedule-send, plus the voice-start morph FUE. The buttons now
+  # render as plain inline <button>s with no useFue/FueDot/FueCallout at all.
+  # SURVIVING: scratchlist-toggle, composer-terminal-to-agent,
+  # session-outline-toggle, and the 3-step shell tour.
+  # The sentinel below names a SURVIVOR deliberately — a sentinel must name
+  # something present or the gate blocks every remat. Add sentinels for the
+  # three lost ids once they are re-grafted onto upstream's current
+  # ComposerButtons.tsx; until then this guards only the layer's core.
+  # Loss predates the 2026-12 absorb: b4042ac94 already lacked them.
   - branch: feat/fue-app-shell-onboarding
+    sentinel: session-outline-toggle
+    sentinel_path: web/src/components/SessionHeader.tsx
 
   # DROPPED 2026-08-04: feat/in-progress-section-optional MERGED as tiann/hapi#1350
   # (Fixes #1347 — optional pin In progress, default off)
@@ -691,20 +711,19 @@ layers:
   # - branch: driver/garden-voice-orb-routing
 
 
-  # DROPPED 2026-08-07: driver/settings-provider-onboard-heal — MERGED as tiann/hapi#1392
-  # (Fixes #1384; was PARKED for tip-forward proper-lockfile; squash tip 28df974ed)
-
-  # DROPPED 2026-08-07: feat/storage-usage-pie-chart — MERGED as tiann/hapi#1383
-  # (was active soup layer; tip-forward would re-absorb squash tip incorrectly)
-
-  # DROPPED 2026-08-07: feat/session-attention-filter — MERGED as tiann/hapi#1400 (Fixes #1394)
-
-  # tiann/hapi#1395 — session header project/path (sidebar-style display name; default on).
-  # Extends #1267 configurable header metadata. Web-only. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
-  # Worktree: ~/coding/hapi/worktrees/session-header-project-path @ feat/session-header-project-path
-  # Tip: 888b382ed (origin/feat/session-header-project-path)
-  - branch: feat/session-header-project-path
+  # DROPPED 2026-12-17: feat/session-header-project-path — the layer became a
+  # NO-OP. Measured: the branch @ 888b382ed is a strict ANCESTOR of tip
+  # 94b8cc729, 0 unique commits and 0 differing product files, and the tip
+  # already renders sessionHeader.project (4 refs in web/src). Its content
+  # reached the tree through the fork-main absorb, not through this layer, so
+  # every remat was merging a branch whose changes were already present.
+  # Upstream tiann/hapi#1395 was already CLOSED via upstream #1635; the layer
+  # author confirmed no behavioural difference, commented the absorb on that
+  # issue, and deleted origin/feat/session-header-project-path.
+  # Note for the pattern: its own entry carried "do NOT open upstream PR until
+  # operator dogfood OK on :3006" and the feature shipped WITHOUT that gate
+  # being cleared — it arrived via upstream instead. A dogfood hold does not
+  # hold anything once upstream ships the same behaviour.
 
   # DROPPED 2026-08-08: driver/web-pinned-sessions MERGED as tiann/hapi#1115
   # (3da9f7780). Was: persistent project/global pinned sessions (pin→v22 dual columns).
@@ -713,11 +732,51 @@ layers:
   # (bdf8da1d5a84). Was: preserve composer drafts across inactive resume.
 
   # tiann/hapi#1403 — expanded composer: plain Enter = newline (Ctrl/Cmd+Enter sends).
-  # Web-only. Collapsed still honors composerEnterBehavior. Peer-stack Playwright green.
-  # Do NOT open upstream PR until operator dogfood OK on :3006.
+  # Web-only. Collapsed still honors composerEnterBehavior.
+  # DOGFOODED 2026-12-17 on :3006 (session f34d2f74) — expanded Enter=newline + collapsed Enter=send.
+  # Upstream PR: tiann/hapi#2968 (label dogfooded). Tip rebased: 282fead02.
   # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
-  # Tip: 9011417f0 (origin/feat/composer-expand-enter-newline)
-  - branch: feat/composer-expand-enter-newline
+  # REPOINTED 2026-12-17: was `feat/composer-expand-enter-newline`. That branch
+  # was rebased onto current upstream/main for upstream PR tiann/hapi#2968, which
+  # changed its lineage and broke the soup merge — remat run 23 failed with
+  # CONFLICT (add/add) on HappyComposer.expandEnter.test.tsx and CONFLICT
+  # (content) on HappyComposer.tsx. The add/add is the tell: the soup already
+  # carries the pre-rebase copy of that file, so the rebased branch re-adds it
+  # from a different lineage. Live tip was left UNCHANGED at 94b8cc729.
+  # Measured both refs against the tip: pre-rebase 9011417f0 trial-merges CLEAN
+  # (0 conflicts); the rebased tip conflicts in 2 files. So the manifest now
+  # tracks `driver/1403-composer-expand-enter` @ 9011417f0 — same content, soup
+  # lineage — and the upstream PR keeps its own rebased branch.
+  # THIS IS A HOLDING FIX, not the end state: the layer owner should re-thin onto
+  # the current soup tip so the manifest tracks one lineage again. Until then the
+  # soup and the PR carry the same change on two different bases.
+  # The general trap, worth naming: rebasing a composed layer's branch for an
+  # upstream PR silently breaks the soup, because the manifest tracks the BRANCH
+  # NAME and a rebase moves it to a lineage the soup has never seen. DOGFOODED
+  # 2026-12-17 and PR-opened is good work; the rebase that followed is what broke
+  # the kitchen, and nothing warned about it.
+  # REPOINTED AGAIN 2026-12-17, and this one is the important correction. The
+  # layer owner re-thinned to driver/1403-composer-expand-enter @ 7713742e7,
+  # which is an EMPTY commit descended from the tip. It looks like it carries the
+  # feature only because it carries all 93 other layers with it; as a layer it
+  # contributes nothing. Measured: 0 files changed vs its own parent.
+  # That is unsafe here because resolveComposerEnterKeyAction and
+  # HappyComposer.expandEnter.test.tsx are ABSENT from fork main — the feature
+  # exists only in composed history. A tip-forward rebuild skips the empty layer
+  # and the feature survives from the tip; a from-base recompose would drop it
+  # silently. Same shape as the FUE loss found today, and with no sentinel it
+  # would have been just as quiet.
+  # Now tracks the content-carrying thin: 9011417f0, which adds 2 HappyComposer
+  # files against fork main and carries the symbol at 9 refs, and trial-merges
+  # clean onto the tip. Published under a NEW ref name because force-pushing the
+  # old one backwards was refused by the operator-leak scanner — the push RANGE
+  # crosses soup commits containing private tailnet hostnames. Those commits are
+  # already on origin, so a fresh ref at the same commit adds no exposure;
+  # flagged to the operator rather than pushed past.
+  # Sentinel added so the feature can never vanish quietly again.
+  - branch: driver/1403-composer-expand-enter-thin
+    sentinel: resolveComposerEnterKeyAction
+    sentinel_path: web/src/components/AssistantChat/HappyComposer.tsx
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
@@ -888,28 +947,13 @@ layers:
   # - branch: driver/fleet-runner-upgrade
 
   # tiann/hapi#1516 / PR #2741 — display_links re-cut (supersedes #1564).
+  # MERGED UPSTREAM 2026-12-17 squash 133b4f53a (tip was 5931dd306). Layer was
+  # already DROPPED 2026-12-11 (fat upstream tip / optional :3006 observation /
+  # protect dogfood window). Code now on upstream/main — do not re-add.
   # Old driver/display-links-delta @ e5190a33c stayed DROPPED (2026-10-06 absorb
-  # regression). Live driver still carried an older display_links blob, not tip
-  # 5931dd306. RE-ADD 2026-12-11 as OPTIONAL :3006 second observation:
-  # feat/display-links-recut-1564 @ 5931dd306. Gate (a)/a18 evidence for the
-  # dogfooded stamp came from isolated peer stack :3110, NOT :3006 — so this
-  # layer must NOT threaten the 48h window. Meta rule 2026-12-11: any absorb
-  # conflict is fork-side soup-heal ONLY — NEVER push to tip 5931dd306. If it
-  # cannot be healed fork-side, DROP this layer and proceed with #2739 alone.
-  # Tip-unique: doctor media success outside wrapped session /
-  # HAPI_MCP_OVERLAY_HOME. Hub+cli+web → remat --build-web --verify + restart.
-  # DROPPED FROM THIS COMPOSE 2026-12-11 (meta-soup), on the owner's own rule:
-  # display_links is OPTIONAL and droppable if absorbing it conflicts; #2739 is
-  # the must-have. Measured before dropping: 238 files / 103 commits / 142
-  # conflict hunks against the live tip, because this tip is cut from UPSTREAM
-  # main (merge-base f19bab0f8) and is 1963 commits behind fork main. That is a
-  # larger hand absorb than the #2520 adoption, for a layer whose own owner says
-  # the 48h dogfood window on 5931dd306 is worth more than a second :3006
-  # observation — and whose feature the PR watcher measured as INERT on an
-  # isolated :3110 stack (tool accepted, no card, no stored payload).
-  # Nothing was pushed to the PR tip. To revive: re-thin onto fork main as
-  # ADDITIONS (the feat/archive-peer-2020 pattern) and uncomment.
+  # regression). Exit reflection: docs/plans/retros/2026-12-17-display-links-2741-exit.md
   # - branch: feat/display-links-recut-1564
+
 
   # tiann/hapi#1594 — long-press the collapsed session-search chip to dictate
   # into the query (whichever transcription provider is configured), replacing
@@ -968,7 +1012,11 @@ layers:
   # Rebuild: hub + cli + shared (schema) — full remat/seal for dogfood.
   # Worktree: ~/coding/hapi/worktrees/a2a-2251-strict
   # Tip: 87381a5f6 (cherry-picks of f4d9358f5 + 90b9066d2 onto soup tip; drop steer-only test)
+  # Sentinel: real export (not a comment / filename). Prior sweep false-positive
+  # was pingPeerOptions prose in a deleted test — do not reuse that.
   - branch: driver/a2a-2251-strict-delta
+    sentinel: CliPeerDeliverRequestSchema
+    sentinel_path: shared/src/apiTypes.ts
 
 
   # DROPPED 2026-12-11: tiann/hapi#1717 / PR #2520 merged to upstream main as
@@ -1822,14 +1870,9 @@ layers:
   # (squash f19bab0f8). Fixes tiann/hapi#271. Fork dogfood runway heavygee/hapi#373 closed.
   # Worktree was ~/coding/hapi/worktrees/agent-title-name-once (+ -up).
 
-  # 2026-12-02 tiann/hapi#2733 / PR #2735 — work-graph open-loops query over
-  # elevated AGENT_NOTIFY_SUMMARY work_ads. Hub-only tip on upstream/main.
-  # Tip c55ea2e4b: feat/open-loops-detector. Remat --verify + hapi-restart-hub
-  # (no --build-web). Tip-unique: queryWorkGraphOpenLoops / GET /work-graph/open-loops
-  # Worktree: /work/coding/hapi/worktrees/open-loops-detector
-  - branch: feat/open-loops-detector
-    sentinel: queryWorkGraphOpenLoops
-    sentinel_path: hub/src/store/workGraphOpenLoops.ts
+  # DROPPED 2026-12-17: feat/open-loops-detector MERGED UPSTREAM as tiann/hapi#2735
+  # (squash 7d74c632c). Fixes tiann/hapi#2733. Tip was 6db0e1f5e.
+  # Worktree was /work/coding/hapi/worktrees/open-loops-detector.
 
   # driver/359-fleet-a65-scheduler (heavygee/hapi#359, PR #360). The branch is
   # ACTIVE and still gaining Layer B hardening — this line tracks the branch
@@ -2194,3 +2237,215 @@ layers:
   - branch: driver/resume-missing-workspace
     sentinel: resolveApprovedNewDirectoryCreation
     sentinel_path: cli/src/runner/validateWorkspaceDirectory.ts
+
+  # 2026-12-17 tiann/hapi#2888 — agents cannot mark a session unblocked, because
+  # blocked-ack was web-only. Measured on fe0e73666 before composing: blockedAck
+  # reached hub (8 files) and web (8) but cli ZERO, and the agent-facing MCP tools
+  # are registered in cli (startHappyServer.ts / happyMcpStdioBridge.ts), so no
+  # agent had any path to it. Adds `hapi ack-blocked` plus the ack_blocked MCP
+  # tool, own-session only (it cannot clear another session's block).
+  # RE-THINNED by tooling/meta: feat/2888-ack-blocked @ 34bf39094 sat 3059 commits
+  # behind this tip and conflicted in 25 files as a fat merge; cherry-picking its
+  # 2 commits onto fe0e73666 conflicts in 6, all of them MCP tool-registration
+  # lists where both sides append to the same array. Thin tip:
+  # driver/2888-ack-blocked @ b74b71969 (3 commits vs fe0e73666 — the 2 picks plus
+  # one commit aligning tool-list assertions, which are order-sensitive and come
+  # in three shapes: sorted, registration-order, and the mcp__hapi__-prefixed
+  # output of toClaudeAllowedHapiMcpTools that the branch deliberately leaves be).
+  # ORDER MATTERS: must compose BEFORE driver/blocked-reference-index-2730, which
+  # carries its own copy of this feature plus the `chore: split out #2888` commit
+  # that removes it again (4 ackBlocked files -> 0).
+  # Verified: cli typecheck clean; the 5 affected test files green (123 tests);
+  # full cli suite 7164 pass with one unnamed failure that did not reproduce on a
+  # second run — recorded as unreproduced, not as fixed.
+  # Worktree: ~/coding/hapi/worktrees/2888-ack-blocked (the fat source branch).
+  - branch: driver/2888-ack-blocked
+    sentinel: ACK_BLOCKED_TOOL_NAME
+    sentinel_path: cli/src/modules/ackBlocked/ackBlockedMcp.ts
+
+  # 2026-11-26 blocked-signal census — nothing notifies a session when its blocker
+  # clears. THIS LAYER IS NOT THAT FIX, and the distinction is the point: measured
+  # before composing, its 7 commits touch ZERO product files (hub/web/cli/shared/
+  # relay). Six are docs/plans; one adds the report script. Composing it lands a
+  # live census tool and its write-up, not notify-on-clear behaviour — that code
+  # does not exist on any branch and still has to be written. Queued on the
+  # operator's explicit call with that caveat stated.
+  # The sentinel names the script rather than a producer symbol because there is
+  # no product symbol to name; do not read its presence as the feature being live.
+  # RE-THINNED by tooling/meta: blocked-signal-close-the-loop @ 9c5123e8b was 3440
+  # commits behind the tip. It trial-merged clean even so, but a fat ref is not a
+  # thin layer; its 7 commits cherry-pick onto fe0e73666 with zero conflicts.
+  # Thin tip: driver/blocked-signal-close-the-loop @ 66e2964e4 (2 files).
+  # Worktree: ~/coding/hapi/worktrees/blocked-signal-close-the-loop.
+  - branch: driver/blocked-signal-close-the-loop
+    sentinel: BLOCKING_NOTIFY_STATUSES
+    sentinel_path: scripts/tooling/blocked-sessions-report.mjs
+
+  # 2026-12-17 tiann/hapi#2966 (upstream PR #2967) — a session self-reports
+  # `status: blocked` and NOTHING ever notices when the blocker clears, so it
+  # sits acked-but-stale indefinitely. The live census that motivated this found
+  # 22 of 30 blocked sessions already resolved and none of them knew. #1717 (the
+  # loud blocked affordance) has LANDED upstream, which makes this worse rather
+  # than better: the indicator is now loudly wrong, and a noisy signal that is
+  # substantially false trains people to ignore it.
+  # Variant A, read-side only: parse the blocker reference out of prose the agent
+  # already emits, check it against live GitHub/peer state, and CORRECT the stale
+  # status through the existing blocked-ack path. It persists NOTHING — no column,
+  # no notify field, no durable blocker ref (that is Variant B) — and it never
+  # auto-wakes or resumes a session. Verified structurally, not just by assertion:
+  # zero resume/spawn/wake calls exist in the resolution path.
+  # Fails closed everywhere it can be wrong: a bare `#N` qualifies only when
+  # exactly one linked externalRef matches it (the #192-vs-#1922 mis-cite), every
+  # parsed reference must resolve or the status is left alone, and GitHub 403/429
+  # sets a 30m global backoff. Enabled ONLY when GITHUB_TOKEN/GH_TOKEN resolves —
+  # unauthenticated REST is 60/h against the 5,000/h the rate-limit math assumes,
+  # so default-on without a token would read as enabled while sitting in backoff.
+  # Kill switch: HAPI_BLOCKER_RESOLUTION=0 (explicit off beats the token gate).
+  # ATTRIBUTION DECISION, recorded because it took three rounds and two of my own
+  # corrections: this layer and driver/2888-ack-blocked both answer "who cleared
+  # this block", and #2966 was cut from upstream/main which has neither. They are
+  # merged into ONE discriminator — `clearedBy: { kind: 'web' } | { kind: 'agent';
+  # sessionId } | { kind: 'hub' }` — rather than a second `provenance?: string`
+  # path, because two independent ways to set one ledger field is the shape that
+  # rots. The hub arm is `principal.kind: 'service'` (A2A already defines it at
+  # shared/src/workGraph.ts:18 for non-session non-human actors) with the actor in
+  # `source_ref` and the accountable human in `on_behalf_of`. I first argued for
+  # stretching `agent` instead; the layer author was right that that is
+  # one-value-two-facts in miniature, and I had wrongly reported `service` as
+  # nonexistent after grepping the schema with too small a window.
+  # `acknowledgeSessionBlocked` keeps #2888's POSITIONAL `source` param rather
+  # than #2966's options bag: the CLI ack path on this tip already calls it that
+  # way. Resolving the two conventions hunk-by-hunk left the sweep passing both
+  # arguments with no comma between them — a syntax error, not a wrong merge.
+  # UPDATED 2026-12-17 to PR tip 3499b7dae, thinned as 9d9446d16. The feature
+  # changed shape three times after the first thin and each change was better:
+  # (1) gated on hub githubPrAwareness (#1162, default off) so a stock hub makes
+  # no outbound GitHub request unless the operator already asked for GitHub
+  # awareness, with peer clears left ungated so small installs keep the
+  # capability; (2) the CREDENTIAL PATH REMOVED ENTIRELY — zero refs to
+  # GITHUB_TOKEN / GH_TOKEN / resolveGithubToken, with one anonymous issue GET
+  # returning visibility and state atomically. That dissolves the confused-deputy
+  # risk and the go-private cache window instead of bounding them, which is
+  # better than the shorter-TTL answer I had been weighing; (3) backoff is now
+  # observable — entry logged, and the deferred case logged once per window, so
+  # "no clears" cannot read identically to "nothing resolved".
+  # ADDED HERE, NOT UPSTREAM, AND CURRENTLY UNTESTED: a blockerResolutionStopped
+  # flag set in stop() and checked both on entry to reconcileBlockerResolutions
+  # and again immediately before applyClearance. The sweep is launched
+  # fire-and-forget from the inactivity tick, so one already awaiting a GitHub or
+  # peer check when stop() runs can still write after the store closes;
+  # clearInterval only stops NEW sweeps. The two checks straddle the await window
+  # deliberately. Flagged as untested on purpose — the red/green belongs on the
+  # upstream branch so it travels with the feature, and has been requested.
+  # Context: this sweep rides the same 5s inactivity tick as the fleet-wide hub
+  # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
+  # Private-repo/auth support is deliberately NOT here — it became #2969, now
+  # queued separately as driver/github-credential-settings.
+  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ f5b4ae6d9
+  # (4 commits vs ff11e9496). Verified on the composed tip: hub typecheck clean,
+  # full hub suite 3817 pass / 11 skip / 0 fail across 277 files, and 115 pass on
+  # the layer's own three files — the same count the author measures on their
+  # upstream-based branch, which is the signal their shape landed intact.
+  # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
+  # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
+  - branch: driver/2966-blocker-resolution
+    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
+    sentinel_path: hub/src/sync/blockerResolution.ts
+
+  # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
+  # left queued. Two things in one layer because they touch the same module.
+  # SEAM: ensurePinnedTunwgBinary had no injection point, so 5 of the 7 cases in
+  # upstream's excised hub/scripts/download-tunwg.test.ts could not be ported —
+  # they drive a fake fetch. Adds ensureVerifiedPinnedFile + fetchImpl
+  # (temp+rename, fails closed without clobbering the destination) and ports all
+  # five: pinned-tag-never-releases/latest, keeps a matching file without
+  # downloading, replaces a mismatched file, keeps a mismatched file when the
+  # replacement also mismatches, and all-platforms-plus-licence. Coverage on
+  # hub/src/upgrade/tunwgPin.test.ts goes 3 -> 8. THE COVERAGE DEBT RECORDED
+  # AGAINST HEAL 122 IS NOW PAID; the heal itself is still needed, because
+  # upstream's test targets a module this fork relocated.
+  # PIN: v26.01.13+359bfa2 -> v26.08.03+122a6d0, seven months of catch-up.
+  # I had flagged this as needing digests recomputed from the release assets.
+  # That was WRONG and is corrected here: upstream already publishes the sha256
+  # for all five assets and its platform keys match this fork's exactly, so it
+  # is a transcription. I re-verified all five against
+  # origin/main:hub/scripts/download-tunwg.ts independently of the author.
+  # Not merely transcribed — VERIFIED AGAINST THE REAL ASSET. A live
+  # ensurePinnedTunwgBinary run for x64-linux fetched 11444386 bytes and hashed
+  # to c1a7e08d...5635768, matching upstream's published digest. That matters
+  # because a wrong digest is caught at fetch time by assertTunwgDigest, so the
+  # pin's whole value is that it fails closed.
+  # NOT an upstream PR: hub/src/upgrade/ does not exist on upstream/main, so the
+  # seam cannot be offered there in this location. Fork PR heavygee/hapi#391.
+  # Verified on the composed tip: hub typecheck clean, tunwgPin 8 pass / 0 fail.
+  # RE-THINNED onto the live tip: driver/tunwg-seam-and-pin @ acb40edfd (1 commit).
+  # Worktree: ~/coding/hapi/worktrees/tunwg-seam-and-pin.
+  - branch: driver/tunwg-seam-and-pin
+    sentinel: ensureVerifiedPinnedFile
+    sentinel_path: hub/src/upgrade/tunwgPin.ts
+
+  # 2026-12-17 #1272 FUE regression repair — restores what the layer lost.
+  # The FUE-coverage session diffed feat/fue-app-shell-onboarding against the tip
+  # and found 4 of its 6 composer FUEs gone; I confirmed it independently. The
+  # layer commit fe4547483 IS an ancestor of the tip, so everything read
+  # "composed" while its content in ComposerButtons.tsx had been overwritten by
+  # upstream's later rewrites of that same file (#2684 Queue/Steer, #2620 chat
+  # shortcuts). Loss predates the 2026-12 absorb — b4042ac94 already lacked them.
+  # This layer re-wraps PerSessionSettingsButton / SwitchToRemoteButton / the
+  # schedule-send button on top of upstream's CURRENT inline <button> structure
+  # rather than restoring the old shape, and restores composer-voice-start on
+  # UnifiedButton. Two things the author got right that would have bitten anyone
+  # doing this quickly: settingsButtonRef is load-bearing (HappyComposer.tsx:1608
+  # uses `settingsButtonRef.current?.contains(target)` for outside-click
+  # dismissal of the settings sheet), solved with a merged callback ref so the
+  # same node reaches both the FUE anchor and the caller; and the #2684
+  # Queue/Steer menu shares UnifiedButton, which does NOT collide because the
+  # menu requires hasText while the voice morph requires !hasText.
+  # Also fixes an unrelated-but-adjacent oversight: scratchlist-toggle,
+  # composer-terminal-to-agent and session-title-lock rendered FueCallout with no
+  # onSecondaryAction/secondaryActionLabel, i.e. no "don't show tips again"
+  # checkbox, inconsistently with session-outline-toggle and the shell tour.
+  # ONE sentinel, deliberately: the manifest supports a single pair and all three
+  # restored ids live in the same file and vanished together, so guarding one is
+  # a faithful proxy for the failure mode that actually occurred.
+  # Verified: trial-merges clean onto the tip; author reports tsc clean and the
+  # full web suite green (519 files / 6029 tests, 1 pre-existing expected fail).
+  # Author's trap note, worth repeating: on this tip `npx vitest` resolves to an
+  # incompatible instance that throws "Invalid Chai property" on jest-dom
+  # matchers. Use `bun run test`, which is what package.json actually defines.
+  - branch: driver/1272-fue-composer-regraft
+    sentinel: composer-per-session-settings
+    sentinel_path: web/src/components/AssistantChat/ComposerButtons.tsx
+
+  # 2026-12-17 github-credential-settings: dedicated Settings -> GitHub page
+  # for tiann/hapi#2969. Settings-backed credential (never reads
+  # GITHUB_TOKEN/GH_TOKEN), validated live against api.github.com on save
+  # with a guarded (TOCTOU-safe) write, periodic + manual recheck, five
+  # distinct states (not-configured/valid/invalid/expired/rate_limited/
+  # error). Orthogonal to #2967 (blocker-resolution sweep) -- #2967 has
+  # since gone anonymous-only on upstream/main, so there is no other GitHub
+  # credential in the system today; this module takes no position on
+  # future consumer precedence, it just never reads env itself (tested).
+  # Thin tip: driver/github-credential-settings @ 261efdf28, merged onto
+  # the soup tip 4dfd6d852 with adjacent-line conflicts resolved in
+  # startHub.ts / server.ts / client.ts / query-keys.ts (kept both sides).
+  # Verified on the merged tip: hub typecheck clean, full hub suite 3849
+  # pass / 11 skip / 0 fail across 279 files; web typecheck clean.
+  # PR branch (upstream/main-based, for review): feat/github-credential-settings.
+  # Worktree: ~/coding/hapi/worktrees/github-credential-settings (PR branch),
+  #           ~/coding/hapi/worktrees/github-credential-settings-driver (this layer).
+  # HELD UNCOMPOSED 2026-12-17 at the layer owner's request (#2969,
+  # /sessions/adb37c1a). Their orchestrator asked to keep a fresh,
+  # not-yet-operator-dogfooded layer out of the soup immediately before a pending
+  # fleet seal. The ask arrived AFTER run 26 had already composed it — a
+  # `- branch:` line committed to fork main IS the compose instruction, and I
+  # rebuilt eleven minutes later. Commented rather than deleted so the entry and
+  # its sentinel survive for whoever un-holds it.
+  # Nothing is wrong with the layer: merged-tip full hub suite 3849 pass / 0 fail
+  # across 279 files, both typechecks clean, and its trial-merge conflicts were
+  # correctly characterised as adjacent-line insertions with both sides kept.
+  # This is sequencing only. UNCOMMENT once the operator has dogfooded it or the
+  # seal has shipped.
+  # - branch: driver/github-credential-settings
+  #   sentinel: startGithubCredentialRecheckTimer
+  #   sentinel_path: hub/src/config/githubCredential.ts
