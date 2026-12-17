@@ -159,6 +159,14 @@ Diagnose with **one status count plus one grep**:
 ```bash
 gh api "repos/heavygee/hapi/commits/<sha>/statuses" --jq 'length'
 grep -l 'exit=143' /tmp/hapi-local-ci-*<sha>*.log
+# FIRST: rule out a run that is simply still going. The installed binary is
+# ~/.local/bin/hapi-local-ci — NO `.sh` — so `pgrep -af hapi-local-ci.sh` misses
+# every timer-launched run and reports a live one as absent. (That probe misread
+# an in-flight run as a silent defer on 2026-12-17.) An unfinished run has no
+# history entry yet, which is indistinguishable from defer on the status count
+# alone.
+pgrep -af 'local-ci'            # match the INSTALLED name, not the repo one
+cat /work/hapi-local-ci/logs/<sha>.step
 ```
 
 ### Read the right artefact — there are three log locations
