@@ -259,3 +259,24 @@ to interact with this estate's live runner and hub*, which is precisely the laye
 that keeps failing here. Quote e2e and units as what they are; say integration
 separately or not at all. Two seats spent 2026-12-17 reading unit totals as
 broad coverage of a PR whose only real failure lived in the excluded set.
+
+### Same tip, opposite results, depending on who launched the run
+
+Before `bcd137f36`, `HAPI_DISABLE_VERSION_HANDOFF` reached local-CI only by
+**inheritance**, and the two launch paths did not inherit the same thing:
+
+| Launched by | Gets the variable? | `runner.integration` version-mismatch test |
+|---|---|---|
+| an agent / runner session (by hand) | **yes** — the estate sets it in the runner units, so anything spawned down that chain has it | **skipped** → run looks clean |
+| `hapi-local-ci.timer` | **no** — the unit carries `HOME`, `PATH`, `TMPDIR` and nothing else | **runs** → deterministic red |
+
+So the same tree at the same tip produced opposite verdicts according to who
+started it. Verified by `git log -S` that the variable was never in the script
+before that commit, so a pre-fix process carrying it had inherited it — which is
+also why a 5½-hour-old agent-spawned wrapper showed it while the timer's runs did
+not.
+
+That asymmetry is the real argument for setting it explicitly in the harness:
+not "disable a failing test", but **make the two launch paths agree**. Treat any
+"but it passes when I run it" report against this harness as a launcher question
+first.
