@@ -822,6 +822,12 @@ export function buildOperatorUnblockEvent(input: {
      * path already names directly.
      */
     clearedBy?: { kind: 'web' } | { kind: 'agent'; sessionId: string }
+    /**
+     * Ledger provenance. Defaults to the web session-action menu. Hub
+     * auto-resolution (#2966) passes `hapi-hub/blocker-resolution` so the
+     * event is distinguishable from a human click — without a new schema.
+     */
+    provenance?: string
 }): WorkGraphEventCreate {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
@@ -834,7 +840,7 @@ export function buildOperatorUnblockEvent(input: {
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance: clearedBy.kind === 'agent' ? 'hapi-cli/ack-blocked' : 'hapi-web/session-action-menu',
+        provenance: input.provenance ?? (clearedBy.kind === 'agent' ? 'hapi-cli/ack-blocked' : 'hapi-web/session-action-menu'),
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,

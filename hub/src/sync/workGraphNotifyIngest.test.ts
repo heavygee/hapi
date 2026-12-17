@@ -1571,5 +1571,29 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
             expect(event.provenance).toBe('hapi-web/session-action-menu')
             expect(event.principal).toEqual({ kind: 'human', id: '42' })
         })
+
+        // #2966: the hub's own blocker-resolution sweep clears a stale block when
+        // the cited blocker is gone. No human clicked and no agent session acted,
+        // so it is the same non-human-principal shape as 'agent' — the owner is
+        // still the accountable party. Replaces the parallel `provenance?: string`
+        // the #2966 branch carried before the two mechanisms were merged.
+        it('names the hub as a non-human principal, accountable to the owner (#2966)', () => {
+            const event = buildOperatorUnblockEvent({
+                sessionId: 'sess-1',
+                ownerUserId: 42,
+                reason: 'auto-resolved:tiann/hapi#987: status corrected, session not resumed',
+                acknowledgedAt: 1700,
+                observedAt: 1000,
+                observedKey: 'notify:1000',
+                priorNotify: { status: 'blocked', at: 1000, note: null },
+                clearedBy: { kind: 'hub' }
+            })
+
+            expect(event.source_kind).toBe('hub')
+            expect(event.source_ref).toBe('42')
+            expect(event.provenance).toBe('hapi-hub/blocker-resolution')
+            expect(event.principal).toEqual({ kind: 'agent', id: 'hapi-hub', on_behalf_of: '42' })
+            expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
+        })
     })
 })
