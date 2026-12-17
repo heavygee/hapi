@@ -19,6 +19,12 @@ if [[ "${1:-}" == "hold-ack" ]]; then
     exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/hapi-hold-ack.sh" "$@"
 fi
 
+# Fork-only: `hapi park` — Meta per-PR ping deferral (distinct from hold).
+if [[ "${1:-}" == "park" ]]; then
+    shift
+    exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/hapi-meta-park.sh" "$@"
+fi
+
 # Fork-only: `hapi tick` — declarative bare pollers (systemd + zero-token probes).
 # Canon: docs/plans/2026-09-18-scheduled-agent-tasks-design.md
 if [[ "${1:-}" == "tick" ]]; then

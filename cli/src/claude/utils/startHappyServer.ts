@@ -26,6 +26,7 @@ import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions"
 import {
     ARCHIVE_PEER_TOOL_DESCRIPTION,
+
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
@@ -36,6 +37,26 @@ import {
     SESSION_ID_PREFIX_PARAM_DESCRIPTION,
     SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation'
+
+// Absorb 2026-12 (upstream display_links re-cut): per-session tool name, loopback
+// auth, and the title-lock policy helper. Added as separate import statements
+// rather than merged into the lists above — upstream re-listed names this file
+// already imports, and a union duplicated them.
+import { isNameOnceTitleLockEnforced } from '@/modules/common/agentTitlePolicy';
+import {
+    DISPLAY_LINKS_LOCAL_PATH,
+    MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
+    assertBoundDisplayLinksSession,
+    buildDisplayLinksToolName,
+    parseDisplayLinksToolInput,
+} from '@hapi/protocol';
+import {
+    DISPLAY_LINKS_MCP_AUTH_ARG,
+    DisplayLinksUnauthorizedError,
+    createDisplayLinksCredentialSource,
+    readDisplayLinksRequestToken,
+} from '@/claude/utils/displayLinksAuth';
+import { DISPLAY_LINKS_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness"
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
@@ -160,6 +181,174 @@ function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
 }
 
 /**
+ * Session-bound paint path shared by Cursor MCP discovery and the shell
+ * loopback handler (available on every flavor that runs HappyServer).
+ */
+export function paintDisplayLinks(
+    client: ApiSessionClient,
+    args: { urls?: unknown; sessionId?: unknown }
+): { urlCount: number } {
+    assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
+    const parsed = parseDisplayLinksToolInput(args);
+    client.sendAgentMessage(buildDisplayLinksPayload({
+        urls: parsed.urls,
+        id: randomUUID(),
+    }));
+    return { urlCount: parsed.urls.length };
+}
+
+/** Cap POST /display-links bodies from shared validator limits (UTF-8 + framing). */
+const DISPLAY_LINKS_MAX_BODY_BYTES = MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES;
+
+class RequestBodyTooLargeError extends Error {
+    constructor() {
+        super('request body too large');
+        this.name = 'RequestBodyTooLargeError';
+    }
+}
+
+async function readRequestJsonBody(req: IncomingMessage, maxBytes = DISPLAY_LINKS_MAX_BODY_BYTES): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        total += buf.length;
+        if (total > maxBytes) {
+            throw new RequestBodyTooLargeError();
+        }
+        chunks.push(buf);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) return {};
+    return JSON.parse(raw) as unknown;
+}
+
+/**
+ * Unauthenticated GET is reachability only. A GET that presents the terminal
+ * credential reports whether this listener accepts it, without painting a card.
+ */
+function answerDisplayLinksHealth(
+    req: IncomingMessage,
+    res: { writeHead: (status: number, headers?: Record<string, string>) => void; end: (body?: string) => void },
+    sessionId: string,
+    credentials: { authorizeRequest(req: IncomingMessage): void },
+): void {
+    const presented = readDisplayLinksRequestToken(req)
+    if (!presented) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId }));
+        return;
+    }
+    try {
+        credentials.authorizeRequest(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId, credential: 'accepted' }));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = error instanceof DisplayLinksUnauthorizedError ? 401 : 400;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: message }));
+    }
+}
+
+/**
+ * Thin session-scoped loopback for shell display-links. Publishes
+ * hapiDisplayLinksUrl (not hapiMcpUrl) so remote HappyServer handoffs cannot
+ * strand shell callers. MCP discovery stays off because no tools are registered.
+ */
+export async function startDisplayLinksLoopback(client: ApiSessionClient): Promise<{
+    url: string
+    stop: () => void
+} | null> {
+    const displayLinksCredentials = createDisplayLinksCredentialSource(client.sessionId)
+    const startupCredential = displayLinksCredentials.peekStartup()
+    if (!startupCredential.ok) {
+        logger.debug('[display-links-loopback] Credential setup deferred:', startupCredential.error)
+    }
+    const server = createServer(async (req, res) => {
+        try {
+            const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            // Health GET before anything else — shell probes must not publish a card
+            // and must identify this session so a reused port cannot pass.
+            if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                answerDisplayLinksHealth(req, res, client.sessionId, displayLinksCredentials);
+                return;
+            }
+            if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                try {
+                    displayLinksCredentials.authorizeRequest(req);
+                    const body = await readRequestJsonBody(req);
+                    const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+                    const painted = paintDisplayLinks(client, {
+                        urls: record.urls,
+                        sessionId: record.sessionId,
+                    });
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        ok: true,
+                        urlCount: painted.urlCount,
+                        text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
+                    }));
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[display-links-loopback] Failed:', message);
+                    const status = error instanceof DisplayLinksUnauthorizedError
+                        ? 401
+                        : error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    res.writeHead(status, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: message }));
+                }
+                return;
+            }
+            res.writeHead(404).end();
+        } catch (error) {
+            logger.debug('[display-links-loopback] Error handling request:', error);
+            if (!res.headersSent) {
+                res.writeHead(500).end();
+            }
+        }
+    });
+
+    let baseUrl: URL
+    try {
+        baseUrl = await new Promise<URL>((resolve, reject) => {
+            const onError = (error: Error) => {
+                reject(error)
+            }
+            server.once('error', onError)
+            server.listen(0, '127.0.0.1', () => {
+                server.removeListener('error', onError)
+                const addr = server.address() as AddressInfo | null
+                if (!addr) {
+                    reject(new Error('display-links loopback bound without an address'))
+                    return
+                }
+                resolve(new URL(`http://127.0.0.1:${addr.port}`))
+            })
+        })
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger.debug('[display-links-loopback] Bind failed; continuing without shell fallback:', message)
+        try { server.close() } catch { /* ignore */ }
+        return null
+    }
+    const url = baseUrl.toString();
+    // Dedicated field so HappyServer / remote bridges can overwrite hapiMcpUrl
+    // without stranding shell callers after ownership handoff.
+    client.updateMetadata((metadata) => ({
+        ...metadata,
+        hapiDisplayLinksUrl: url,
+    }));
+    return {
+        url,
+        stop: () => {
+            logger.debug('[display-links-loopback] Stopping');
+            server.close();
+        },
+    };
+}
+
+/**
  * Resolve the base cwd for MCP spawn_peer relative directories.
  * Prefer launcher workingDirectory (Codex --cd), then skillLookup, then
  * session metadata.path so bridges without skillLookup still anchor to the
@@ -254,7 +443,8 @@ function createHapiMcpServer(
     skillLookup: StartHappyServerOptions['skillLookup'],
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
-    enabledTools: ReadonlySet<HapiMcpToolName>,
+    enabledTools: ReadonlySet<string>,
+    authorizeDisplayLinksToken: (provided: unknown) => void,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
     permissionMode?: string
 ): {
@@ -372,12 +562,16 @@ function createHapiMcpServer(
     const displayLinksInputSchema: z.ZodTypeAny = z.object({
         urls: z.array(z.union([
             z.object({
-                href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+                href: z.string().describe('http(s) URL to paint. Construct finished href strings in the caller (shell/JS), never paste model prose.'),
                 title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
             }),
             z.string(),
-        ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
+        ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
+        sessionId: z.string().min(1).describe('This chat\'s HAPI session id. Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
+        // Injected by hapi mcp stdio bridge from the session token file — not agent-authored.
+        [DISPLAY_LINKS_MCP_AUTH_ARG]: z.string().min(1).optional(),
     });
+
     /**
      * Settle how a delivered message's reply comes back; returns the note for
      * the tool result. `replyVia` beats `waitForReply`: `hub` asks the hub to
@@ -732,44 +926,59 @@ function createHapiMcpServer(
     });
 
     if (enableDisplayLinks) {
-        registerTool('display_links', {
-            description: `Paint clickable http(s) URL cards into the current HAPI chat without a fake user turn. Cursor-only: other flavors type URLs fine. ${DISPLAY_LINKS_PROMPT_CURSOR}`,
-            title: 'Display Links',
-            inputSchema: displayLinksInputSchema,
-        }, async (args: { urls: Array<{ href: string; title?: string } | string> }) => {
-            logger.debug('[hapiMCP] Display links:', args.urls);
+        // Per-session name: concurrent Cursor hapi-* overlays collide on bare
+        // `display_links` (forum 148059). Register outside registerTool() so the
+        // advertised name can be hapi_<sessionId>_display_links while enablement
+        // still keys off the HapiMcpToolName 'display_links' / enableDisplayLinks.
+        const displayLinksToolName = buildDisplayLinksToolName(client.sessionId);
+        if (enabledTools.has('display_links') || enabledTools.has(displayLinksToolName)) {
+            mcp.registerTool<any, any>(displayLinksToolName, {
+                description: DISPLAY_LINKS_TOOL_DESCRIPTION,
+                title: 'Display Links',
+                inputSchema: displayLinksInputSchema,
+            }, async (args: {
+                urls?: Array<{ href: string; title?: string } | string>
+                sessionId?: string
+                [DISPLAY_LINKS_MCP_AUTH_ARG]?: string
+            }) => {
+                logger.debug(
+                    '[hapiMCP] Display links: bound=',
+                    client.sessionId,
+                    'caller=',
+                    args.sessionId,
+                    'urls=',
+                    args.urls?.length ?? 0,
+                );
 
-            try {
-                const urls = parseDisplayLinksInput(args.urls);
-                client.sendAgentMessage(buildDisplayLinksPayload({
-                    urls,
-                    id: randomUUID(),
-                }));
-
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Displayed ${urls.length} link${urls.length === 1 ? '' : 's'}`,
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                logger.debug('[hapiMCP] Failed to display links:', message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to display links: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
+                try {
+                    authorizeDisplayLinksToken(args[DISPLAY_LINKS_MCP_AUTH_ARG]);
+                    const painted = paintDisplayLinks(client, args);
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
+                            },
+                        ],
+                        isError: false,
+                    };
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[hapiMCP] Failed to display links:', message);
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: `Failed to display links: ${message}`,
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
+            });
+        }
     }
+
     registerTool(SESSION_JOB_TOOL_NAME, {
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
@@ -1364,7 +1573,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     // the generic registerTool() wrapper, since link_pr needs the returned
     // RegisteredTool handle for enable/disable (link_issue has no such need,
     // but stays consistent with its sibling for readability).
-    const toolNames: HapiMcpToolName[] = [];
+    // string[], not HapiMcpToolName[]: display_links advertises as
+    // hapi_<sessionId>_display_links, which is not a member of the union.
+    const toolNames: string[] = [];
     if (enableChangeTitle && includeTool('change_title')) toolNames.push('change_title');
     // Fork tools: upstream's builder has no notion of these. `link_pr` was
     // dropped from this very list by e08eb8b69, whose restore inventory simply
@@ -1386,6 +1597,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     // Fork tool: upstream's builder omits search_content and its rewrite removed
     // the fork block that pushed it. Gated like the rest.
     if (includeTool('search_content')) toolNames.push('search_content');
+    if (enableDisplayLinks && includeTool('display_links')) {
+        toolNames.push(buildDisplayLinksToolName(client.sessionId));
+    }
     if (!peerToolsDisabled) {
         for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
@@ -1405,6 +1619,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
+    const displayLinksCredentials = createDisplayLinksCredentialSource(client.sessionId)
+    const startupCredential = displayLinksCredentials.peekStartup()
+    if (!startupCredential.ok) {
+        logger.debug('[hapiMCP] Display-links credential setup deferred:', startupCredential.error)
+    }
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1424,6 +1643,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
+            (provided) => displayLinksCredentials.authorizeProvided(provided),
             options.onChangeTitle,
             options.permissionMode
         );
@@ -1451,6 +1671,42 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
 
     const server = createServer(async (req, res) => {
         try {
+            const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            // Shell probe health — must run before MCP dispatch so GET does not
+            // create a transport / link_pr visibility callback (unused state).
+            if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                answerDisplayLinksHealth(req, res, client.sessionId, displayLinksCredentials);
+                return;
+            }
+            // Shell fallback (all flavors): session-bound local handler, not MCP.
+            // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
+            if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                try {
+                    displayLinksCredentials.authorizeRequest(req);
+                    const body = await readRequestJsonBody(req);
+                    const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+                    const painted = paintDisplayLinks(client, {
+                        urls: record.urls,
+                        sessionId: record.sessionId,
+                    });
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        ok: true,
+                        urlCount: painted.urlCount,
+                        text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
+                    }));
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[hapiMCP] Local display-links failed:', message);
+                    const status = error instanceof DisplayLinksUnauthorizedError
+                        ? 401
+                        : error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    res.writeHead(status, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: message }));
+                }
+                return;
+            }
+
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
             const transport = sessionId

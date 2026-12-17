@@ -53,6 +53,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['ping-peer', async () => (await import('./pingPeer')).pingPeerCommand],
     ['inspect-peer', async () => (await import('./inspectPeer')).inspectPeerCommand],
     ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
+    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
     ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
     // Fork-only: upstream's lazy-map rewrite has no search-content entry.
     // Dropping it costs a served CLI command while still typechecking.
@@ -68,8 +69,6 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     // but not `hapi version`, which the fork's own help documents (semver,
     // artifact generation, hub target, skew). `help` is already covered there.
     ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
-    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
-    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
     ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
     ['help', async () => helpCommand],
     ['version', async () => (await import('./version')).versionCommand],

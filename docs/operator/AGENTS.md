@@ -183,7 +183,18 @@ Public process: [tiann/hapi discussions #2083](https://github.com/tiann/hapi/dis
 
 **Incident #1096** (2026-07-20): first accidental heavygee upstream merge - do not treat write access as "merge anything green."
 
-**Agents:** babysit / "to merge" / merge-ready still means **prepare only** (CI, rebase, threads, ping). Do **not** run `gh pr merge` on `tiann/hapi` unless an operator with a controlling TTY explicitly directs a **lane B** merge. Meta CLI never merges.
+**Agents — two authorised paths, and they are not the same negotiation** (operator ruling, 2026-12-17):
+
+- **Lane B** = a negotiation with the operator about **scope**, concluded by a **manual merge grant** (`hapi-laneb-authorise`). No grant, no merge. The grant is single-use.
+- **Dogfood** = a negotiation with the operator concluded by the **`dogfooded` label plus the elapsed 48h countdown, which stands *in lieu of* the manual grant**. The countdown **is** the authorisation; there is no second `hapi-laneb-authorise` to seek, and no TTY direction to wait for.
+
+So: babysit / "to merge" / merge-ready means **prepare only** *in the absence of either path* — that is the default, and it covers every PR carrying neither an unspent lane-B grant nor an elapsed `dogfooded` countdown. Where a path **is** satisfied — grant in hand, or countdown elapsed with the label still attached and three-dim CLEAN — the babysit or Meta seat **merges quietly**, per ladder row 5 above. `low-impact` alone is *lane B*: it skips the 48h window but still needs the manual grant.
+
+**Meta CLI never merges** — this constrains the unattended `hapi-meta-daily.sh` sweep, which must surface and never actuate. It does **not** constrain the Meta *seat* acting on a satisfied path.
+
+**Incident #1096 stands and is not in tension with the above:** write access is not authority, and "merge anything green" remains forbidden. Green is not a path. A satisfied lane-B grant or an elapsed dogfood countdown is.
+
+**Prior contradiction, recorded so it is not reintroduced:** until 2026-12-17 this paragraph read "prepare only … unless an operator with a controlling TTY explicitly directs a lane B merge", eight lines below a ladder row assigning the merge step to "Babysit / Meta when woken". Two seats read the conservative half and correctly refused to adjudicate their own authority, and `tiann/hapi#2735` sat merge-ready and dogfood-elapsed for ~90 hours as a result. The fused rule, not either seat, was the fault.
 
 **Fork `main` mirror:** after upstream activity run `hapi-sync-fork-main` (in `scripts/tooling/`) and `git push origin main`. Primary checkout `~/coding/hapi` must contain **upstream product code + fork docs** - not docs-only drift. `hapi-driver-rebuild` refuses if `main` is behind `upstream/main`.
 
@@ -200,7 +211,7 @@ Default remains **fork-contributor discipline** for product work (PRs from `upst
 **What we self-permit:**
 
 - **Label management** on `tiann/hapi` issues and PRs - including applying `low-impact` for lane B promote **and** `dogfooded` after live dogfood (operator-directed or Discovery). Daily taxonomy owner for `low-impact`: HAPI session **Issue labelling (tiann/hapi)** (`22fc4ba7…`); see `docs/plans/2026-07-31-pr-merge-lanes.md` § Label ownership. Do **not** auto-slap `dogfooded` from the labelling sweep — only after real live use.
-- **Lane B self-merge** when policy says eligible (operator/Meta; agents prepare-only until merge automation is explicitly enabled). Includes our PRs **and** others' auto-B / `low-impact` / `dogfooded` (post-window) PRs. **Merge quietly** on `low-impact` / auto-B - no PR comments explaining estate lanes. For `dogfooded`, the stamp comment + #2083 thread are the public paper trail; still no estate jargon on merge.
+- **Lane B self-merge** when policy says eligible — **lane B needs the operator's manual grant; `dogfooded` + elapsed countdown is its own authorisation in lieu of that grant** (see § Agents above). Agents act on a satisfied path; the unattended Meta CLI sweep never merges. Includes our PRs **and** others' auto-B / `low-impact` / `dogfooded` (post-window) PRs. **Merge quietly** on `low-impact` / auto-B - no PR comments explaining estate lanes. For `dogfooded`, the stamp comment + #2083 thread are the public paper trail; still no estate jargon on merge.
 - **Pushing to PR branches via `maintainerCanModify`** when (a) the PR has `maintainerCanModify: true`, and (b) either we coordinated with the author first **or** the operator explicitly directed an amend (e.g. dogfood follow-up onto a community tip). Never force-push over the author's commits — fast-forward / cherry-pick on top. Stays attributed: author's commits keep their authorship; our commits add `Co-authored-by:` when co-writing
 
 **What we explicitly do NOT do (lane C):**
@@ -341,12 +352,27 @@ Chip thread count excludes GraphQL `isOutdated` unresolved threads (#847: leftov
 
 **Fork Ready YES (Meta PR watcher + babysit):** for `heavygee/hapi`, independently run `hapi-pr-status <N> --repo heavygee/hapi` after every tip move. Refuse Ready YES when tip is ahead of the latest Codex `Reviewed commit`, when live P1/P2 threads are open, or when the latest bot comment is a usage-limit notice. The `cold-review-clean` label is an accept/defer of a **tip-matched** wave — not a permanent mute. Canon: [`pr-review-loop.md` § Fork Codex debt](../tooling/pr-review-loop.md#fork-codex-debt-do-not-burn-reviews-for-free).
 
-**Ping policy (why it isn't spam for greens, but is a rouse for work):** on **hourly ping windows** (Europe/London :00), Meta pings sticky 🔧 every window (merge cleanup is doable) and sticky ⚠️ on **first sight / action-fingerprint change**. Unchanged ⚠️ ("same blocker") uses **exponential backoff** (2h, 4h, 8h, 16h, 32h… cap 7d) so infra stalls like an empty Sol distributor do not daily-wake the coding peer. Includes **inactive and archived** ⚠️/🔧 (`hapi-ping-peer` resumes them) when a ping is actually due. Chip says work is owed; archive is not a skip. **Skip only if `session.thinking`** (in a turn / emitting — not merely `active=true`). **Exception (2026-08-11):** 🔧 whose remainder is only **Gate A clean / archive pending** is **not** pinged — resume undoes archive (`not_archived`) and the chip flips 🧹→🔧 forever (`e4d152f3`). Meta archives those from outside. ✅ / 🔁 / 📝 only ping on an emoji **transition** (first sight / state change), never on every window. 🧹 / `?` **never** ping (incl. 🔧→🧹). Once 🧹, a later resume must **not** demote the chip. Manual `--no-ping` never pings. State lives at `${XDG_STATE_HOME:-~/.local/state}/hapi/meta-daily.json` (`ping_streak` on ⚠️). Classifier / sticky 🔧 pings already mention exit reflection; **human Meta briefs must too** — use the paste block below (do not invent "stand down / archive now").
+**Ping policy (why it isn't spam for greens, but is a rouse for work):** on **hourly ping windows** (Europe/London :00), Meta pings sticky 🔧 every window (merge cleanup is doable) and sticky ⚠️ on **first sight / action-fingerprint change**. Unchanged ⚠️ ("same blocker") uses **exponential backoff** (2h, 4h, 8h, 16h, 32h… cap 7d) so infra stalls like an empty Sol distributor do not daily-wake the coding peer. Includes **inactive and archived** ⚠️/🔧 (`hapi-ping-peer` resumes them) when a ping is actually due. Chip says work is owed; archive is not a skip. **Skip only if `session.thinking`** (in a turn / emitting - not merely `active=true`). **Exception (2026-08-11):** 🔧 whose remainder is only **Gate A clean / archive pending** is **not** pinged - resume undoes archive (`not_archived`) and the chip flips 🧹→🔧 forever (`e4d152f3`). Meta archives those from outside. ✅ / 🔁 / 📝 only ping on an emoji **transition** (first sight / state change), never on every window. 🧹 / `?` **never** ping (incl. 🔧→🧹). Once 🧹, a later resume must **not** demote the chip. Manual `--no-ping` is run-global (silences every PR). For a correctly-classified open PR that should not be hourly-roused, use **per-PR Meta park** (`hapi-meta-park <repo>#<n> --reason '…' --review-by YYYY-MM-DD` / `hapi park …`): writes `state.park` (distinct from maintainer `hold` / 🛑), suppresses peer ping while `today < review_by`, then expires loudly into the daily report. Park requires a reason; do not invent 🧹/🛑 to mute. **FALSE-MERGED** (machine `falseMerged` from the fork probe - GitHub says merged but content is not on the base) is not peer-actionable: the daily emits **🅿️ PARK RECOMMENDED** with a copy-paste `hapi-meta-park` command rather than auto-parking (entries stay Meta's decision; no infinite mute without `review_by`). State lives at `${XDG_STATE_HOME:-~/.local/state}/hapi/meta-daily.json` (`ping_streak` on ⚠️; `park` map for deferrals). Classifier / sticky 🔧 pings already mention exit reflection; **human Meta briefs must too** - use the paste block below (do not invent "stand down / archive now").
 
 **MERGED cleanup brief (paste to peer — Gate A + Gate A'):**
 
 ```text
 PR #<N> merged (<tip SHA if known>). Chip shows merged / 🔧 — leave the workstream title alone.
+
+STOP FIRST — verify, and if this brief is WRONG push back LOUDLY. Do not silently refuse.
+  Check both:  git merge-base --is-ancestor <mergeCommit> <base>
+               git cat-file -e <base>:<a product file this PR added>
+  If either fails the PR is FALSE-MERGED: GitHub attributes a head merged into ANY branch
+  (e.g. driver/integration-wip) as that PR's merge, even when the base never moved. Your
+  soup layer / worktree / remote branch may then be the ONLY carriers of unlanded work —
+  do NOT drop, rmtree or self-archive. #362 is the worked case (f4f2f6bb9 merged into a
+  WIP branch; hub/src/upgrade/preMigrateDbSnapshot.ts still absent from main).
+
+If you CANNOT do as instructed — false MERGED, Gate A hold, land not on main, operator
+hold — REPLY TO META with (a) the facts you measured, (b) why the brief is wrong, and
+(c) what Meta must change: fix the chip/classifier, latch 🛑, or clear the false 🔧.
+A silent refusal is invisible to Meta, keeps the hourly pings firing at you, and is
+useless to the operator. Refuse loudly, once, with evidence — then hold your carriers.
 
 Please (prefer ONE cleanup turn — never end a turn after rmtree if reflection/ack still owed):
 1. Drop your soup layer(s) from **repo** `config/driver-manifest.yaml` (# DROPPED comment OK); then `hapi-manifest-mirror-to-config.sh` if you use ~/.config

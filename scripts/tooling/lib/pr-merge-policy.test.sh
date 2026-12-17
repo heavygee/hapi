@@ -70,7 +70,22 @@ files=$'docs/guide/foo.md\ndocs/guide/bar.md'
 got="$(pmp_classify "$POL" 1 "$files" 200 50 "" 200 50)"
 eq "fat docs → maintainer" "$got" $'maintainer\ttoo_large_delta:250>120'
 
-eq "action self_merge" "$(pmp_action_for_lane self_merge)" "full green - self-merge eligible (low-impact/dogfooded)"
+eq "action self_merge" "$(pmp_action_for_lane self_merge)" "full green - low-impact shape; needs lane-B grant or dogfooded+48h"
+
+# The assertion above pins a literal; this one pins the PROPERTY, which is what
+# actually matters. pmp_action_for_lane classifies SHAPE and checks neither
+# authorised path (a Lane B grant, or `dogfooded` plus an elapsed 48h window), so
+# its upstream string must never assert eligibility. It previously said
+# "self-merge eligible (low-impact/dogfooded)" for every reason including the
+# size heuristics, and a peer read that off a Meta daily chip as authorisation
+# for a PR 96 minutes old with no label and no grant. Asserting the absence of
+# the claim stops a future reword quietly reintroducing it.
+case "$(pmp_action_for_lane self_merge)" in
+    *"self-merge eligible"*|*"may merge"*)
+        FAIL=$((FAIL+1))
+        echo "FAIL: upstream self_merge action asserts authority it cannot check" >&2 ;;
+    *) PASS=$((PASS+1)) ;;
+esac
 
 # dogfooded promote label
 got="$(pmp_classify "$POL" 1598 "$files" 500 60 "dogfooded,enhancement" 500 60)"

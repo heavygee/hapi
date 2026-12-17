@@ -155,7 +155,7 @@ _emit_pr_json() {
         bot_major="${14}" merge_state="${15}" merge_lane="${16:-}" \
         head_ref="${17:-}" blocked_up="${18:-0}" \
         related_refs="${19:-}" branch_hints="${20:-}" \
-        dogfood_state="${21:-}"
+        dogfood_state="${21:-}" false_merged="${22:-0}"
     local in_queue=true sticky
     [[ "$exists" == "1" && "$merged" == "0" && "$closed" == "0" && "$data_unavail" == "0" ]] || in_queue=false
     b() { [[ "$1" == "1" ]] && echo true || echo false; }
@@ -175,7 +175,8 @@ _emit_pr_json() {
         --argjson botClean "$(b "$bot_clean")" --argjson botMajor "$(b "$bot_major")" \
         --argjson blockedUpstream "$(b "$blocked_up")" \
         --argjson stickyPing "$sticky" \
-        '{emoji:$emoji,exists:$exists,inQueue:$inQueue,open:$inQueue,prePr:$prePr,merged:$merged,closed:$closed,dataUnavailable:$dataUnavailable,threads:$threads,checksOk:$checksOk,checksPending:$checksPending,checksSeen:$checksSeen,botClean:$botClean,botMajor:$botMajor,mergeState:$merge,action:$action,blockedUpstream:$blockedUpstream,stickyPing:$stickyPing}
+        --argjson falseMerged "$(b "$false_merged")" \
+        '{emoji:$emoji,exists:$exists,inQueue:$inQueue,open:$inQueue,prePr:$prePr,merged:$merged,closed:$closed,dataUnavailable:$dataUnavailable,threads:$threads,checksOk:$checksOk,checksPending:$checksPending,checksSeen:$checksSeen,botClean:$botClean,botMajor:$botMajor,mergeState:$merge,action:$action,blockedUpstream:$blockedUpstream,stickyPing:$stickyPing,falseMerged:$falseMerged}
          + (if ($mergeLane|length)>0 then {mergeLane:$mergeLane} else {} end)
          + (if ($dogfoodState|length)>0 then {dogfoodState:$dogfoodState} else {} end)
          + (if ($headRef|length)>0 then {headRef:$headRef} else {} end)
@@ -539,7 +540,35 @@ classify_one() {
         # expected for land-vehicle PRs, or always a defect?
         local _fm_json _fm_commit _fm_files _fm_only_on_soup
         unset PEC_MERGED_ON_BASE
-        if [[ "${HAPI_PEC_FALSE_MERGED_PROBE:-}" != "1" ]]; then
+        # DEFAULT ON since 2026-12-17. This probe was gated opt-in pending the
+        # workflow question in the comment above — "is merged-content-only-on-a-
+        # layer expected for land-vehicle PRs, or always a defect?" — and while it
+        # sat unanswered the guard could not fire, so #362 was chipped 🔧 with the
+        # destructive cleanup brief every hour for days. Its owning session had to
+        # refuse in writing, repeatedly, with no sanctioned way to push back.
+        # The specimen answers the question. #362: GitHub reports MERGED, but the
+        # merge commit f4f2f6bb9 merged into driver/integration-WIP, is NOT an
+        # ancestor of origin/main, and hub/src/upgrade/preMigrateDbSnapshot.ts is
+        # ABSENT from origin/main (and upstream) while PRESENT on
+        # driver/integration. The layer, worktree and remote branch were the only
+        # carriers of that work, and the brief said to drop all three.
+        # The gating concern — "a guard that fires wrongly trains people to ignore
+        # it" — is about false POSITIVES. Here the false NEGATIVE is destructive,
+        # and the predicate is narrow: it needs ancestry to fail AND at least one
+        # PR file to be absent from base yet present on the soup. Ancestry alone
+        # would be wrong (a squash merge makes it answer NO on a genuinely merged
+        # PR); the content test is what discriminates in both directions.
+        # HAPI_PEC_FALSE_MERGED_PROBE=0 remains as an escape hatch.
+        # FORK-ONLY, and that restriction is the whole reason this stayed gated.
+        # The probe compares against refs/remotes/origin/main and
+        # refs/heads/driver/integration — BOTH fork refs. For a tiann/hapi PR the
+        # base is upstream/main, so ancestry fails for every upstream PR and the
+        # content test then asks fork refs about upstream files. Measured when I
+        # first enabled it unconditionally: genuinely-merged upstream #2735 and
+        # #2741 were both flagged FALSE-MERGED. That is the false-positive class
+        # the gating comment warned about, and it would have trained everyone to
+        # ignore the one signal that matters.
+        if [[ "${HAPI_PEC_FALSE_MERGED_PROBE:-1}" == "0" || "$REPO" != "heavygee/hapi" ]]; then
             _fm_json=""
         else
         _fm_json="$(gh_t pr view "$n" --repo "$REPO" --json mergeCommit,files 2>/dev/null || true)"
@@ -571,6 +600,10 @@ classify_one() {
                 fi
             fi
         fi
+        # Capture probe result before decide consumes/clears it. Machine field
+        # falseMerged (not action-text scrape) drives Meta park-recommended.
+        local _fm_on_base="${PEC_MERGED_ON_BASE:-}" _fm_flag=0
+        [[ "$_fm_on_base" == "0" ]] && _fm_flag=1
         decided="$(pec_decide_emoji 1 1 0 1 0 1 0 1 0 0 0 0)"
         unset PEC_MERGED_ON_BASE
         local related_refs branch_hints
@@ -578,8 +611,9 @@ classify_one() {
         branch_hints="$(_gate_a_branch_hints "$head_ref" "$pr_body")"
         # Watch-only overlay applied post-parallel (see _apply_merged_watch_overlays)
         # so classify_one does not need to export the whole meta-wave graph.
+        # Positional 21 dogfood unused on merged path; 22 = falseMerged.
         _emit_pr_json "$out" "${decided%%$'\t'*}" "${decided#*$'\t'}" 1 1 0 0 0 0 1 0 1 1 0 "MERGED" "" "$head_ref" 0 \
-            "$related_refs" "$branch_hints"
+            "$related_refs" "$branch_hints" "" "$_fm_flag"
         return
     fi
     if [[ "$closed" -eq 1 ]]; then

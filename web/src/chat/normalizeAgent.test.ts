@@ -341,3 +341,75 @@ describe('persisted Codex duration provenance', () => {
         } })).toBeNull()
     })
 })
+
+describe('compact-summary exact and estimated token propagation', () => {
+    it.each(['event', 'codex'])('preserves distinct exact and estimated facts in the %s envelope', type => {
+        const data = { type: 'compact-summary', summary: '', tokensBefore: 300, tokensAfter: 20, estimatedTokensAfter: 25 }
+        const normalized = normalizeAgentRecord('compact-facts', null, 1, { type, data })
+        expect(normalized).toMatchObject({ role: 'event', content: data })
+    })
+})
+
+it('does not invent content or a zero before count for a native completion boundary', () => {
+    const normalized = normalizeAgentRecord('boundary', null, 1, { type: 'codex', data: { type: 'context_compacted', id: 'native-compact' } })
+    expect(normalized).toMatchObject({ role: 'event', content: { type: 'compact-summary', summary: '', compactionId: 'native-compact' } })
+    expect(normalized?.role === 'event' && normalized.content).not.toHaveProperty('tokensBefore', 0)
+})
+
+describe('normalizeAgentRecord — display-links', () => {
+    it('round-trips a concatenated landmine href as agent content, not a user turn', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const normalized = normalizeAgentRecord('msg-links', null, 1, {
+            type: 'codex',
+            data: {
+                type: 'display-links',
+                id: 'link-1',
+                urls: [{ href, title: 'Issue 1516' }]
+            }
+        })
+
+        expect(normalized).toMatchObject({
+            role: 'agent',
+            content: [{
+                type: 'display-links',
+                urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }]
+            }]
+        })
+        expect(normalized?.role).not.toBe('user')
+        const urls = normalized && normalized.role === 'agent'
+            ? normalized.content.filter((c) => c.type === 'display-links')
+            : []
+        expect(urls[0] && urls[0].type === 'display-links' ? urls[0].urls[0]?.href : null).toBe(href)
+    })
+
+    // FORK DIVERGENCE: upstream restricts display-links to URL cards and drops a
+    // texts-only payload. The fork keeps text cards (`DisplayText`, 5 consumers) and
+    // normalizeAgent returns null only when urls AND texts are both empty. Upstream's
+    // assertion is inverted here deliberately rather than deleted, so the kept
+    // behaviour has a test instead of a silent gap.
+    it('keeps texts-only display-links payloads as text cards (fork)', () => {
+        const normalized = normalizeAgentRecord('msg-text', null, 1, {
+            type: 'codex',
+            data: {
+                type: 'display-links',
+                id: 'text-1',
+                texts: [{ value: 'VK' + 'K', title: 'gate' }]
+            }
+        })
+        expect(normalized).toMatchObject({
+            role: 'agent',
+            content: [{ type: 'display-links', urls: [], texts: [{ value: 'VK' + 'K', title: 'gate' }] }]
+        })
+    })
+
+    it('drops display-links payloads that contain only denied schemes', () => {
+        const normalized = normalizeAgentRecord('msg-evil', null, 1, {
+            type: 'codex',
+            data: {
+                type: 'display-links',
+                urls: [{ href: 'javascript:alert(1)' }]
+            }
+        })
+        expect(normalized).toBeNull()
+    })
+})

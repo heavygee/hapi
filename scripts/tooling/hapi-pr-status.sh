@@ -60,6 +60,11 @@ BOT_OK=true
 HAS_CLEAN_LABEL=$(gh pr view "$PR" --repo "$REPO" --json labels \
     --jq '[.labels[].name] | contains(["cold-review-clean"])' 2>/dev/null || echo "false")
 
+# Fetched once, up here: dimension 1's Local-CI lookup needs it (fork Actions are
+# dead, #243) and dimension 3's tip-match needs it. Previously only dimension 3
+# fetched it, so a reference from dimension 1 silently read an unset variable.
+HEAD_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+
 echo ""
 echo "  PR #${PR} — ${REPO}"
 echo "  ══════════════════════════════════════"
@@ -89,12 +94,36 @@ else
     rm -f "$CHECKS_ERR"
     CHECK_COUNT="$(printf '%s' "$CHECKS_JSON" | jq 'length')"
     if [[ "$CHECK_COUNT" -eq 0 ]]; then
-        if [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
-            echo "     ~ zero checks returned (empty rollup)"
-            echo "     → PASS (cold-review-clean — operator attested; no rollup)"
+        # Zero check-runs on the fork is the NORMAL state, not an anomaly:
+        # heavygee/hapi Actions have produced nothing since ~2026-10-08 (issue
+        # #243, AGENTS.md:45), and the documented answer is Local CI posting an
+        # `oos-linux/test` COMMIT STATUS — a different API surface that
+        # `gh pr checks` does not read. Consult it before judging, otherwise the
+        # CI dimension is unsatisfiable on every fork PR by construction and
+        # `cold-review-clean` stops being a judgement and becomes an outage mask.
+        LOCAL_CI_STATE=""
+        if [[ -n "$HEAD_SHA" ]]; then
+            LOCAL_CI_STATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/statuses" \
+                --jq 'map(select(.context == "oos-linux/test")) | sort_by(.created_at) | last | .state // empty' \
+                2>/dev/null || true)
+        fi
+        if [[ "$LOCAL_CI_STATE" == "success" ]]; then
+            echo "     ✓ no Actions check-runs, but Local CI status oos-linux/test = success"
+            echo "     → PASS (local CI; fork Actions dead since #243)"
+        elif [[ -n "$LOCAL_CI_STATE" ]]; then
+            echo "     ✗ Local CI status oos-linux/test = ${LOCAL_CI_STATE}"
+            echo "     → FAIL (local CI ran and did not succeed)"
+            CHECKS_OK=false
+            PASS=1
+        elif [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
+            # Distinguish "CI failed" from "CI NEVER RAN" — only the first is a
+            # statement about the change. The label can attest a reviewed change;
+            # it cannot manufacture evidence that never existed, so say which.
+            echo "     ~ no Actions check-runs AND no oos-linux/test status — CI NEVER RAN"
+            echo "     → PASS (cold-review-clean — operator attested; NOTE: masking absent CI, not failing CI)"
         else
-            echo "     ✗ zero checks returned"
-            echo "     → FAIL (empty rollup — refuse to invent PASS)"
+            echo "     ✗ no Actions check-runs AND no oos-linux/test status — CI NEVER RAN"
+            echo "     → FAIL (absent CI is not failing CI; run hapi-local-ci.sh or dispatch Actions)"
             CHECKS_OK=false
             PASS=1
         fi
@@ -194,7 +223,7 @@ fi
 echo ""
 echo "  3. Latest bot verdict"
 
-HEAD_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+# HEAD_SHA hoisted above dimension 1 — do not re-fetch here.
 
 # IMPORTANT: never `gh api --paginate --jq '…|.[0]'` — --jq runs per page and
 # concatenates JSON values, so jq streaming can mix tip + prior-page tip
@@ -383,9 +412,40 @@ else
     CLEAN_REGEX="No findings|No high-confidence|No issues found|No reportable (code )?issues found|No additional actionable|No actionable|No Blocker, Major, Minor, or Nit findings|No Blocker[[:space:]].*findings|\*\*Findings\*\*[[:space:]]*- None"
     BOT_DESC="github-actions[bot] review"
 
-    if [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
-        echo "     ✓ cold-review-clean label present (operator override)"
+    # Tip-match for the UPSTREAM surface. The fork path above already gates the
+    # label on $TIP_MATCHED; this path did not compute a tip-match at all, so the
+    # label short-circuited every other check — including "no bot review found" —
+    # and any PR carrying a stale `cold-review-clean` read CLEAN no matter what
+    # had landed on the tip since. That is one predicate standing in for two
+    # facts ("the label exists" vs "the label applies to THIS tip"), failing
+    # silently toward PASS, which is the dangerous direction for a merge gate.
+    # This file's own header has said "tip-matched wave only" since it was
+    # written (lines 24-25, 192); only the fork branch implemented it.
+    # commit_id is the authoritative association for a formal review — do not
+    # infer it from "Reviewed commit" prose, which upstream reviews need not carry.
+    UP_REVIEWED_SHA=$(printf '%s' "$LATEST_BOT" | jq -r '.commit_id // empty' 2>/dev/null || true)
+    UP_TIP_MATCHED=false
+    if [[ -n "$HEAD_SHA" && -n "$UP_REVIEWED_SHA" ]]; then
+        if [[ "$HEAD_SHA" == "$UP_REVIEWED_SHA"* || "$UP_REVIEWED_SHA" == "$HEAD_SHA"* ]]; then
+            UP_TIP_MATCHED=true
+        fi
+    fi
+
+    if [[ "$HAS_CLEAN_LABEL" == "true" ]] && $UP_TIP_MATCHED; then
+        echo "     ✓ cold-review-clean label present (operator override on tip-matched review)"
         echo "     → PASS"
+    elif [[ "$HAS_CLEAN_LABEL" == "true" ]]; then
+        # Name the actionable fact, not a bare FAIL: the reader needs to know the
+        # label is stale and against WHAT, so they can re-request a wave.
+        echo "     ✗ cold-review-clean label present but STALE — it does not apply to this tip"
+        if [[ -n "$UP_REVIEWED_SHA" ]]; then
+            echo "       reviewed ${UP_REVIEWED_SHA:0:12}, tip ${HEAD_SHA:0:12}"
+        else
+            echo "       no ${BOT_DESC} with a commit_id found; tip ${HEAD_SHA:0:12}"
+        fi
+        echo "     → FAIL (label does not excuse a tip that moved past the bot)"
+        BOT_OK=false
+        PASS=1
     elif [[ "$LATEST_BOT" == "null" || -z "$LATEST_BOT" ]]; then
         echo "     ? No ${BOT_DESC} found"
         echo "     → UNKNOWN"

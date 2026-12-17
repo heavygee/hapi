@@ -200,6 +200,17 @@ sealed class NormalizedAgentContent {
         val source: InlineMediaSource? = null,
     ) : NormalizedAgentContent()
 
+    data class DisplayLinkItem(
+        val href: String,
+        val title: String? = null,
+    )
+
+    data class DisplayLinks(
+        val urls: List<DisplayLinkItem>,
+        val uuid: String,
+        val parentUUID: String? = null,
+    ) : NormalizedAgentContent()
+
     data class CodexReviewContent(
         val review: CodexReview,
         val uuid: String,
@@ -221,6 +232,7 @@ internal fun NormalizedAgentContent.uuidOrNull(): String? = when (this) {
     is NormalizedAgentContent.ToolUse -> uuid
     is NormalizedAgentContent.ToolResult -> uuid
     is NormalizedAgentContent.GeneratedImage -> uuid
+    is NormalizedAgentContent.DisplayLinks -> uuid
     is NormalizedAgentContent.CodexReviewContent -> uuid
     is NormalizedAgentContent.Sidechain -> uuid
     is NormalizedAgentContent.Summary -> null
@@ -232,6 +244,7 @@ internal fun NormalizedAgentContent.parentUuidOrNull(): String? = when (this) {
     is NormalizedAgentContent.ToolUse -> parentUUID
     is NormalizedAgentContent.ToolResult -> parentUUID
     is NormalizedAgentContent.GeneratedImage -> parentUUID
+    is NormalizedAgentContent.DisplayLinks -> parentUUID
     is NormalizedAgentContent.CodexReviewContent -> parentUUID
     is NormalizedAgentContent.Sidechain -> parentUUID
     is NormalizedAgentContent.Summary -> null
@@ -547,6 +560,18 @@ class GeneratedImageBlock(
     override var meta: JsonElement?,
 ) : ChatBlock() {
     override val kind: String get() = "generated-image"
+}
+
+class DisplayLinksBlock(
+    override val id: String,
+    val localId: String?,
+    override var createdAt: Long,
+    override var invokedAt: Long?,
+    val urls: List<NormalizedAgentContent.DisplayLinkItem>,
+    override var meta: JsonElement?,
+    var roundSummary: RoundSummary? = null,
+) : ChatBlock() {
+    override val kind: String get() = "display-links"
 }
 
 class AgentEventBlock(

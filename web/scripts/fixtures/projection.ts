@@ -109,7 +109,12 @@ export function projectChatBlock(block: ChatBlock): JsonObject {
         case 'display-links':
             projected.localId = block.localId
             projected.urls = block.urls
-            withOptional(projected, 'texts', block.texts)
+            // FORK: `texts` is fork-only (upstream's re-cut dropped it) and the
+            // reducer always materializes it as [] . Project it only when non-empty
+            // so urls-only payloads keep producing the same cross-platform fixture
+            // bytes as upstream — an empty array is truthy, so withOptional alone
+            // would emit "texts": [] and diverge every golden file.
+            withOptional(projected, 'texts', block.texts?.length ? block.texts : undefined)
             return projected
         case 'agent-event':
             // Normalized AgentEvent objects are wire-semantic by construction:
