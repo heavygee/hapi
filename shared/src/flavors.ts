@@ -13,6 +13,7 @@ export type NativeSessionIdField =
     | 'geminiSessionId'
     | 'grokSessionId'
     | 'kimiSessionId'
+    | 'museaiSessionId'
     | 'opencodeSessionId'
     | 'piSessionId'
 
@@ -337,6 +338,19 @@ const dsh = defineFlavor({
 
 const museai = defineFlavor({
     label: 'Muse.ai',
+    // Muse.ai is fork-only; fork main's defineFlavor requires these native-id
+    // properties, so without them the spec fails TS2345 on every compose.
+    // nativeIdDedupPolicy is null because the soup's sessionCache carried zero
+    // museaiSessionId — Muse.ai never took part in dedup, which is the documented
+    // "clients never collapse those" set alongside Kimi and DSH. Ids are
+    // account-global (`sess-…`), so machine scoping is false.
+    nativeSessionIdField: 'museaiSessionId',
+    nativeIdDedupPolicy: null,
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: false,
+    nativeIdRecoveryFromMessages: null,
     supportsModelChange: false,
     modelField: null,
     settingsFields: [],
