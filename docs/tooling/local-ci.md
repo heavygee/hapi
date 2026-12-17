@@ -228,7 +228,10 @@ All three failed separately in one evening. Sync step:
 
 ```bash
 cp scripts/tooling/hapi-local-ci.sh ~/.local/bin/hapi-local-ci
-grep -c 'codexMcpProxy' ~/.local/bin/hapi-local-ci   # expect 0
+# Match the INVOCATION, not the name: the fix leaves an explanatory comment that
+# mentions codexMcpProxy, so `grep -c 'codexMcpProxy'` returns 1 on a correctly
+# patched file and reads as failure. (This recipe shipped wrong for an hour.)
+grep -c 'step "cli codexMcpProxy"' ~/.local/bin/hapi-local-ci   # expect 0
 ```
 
 A symlink would remove step 3 permanently; the `cp` exists for a reason worth
