@@ -2248,3 +2248,50 @@ layers:
   - branch: driver/blocked-signal-close-the-loop
     sentinel: BLOCKING_NOTIFY_STATUSES
     sentinel_path: scripts/tooling/blocked-sessions-report.mjs
+
+  # 2026-12-17 tiann/hapi#2966 (upstream PR #2967) — a session self-reports
+  # `status: blocked` and NOTHING ever notices when the blocker clears, so it
+  # sits acked-but-stale indefinitely. The live census that motivated this found
+  # 22 of 30 blocked sessions already resolved and none of them knew. #1717 (the
+  # loud blocked affordance) has LANDED upstream, which makes this worse rather
+  # than better: the indicator is now loudly wrong, and a noisy signal that is
+  # substantially false trains people to ignore it.
+  # Variant A, read-side only: parse the blocker reference out of prose the agent
+  # already emits, check it against live GitHub/peer state, and CORRECT the stale
+  # status through the existing blocked-ack path. It persists NOTHING — no column,
+  # no notify field, no durable blocker ref (that is Variant B) — and it never
+  # auto-wakes or resumes a session. Verified structurally, not just by assertion:
+  # zero resume/spawn/wake calls exist in the resolution path.
+  # Fails closed everywhere it can be wrong: a bare `#N` qualifies only when
+  # exactly one linked externalRef matches it (the #192-vs-#1922 mis-cite), every
+  # parsed reference must resolve or the status is left alone, and GitHub 403/429
+  # sets a 30m global backoff. Enabled ONLY when GITHUB_TOKEN/GH_TOKEN resolves —
+  # unauthenticated REST is 60/h against the 5,000/h the rate-limit math assumes,
+  # so default-on without a token would read as enabled while sitting in backoff.
+  # Kill switch: HAPI_BLOCKER_RESOLUTION=0 (explicit off beats the token gate).
+  # ATTRIBUTION DECISION, recorded because it took three rounds and two of my own
+  # corrections: this layer and driver/2888-ack-blocked both answer "who cleared
+  # this block", and #2966 was cut from upstream/main which has neither. They are
+  # merged into ONE discriminator — `clearedBy: { kind: 'web' } | { kind: 'agent';
+  # sessionId } | { kind: 'hub' }` — rather than a second `provenance?: string`
+  # path, because two independent ways to set one ledger field is the shape that
+  # rots. The hub arm is `principal.kind: 'service'` (A2A already defines it at
+  # shared/src/workGraph.ts:18 for non-session non-human actors) with the actor in
+  # `source_ref` and the accountable human in `on_behalf_of`. I first argued for
+  # stretching `agent` instead; the layer author was right that that is
+  # one-value-two-facts in miniature, and I had wrongly reported `service` as
+  # nonexistent after grepping the schema with too small a window.
+  # `acknowledgeSessionBlocked` keeps #2888's POSITIONAL `source` param rather
+  # than #2966's options bag: the CLI ack path on this tip already calls it that
+  # way. Resolving the two conventions hunk-by-hunk left the sweep passing both
+  # arguments with no comma between them — a syntax error, not a wrong merge.
+  # RE-THINNED by tooling/meta: driver/2966-blocker-resolution @ f5b4ae6d9
+  # (4 commits vs ff11e9496). Verified on the composed tip: hub typecheck clean,
+  # full hub suite 3817 pass / 11 skip / 0 fail across 277 files, and 115 pass on
+  # the layer's own three files — the same count the author measures on their
+  # upstream-based branch, which is the signal their shape landed intact.
+  # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
+  # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
+  - branch: driver/2966-blocker-resolution
+    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
+    sentinel_path: hub/src/sync/blockerResolution.ts
