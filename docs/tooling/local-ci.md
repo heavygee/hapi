@@ -228,6 +228,8 @@ All three failed separately in one evening. Sync step:
 
 ```bash
 cp scripts/tooling/hapi-local-ci.sh ~/.local/bin/hapi-local-ci
+# RULE: grep the invocation, never the name (see
+# docs/plans/2026-12-11-text-vs-target-guard-sweep.md, eighth instance).
 # Match the INVOCATION, not the name: the fix leaves an explanatory comment that
 # mentions codexMcpProxy, so `grep -c 'codexMcpProxy'` returns 1 on a correctly
 # patched file and reads as failure. (This recipe shipped wrong for an hour.)
@@ -238,3 +240,22 @@ A symlink would remove step 3 permanently; the `cp` exists for a reason worth
 re-checking before changing it (a running `--once` reading a file that changes
 underneath it is the usual argument), but as it stands the drift is unbounded
 and silent.
+
+### "cli N passed" is silent about the two integration tests
+
+`cli/vitest.config.ts:15-16` excludes them from the default unit run:
+
+```
+'**/runner.integration.test.ts',
+'**/lateRunnerWebhook.integration.test.ts',
+```
+
+They are reached only via `test:cli:integration` → `cd cli && bun run
+test:integration` (the `cli integration` step at `hapi-local-ci.sh:197`).
+
+So a quoted unit total — "cli 7278 passed" — has **never** been evidence about
+either, in any direction. It means *everything except the two tests most likely
+to interact with this estate's live runner and hub*, which is precisely the layer
+that keeps failing here. Quote e2e and units as what they are; say integration
+separately or not at all. Two seats spent 2026-12-17 reading unit totals as
+broad coverage of a PR whose only real failure lived in the excluded set.
