@@ -54,8 +54,6 @@ export interface HapiMcpBridgeOptions {
     /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
     enableDisplayLinks?: boolean;
     onChangeTitle?: (title: string) => void;
-    /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
-    enableDisplayLinks?: boolean;
     /** Session project cwd for relative spawn_peer directories (Codex --cd aware). */
     workingDirectory?: string;
     skillLookup?: {
@@ -97,7 +95,6 @@ export async function buildHapiMcpBridge(
         enableLinkPr: options.enableLinkPr,
         enableDisplayLinks: options.enableDisplayLinks,
         onChangeTitle: options.onChangeTitle,
-        enableDisplayLinks: options.enableDisplayLinks,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})

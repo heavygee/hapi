@@ -832,29 +832,6 @@ export function toThreadMessageLike(
         }
     }
 
-    if (block.kind === 'display-links') {
-        const linksBlock: DisplayLinksBlock = block
-        return {
-            role: 'assistant',
-            id: threadMessageId,
-            createdAt: new Date(timestamp),
-            content: [{
-                type: 'tool-call',
-                toolCallId: linksBlock.id,
-                toolName: 'DisplayLinks',
-                argsText: '',
-                artifact: linksBlock
-            }],
-            metadata: {
-                custom: {
-                    kind: 'tool',
-                    toolCallId: linksBlock.id,
-                    invokedAt: linksBlock.invokedAt ?? null
-                } satisfies HappyChatMessageMetadata
-            }
-        }
-    }
-
     const toolBlock: ToolCallBlock = block
     const inputText = safeStringify(toolBlock.tool.input)
 
