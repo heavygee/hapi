@@ -137,6 +137,7 @@ describe('startHappyServer skill_lookup', () => {
         // 17 entries for 14 tools, which could never equal a sorted 14-element
         // array no matter what the server registered.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ack_blocked',
             'archive_peer',
             'change_title',
             'display_image',
@@ -539,6 +540,7 @@ describe('startHappyServer skill_lookup', () => {
             'archive_peer',
             'session_job',
             'session_waiting',
+            'ack_blocked',
             'ferry_list',
             'ferry_export',
             'ferry_import',
@@ -548,6 +550,7 @@ describe('startHappyServer skill_lookup', () => {
         // which is the point of asserting both: the served set is what a client
         // can actually call, the catalog is what we advertise.
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ack_blocked',
             'archive_peer',
             'display_image',
             'display_media',
@@ -1828,6 +1831,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'search_content',
             'session_job',
             'session_waiting',
+            'ack_blocked',
             'ferry_list',
             'ferry_export',
             'ferry_import',
@@ -1846,6 +1850,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_media',
             'session_job',
             'session_waiting',
+            'ack_blocked',
         ]))
     })
 

@@ -75,6 +75,13 @@ import {
     handleFerryTool,
     type FerryToolName,
 } from "@/museai/ferry/ferryMcp";
+import {
+    ACK_BLOCKED_TOOL_DESCRIPTION,
+    ACK_BLOCKED_TOOL_NAME,
+    handleAckBlockedTool,
+    ackBlockedInputSchema,
+    type AckBlockedToolArgs,
+} from "@/modules/ackBlocked/ackBlockedMcp";
 
 const SEARCH_CONTENT_DESCRIPTION =
     'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
@@ -102,6 +109,7 @@ export type HapiMcpToolName =
     | 'archive_peer'
     | 'session_job'
     | 'session_waiting'
+    | 'ack_blocked'
     | 'skill_lookup'
     | 'ferry_list'
     | 'ferry_export'
@@ -788,6 +796,19 @@ function createHapiMcpServer(
         };
     });
 
+    registerTool(ACK_BLOCKED_TOOL_NAME, {
+        description: ACK_BLOCKED_TOOL_DESCRIPTION,
+        title: 'Clear Own Blocked State',
+        inputSchema: ackBlockedInputSchema,
+    }, async (args: AckBlockedToolArgs) => {
+        logger.debug('[hapiMCP] ack_blocked:', args.reason);
+        const result = await handleAckBlockedTool(args, client.sessionId);
+        return {
+            content: [{ type: 'text' as const, text: result.text }],
+            isError: result.isError,
+        };
+    });
+
     if (!peerToolsDisabled) {
         registerTool('ping_peer', {
             description: PING_PEER_TOOL_DESCRIPTION,
@@ -1372,6 +1393,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
+    if (includeTool(ACK_BLOCKED_TOOL_NAME)) toolNames.push(ACK_BLOCKED_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     for (const name of FERRY_TOOL_NAMES) {
         if (includeTool(name)) toolNames.push(name);
