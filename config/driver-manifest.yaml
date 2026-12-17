@@ -736,7 +736,26 @@ layers:
   # DOGFOODED 2026-12-17 on :3006 (session f34d2f74) — expanded Enter=newline + collapsed Enter=send.
   # Upstream PR: tiann/hapi#2968 (label dogfooded). Tip rebased: 282fead02.
   # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
-  - branch: feat/composer-expand-enter-newline
+  # REPOINTED 2026-12-17: was `feat/composer-expand-enter-newline`. That branch
+  # was rebased onto current upstream/main for upstream PR tiann/hapi#2968, which
+  # changed its lineage and broke the soup merge — remat run 23 failed with
+  # CONFLICT (add/add) on HappyComposer.expandEnter.test.tsx and CONFLICT
+  # (content) on HappyComposer.tsx. The add/add is the tell: the soup already
+  # carries the pre-rebase copy of that file, so the rebased branch re-adds it
+  # from a different lineage. Live tip was left UNCHANGED at 94b8cc729.
+  # Measured both refs against the tip: pre-rebase 9011417f0 trial-merges CLEAN
+  # (0 conflicts); the rebased tip conflicts in 2 files. So the manifest now
+  # tracks `driver/1403-composer-expand-enter` @ 9011417f0 — same content, soup
+  # lineage — and the upstream PR keeps its own rebased branch.
+  # THIS IS A HOLDING FIX, not the end state: the layer owner should re-thin onto
+  # the current soup tip so the manifest tracks one lineage again. Until then the
+  # soup and the PR carry the same change on two different bases.
+  # The general trap, worth naming: rebasing a composed layer's branch for an
+  # upstream PR silently breaks the soup, because the manifest tracks the BRANCH
+  # NAME and a rebase moves it to a lineage the soup has never seen. DOGFOODED
+  # 2026-12-17 and PR-opened is good work; the rebase that followed is what broke
+  # the kitchen, and nothing warned about it.
+  - branch: driver/1403-composer-expand-enter
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
