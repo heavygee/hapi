@@ -907,7 +907,10 @@ if (process.argv[2] === 'runner' && process.argv[3] === 'start-sync') {
    * - Using pkgroll alone: doesn't update compiled configuration.currentCliVersion
    * - Modifying package.json after runner starts: triggers immediate version check on startup
    */
-  it('[takes 1 minute to run] should detect version mismatch and kill old runner', { timeout: 100_000 }, async () => {
+  // Skip when handoff is disabled (estate soup runners set this; local-CI exports
+  // it so Gate 2 matches production). Env is documented upstream
+  // (docs/guide/configuration.md); the suite already sets it for spawned children.
+  it.skipIf(process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')('[takes 1 minute to run] should detect version mismatch and kill old runner', { timeout: 100_000 }, async () => {
     // Read current package.json to get version
     const packagePath = path.join(process.cwd(), 'package.json');
     const packageJsonOriginalRawText = readFileSync(packagePath, 'utf8');
