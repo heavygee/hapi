@@ -138,3 +138,49 @@ always-red implementation from passing.
 
 - Issue: `heavygee/hapi#243`
 - Estate inventory: `~/coding/server-setup/docs/runbooks/github-self-hosted-runners.md`
+
+## Diagnosing a stuck `oos-linux/test` — fingerprints, not a process hunt
+
+A run that never posts and a run that is patiently waiting look **identical from
+outside**: `state=pending`, a static log, no processes. Two independent paths
+produce that artefact, and telling them apart by guessing has misfired twice
+(2026-12-17: the symptom was read correctly and the mechanism named wrongly,
+by two separate sessions, from the same artefacts).
+
+Diagnose with **one status count plus one grep**:
+
+| Fingerprint | Path | What happened |
+|---|---|---|
+| `statuses=0` | **defer** | Never started. `hapi-local-ci.sh:237-243` sees `hapi-driver-status` exit 75 (busy), prints `defer … retrying next tick` and returns **before** the `pending` post at `:143` — the silence is deliberate and commented at `:225` ("Deliberately BEFORE any post_status"). |
+| `statuses=1` (`pending`) **+ `exit=143`** in the job log | **supersession** | It started and was **SIGTERMed by a successor** taking the same `local-ci-<pr>` job key. It then *tried* to record the failure and the framework **rejected the write**: `failed to mark job failed: Job run mismatch: expectedRunId does not match the current run`. Not unreported — refused. |
+| `statuses=2` | ran and reported | Normal: `pending` then `success`/`failure`. |
+
+```bash
+gh api "repos/heavygee/hapi/commits/<sha>/statuses" --jq 'length'
+grep -l 'exit=143' /tmp/hapi-local-ci-*<sha>*.log
+```
+
+### Read the right artefact — there are three log locations
+
+This is what defeated both diagnoses. A healthy run looks dead if you read the
+wrong file:
+
+- `/tmp/hapi-local-ci-<pr>-<sha>.log` — a **previous** run's wrapper log. Static
+  because it finished, not because anything is stuck.
+- `/tmp/hapi-local-ci-<pr>-relaunch-<sha>.log` — the current wrapper log. Small
+  (~300 bytes) and barely grows; it holds the job registration, not progress.
+- `/work/hapi-local-ci/logs/<sha>.log` — **the actual test output.** Check this
+  one for progress, with `<sha>.step` for the current stage.
+
+### `defer` promises a tick that does not exist
+
+Measured 2026-12-17: `0` systemd timers, `0` units, `0` user crontab, `0` root
+crontab, nothing in `/etc/cron.d` matching local-ci (control: 18 timers on the
+box, so the probe discriminates). So "retrying next tick" is a promise against
+no scheduler — **every driver-busy SHA is permanently un-run, not queued.**
+
+Fixing only the defer path converts a silent non-run into a visible non-run and
+relocates the blindness to supersession. Any fix needs both halves: post a
+terminal status on defer, **and** stop the runId mismatch swallowing a
+superseded run's own failure (either the superseded run keeps the right to
+report, or the successor adopts the status).
