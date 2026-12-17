@@ -52,15 +52,13 @@ hub/src/sync/forkTranscript.test.ts
 # script-local TUNWG_ASSETS therefore does not exist here and this test fails to
 # load outright: "Export named 'TUNWG_ASSETS' not found in module
 # .../hub/scripts/download-tunwg.ts". The IMPLEMENTATION is present, not
-# vanished — only this test is absent; the relocated API has its own covering
-# test at hub/src/upgrade/tunwgPin.test.ts. Removed by soup-heals/122.
-# COVERAGE DEBT, deliberately accepted rather than hidden: upstream's 7 cases
-# drive ensureVerifiedFile({url,destPath,sha256,fetchImpl}) with a fake fetch,
-# and ensurePinnedTunwgBinary({toolsDir,platformKey}) has no such seam — it
-# derives its own destination and fetches for real — so 5 of the 7 cannot be
-# ported without adding injection to a runtime upgrade path. Tracked in
-# docs/operator/absorb-decision-ledger.md § tunwg, with the pin-version
-# divergence noted there too.
+# vanished — only this upstream script test is absent. Coverage for the
+# relocated API lives in hub/src/upgrade/tunwgPin.test.ts (heavygee/hapi#391):
+# fetchImpl / ensureVerifiedPinnedFile seam landed, and the five behaviours
+# that previously could not port (pinned-tag URL, keep-matching, replace-
+# mismatched, keep-on-bad-replacement, all-platforms-plus-licence) are green
+# there. Heal 122 still deletes this file on every recompose because the
+# script API remains fork-shaped — that is layout, not unpaid coverage debt.
 hub/scripts/download-tunwg.test.ts
 
 # Upstream 01dabad20 "fix(sessions): stabilize ordering by latest user input"

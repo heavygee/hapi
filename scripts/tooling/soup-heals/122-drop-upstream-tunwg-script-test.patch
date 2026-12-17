@@ -1,3 +1,14 @@
+# 122-drop-upstream-tunwg-script-test.patch
+#
+# Upstream's hub/scripts/download-tunwg.test.ts imports TUNWG_ASSETS from the
+# script-local pin. The fork relocated that pin to hub/src/upgrade/tunwgPin.ts
+# (TUNWG_PINS / ensurePinnedTunwgBinary), so the upstream test fails to load on
+# every recompose. This heal deletes the arriving file; keep it.
+#
+# Coverage debt PAID (heavygee/hapi#391): fetchImpl / ensureVerifiedPinnedFile
+# seam is on ensurePinnedTunwgBinary, and the five formerly unportable cases
+# live in hub/src/upgrade/tunwgPin.test.ts. Heal remains for layout (script API
+# still fork-shaped), not unpaid test coverage.
 diff --git a/hub/scripts/download-tunwg.test.ts b/hub/scripts/download-tunwg.test.ts
 deleted file mode 100644
 index 2877574c0..000000000
