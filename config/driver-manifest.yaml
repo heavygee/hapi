@@ -755,7 +755,28 @@ layers:
   # NAME and a rebase moves it to a lineage the soup has never seen. DOGFOODED
   # 2026-12-17 and PR-opened is good work; the rebase that followed is what broke
   # the kitchen, and nothing warned about it.
-  - branch: driver/1403-composer-expand-enter
+  # REPOINTED AGAIN 2026-12-17, and this one is the important correction. The
+  # layer owner re-thinned to driver/1403-composer-expand-enter @ 7713742e7,
+  # which is an EMPTY commit descended from the tip. It looks like it carries the
+  # feature only because it carries all 93 other layers with it; as a layer it
+  # contributes nothing. Measured: 0 files changed vs its own parent.
+  # That is unsafe here because resolveComposerEnterKeyAction and
+  # HappyComposer.expandEnter.test.tsx are ABSENT from fork main — the feature
+  # exists only in composed history. A tip-forward rebuild skips the empty layer
+  # and the feature survives from the tip; a from-base recompose would drop it
+  # silently. Same shape as the FUE loss found today, and with no sentinel it
+  # would have been just as quiet.
+  # Now tracks the content-carrying thin: 9011417f0, which adds 2 HappyComposer
+  # files against fork main and carries the symbol at 9 refs, and trial-merges
+  # clean onto the tip. Published under a NEW ref name because force-pushing the
+  # old one backwards was refused by the operator-leak scanner — the push RANGE
+  # crosses soup commits containing private tailnet hostnames. Those commits are
+  # already on origin, so a fresh ref at the same commit adds no exposure;
+  # flagged to the operator rather than pushed past.
+  # Sentinel added so the feature can never vanish quietly again.
+  - branch: driver/1403-composer-expand-enter-thin
+    sentinel: resolveComposerEnterKeyAction
+    sentinel_path: web/src/components/AssistantChat/HappyComposer.tsx
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
@@ -2354,3 +2375,36 @@ layers:
   - branch: driver/tunwg-seam-and-pin
     sentinel: ensureVerifiedPinnedFile
     sentinel_path: hub/src/upgrade/tunwgPin.ts
+
+  # 2026-12-17 #1272 FUE regression repair — restores what the layer lost.
+  # The FUE-coverage session diffed feat/fue-app-shell-onboarding against the tip
+  # and found 4 of its 6 composer FUEs gone; I confirmed it independently. The
+  # layer commit fe4547483 IS an ancestor of the tip, so everything read
+  # "composed" while its content in ComposerButtons.tsx had been overwritten by
+  # upstream's later rewrites of that same file (#2684 Queue/Steer, #2620 chat
+  # shortcuts). Loss predates the 2026-12 absorb — b4042ac94 already lacked them.
+  # This layer re-wraps PerSessionSettingsButton / SwitchToRemoteButton / the
+  # schedule-send button on top of upstream's CURRENT inline <button> structure
+  # rather than restoring the old shape, and restores composer-voice-start on
+  # UnifiedButton. Two things the author got right that would have bitten anyone
+  # doing this quickly: settingsButtonRef is load-bearing (HappyComposer.tsx:1608
+  # uses `settingsButtonRef.current?.contains(target)` for outside-click
+  # dismissal of the settings sheet), solved with a merged callback ref so the
+  # same node reaches both the FUE anchor and the caller; and the #2684
+  # Queue/Steer menu shares UnifiedButton, which does NOT collide because the
+  # menu requires hasText while the voice morph requires !hasText.
+  # Also fixes an unrelated-but-adjacent oversight: scratchlist-toggle,
+  # composer-terminal-to-agent and session-title-lock rendered FueCallout with no
+  # onSecondaryAction/secondaryActionLabel, i.e. no "don't show tips again"
+  # checkbox, inconsistently with session-outline-toggle and the shell tour.
+  # ONE sentinel, deliberately: the manifest supports a single pair and all three
+  # restored ids live in the same file and vanished together, so guarding one is
+  # a faithful proxy for the failure mode that actually occurred.
+  # Verified: trial-merges clean onto the tip; author reports tsc clean and the
+  # full web suite green (519 files / 6029 tests, 1 pre-existing expected fail).
+  # Author's trap note, worth repeating: on this tip `npx vitest` resolves to an
+  # incompatible instance that throws "Invalid Chai property" on jest-dom
+  # matchers. Use `bun run test`, which is what package.json actually defines.
+  - branch: driver/1272-fue-composer-regraft
+    sentinel: composer-per-session-settings
+    sentinel_path: web/src/components/AssistantChat/ComposerButtons.tsx
