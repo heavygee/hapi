@@ -539,7 +539,35 @@ classify_one() {
         # expected for land-vehicle PRs, or always a defect?
         local _fm_json _fm_commit _fm_files _fm_only_on_soup
         unset PEC_MERGED_ON_BASE
-        if [[ "${HAPI_PEC_FALSE_MERGED_PROBE:-}" != "1" ]]; then
+        # DEFAULT ON since 2026-12-17. This probe was gated opt-in pending the
+        # workflow question in the comment above — "is merged-content-only-on-a-
+        # layer expected for land-vehicle PRs, or always a defect?" — and while it
+        # sat unanswered the guard could not fire, so #362 was chipped 🔧 with the
+        # destructive cleanup brief every hour for days. Its owning session had to
+        # refuse in writing, repeatedly, with no sanctioned way to push back.
+        # The specimen answers the question. #362: GitHub reports MERGED, but the
+        # merge commit f4f2f6bb9 merged into driver/integration-WIP, is NOT an
+        # ancestor of origin/main, and hub/src/upgrade/preMigrateDbSnapshot.ts is
+        # ABSENT from origin/main (and upstream) while PRESENT on
+        # driver/integration. The layer, worktree and remote branch were the only
+        # carriers of that work, and the brief said to drop all three.
+        # The gating concern — "a guard that fires wrongly trains people to ignore
+        # it" — is about false POSITIVES. Here the false NEGATIVE is destructive,
+        # and the predicate is narrow: it needs ancestry to fail AND at least one
+        # PR file to be absent from base yet present on the soup. Ancestry alone
+        # would be wrong (a squash merge makes it answer NO on a genuinely merged
+        # PR); the content test is what discriminates in both directions.
+        # HAPI_PEC_FALSE_MERGED_PROBE=0 remains as an escape hatch.
+        # FORK-ONLY, and that restriction is the whole reason this stayed gated.
+        # The probe compares against refs/remotes/origin/main and
+        # refs/heads/driver/integration — BOTH fork refs. For a tiann/hapi PR the
+        # base is upstream/main, so ancestry fails for every upstream PR and the
+        # content test then asks fork refs about upstream files. Measured when I
+        # first enabled it unconditionally: genuinely-merged upstream #2735 and
+        # #2741 were both flagged FALSE-MERGED. That is the false-positive class
+        # the gating comment warned about, and it would have trained everyone to
+        # ignore the one signal that matters.
+        if [[ "${HAPI_PEC_FALSE_MERGED_PROBE:-1}" == "0" || "$REPO" != "heavygee/hapi" ]]; then
             _fm_json=""
         else
         _fm_json="$(gh_t pr view "$n" --repo "$REPO" --json mergeCommit,files 2>/dev/null || true)"
