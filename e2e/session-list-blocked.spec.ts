@@ -14,7 +14,9 @@ test.describe('#1717 blocked session-list chrome', () => {
         // Every blocker class the operator named: self-reported footers
         // (blocked / stalled / decision / review / failed / non-contract
         // "pending"), and agents parked on a prompt (permission / question).
-        await expect(section.getByTestId('session-blocked-chip')).toHaveCount(11)
+        // The index holds lightweight REFERENCES, not the real row's own
+        // `session-blocked-chip` (tiann/hapi#2730 amendment) — count those.
+        await expect(section.getByTestId('blocked-reference-row')).toHaveCount(11)
         for (const label of ['Permission', 'Question', 'Decision', 'Review', 'Failed', 'Blocked', 'Stalled']) {
             await expect(section.getByText(label, { exact: true }).first()).toBeVisible()
         }
@@ -29,9 +31,14 @@ test.describe('#1717 blocked session-list chrome', () => {
     })
 
     test('demotes a blocked report older than the loud window', async ({ page }) => {
-        await expect(page.locator('[data-session-blocked]')).toHaveCount(11)
-        await expect(page.locator('[data-session-blocked="active"]')).toHaveCount(10)
-        await expect(page.locator('[data-session-blocked="stale"]')).toHaveCount(1)
+        // Scoped to the index: a blocker's real row can ALSO be mounted
+        // (wherever it actually lives) and carries the same attribute, so an
+        // unscoped page-wide count double-counts any blocker whose real row
+        // happens to be visible too (tiann/hapi#386 e2e migration).
+        const section = page.getByTestId('blocked-section')
+        await expect(section.locator('[data-session-blocked]')).toHaveCount(11)
+        await expect(section.locator('[data-session-blocked="active"]')).toHaveCount(10)
+        await expect(section.locator('[data-session-blocked="stale"]')).toHaveCount(1)
     })
 
     test('the pill stays reachable and travels to a blocked row after scrolling away', async ({ page }) => {
@@ -53,7 +60,7 @@ test.describe('#1717 blocked session-list chrome', () => {
         // round 29). Asserting `.first()` here checked an element the jump
         // never targets and could pass or fail independent of whether the
         // jump itself worked.
-        await expect(page.locator('[data-session-blocked="active"]').last()).toBeInViewport()
+        await expect(page.locator('[data-session-blocked="active"]:not([data-blocked-reference])').last()).toBeInViewport()
         await page.screenshot({ path: 'test-results/blocked-3-after-jump.png' })
     })
 
@@ -64,7 +71,11 @@ test.describe('#1717 blocked session-list chrome', () => {
         // `collectOffscreenBlockers` positions a collapsed section's rows at
         // its OWN header, so collapsing while that header is still on screen
         // (as it is here, at the top of the list) genuinely means nothing is
-        // off-screen yet, and the pill correctly shows no direction.
+        // off-screen yet, and the pill correctly shows no direction. That
+        // header position wins even over a blocker's real row independently
+        // mounted (but scrolled away) elsewhere — the header is the
+        // operator's one reachable affordance for every blocker it
+        // represents while collapsed (tiann/hapi#386 e2e migration).
         const pill = page.getByTestId('blocked-jump-pill')
         const section = page.getByTestId('blocked-section')
         await expect(pill).not.toContainText('↑')
@@ -80,13 +91,15 @@ test.describe('#1717 blocked session-list chrome', () => {
         await expect(section).not.toBeInViewport()
         await expect(pill).toContainText(/[↑↓↕]/)
 
-        // Clicking the pill expands the section (a collapsed, zero-height
-        // panel cannot be jumped into) and scrolls the target row into view.
+        // Clicking the pill reveals the target's one REAL row wherever it
+        // actually lives (Pinned, Running, or nested under its leader) —
+        // not the Blocked index itself, which stays exactly as collapsed as
+        // the operator left it (tiann/hapi#2730 amendment: the index never
+        // relocates anything, so it is not where the pill's target "lives").
         await pill.click()
-        await expect(section.locator('[role="button"]').first()).toHaveAttribute('aria-expanded', 'true')
         // Same "up" target as the non-collapsed case: the LAST blocked row
         // in document order (#1717 cold-review round 29).
-        await expect(page.locator('[data-session-blocked="active"]').last()).toBeInViewport()
+        await expect(page.locator('[data-session-blocked="active"]:not([data-blocked-reference])').last()).toBeInViewport()
     })
 
     test('the combined filter menu narrows the list to blocked work only (tiann/hapi#1996 fold)', async ({ page }) => {
@@ -129,7 +142,11 @@ test.describe('#1717 manual unblock', () => {
         await page.goto(FIXTURE)
         await page.waitForSelector('[data-testid="blocked-section"]')
 
-        const row = page.locator('[data-session-blocked="active"]').first()
+        // `.first()` in document order would match the Blocked index's
+        // lightweight reference row (always first — the section renders
+        // before everything else), which carries none of the real row's
+        // context-menu wiring (tiann/hapi#2730 amendment).
+        const row = page.locator('[data-session-blocked="active"]:not([data-blocked-reference])').first()
         await row.click({ button: 'right' })
 
         const item = page.getByTestId('session-action-mark-unblocked')

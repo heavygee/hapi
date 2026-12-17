@@ -501,6 +501,32 @@ describe('SessionList blocked chrome (#1717)', () => {
         }
     })
 
+    it('goes muted on the Blocked-index reference too, with no prop change (cold review, tiann/hapi#386)', async () => {
+        // Same gap as the real row above, but on the lightweight index
+        // reference: the parent computed its `blocked` state once per list
+        // render with no update scheduled at the staleness deadline, and
+        // `useMinuteTick` is conditionally disabled when GitHub PR awareness
+        // and attached jobs are both absent — so a reference on an
+        // otherwise-quiet list kept its loud styling indefinitely. The row
+        // now schedules its own render at the deadline, same as the real row.
+        vi.useFakeTimers()
+        try {
+            const at = Date.now()
+            renderList([blocked('stuck-one', { lastNotify: { status: 'blocked', at, note: 'needs a key' } })])
+
+            const reference = () => within(screen.getByTestId('blocked-section')).getByTestId('blocked-reference-row')
+            expect(reference().getAttribute('data-session-blocked')).toBe('active')
+
+            await act(async () => {
+                vi.advanceTimersByTime(BLOCKED_NOTIFY_STALE_MS + 1_000)
+            })
+
+            expect(reference().getAttribute('data-session-blocked')).toBe('stale')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('does not let a late dismissal success close the dialog opened after it', async () => {
         // Submit on a slow connection, dismiss with Escape, open Mark
         // unblocked on another row. The first request's handler still held the

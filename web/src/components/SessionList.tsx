@@ -134,8 +134,7 @@ import {
     getSessionBlockedState,
     sessionBlockedIsError,
     sessionIsBlocked,
-    sessionIsUnread,
-    type SessionBlockedState
+    sessionIsUnread
 } from '@/lib/sessionAttention'
 import {
     getSessionLastSeenAt,
@@ -557,7 +556,6 @@ function BlockedJumpPill(props: {
  */
 function BlockedReferenceRow(props: {
     session: SessionSummary
-    blocked: SessionBlockedState
     projectLabel: string
     machineLabel?: string
     selected: boolean
@@ -568,7 +566,34 @@ function BlockedReferenceRow(props: {
     onReveal: (sessionId: string) => void
 }) {
     const { t } = useTranslation()
-    const { session: s, blocked, onReveal } = props
+    const { session: s, onReveal } = props
+    // Self-ticking, same as `SessionItem`'s own `staleTick` (cold review,
+    // tiann/hapi#386): the parent computed this once per render with no
+    // update scheduled when the blocker crosses `BLOCKED_NOTIFY_STALE_MS`,
+    // so a reference row on an otherwise-quiet list kept its loud styling
+    // indefinitely — `useMinuteTick` is conditionally disabled when GitHub
+    // PR awareness and attached jobs are both absent, and nothing else
+    // re-renders this row on its own.
+    const [staleTick, setStaleTick] = useState(0)
+    const blocked = useMemo(
+        () => getSessionBlockedState(s, { now: Date.now() })
+            // Always non-null in practice: the caller already filtered to
+            // `sessionIsBlocked`. Falls back only to satisfy the type.
+            ?? { key: '', reason: 'blocked' as const, at: 0, note: null, stale: false },
+        [s, staleTick]  // eslint-disable-line react-hooks/exhaustive-deps
+    )
+    const blockedAt = blocked.at
+    const blockedStale = blocked.stale
+    useEffect(() => {
+        if (blockedStale) return
+        const due = blockedAt + BLOCKED_NOTIFY_STALE_MS - Date.now()
+        if (due <= 0) {
+            setStaleTick((tick) => tick + 1)
+            return
+        }
+        const timer = setTimeout(() => setStaleTick((tick) => tick + 1), due + 1)
+        return () => clearTimeout(timer)
+    }, [blockedAt, blockedStale])
     const label = t(getSessionBlockedLabelKey(blocked))
     const title = getSessionTitle(s)
     return (
@@ -991,26 +1016,18 @@ export function collectOffscreenBlockers(options: {
     // `above[above.length - 1]`, nearest the viewport — pick Pinned's id
     // over Blocked's, even though Blocked's mounted rows sit CLOSER to the
     // viewport than Pinned's collapsed header.
+    // Collapsed sections are claimed FIRST, before anything mounted (e2e,
+    // tiann/hapi#386 / #1996 absorb): a blocker's real row persists and is
+    // often independently mounted — just scrolled away — even while its
+    // OWN section (Blocked, or Pinned for a globally-pinned blocker) is
+    // collapsed with its header still on screen. That header is the
+    // operator's actual reachable affordance for every blocker it
+    // represents; a scrolled-off real row they have no reason to know
+    // about is not more informative than the collapsed header they can
+    // already see. Letting the mounted row win here reported "below" for
+    // blockers whose collapsed section header was plainly on screen.
     const seen = new Set<string>()
-    const byId = new Map<string, { top: number; bottom: number; isReference?: boolean }>()
-    for (const row of options.mounted) {
-        if (row.collapsed) continue
-        if (row.height <= 0) continue
-        // A session's Blocked-index reference row and its one real row can
-        // both be mounted at once (index open, its own directory also
-        // expanded) — both now carry `data-session-blocked` (tiann/hapi#2730
-        // amendment, cold review Major 3). Without this, the same id is
-        // pushed twice and can land in both `above` and `below` at once.
-        // The real row's position wins when both exist.
-        const existing = byId.get(row.id)
-        if (existing && existing.isReference === false) continue
-        byId.set(row.id, { top: row.top, bottom: row.bottom, isReference: row.isReference })
-    }
     const positioned: Array<{ id: string; top: number; bottom: number }> = []
-    for (const [id, pos] of byId) {
-        seen.add(id)
-        positioned.push({ id, top: pos.top, bottom: pos.bottom })
-    }
     for (const section of options.collapsedSections) {
         const rect = section.headerRect
         if (!rect) continue
@@ -1019,6 +1036,29 @@ export function collectOffscreenBlockers(options: {
             seen.add(id)
             positioned.push({ id, top: rect.top, bottom: rect.bottom })
         }
+    }
+    const byId = new Map<string, { top: number; bottom: number; isReference?: boolean }>()
+    for (const row of options.mounted) {
+        if (row.collapsed) continue
+        if (row.height <= 0) continue
+        if (seen.has(row.id)) continue
+        // A session's Blocked-index reference row and its one real row can
+        // both be mounted at once (index open, its own directory also
+        // expanded) — both now carry `data-session-blocked` (tiann/hapi#2730
+        // amendment, cold review Major 3). Without this, the same id is
+        // pushed twice and can land in both `above` and `below` at once.
+        // The REFERENCE's position wins when both exist: it is the stable,
+        // always-reachable affordance for this blocker — if it is on
+        // screen, the operator already has a way to reach this blocker from
+        // here, even when the real row (wherever it actually lives)
+        // happens to be off-screen.
+        const existing = byId.get(row.id)
+        if (existing && (existing.isReference || !row.isReference)) continue
+        byId.set(row.id, { top: row.top, bottom: row.bottom, isReference: row.isReference })
+    }
+    for (const [id, pos] of byId) {
+        seen.add(id)
+        positioned.push({ id, top: pos.top, bottom: pos.bottom })
     }
     positioned.sort((a, b) => a.top - b.top)
     const above: string[] = []
@@ -5725,16 +5765,10 @@ export function SessionList(props: {
                         <CollapsiblePanel open={!blockedSectionCollapsedNow}>
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => {
-                                        // Always non-null: `blockedSectionSessions` is already
-                                        // filtered to `sessionIsBlocked`. Falls back to a dummy
-                                        // state only to satisfy the type — never actually hit.
-                                        const blocked = getSessionBlockedState(s, { now: Date.now() })
-                                            ?? { key: '', reason: 'blocked' as const, at: 0, note: null, stale: false }
                                         return (
                                             <BlockedReferenceRow
                                                 key={s.id}
                                                 session={s}
-                                                blocked={blocked}
                                                 selected={s.id === selectedSessionId}
                                                 projectLabel={getSessionProjectLabel(s.metadata?.worktree?.basePath ?? s.metadata?.path ?? 'Other')}
                                                 machineLabel={resolveMachineLabel(s.metadata?.machineId ?? null)}
