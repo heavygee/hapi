@@ -173,15 +173,65 @@ wrong file:
 - `/work/hapi-local-ci/logs/<sha>.log` — **the actual test output.** Check this
   one for progress, with `<sha>.step` for the current stage.
 
-### `defer` promises a tick that does not exist
+### `defer` and the scheduler — CORRECTED 2026-12-17
 
-Measured 2026-12-17: `0` systemd timers, `0` units, `0` user crontab, `0` root
-crontab, nothing in `/etc/cron.d` matching local-ci (control: 18 timers on the
-box, so the probe discriminates). So "retrying next tick" is a promise against
-no scheduler — **every driver-busy SHA is permanently un-run, not queued.**
+**An earlier revision of this section claimed there is no scheduler at all. That
+was wrong, and the way it was wrong is worth more than the claim.**
+
+`hapi-local-ci.timer` is **enabled and running** on the **user** bus:
+
+```
+~/.config/systemd/user/hapi-local-ci.timer                      exists (Oct 10)
+~/.config/systemd/user/timers.target.wants/hapi-local-ci.timer  -> enabled
+loginctl show-user heavygee -p Linger                           yes
+systemd --user                                                  running (pid 1402)
+```
+
+The original probe ran `systemctl list-timers` (system bus) and
+`systemctl --user list-units` from an **agent shell with no `XDG_RUNTIME_DIR` and
+no `DBUS_SESSION_BUS_ADDRESS`** — so `--user` could not reach the user manager and
+returned empty. Empty was read as absent.
+
+A positive control was quoted at the time ("18 timers on the box") and it did not
+help, because it exercised the **system** bus — the axis that worked — while the
+claim lived on the **user** bus. **A positive control only counts if it runs
+through the same channel as the negative claim.** Check enablement from a bus-less
+shell via the `timers.target.wants/` symlink, as above.
+
+So `defer`'s "retrying next tick" *is* backed by a tick. The defer path is a
+delay, not a permanent drop — materially less severe than first reported.
 
 Fixing only the defer path converts a silent non-run into a visible non-run and
 relocates the blindness to supersession. Any fix needs both halves: post a
 terminal status on defer, **and** stop the runId mismatch swallowing a
 superseded run's own failure (either the superseded run keeps the right to
 report, or the successor adopts the status).
+
+### Install skew — the timer runs a COPY, not the repo script
+
+`hapi-local-ci.timer` executes `~/.local/bin/hapi-local-ci`, which is a `cp` of
+`scripts/tooling/hapi-local-ci.sh` (the unit comment says so: *"Installed copy —
+sync from scripts/tooling/hapi-local-ci.sh after merge"*). The copy drifts.
+
+Found 2026-12-17: `origin/main` carried the stale-filter fix (`97c0cf6fb`) while
+the installed bin was still the **Dec 7** copy, so the timer kept producing the
+false red every tick and dozens of `*.step` files still read `cli codexMcpProxy`.
+A `--once` already running keeps the **old script in memory** for that pass even
+after the bin is refreshed.
+
+So a fix to this tool has **three** places it must reach, and "done" at any one
+of them looks identical from the others:
+
+1. committed  →  2. pushed to `origin/main`  →  3. synced to `~/.local/bin/`
+
+All three failed separately in one evening. Sync step:
+
+```bash
+cp scripts/tooling/hapi-local-ci.sh ~/.local/bin/hapi-local-ci
+grep -c 'codexMcpProxy' ~/.local/bin/hapi-local-ci   # expect 0
+```
+
+A symlink would remove step 3 permanently; the `cp` exists for a reason worth
+re-checking before changing it (a running `--once` reading a file that changes
+underneath it is the usual argument), but as it stands the drift is unbounded
+and silent.
