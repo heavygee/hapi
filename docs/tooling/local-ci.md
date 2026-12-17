@@ -260,23 +260,32 @@ that keeps failing here. Quote e2e and units as what they are; say integration
 separately or not at all. Two seats spent 2026-12-17 reading unit totals as
 broad coverage of a PR whose only real failure lived in the excluded set.
 
-### Same tip, opposite results, depending on who launched the run
+### RETRACTED: "same tip, opposite results depending on who launched it"
 
-Before `bcd137f36`, `HAPI_DISABLE_VERSION_HANDOFF` reached local-CI only by
-**inheritance**, and the two launch paths did not inherit the same thing:
+**This section previously claimed that an agent-launched run inherited
+`HAPI_DISABLE_VERSION_HANDOFF` and skipped the version-mismatch test while the
+timer did not. That was wrong and is retracted.** It is kept because the way it
+was wrong is a reusable error.
 
-| Launched by | Gets the variable? | `runner.integration` version-mismatch test |
-|---|---|---|
-| an agent / runner session (by hand) | **yes** — the estate sets it in the runner units, so anything spawned down that chain has it | **skipped** → run looks clean |
-| `hapi-local-ci.timer` | **no** — the unit carries `HOME`, `PATH`, `TMPDIR` and nothing else | **runs** → deterministic red |
+Refuted directly: a run launched exactly that way (`job run … local-ci-389`) has
+the test **running and failing** in its suite log —
+`× [takes 1 minute to run] should detect version mismatch and kill old runner`,
+`expected '0.37.3' to be '0.0.0-integration-test-…'`. The single skip in that
+file is the stress test (`runner.integration.test.ts:648`, gated on
+`HAPI_RUN_STRESS_TESTS !== 'true'`), not this one. And `history.log` records
+**no success after 2026-12-05** (six on that day, the last at `12:15:39Z`), so no
+green timer-era run exists to support the claim either.
 
-So the same tree at the same tip produced opposite verdicts according to who
-started it. Verified by `git log -S` that the variable was never in the script
-before that commit, so a pre-fix process carrying it had inherited it — which is
-also why a 5½-hour-old agent-spawned wrapper showed it while the timer's runs did
-not.
+**The correct and sufficient account:** `git log -S` shows the variable was never
+in this script before `bcd137f36`, so **no** local-ci path carried it — timer or
+agent — the test ran everywhere, and it failed deterministically because a live
+`0.37.3` runner answers the assertion. The 5½-hour-old wrapper that showed the
+variable carries it from **its own** lineage (a Cursor agent under a runner unit
+that sets it); that explains one process and generalises to nothing.
 
-That asymmetry is the real argument for setting it explicitly in the harness:
-not "disable a failing test", but **make the two launch paths agree**. Treat any
-"but it passes when I run it" report against this harness as a launcher question
-first.
+**The error:** one process's `/proc/<pid>/environ` was read as a rule about a
+class of launch paths. Evidence for a single instance, asserted as a mechanism
+for a category — and it was written into this file as fact within the hour.
+Before claiming a launcher/environment asymmetry, find a run on each path and
+compare their suite logs; an environ sample from one process is not that.
+
