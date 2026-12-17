@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { ApiError, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
+import { apiErrorMessage, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
@@ -62,7 +62,12 @@ export default function SettingsGithubPage() {
     // reconciles anything else that may have changed. Same pattern on all
     // three mutations, not just Remove — all of them race the same poll.
     const save = useMutation({
-        mutationFn: (token: string) => api.setGithubCredential(token),
+        // The revision this tab's UI last actually rendered, not whatever
+        // the server happens to see when the request arrives — a second
+        // tab that loaded the same "unconfigured" form earlier must have
+        // its stale belief rejected, not silently replace a credential it
+        // never displayed. See setGithubCredential's doc comment.
+        mutationFn: (token: string) => api.setGithubCredential(token, statusQuery.data?.revision ?? 0),
         onMutate: async () => {
             setFormError(null)
             await queryClient.cancelQueries({ queryKey: statusQueryKey })
@@ -73,7 +78,11 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setFormError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            // A 409 conflict means someone else's write already landed with
+            // a newer revision -- refetch so the next attempt's
+            // expectedRevision isn't the same stale value that just failed.
+            setFormError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
@@ -88,7 +97,8 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setActionError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            setActionError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
@@ -103,7 +113,8 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setActionError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            setActionError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
