@@ -189,8 +189,10 @@ run_sha() {
 
         step "unit suites"
         bun run test
-        step "cli codexMcpProxy"
-        bun run --cwd cli test -- src/codex/utils/codexMcpProxy.test.ts
+        # codexMcpProxy.test.ts was deleted upstream in 175b768ff (dead Codex
+        # launcher stack). Do not re-add a named filter here — vitest exits 1
+        # on "No test files found", which is how every tip after the set -e
+        # fix (a72152ff7) went red at this step despite clean unit suites.
         step "cli integration"
         bun run test:cli:integration
         step "complete"
