@@ -120,10 +120,11 @@ export function sessionRowTimeReferent(opts: {
  * Relative age is last activity (or stop/import time). Show whenever a
  * timestamp exists — unread only controls emphasis, not visibility.
  */
-export function shouldShowSessionRowAge(_opts: {
+export function shouldShowSessionRowAge(opts: {
     thinking: boolean
     unread: boolean
 }): boolean {
+    if (opts.thinking && !opts.unread) return false
     return true
 }
 
@@ -138,7 +139,13 @@ export function sessionRowVisibleAge(opts: {
     relativeLabel: string
     importAgeAlreadyNamed: boolean
     t: (key: string, params?: Record<string, string | number>) => string
+    /**
+     * Blocked-since stays on the blocked chip, not the visible age.
+     * Accepted for callers/tests; intentionally unused here.
+     */
+    blockedAge?: string | null
 }): string {
+    void opts.blockedAge
     if (opts.referent === 'stoppedAt') {
         return opts.t('session.time.visible.stopped', { time: opts.relativeLabel })
     }

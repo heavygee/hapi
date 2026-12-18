@@ -770,14 +770,14 @@ describe('SessionRowSummary combined activity and unread indicator', () => {
 
 function expectUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-semibold')
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-semibold')
 }
 
 // While work runs, the blue spinner carries unread; the at-rest bold title
 // would make a working session look finished.
 function expectRunningUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-normal')
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-normal')
 }
 
 describe('SessionRowSummary time label', () => {
@@ -871,10 +871,10 @@ describe('SessionRowSummary time label', () => {
                 })} />
             </I18nProvider>
         )
-        expect(screen.queryByText('just imported from Codex')).toBeNull()
+        expect(screen.queryByText('imported from Codex just now')).toBeNull()
 
         act(() => { markCodexSessionsImported(['codex-thread']) })
-        expect(screen.getByText('just imported from Codex')).toBeInTheDocument()
+        expect(screen.getByText('imported from Codex just now')).toBeInTheDocument()
     })
 })
 

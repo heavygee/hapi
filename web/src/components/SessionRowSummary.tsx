@@ -30,6 +30,8 @@ import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import { SessionPrChip } from '@/components/SessionPrChip'
+import { IssueRefChip } from '@/components/IssueRefChip'
+import { getLinkedGithubIssue } from '@/lib/externalRefs'
 import { getPrimaryGithubPrRef, type PrChipDisplayProfile } from '@hapi/protocol'
 import {
     attachedJobFraction,
@@ -158,6 +160,12 @@ export function SessionRowSummary(props: {
     projectLabel?: string
     /** Machine label shown next to the project name (pinned "in progress" rows). */
     machineLabel?: string
+    /**
+     * When false, omit the inline issue chip (mention-chip tooltip and other
+     * non-list callers). Defaults true. Soup fork: issue refs, #2303 era —
+     * must survive upstream retips that omit the prop.
+     */
+    showIssueChip?: boolean
     /** Context returned by the opt-in session message-content search. */
     contentSnippet?: string
     /** The indexed message exceeded the search index budget. */
@@ -173,6 +181,7 @@ export function SessionRowSummary(props: {
         showDetailedStatus = true,
         selected = false,
         nestedTooltips = true,
+        showIssueChip = true,
         attentionTooltipId: attentionTooltipIdProp,
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
@@ -260,6 +269,7 @@ export function SessionRowSummary(props: {
     const primaryPrRef = githubPrAwarenessEnabled
         ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
         : null
+    const linkedIssue = getLinkedGithubIssue(s.metadata)
 
     // An attached process reports through its own meter, independently of the agent.
     const hasForegroundWork = s.active && (s.thinking || s.derivedToolWork === true)
@@ -359,6 +369,7 @@ export function SessionRowSummary(props: {
                         >
                             {sessionName}
                         </div>
+                        {showIssueChip && linkedIssue ? <IssueRefChip ref={linkedIssue} /> : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}
@@ -389,7 +400,7 @@ export function SessionRowSummary(props: {
                         <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (
                                 <span
-                                    className={`whitespace-nowrap translate-y-[0.5px] tabular-nums ${
+                                    className={`shrink-0 whitespace-nowrap translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}

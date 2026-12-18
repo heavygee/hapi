@@ -3060,8 +3060,15 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
                 data-ref-chips={sessionRowRefChips(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef))}
                 className={cn(
-                    'session-list-item session-list-row relative flex w-full flex-wrap items-end gap-1 rounded-lg py-2 pr-2 transition-colors',
-                    groupSummary ? 'flex-wrap' : '',
+                    // Grid shell from session-list.css (display:grid + chip pin).
+                    // Do NOT put Tailwind `flex`/`flex-wrap`/`py-2` here — same
+                    // specificity as `.session-list-row{display:grid}` and the
+                    // utilities win later in the bundle, which (a) kills chip
+                    // pinning and (b) doubles vertical padding with the control.
+                    // Blocked rail lives ONLY on this outer shell (#1717) so
+                    // SessionRowSummary opacity does not fade it; the inner
+                    // control must not paint a second border-l.
+                    'session-list-item session-list-row relative w-full rounded-lg pr-2 transition-colors',
                     selected ? 'bg-[var(--app-secondary-bg)]' : '',
                     // Reserve the rail width on every row so blocked rows do
                     // not shift their neighbours when the flag appears.
@@ -3109,7 +3116,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }}
                     className={cn(
                         // Upstream layout classes kept verbatim; pl-2.5 becomes pl-2
-                        // because the blocked rail below adds the missing 2px.
+                        // because the outer blocked rail adds the missing 2px.
                         // Selection highlight now lives in CSS, keyed off
                         // aria-current on this element (upstream), so no inline
                         // selected/bg class or duplicate transition-colors here.
@@ -3124,17 +3131,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         // ANCESTOR rather than a descendant, and SessionListScrollAnchor's
                         // `.session-list-item[data-session-scroll-anchor]` query could
                         // match a row's inner control instead of the row.
+                        // No border-l here — outer shell owns the blocked rail.
                         'session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
-                        // Reserve the rail width on every row so blocked rows do
-                        // not shift their neighbours when the flag appears.
-                        'border-l-2',
-                        blocked && blocked.stale
-                            ? 'border-[var(--app-hint)]'
-                            : blocked && sessionBlockedIsError(blocked)
-                                ? 'border-[var(--app-badge-error-text)]'
-                                : blocked
-                                    ? 'border-[var(--app-badge-warning-text)]'
-                                    : 'border-transparent',
                         flashHighlight ? 'ring-2 ring-[var(--app-badge-warning-text)]' : ''
                     )}
                     style={{ WebkitTouchCallout: 'none' }}

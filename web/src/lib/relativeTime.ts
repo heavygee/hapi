@@ -1,6 +1,9 @@
 /** ECMAScript Time Clip bound; outside this, `Date` is Invalid and Intl throws. */
 const MAX_TIME_MS = 8.64e15
 
+/** Translator callback used by relative-time helpers (and the kebab alias). */
+export type TFunc = (key: string, params?: Record<string, string | number>) => string
+
 function normalizeEpochMs(value: number): number | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms) || Math.abs(ms) > MAX_TIME_MS) return null
@@ -43,15 +46,30 @@ export function formatSessionRowAbsoluteDate(
     }).format(date)
 }
 
+const DAY_MS = 24 * 60 * 60_000
+const YEAR_MS = 365 * DAY_MS
+/** Prefer "almost 1y ago" once roughly eleven months have passed. */
+const ALMOST_YEAR_MS = 330 * DAY_MS
+
 /**
- * Formats an epoch ms / s value as a localised "Nm ago" / "Nh ago" / date label.
+ * Formats an epoch ms / s value as a localised relative age label.
  * Accepts both ms and seconds; values smaller than 1e12 are treated as seconds.
+ *
+ * Buckets:
+ *   < 1 min   -> "just now"
+ *   < 1 hour  -> "Nm ago"
+ *   < 1 day   -> "Nh ago"
+ *   < 14 days -> "Nd ago"
+ *   < 60 days -> "Nw ago"
+ *   < 330 days -> "Nmo ago"
+ *   < 1 year  -> "almost 1y ago"
+ *   else      -> absolute locale date (e.g. "2025/06/13")
  *
  * Returns `null` when the input is not finite or outside the Date range.
  */
 export function formatRelativeTime(
     value: number,
-    t: (key: string, params?: Record<string, string | number>) => string
+    t: TFunc
 ): string | null {
     const ms = normalizeEpochMs(value)
     if (ms === null) return null
@@ -62,7 +80,16 @@ export function formatRelativeTime(
     const hours = Math.floor(minutes / 60)
     if (hours < 24) return t('session.time.hoursAgo', { n: hours })
     const days = Math.floor(hours / 24)
-    if (days < 7) return t('session.time.daysAgo', { n: days })
+    if (days < 14) return t('session.time.daysAgo', { n: days })
+    if (delta < 60 * DAY_MS) {
+        const weeks = Math.max(2, Math.floor(days / 7))
+        return t('session.time.weeksAgo', { n: weeks })
+    }
+    if (delta < ALMOST_YEAR_MS) {
+        const months = Math.max(2, Math.floor(days / 30))
+        return t('session.time.monthsAgo', { n: months })
+    }
+    if (delta < YEAR_MS) return t('session.time.almostOneYearAgo')
     return formatSessionListDate(new Date(ms))
 }
 
@@ -75,7 +102,7 @@ export function formatRelativeTime(
  */
 export function formatSessionRowRelativeTime(
     value: number,
-    t: (key: string, params?: Record<string, string | number>) => string,
+    t: TFunc,
     locale?: string,
 ): string | null {
     const ms = normalizeEpochMs(value)
@@ -87,7 +114,16 @@ export function formatSessionRowRelativeTime(
     const hours = Math.floor(minutes / 60)
     if (hours < 24) return t('session.time.compact.hours', { n: hours })
     const days = Math.floor(hours / 24)
-    if (days < 7) return t('session.time.compact.days', { n: days })
+    if (days < 14) return t('session.time.compact.days', { n: days })
+    if (delta < 60 * DAY_MS) {
+        const weeks = Math.max(2, Math.floor(days / 7))
+        return t('session.time.compact.weeks', { n: weeks })
+    }
+    if (delta < ALMOST_YEAR_MS) {
+        const months = Math.max(2, Math.floor(days / 30))
+        return t('session.time.compact.months', { n: months })
+    }
+    if (delta < YEAR_MS) return t('session.time.compact.almostOneYear')
     return formatSessionRowAbsoluteDate(new Date(ms), new Date(), locale)
 }
 

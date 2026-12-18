@@ -616,6 +616,7 @@ export default {
   'session.time.compact.weeks': '{n}w',
   'session.time.compact.months': '{n}mo',
   'session.time.compact.almostOneYear': 'almost 1y',
+  'session.time.compact.imported.justNow': 'imported from Codex just now',
   'session.time.compact.imported.minutes': 'imported from Codex {n}m',
   'session.time.compact.imported.hours': 'imported from Codex {n}h',
   'session.time.compact.imported.days': 'imported from Codex {n}d',

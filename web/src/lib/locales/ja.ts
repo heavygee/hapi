@@ -353,6 +353,7 @@ export default {
   'session.time.compact.weeks': '{n}週',
   'session.time.compact.months': '{n}か月',
   'session.time.compact.almostOneYear': 'ほぼ1年',
+  'session.time.compact.imported.justNow': 'Codex からインポートしたばかり',
   'session.time.compact.imported.minutes': 'Codex からインポート {n}分',
   'session.time.compact.imported.hours': 'Codex からインポート {n}時間',
   'session.time.compact.imported.days': 'Codex からインポート {n}日',
