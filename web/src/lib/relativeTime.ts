@@ -1,6 +1,9 @@
 /** ECMAScript Time Clip bound; outside this, `Date` is Invalid and Intl throws. */
 const MAX_TIME_MS = 8.64e15
 
+/** Translator callback used by relative-time helpers (and the kebab alias). */
+export type TFunc = (key: string, params?: Record<string, string | number>) => string
+
 function normalizeEpochMs(value: number): number | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms) || Math.abs(ms) > MAX_TIME_MS) return null

@@ -138,7 +138,13 @@ export function sessionRowVisibleAge(opts: {
     relativeLabel: string
     importAgeAlreadyNamed: boolean
     t: (key: string, params?: Record<string, string | number>) => string
+    /**
+     * Blocked-since stays on the blocked chip, not the visible age.
+     * Accepted for callers/tests; intentionally unused here.
+     */
+    blockedAge?: string | null
 }): string {
+    void opts.blockedAge
     if (opts.referent === 'stoppedAt') {
         return opts.t('session.time.visible.stopped', { time: opts.relativeLabel })
     }
