@@ -123,8 +123,8 @@ describe('OpenCode compaction storage scans', () => {
         let release!: () => void;const wait = new Promise<void>(resolve => { release = resolve; });const entered = vi.fn();reads.set(file, { wait, entered });
         // Scanner skips parts when mtime did not advance. Rapid rewrites can keep
         // the same mtimeMs, so bump strictly above the previous stamp (same idea
-        // as the repaired-part utimes case above). Longer waitFor: under full
-        // local-ci load the 20ms poll can miss the default 1s timeout.
+        // as the repaired-part utimes case above). Longer waitFor: under heavy
+        // CI load the 20ms poll can miss the default 1s timeout.
         const bump = async () => {
             const cur = (await stat(file)).mtimeMs;
             const t = new Date(cur + 1_000);
