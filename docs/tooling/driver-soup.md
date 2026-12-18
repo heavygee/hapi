@@ -1263,6 +1263,57 @@ shell also overrode the grid density CSS. Rules that fell out of it:
 - never put Tailwind `flex` on `.session-list-row`
 - exactly **one** `border-l` shell
 
+### Fourth instance, 2026-12-18T23:25Z — and a shortcut that misses half of it
+
+`driver/2966-blocker-resolution` @ `1d0d8ef96` re-thinned from its PR tip and did
+**both** halves of the damage to one file, `hub/src/sync/syncEngine.ts`:
+
+|  | `origin/main` | live tip | the layer | composed tip |
+|---|---|---|---|---|
+| `MetadataSchema`/`OpenCodeRewind` import lines | 2 | 2 | **4** | 4 |
+| `private inactivityTimer` declarations | 1 | 1 | **0** | 0 |
+
+Re-applied an import block it already had, and lost a class member while keeping
+all seven of its usages. `typecheck:hub` failed with `TS2300 ×3` at `:121-122`
+and `TS2339 ×7` at `:646-688`, and the atomic rollback reverted the whole tip —
+including the canonical-key layer, which had composed clean with its sentinel
+passing and was innocent.
+
+**The composed tip matching the layer on both counts is what rules out every
+other layer.** Without that column you can only say the composed tree is broken,
+not who broke it — a per-layer blob sweep names a suspect, the composed-tip
+comparison convicts it.
+
+**Two process notes, both mine:**
+
+- **I reported only the `TS2339`s, because I read the tail of the log.** The
+  `TS2300`s are three lines above them. Had the owner fixed only what I sent,
+  the next compose would have failed again on the half I didn't mention. When
+  relaying a compiler failure, **count the error lines and say the count** —
+  `grep -c 'error TS'` before quoting any of them.
+- **A short run is not a truncated run.** The failing invocation lived 84
+  seconds, which reads as "it can't have reached verify." It reached verify
+  immediately *because the merges were already done by the previous run* and it
+  had zero layers to merge. A phase that is idempotent and has nothing to do
+  costs nothing, so duration is evidence about a stage only when the stage had
+  work. The reason was in the rebuild log; the status file keeps `reason:
+  typecheck failed` but not the errors.
+
+### Two soup commits can share a subject 83 minutes apart
+
+`227f40890` and `631215df7` both read *"fix(soup): apply heal
+73-web-tests-soup-align.patch"*. Heal-application commits take their subject from
+the **patch filename**, so any two runs applying the same heal are
+subject-identical by construction. Comparing tips by commit message concludes
+they are the same tree; only the SHA and `merge-base --is-ancestor` distinguish
+them. Found by the PR watcher, who nearly mis-ranked them on it.
+
+**Corollary for "did it land":** a compose log saying `Driver HEAD: <sha>` is a
+record of the step, not its outcome. Verify with
+`git -C <driver> rev-parse HEAD` plus
+`git merge-base --is-ancestor <composed> <live>` — a promote followed by a
+rollback leaves the log claiming success and the worktree on the old base.
+
 ### Upstream impact: none
 
 Upstream `tiann/hapi#2891` @ `32d8dd032` has **no** dual-rail bug — it paints the
