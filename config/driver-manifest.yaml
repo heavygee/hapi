@@ -2527,6 +2527,18 @@ layers:
   # Build-only, no schema/API changes beyond the new optional field.
   # Worktree: ~/coding/hapi/worktrees/session-canonical-project-key (PR branch),
   #           ~/coding/hapi/worktrees/session-canonical-project-key-driver (this layer).
+  #
+  # Composed does not mean served. On 2026-12-18 this layer composed cleanly
+  # (all layers, sentinel included) during a rebuild that then exited 1
+  # before the live driver HEAD swung over — a peer read the mid-rebuild
+  # working tree (grep hit, candidate HEAD) as a completed, serving state
+  # and reported it as landed; it wasn't, and a working-tree grep is exactly
+  # the check a concurrent build mutates out from under you. If the
+  # `dogfooded` 48h countdown is ever invoked for tiann/hapi#2983, the
+  # check is ancestry against the ACTUAL serving tip, not the compose log,
+  # not a layer count, not a working-tree grep:
+  #   git merge-base --is-ancestor <this-layer's-tip-sha> \
+  #     "$(git -C ~/coding/hapi/driver rev-parse HEAD)"
   - branch: driver/session-canonical-project-key
     sentinel: export function minimalGitEnv
     sentinel_path: cli/src/utils/worktreeEnv.ts
