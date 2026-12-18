@@ -602,7 +602,7 @@ export default {
   'session.time.compact.weeks': '{n}周',
   'session.time.compact.months': '{n}个月',
   'session.time.compact.almostOneYear': '差不多一年',
-  'session.time.compact.imported.justNow': '刚刚导入',
+  'session.time.compact.imported.justNow': '刚刚从 Codex 导入',
   'session.time.compact.imported.minutes': '从 Codex 导入 {n}分钟',
   'session.time.compact.imported.hours': '从 Codex 导入 {n}小时',
   'session.time.compact.imported.days': '从 Codex 导入 {n}天',
