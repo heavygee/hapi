@@ -2362,8 +2362,13 @@ layers:
   # driver/2966-blocker-resolution @ 1d0d8ef96 (1 commit / 34 files) from PR tip
   # 91bb2e302 — SCHEMA 43 created_at index + nfs restart-inheritance gate.
   # PREVIOUS THIN for history: driver/2966-blocker-resolution @ 9d9446d16
-  # (earlier: f5b4ae6d9). Migration v42→v43 has NOT yet run in production
-  # (live user_version=42); remat + hub restart owes that. Re-thin after dogfood bump.
+  # (earlier: f5b4ae6d9). Re-thin after dogfood bump.
+  # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose+hub
+  # restart stamps live /var/lib/hapi/hapi.db. If this layer is later dropped and
+  # the hub returns to SCHEMA_VERSION 42, the store refuses a newer DB unless
+  # unstamped. Rollback (documented at hub/src/store/index.ts migrateFromV42ToV43):
+  #   DROP INDEX IF EXISTS idx_messages_session_created_at; PRAGMA user_version = 42;
+  # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
   - branch: driver/2966-blocker-resolution
