@@ -2371,9 +2371,19 @@ layers:
   # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
-  - branch: driver/2966-blocker-resolution
-    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
-    sentinel_path: hub/src/sync/blockerResolution.ts
+
+  # HELD OUT 2026-12-18T23:47Z by tooling/meta — re-thin at 1d0d8ef96 (23:25:49Z)
+  # DROPPED the `private inactivityTimer: NodeJS.Timeout | null = null` declaration
+  # from hub/src/sync/syncEngine.ts while keeping all 7 usages, so composing it
+  # fails typecheck (TS2339 x2 at :687-688) and rolls the whole tip back — taking
+  # innocent layers with it. main has the declaration at :370; the layer's first
+  # reference is :646 with nothing above it.
+  # UNCOMMENT once the declaration is restored on the layer tip. Verify with:
+  #   git show origin/driver/2966-blocker-resolution:hub/src/sync/syncEngine.ts \
+  #     | grep -c 'private inactivityTimer'      # want 1
+  #- branch: driver/2966-blocker-resolution
+  #  sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
+  #  sentinel_path: hub/src/sync/blockerResolution.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
