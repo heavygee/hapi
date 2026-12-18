@@ -11,6 +11,8 @@
 #   hapi-fork-codex-debt.sh --close-cold-review-corpses
 #       Close open PRs whose title starts with [cold-review] OR body says
 #       "Not for merge" (fork-stage only). Leaves a closing comment.
+#       Keep that rule byte-identical to pec_is_cold_review_stage in
+#       lib/pr-emoji-core.sh (do NOT invent a label-based detector).
 #   hapi-fork-codex-debt.sh --min-threads 1 # only rows with >= N unresolved Codex
 #
 # Exit: 0 always unless gh/API hard-fails. Non-zero unpaid count is data, not rc.
@@ -94,6 +96,7 @@ for p in prs:
             codex.append(t)
     body = p.get("body") or ""
     title = p.get("title") or ""
+    # Keep in sync with pec_is_cold_review_stage (lib/pr-emoji-core.sh).
     cold = title.strip().startswith("[cold-review]") or ("Not for merge" in body)
     rows.append({
         "number": num,

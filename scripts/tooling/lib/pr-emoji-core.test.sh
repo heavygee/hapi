@@ -740,5 +740,248 @@ eq "pending beats own red"               "$(ci 0 1)" "CI running"
 eq "arg 18 omitted keeps old behaviour" \
     "$(action_of "$(pec_decide_emoji 1 0 0 0 0 1 0 1 0 0 0 0)")" "fix failing CI"
 
+# ---------------------------------------------------------------------------
+# Cold-review stage: mergeStateStatus is vs the PR's own base (fork main), but
+# stage PRs land on upstream/main. Naming the wrong base is honest; saying
+# "rebase" is a false instruction (heavygee/hapi#389, 2026-12-17).
+# Detector matches hapi-fork-codex-debt.sh: title ^[cold-review] OR body
+# "Not for merge" — NOT the cold-review-stage label (1/7 coverage).
+# ---------------------------------------------------------------------------
+ok_crs() { pec_is_cold_review_stage "$1" "${2:-}" && echo yes || echo no; }
+eq "stage: title [cold-review]" "$(ok_crs '[cold-review] sticky orphan')" "yes"
+eq "stage: title with leading space" "$(ok_crs '  [cold-review] x')" "yes"
+eq "stage: body Not for merge" "$(ok_crs 'feat: something' '## Notes\nNot for merge — fork stage only.')" "yes"
+eq "stage: normal title/body → no" "$(ok_crs 'feat: land upstream' 'Ready for review')" "no"
+eq "stage: label-looking title without prefix → no" "$(ok_crs 'cold-review-stage: not a title marker')" "no"
+eq "stage: cold-review-clean mention in body alone → no" \
+    "$(ok_crs 'fix: threads' 'Apply cold-review-clean after tip match')" "no"
+
+# Non-stage dirty still says rebase (regression pin).
+eq "non-stage dirty still rebase" "$(ms dirty)" "rebase (merge state dirty)"
+
+# Stage via env (NOT positional 20 - that scar at :484). Name the base; do not suppress.
+# Env prefix must wrap pec_decide_emoji itself — prefixing action_of does not
+# reach the command-substitution child (classic bash footgun).
+ms_stage() {
+    action_of "$(PEC_COLD_REVIEW_STAGE=1 pec_decide_emoji 1 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 "$1")"
+}
+eq "stage dirty names fork base" "$(ms_stage dirty)" \
+    "dirty vs fork main; stage PR lands on upstream/main"
+eq "stage behind names fork base" "$(ms_stage behind)" \
+    "behind fork main; stage PR lands on upstream/main"
+eq "stage unknown stays honest unknown" "$(ms_stage unknown)" \
+    "merge state unknown — recheck before trusting"
+# Env unset → historical rebase wording (callers that never export must not flip).
+unset PEC_COLD_REVIEW_STAGE
+eq "no stage env keeps rebase dirty" "$(ms dirty)" "rebase (merge state dirty)"
+# Must not invent positional 20 in the decide signature (env seam, like
+# PEC_MERGED_ON_BASE). Count "${20" inside the function body only.
+if sed -n '/^pec_decide_emoji()/,/^}/p' "$LIB/pr-emoji-core.sh" | grep -F '${20' >/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: pec_decide_emoji must not grow positional 20 for cold-review stage" >&2
+else
+    PASS=$((PASS + 1))
+fi
+# Batch must export the env from the shared predicate (title/body available there).
+BATCH="$(cd "$(dirname "$LIB")" && pwd)/hapi-pr-emoji-batch.sh"
+if grep -q 'PEC_COLD_REVIEW_STAGE' "$BATCH" && grep -q 'pec_is_cold_review_stage' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: hapi-pr-emoji-batch must set PEC_COLD_REVIEW_STAGE via pec_is_cold_review_stage" >&2
+fi
+# Shared predicate must exist and must not inspect labels.
+if declare -F pec_is_cold_review_stage >/dev/null \
+    && ! grep -E 'cold-review-stage|labels' <<<"$(declare -f pec_is_cold_review_stage)" >/dev/null; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: pec_is_cold_review_stage missing or looks at labels" >&2
+fi
+
+# ---------------------------------------------------------------------------
+# TSV empty-field sentinel (heavygee/hapi#393, 2026-12-17).
+# Unlabeled stage PR: labels field empty → consecutive tabs → bash read
+# collapses → title lands empty → stage detector silent → false "rebase".
+# Emit "-" for empty optionals; undash after parse.
+# ---------------------------------------------------------------------------
+eq "undash hyphen → empty" "$(pec_tsv_undash '-')" ""
+eq "undash keeps text" "$(pec_tsv_undash 'cold-review-stage')" "cold-review-stage"
+
+# #393 shape: no labels, body present, [cold-review] title — with sentinels.
+ROW393=$'open\tfalse\tdirty\ttest/branch\tfalse\t-\tNot for merge body here\t[cold-review] test(cli): skip version handoff'
+mapfile -t F393 < <(pec_pr_classify_row_parse "$ROW393")
+eq "393-shape title preserved" "${F393[7]}" "[cold-review] test(cli): skip version handoff"
+eq "393-shape labels empty" "${F393[5]}" ""
+eq "393-shape body kept" "${F393[6]}" "Not for merge body here"
+ok_crs_393="$(pec_is_cold_review_stage "${F393[7]}" "${F393[6]}" && echo yes || echo no)"
+eq "393-shape still STAGE after parse" "$ok_crs_393" "yes"
+
+# The unfixed collapse: empty labels WITHOUT sentinel shifts fields.
+ROW_BUG=$'open\tfalse\tdirty\ttest/branch\tfalse\t\tNot for merge body\t[cold-review] title'
+mapfile -t FBUG < <(pec_pr_classify_row_parse "$ROW_BUG")
+# Parser cannot invent missing columns — documents why emitter must use "-".
+[[ "${FBUG[7]}" != "[cold-review] title" ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: expected collapsed row to lose title (sentinel contract)" >&2; }
+
+# #389 shape: labeled, still parses.
+ROW389=$'open\tfalse\tdirty\tfix/x\tfalse\tcold-review-stage\tbody text\t[cold-review] sticky orphan'
+mapfile -t F389 < <(pec_pr_classify_row_parse "$ROW389")
+eq "389-shape title" "${F389[7]}" "[cold-review] sticky orphan"
+eq "389-shape labels" "${F389[5]}" "cold-review-stage"
+
+# Batch jq must emit "-" for empty labels (wiring, not prose).
+BATCH="$(cd "$(dirname "$LIB")" && pwd)/hapi-pr-emoji-batch.sh"
+if grep -q 'then "-" else (\[\.labels' "$BATCH" \
+    || grep -q 'length) == 0 then "-"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch jq must emit - for empty optional TSV fields" >&2
+fi
+if grep -q 'pec_pr_classify_row_parse' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch must parse via pec_pr_classify_row_parse" >&2
+fi
+
+# ---------------------------------------------------------------------------
+# Fork Codex verdict: prefer explicit receipt / tip-match over created_at
+# (heavygee/hapi#389 — connector rewrites tracker in place).
+# ---------------------------------------------------------------------------
+TIP_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+TIP_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# Hazard: rewritten tracker carries TIP_A (live); newer-created receipt is TIP_B
+# with a [Major]. created_at|last would pick the Major; we must pick tip-matched A.
+HAZARD=$(jq -nc --arg a "$TIP_A" --arg b "$TIP_B" '
+  [
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-11T20:46:13Z",
+      updated_at:"2026-12-18T00:11:53Z",
+      body:("<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":\"" + $a + "\",\"has_any_findings\":false}} -->\nNo findings at tip A.")
+    },
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-17T15:37:37Z",
+      updated_at:"2026-12-17T15:37:37Z",
+      body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + ($b[0:10]) + "`\n[Major] stale finding on tip B")
+    }
+  ]')
+HAZ_OUT="$(pec_codex_fork_verdict_from_comments "$HAZARD" "$TIP_A")"
+HAZ_SHA="${HAZ_OUT%%$'\n'*}"
+HAZ_BODY="${HAZ_OUT#*$'\n'}"
+eq "hazard tip-match picks tip A sha" "$HAZ_SHA" "$TIP_A"
+[[ "$HAZ_BODY" != *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: hazard picked stale Major receipt" >&2; }
+[[ "$HAZ_BODY" == *"tip A"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: hazard body should be tip A tracker" >&2; }
+
+# created_at|last baseline would pick B — document the defect class.
+CREATED_LAST_BODY="$(printf '%s' "$HAZARD" | jq -r '
+  map(select(.user.login|test("chatgpt-codex"))) | sort_by(.created_at) | last | .body')"
+[[ "$CREATED_LAST_BODY" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: fixture no longer exercises created_at|last hazard" >&2; }
+
+# Tip-matched receipt beats older tip-matched state when both match.
+BOTH=$(jq -nc --arg a "$TIP_A" '
+  [
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-11T20:46:13Z",
+      updated_at:"2026-12-18T00:11:53Z",
+      body:("<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":\"" + $a + "\",\"has_any_findings\":false}} -->\nstate rewrite")
+    },
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-18T00:11:51Z",
+      updated_at:"2026-12-18T00:11:51Z",
+      body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + ($a[0:10]) + "`\nDidn'\''t find any major issues. receipt")
+    }
+  ]')
+BOTH_OUT="$(pec_codex_fork_verdict_from_comments "$BOTH" "$TIP_A")"
+[[ "${BOTH_OUT#*$'\n'}" == *"receipt"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: tip-matched receipt should beat state rewrite" >&2; }
+
+# No head → still prefer receipt over created_at-oldest rewrite.
+NOHEAD_OUT="$(pec_codex_fork_verdict_from_comments "$HAZARD" "")"
+[[ "${NOHEAD_OUT#*$'\n'}" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: without head, prefer explicit receipt" >&2; }
+
+# No verdict artefacts → created_at last fallback.
+PLAIN=$(jq -nc '
+  [
+    {user:{login:"chatgpt-codex-connector[bot]"},created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z",body:"old chatter"},
+    {user:{login:"chatgpt-codex-connector[bot]"},created_at:"2026-06-01T00:00:00Z",updated_at:"2026-06-01T00:00:00Z",body:"newer chatter"}
+  ]')
+eq "no artefact → created_at last" \
+    "$(pec_codex_fork_verdict_from_comments "$PLAIN" "$TIP_A" | tail -n +2)" \
+    "newer chatter"
+
+# Batch must call the pure picker (wiring).
+if grep -q 'pec_codex_fork_verdict_from_comments' "$BATCH" \
+    && grep -q 'fetch_latest_bot_review "\$n" "\$head_oid"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch must tip-pass head into pec_codex_fork_verdict_from_comments" >&2
+fi
+# Must not still use created_at|last as the primary fork selector.
+if sed -n '/OWNER" == "heavygee"/,/else/p' "$BATCH" | grep -q 'sort_by(.created_at)'; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: fork path still sorts connector comments by created_at as primary" >&2
+else
+    PASS=$((PASS + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# Prefix tip-match (staleness consumer of the picker). 10-char Reviewed commit
+# vs 40-char head must NOT be stale — exact != was the #389 false stale.
+# ---------------------------------------------------------------------------
+HEAD40="c1d9ccb9a34a7e99fb3115bec3a8adfe0ae22b26"
+REC10="c1d9ccb9a3"
+pec_sha_tip_match "$HEAD40" "$REC10" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: 10-char receipt must match 40-char head" >&2; }
+pec_sha_tip_match "$HEAD40" "$HEAD40" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: full sha must match itself" >&2; }
+pec_sha_tip_match "c1d9ccb" "$HEAD40" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: shorter head prefix must match full reviewed" >&2; }
+pec_sha_tip_match "$HEAD40" "deadbeef01" && { FAIL=$((FAIL + 1)); echo "FAIL: different tip must not match" >&2; } \
+    || PASS=$((PASS + 1))
+pec_sha_tip_match "$HEAD40" "-" && { FAIL=$((FAIL + 1)); echo "FAIL: sentinel dash must never match" >&2; } \
+    || PASS=$((PASS + 1))
+pec_sha_tip_match "$HEAD40" "c1d9cc" && { FAIL=$((FAIL + 1)); echo "FAIL: sub-7 reviewed must be refused" >&2; } \
+    || PASS=$((PASS + 1))
+
+# Sibling of the hazard fixture: picker returns 10-char receipt for matching tip;
+# consumer must treat that as tip-matched (not exact-equality stale).
+PREFIX_FIX=$(jq -nc --arg s "$REC10" '
+  [{
+    user:{login:"chatgpt-codex-connector[bot]"},
+    created_at:"2026-12-18T00:17:01Z",
+    updated_at:"2026-12-18T00:17:01Z",
+    body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + $s + "`\nDidn'\''t find any major issues.")
+  }]')
+PF_OUT="$(pec_codex_fork_verdict_from_comments "$PREFIX_FIX" "$HEAD40")"
+PF_SHA="${PF_OUT%%$'\n'*}"
+eq "prefix fixture returns 10-char sha" "$PF_SHA" "$REC10"
+pec_sha_tip_match "$HEAD40" "$PF_SHA" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: staleness consumer must accept prefix receipt" >&2; }
+
+# Batch must use pec_sha_tip_match outside [[ ]], not exact != head_oid.
+if grep -q 'pec_sha_tip_match "\$head_oid" "\$bot_commit"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch staleness gate must call pec_sha_tip_match" >&2
+fi
+if grep -nE 'bot_commit" != "\$head_oid"|\[\[.*! pec_sha_tip_match' "$BATCH" >/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch still exact-compares bot_commit or nests ! pec_sha_tip_match in [[" >&2
+else
+    PASS=$((PASS + 1))
+fi
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

@@ -91,14 +91,15 @@ gh_t() {
 }
 
 # Prints the bot verdict as: "<commit_id-or-'-'>\n<body…>"
-# The commit_id is the review's OWN field — no body scraping. A verdict for a
-# different commit is not a verdict for this tip (see the staleness gate in
-# classify_one): tiann/hapi#945 chipped ✅ "self-merge eligible" off a review of
-# a commit 984 behind the tip, and carries bot-skip so no fresh one will come.
-# Fork issue-comment reviews carry no commit_id, so they emit "-" (unassessable)
-# and the staleness gate stays off for them.
+# Upstream: commit_id is the review's OWN field — no body scraping. A verdict
+# for a different commit is not a verdict for this tip (staleness gate in
+# classify_one): tiann/hapi#945 chipped ✅ off a review 984 behind the tip.
+# Fork: connector issue-comments have no commit_id field; we extract Reviewed
+# commit / codex-review-state commit_sha via pec_codex_fork_verdict_from_comments
+# (explicit receipt over created_at — #389 rewrite hazard). Optional HEAD_SHA
+# (arg 2) enables tip-match selection.
 fetch_latest_bot_review() {
-    local n="$1" label
+    local n="$1" head_sha="${2:-}" label
     label="$(gh_t pr view "$n" --repo "$REPO" --json labels \
         --jq '[.labels[].name]|contains(["cold-review-clean"])' 2>/dev/null || echo false)"
     if [[ "$label" == "true" ]]; then
@@ -126,14 +127,10 @@ fetch_latest_bot_review() {
     # the real tip — body-grep then false-[Major] (⚠️) while tip is Findings:None.
     # --slurp cannot combine with --jq (gh 2.96); pipe pages through jq `add`.
     if [[ "$OWNER" == "heavygee" ]]; then
-        printf '%s\n' "-"
-        gh_t api "repos/${REPO}/issues/${n}/comments" --paginate --slurp 2>/dev/null \
-            | jq -r 'add
-                | map(select(.user.login|test("^chatgpt-codex-connector")))
-                | sort_by(.created_at)
-                | last
-                | .body // empty' \
-            2>/dev/null || echo ""
+        local comments_json
+        comments_json="$(gh_t api "repos/${REPO}/issues/${n}/comments" --paginate --slurp 2>/dev/null \
+            | jq -c 'add // []' 2>/dev/null || echo '[]')"
+        pec_codex_fork_verdict_from_comments "$comments_json" "$head_sha"
     else
         gh_t api "repos/${REPO}/pulls/${n}/reviews" --paginate --slurp 2>/dev/null \
             | jq -r 'add
@@ -397,8 +394,25 @@ classify_one() {
     # network) — the latter must NOT masquerade as pre-PR. Guard the command
     # substitution in an `if` so `set -e` does not kill us on the 404 exit.
     local err_out rc=0
+    # Optional TSV fields (labels, body, title, head.ref) MUST emit "-" when
+    # empty. bash `IFS=$'\t' read` collapses consecutive tabs, so an unlabeled
+    # PR shifted body→labels and title→body and left title empty — then
+    # pec_is_cold_review_stage got '' '' and fell through to "rebase (merge
+    # state dirty)" on a stage PR (heavygee/hapi#393 vs labeled #389).
+    # Same sentinel rule as _fetch_review_signals (see comment there).
     if err_out="$(gh_t api "repos/${REPO}/pulls/${n}" \
-        --jq '[.state, (.merged|tostring), (.mergeable_state // "unknown"), (.head.ref // ""), (.draft|tostring), ([.labels[].name]|join("|")), ((.body // "")|gsub("[\t\n\r]";" ")), ((.title // "")|gsub("[\t\n\r]";" "))] | @tsv' 2>&1)"; then
+        --jq '
+          [
+            .state,
+            (.merged|tostring),
+            (.mergeable_state // "unknown"),
+            (if ((.head.ref // "")|length) == 0 then "-" else .head.ref end),
+            (.draft|tostring),
+            (if ([.labels[].name]|length) == 0 then "-" else ([.labels[].name]|join("|")) end),
+            (if ((.body // "")|length) == 0 then "-" else ((.body // "")|gsub("[\t\n\r]";" ")) end),
+            (if ((.title // "")|length) == 0 then "-" else ((.title // "")|gsub("[\t\n\r]";" ")) end)
+          ] | @tsv
+        ' 2>&1)"; then
         rc=0
     else
         rc=$?
@@ -423,7 +437,17 @@ classify_one() {
 
     exists=1
     local head_ref="" draft_flag="" labels_csv="" pr_body="" pr_title=""
-    IFS=$'\t' read -r pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title <<< "$err_out"
+    # Pure parse (undashes "-"); keeps title/body aligned for stage detection.
+    {
+        IFS= read -r pr_state
+        IFS= read -r pr_json
+        IFS= read -r merge_state
+        IFS= read -r head_ref
+        IFS= read -r draft_flag
+        IFS= read -r labels_csv
+        IFS= read -r pr_body
+        IFS= read -r pr_title
+    } < <(pec_pr_classify_row_parse "$err_out")
     [[ "$pr_json" == "true" ]] && merged=1
     [[ "$pr_state" == "closed" && "$merged" -eq 0 ]] && closed=1
     # GitHub's mergeable_state is a CACHED computation and lags pushes — on
@@ -658,7 +682,9 @@ classify_one() {
     fi
     [[ "$review_decision" == "CHANGES_REQUESTED" ]] && review_changes=1
 
-    bot_review="$(fetch_latest_bot_review "$n")"
+    # Pass tip HEAD so fork Codex selection tip-matches Reviewed commit /
+    # commit_sha (not created_at) — see pec_codex_fork_verdict_from_comments.
+    bot_review="$(fetch_latest_bot_review "$n" "$head_oid")"
     bot_commit="${bot_review%%$'\n'*}"
     if [[ "$bot_review" == *$'\n'* ]]; then
         bot_body="${bot_review#*$'\n'}"
@@ -701,15 +727,15 @@ classify_one() {
     fi
 
     # Staleness gate: a clean verdict for a DIFFERENT commit says nothing about
-    # this tip. The review's own commit_id is authoritative — a green pr-review
-    # CHECK only means the job completed, not that its verdict was clean, and a
-    # verdict on an older head is not evidence about the current one. Operators
-    # can still attest a tip explicitly with the cold-review-clean label, which
-    # short-circuits above as __CLEAN_LABEL__.
+    # this tip. Prefix-aware (pec_sha_tip_match) — fork receipts emit 10-char
+    # Reviewed commit SHAs while headRefOid is 40; exact != falsely stale'd
+    # tip-matched #389 (2026-12-18). Upstream review commit_id is still full
+    # length and matches either way. Operators can still attest with
+    # cold-review-clean (__LABEL__), which short-circuits above.
     if [[ "$bot_clean" -eq 1 && "$bot_has_body" -eq 1 \
           && -n "$head_oid" && -n "$bot_commit" \
-          && "$bot_commit" != "-" && "$bot_commit" != "__LABEL__" \
-          && "$bot_commit" != "$head_oid" ]]; then
+          && "$bot_commit" != "-" && "$bot_commit" != "__LABEL__" ]] \
+       && ! pec_sha_tip_match "$head_oid" "$bot_commit"; then
         bot_clean=0
         bot_stale=1
     fi
@@ -729,8 +755,15 @@ classify_one() {
         checks_inherited="$(_base_checks_failing "$n")"
     fi
 
+    # Cold-review stage: title/body seam (not positional 20). Env read by
+    # pec_decide_emoji so merge_bad names fork main instead of saying "rebase".
+    unset PEC_COLD_REVIEW_STAGE
+    if pec_is_cold_review_stage "$pr_title" "$pr_body"; then
+        export PEC_COLD_REVIEW_STAGE=1
+    fi
     decided="$(pec_decide_emoji 1 0 0 "$checks_ok" "$checks_pending" "$checks_seen" \
         "$threads_n" "$bot_clean" "$bot_major" "$bot_has_body" "$merge_bad" 0 "$review_changes" 0 "$has_crc" "$bot_stale" "$merge_state" "$checks_inherited")"
+    unset PEC_COLD_REVIEW_STAGE
     emoji="${decided%%$'\t'*}"
     action="${decided#*$'\t'}"
     local merge_lane="" dogfood_state=""
@@ -766,7 +799,9 @@ export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _em
     _gate_a_related_refs _gate_a_branch_hints \
     pec_decide_emoji pec_gate_draft_blocked pec_labels_csv_has \
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
-    pec_default_sticky_ping pec_checks_inherited_action \
+    pec_default_sticky_ping pec_checks_inherited_action pec_is_cold_review_stage \
+    pec_trim_ws pec_tsv_undash pec_pr_classify_row_parse pec_codex_fork_verdict_from_comments \
+    pec_sha_tip_match \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \

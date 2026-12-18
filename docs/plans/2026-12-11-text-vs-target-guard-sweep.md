@@ -276,6 +276,45 @@ upstream branch has been passing on the label alone, and whether it predates
 `pr-review-loop.md:473` being written. Worth knowing, because it bounds how much
 historical "bot dimension CLEAN" evidence is worthless.
 
+### Found 2026-12-17: a verification recipe that caught itself
+
+The eighth instance, and the only one where the ambiguous predicate was written
+**to catch damage caused by an ambiguous predicate**.
+
+`hapi-local-ci.sh` had a stale named test filter (`step "cli codexMcpProxy"`) for
+a file deleted upstream; vitest exits 1 on "No test files found", so under
+`set -e` every tip clearing unit suites went red there. The fix removed the step
+and left a comment explaining why not to re-add it — a comment that necessarily
+**names** `codexMcpProxy`.
+
+`docs/tooling/local-ci.md` then shipped this as the install check:
+
+```bash
+grep -c 'codexMcpProxy' ~/.local/bin/hapi-local-ci   # expect 0
+```
+
+On a **correctly patched** file that returns `1`, because the explanation
+matches. Measured:
+
+```
+grep -c 'codexMcpProxy'            -> 1   (the comment; reads as FAIL)
+grep -c 'step "cli codexMcpProxy"' -> 0   (the invocation; correct)
+```
+
+**Two seats hit it independently within minutes**, both on a correct install, and
+one was drafting a message reporting the bin as stale. Neither was careless: the
+token genuinely appears in both prose and code, and nothing in the recipe said
+which one mattered.
+
+**Rule, stated generally because the specific fix keeps regenerating this bug:**
+**grep the invocation, never the name.** A detector for "is this code present"
+must match the *call* — `step "cli codexMcpProxy"`, `registerTool('x'`,
+`--text ` — not the identifier, because the identifier also appears in the
+comment that explains the code's absence, in the test that asserts it, and in the
+doc that forbids it. The better the explanation, the more false positives a
+name-matching detector produces: **a well-documented fix is indistinguishable
+from an unapplied one** to any grep keyed on the name.
+
 ## Left in place: remat lease liveness
 
 `lib/driver-remat-hold.sh:397` is `pgrep -f "$sid"`, so any process carrying a

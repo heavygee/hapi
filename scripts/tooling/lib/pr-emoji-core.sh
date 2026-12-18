@@ -303,6 +303,21 @@ pec_attestation_is_stale() {
     [[ "$head_iso" > "$label_iso" ]]
 }
 
+# pec_sha_tip_match HEAD REVIEWED → 0 when either is a prefix of the other.
+# Codex "Reviewed commit" lines are often 10 hex chars; GraphQL headRefOid is
+# 40. Exact `[[ "$bot_commit" != "$head_oid" ]]` then falsely marks tip-matched
+# receipts stale (heavygee/hapi#389, 2026-12-18). Same both-directions rule as
+# pec_codex_fork_verdict_from_comments tip_match and hapi-pr-status.sh.
+# Sentinels "-" / "__LABEL__" never match. Sub-7-char strings refused (too short
+# to be a git short SHA in this estate's contract).
+pec_sha_tip_match() {
+    local head="${1:-}" reviewed="${2:-}"
+    [[ -n "$head" && -n "$reviewed" ]] || return 1
+    [[ "$reviewed" == "-" || "$reviewed" == "__LABEL__" ]] && return 1
+    [[ ${#head} -ge 7 && ${#reviewed} -ge 7 ]] || return 1
+    [[ "$head" == "$reviewed"* || "$reviewed" == "$head"* ]]
+}
+
 # pec_bot_verdict_rejects <body>
 # Exit 0 when codex-verdict-parse.mjs positively identifies a NON-clean verdict,
 # in any language. Used as a veto, so a wrong answer here can only block a merge,
@@ -472,6 +487,125 @@ pec_checks_inherited_action() {
     printf '%s' "CI red on the base too — not this PR's to fix; recheck when base is green"
 }
 
+# pec_is_cold_review_stage TITLE [BODY] → rc 0 if this is a fork cold-review
+# stage PR (Codex pass; lands via a *new* PR on tiann/hapi, not fork main).
+#
+# Canon matches hapi-fork-codex-debt.sh: title starts with `[cold-review]` OR
+# body contains `Not for merge`. Do NOT key off the `cold-review-stage` label —
+# measured 2026-12-17 across 62 open fork PRs that label covers 1/7 stages.
+# Shared so callers stop re-deciding the rule.
+pec_is_cold_review_stage() {
+    local title body
+    title="$(pec_trim_ws "${1:-}")"
+    body="${2:-}"
+    [[ "$title" == "[cold-review]"* ]] && return 0
+    [[ "$body" == *"Not for merge"* ]] && return 0
+    return 1
+}
+
+# pec_codex_fork_verdict_from_comments COMMENTS_JSON [HEAD_SHA]
+# Pick the fork Codex verdict body for chip scoring. Prefer the EXPLICIT
+# artefact (codex-review-receipt / Reviewed commit / codex-review-state:v1)
+# over created_at ordering — the connector rewrites tracker comments in place
+# (heavygee/hapi#389: created_at 2026-12-11, updated_at seven days later with
+# the current tip SHA). created_at|last then returns a stale receipt while the
+# live verdict sits in the rewrite. Match the artefact (same shape as
+# hapi-pr-status.sh), tip-match Reviewed commit / commit_sha to HEAD when
+# known, fall back to ordering only when no verdict artefact exists.
+# Prints: "<commit_or_->\n<body>"  (commit enables the classify_one staleness gate)
+pec_codex_fork_verdict_from_comments() {
+    local comments_json="${1-}" head="${2:-}"
+    [[ -n "$comments_json" ]] || { printf '%s\n' "-" ""; return 0; }
+    printf '%s' "$comments_json" | jq -r --arg head "$head" '
+        def is_codex:
+            ((.user.login // "") | test("chatgpt-codex-connector"));
+        def body: (.body // "");
+        def has_receipt: (body | test("codex-review-receipt"));
+        def has_state: (body | test("codex-review-state:v1"));
+        def has_reviewed: (body | test("Reviewed commit"));
+        def is_verdict: (has_receipt or has_state or has_reviewed);
+        def reviewed_sha:
+            # jq 1.6: no ?. — use try/catch. Prefer Reviewed commit prose, else
+            # codex-review-state commit_sha JSON.
+            (body
+             | (try (capture("Reviewed commit:\\*{0,2}\\s*`(?<s>[0-9a-f]{7,40})`"; "i") | .s) catch null)
+               // (try (capture("\"commit_sha\"\\s*:\\s*\"(?<s>[0-9a-f]{40})\""; "i") | .s) catch null)
+               // null);
+        def tip_match($sha):
+            ($sha != null)
+            and (($head | length) >= 7)
+            and (
+                ($head | startswith($sha))
+                or ($sha | startswith($head[0:($sha | length)]))
+            );
+        def at: (.updated_at // .created_at // "");
+        # Prefer explicit receipt / Reviewed commit over state-only rewrite;
+        # within that class, newest at (updated_at so in-place rewrites win).
+        def pick_preferred:
+            (map(select(has_receipt or has_reviewed)) | sort_by(at) | reverse | .[0])
+            // (sort_by(at) | reverse | .[0]);
+        (map(select(is_codex)) // []) as $all
+        | ($all | map(select(is_verdict)) // []) as $verdicts
+        | (
+            if ($verdicts | length) == 0 then
+                ($all | sort_by(.created_at) | last // null)
+            elif ($head | length) >= 7 then
+                ($verdicts
+                 | map(. + {sha: reviewed_sha})
+                 | map(select(.sha != null and tip_match(.sha)))
+                ) as $matched
+                | if ($matched | length) > 0 then
+                    ($matched | pick_preferred)
+                  else
+                    ($verdicts | pick_preferred)
+                  end
+            else
+                ($verdicts | pick_preferred)
+            end
+          ) as $pick
+        | if $pick == null then
+            "-\n"
+          else
+            (($pick | reviewed_sha) // "-") + "\n" + ($pick.body // "")
+          end
+    '
+}
+
+# pec_tsv_undash S → empty string if S is the empty-field sentinel "-", else S.
+# Pair with emitters that write "-" for empty optional TSV fields. bash `read`
+# with IFS=$'\t' collapses consecutive tabs (tab is IFS *whitespace*), so a
+# blank labels or body field shifts title into body and leaves title empty —
+# which made pec_is_cold_review_stage see '' '' and fall through to the generic
+# "rebase (merge state dirty)" on unlabeled stage PRs (heavygee/hapi#393,
+# 2026-12-17). Same class as _fetch_review_signals' "-" sentinel.
+pec_tsv_undash() {
+    local s="${1-}"
+    if [[ "$s" == "-" ]]; then
+        printf ''
+    else
+        printf '%s' "$s"
+    fi
+}
+
+# pec_pr_classify_row_parse TSV_LINE
+# Parses the 8-field classify_one PR row (state, merged, merge_state, head_ref,
+# draft, labels, body, title). Optional empties MUST already be "-" in the
+# line. Prints eight lines (undashed). Pure — for unit tests + batch.
+pec_pr_classify_row_parse() {
+    local line="${1-}"
+    local pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title
+    IFS=$'\t' read -r pr_state pr_json merge_state head_ref draft_flag labels_csv pr_body pr_title <<<"$line"
+    printf '%s\n' \
+        "$(pec_tsv_undash "$pr_state")" \
+        "$(pec_tsv_undash "$pr_json")" \
+        "$(pec_tsv_undash "$merge_state")" \
+        "$(pec_tsv_undash "$head_ref")" \
+        "$(pec_tsv_undash "$draft_flag")" \
+        "$(pec_tsv_undash "$labels_csv")" \
+        "$(pec_tsv_undash "$pr_body")" \
+        "$(pec_tsv_undash "$pr_title")"
+}
+
 pec_decide_emoji() {
     local exists="$1" merged="$2" closed="$3" checks_ok="$4" checks_pending="$5" \
         checks_seen="$6" threads_n="$7" bot_clean="$8" bot_major="$9" \
@@ -568,13 +702,32 @@ pec_decide_emoji() {
     # "merge state dirty", which is a false statement for three of them. An
     # indeterminate state reported as a definite one sent a peer chasing a
     # clean PR (tiann/hapi#2147, 2026-11-21). Caller passes the raw state.
+    #
+    # Cold-review stage (PEC_COLD_REVIEW_STAGE=1, set by caller via
+    # pec_is_cold_review_stage — NOT a new positional; see :484 scar): GitHub's
+    # mergeStateStatus is vs the PR's own base (fork main), but stage PRs exist
+    # to earn cold-review-clean then land via a *new* PR on upstream/main.
+    # "rebase (merge state dirty)" is then a false instruction (heavygee/hapi#389).
+    # Name the wrong base; do NOT suppress — an operator-directed fork merge can
+    # make that conflict live (#386).
+    local cold_review_stage=0
+    [[ "${PEC_COLD_REVIEW_STAGE:-}" == "1" ]] && cold_review_stage=1
     if [[ "$merge_bad" == "1" ]]; then
-        case "$merge_state_raw" in
-            dirty)   parts+=("rebase (merge state dirty)") ;;
-            behind)  parts+=("rebase (behind base)") ;;
-            unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
-            *)       parts+=("rebase (merge state ${merge_state_raw})") ;;
-        esac
+        if [[ "$cold_review_stage" -eq 1 ]]; then
+            case "$merge_state_raw" in
+                dirty)   parts+=("dirty vs fork main; stage PR lands on upstream/main") ;;
+                behind)  parts+=("behind fork main; stage PR lands on upstream/main") ;;
+                unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
+                *)       parts+=("merge state ${merge_state_raw} vs fork main; stage PR lands on upstream/main") ;;
+            esac
+        else
+            case "$merge_state_raw" in
+                dirty)   parts+=("rebase (merge state dirty)") ;;
+                behind)  parts+=("rebase (behind base)") ;;
+                unknown|"") parts+=("merge state unknown — recheck before trusting") ;;
+                *)       parts+=("rebase (merge state ${merge_state_raw})") ;;
+            esac
+        fi
     fi
     [[ "$review_changes" == "1" ]] && parts+=("address CHANGES_REQUESTED review")
     if [[ "$checks_ok" == "0" && "$checks_pending" == "1" ]]; then

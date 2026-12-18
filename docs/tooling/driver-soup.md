@@ -1162,3 +1162,50 @@ conflict is no longer auto-resolved.
 "The owner will edit fork main" is not sufficient, because a merge cache
 outranks them. Either clear the rr-cache entry when the flag is resolved, or do
 not put a time-limited claim inside a recorded resolution.
+
+## A web-build failure holds the whole fleet — and re-running it may test a DIFFERENT TREE
+
+`hapi-driver-build-web` failing sets a remat escalation hold, which blocks
+**every** agent from remat / promote / build-web until the Meta remat owner clears
+it. So one agent's build failure costs the fleet.
+
+### 2026-12-18T00:15Z — and the diagnosis I got wrong
+
+Hold set with reason `web build failed`. I re-ran the build as hold owner; it
+completed clean (82 modules, 137 precache entries, 184 embedded assets, bundle
+swapped), so I cleared the hold and recorded the failure as an unexplained
+transient, with concurrent local-CI load (16 processes, load average 15.85) as the
+likely suspect.
+
+**That was wrong.** The caller then disclosed the real cause: their density soup
+**retip dropped `sessionRowRefChips` and `shouldStackIssueAndPr`, which
+`SessionList` still imports.** A genuine missing-export defect, nothing to do with
+load.
+
+**Why my re-run "passed": it built a different tree.** Their broken retip was never
+committed to the live tip, so by the time I looked, both the remat WIP and the
+driver worktree were back at `f608c9408` — where both symbols are exported *and*
+imported, so it builds fine. I even observed that both trees were clean at the live
+tip and read it as *"no compose happened, nothing to roll back"*. The correct
+reading was **"the tree that failed is not here — I am about to measure something
+else."**
+
+### The rule
+
+**Before re-running a failed build to diagnose it, establish that you are running
+against the same input.** Check what the caller actually built, not what the
+worktree currently holds:
+
+```bash
+git -C <remat_wt> rev-parse HEAD          # is this the tip that failed?
+git -C <remat_wt> status --porcelain      # was the failing state uncommitted?
+```
+
+A clean worktree at the live tip after a reported failure is **evidence the failing
+state is gone**, not evidence it was transient. Load-average and preflight figures
+are worth recording but cannot distinguish "environment" from "I rebuilt the wrong
+thing".
+
+What the caller did right, and what to repeat: **escalate rather than retry**, and
+then **disclose the cause once known** — their follow-up is the only reason this
+entry is accurate instead of a plausible fiction about contention.
