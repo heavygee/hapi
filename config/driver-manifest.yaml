@@ -2483,25 +2483,37 @@ layers:
   # failures, or rows that predate the field). Write-only in this layer —
   # nothing reads the field yet; sidebar adoption is a separate, later PR.
   # PR branch (upstream/main-based, for review): fix/session-canonical-project-key.
-  # Cut from the PR's current tip 99c54fe016 (11 rounds of bot review fixes:
-  # symlink/worktree TOCTOU, filesystem-vs-git-probe design settling on
-  # git-repository-only scope, a parity-harness hermeticity fix, an env
-  # allowlist for git subprocess calls now exported and shared across four
+  # PR HEAD this thin was cut from: 8b8334804 (14 rounds of bot review fixes
+  # since the design settled: symlink/worktree TOCTOU, filesystem-vs-git-probe
+  # scope settling on git-repository-only, a parity-harness hermeticity fix,
+  # an env allowlist for git subprocess calls exported and shared across four
   # test files, two added allowlist keys (GIT_CONFIG_NOSYSTEM,
-  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule for the next
-  # candidate, a bare-repository discovery gap, and a TMPDIR-inside-a-checkout
-  # test fragility swept across both touched test files). Trial-merge onto
-  # the soup tip (66285e279) conflicted on one import line in
-  # cli/src/agent/sessionFactory.ts (soup had already consolidated
-  # getProcessStartMarker into an existing combined import from
-  # @/utils/process; this layer's version still imported it separately) —
-  # resolved by keeping the soup's consolidated import and adding
-  # discoverGitCommonDir to the existing @/utils/worktreeEnv import.
-  # Verified on the merged tip (8668f1bef): cli + hub typecheck clean;
-  # cli targeted suite (worktreeEnv/sessionFactory/isLinkedGitWorktree/
-  # buildCliArgs) 136/136 pass; hub targeted suite (sessionCache
-  # canonicalProjectKey + externalRefs merge, importLocalTranscript) 33/33
-  # pass via `bun run test` (bun:test, not vitest — hub's own runner).
+  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule, a bare-repository
+  # discovery gap, and a TMPDIR-inside-a-checkout fragility swept across both
+  # the unit test fixtures and the parity harness itself).
+  # FIRST ATTEMPT (8668f1bef, superseded): merged the PR branch onto soup
+  # directly — tip-forward refused it as a fat tip (39 commits, 1 merge, vs.
+  # a 15-file net change). Re-cut per tooling/meta's correction below.
+  # THIS THIN (8fcefd635): the PR's net diff (33 files incl. corpus) applied
+  # as one commit onto soup tip 631215df7 — no PR-branch lineage carried.
+  # One real conflict, resolved by hand: cli/src/agent/sessionFactory.ts's
+  # import of @/utils/worktreeEnv (soup had already consolidated
+  # getProcessStartMarker into an existing @/utils/process import; kept
+  # that, added discoverGitCommonDir to the worktreeEnv import). Every other
+  # touched file applied via a real three-way merge per file (base = this
+  # PR's own merge-base with upstream/main, 133b4f53a) so soup's own
+  # independent drift in those files — e.g. plain-turn's golden already
+  # differed in its allowedTools list from an unrelated layer — is
+  # preserved, not reverted; files identical to that base were taken as-is.
+  # Verified on 8fcefd635: cli + hub typecheck clean; cli targeted suite
+  # (worktreeEnv/sessionFactory/isLinkedGitWorktree/buildCliArgs) 136/136;
+  # hub targeted suite (sessionCache canonicalProjectKey + externalRefs
+  # merge, importLocalTranscript) 33/33 via `bun run test` (bun:test, not
+  # vitest — hub's own runner). The full parity integration suite timed out
+  # widely on this box at verification time (/proc/loadavg 18.79 on 8
+  # cores) — consistent with this PR's own already-documented harness
+  # non-determinism under load, not re-verified clean here; flagged rather
+  # than asserted.
   # Build-only, no schema/API changes beyond the new optional field.
   # Worktree: ~/coding/hapi/worktrees/session-canonical-project-key (PR branch),
   #           ~/coding/hapi/worktrees/session-canonical-project-key-driver (this layer).
