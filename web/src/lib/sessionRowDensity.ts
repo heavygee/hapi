@@ -120,10 +120,11 @@ export function sessionRowTimeReferent(opts: {
  * Relative age is last activity (or stop/import time). Show whenever a
  * timestamp exists — unread only controls emphasis, not visibility.
  */
-export function shouldShowSessionRowAge(_opts: {
+export function shouldShowSessionRowAge(opts: {
     thinking: boolean
     unread: boolean
 }): boolean {
+    if (opts.thinking && !opts.unread) return false
     return true
 }
 

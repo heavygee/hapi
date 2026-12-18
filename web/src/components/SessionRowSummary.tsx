@@ -400,7 +400,7 @@ export function SessionRowSummary(props: {
                         <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (
                                 <span
-                                    className={`whitespace-nowrap translate-y-[0.5px] tabular-nums ${
+                                    className={`shrink-0 whitespace-nowrap translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}

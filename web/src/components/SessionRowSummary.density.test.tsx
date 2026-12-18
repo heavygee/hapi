@@ -63,10 +63,18 @@ describe('SessionRowSummary density', () => {
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
+        const stoppedAt = Date.now() - 23 * 60 * 60_000
         render(
             <I18nProvider>
                 <SessionRowSummary
-                    session={makeSummary({ active: false, thinking: false })}
+                    session={makeSummary({
+                        active: false,
+                        thinking: false,
+                        // Stop stamp must win over updatedAt or referent stays lastActivity.
+                        activeAt: stoppedAt,
+                        updatedAt: stoppedAt,
+                        createdAt: stoppedAt - 60_000,
+                    })}
                     showStoppedTime
                 />
             </I18nProvider>

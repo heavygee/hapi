@@ -58,7 +58,10 @@ describe('sessionRowDensity width budget', () => {
         expect(css).not.toContain('var(--session-row-parent-affordance')
         expect(css).toContain('.session-row-refs')
         expect(css).toMatch(/\.session-row-refs[\s\S]*flex-direction:\s*row/)
-        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*\.session-row-refs[\s\S]*position:\s*absolute/)
+        // Grid-pin contract (freeze tip): refs sit on the metadata line via
+        // top:2.25rem, not the old @container absolute-only-under-32rem rule.
+        expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*top:\s*2\.25rem/)
+        expect(css).toContain('display: grid')
         expect(css).toContain('--session-row-ref-reserve')
     })
 })
