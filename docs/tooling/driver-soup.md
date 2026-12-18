@@ -1209,3 +1209,61 @@ thing".
 What the caller did right, and what to repeat: **escalate rather than retry**, and
 then **disclose the cause once known** — their follow-up is the only reason this
 entry is accurate instead of a plausible fiction about contention.
+
+## A thin retip cut against an older base silently reverts shared files
+
+**The single most expensive soup failure of 2026-12-17/18: one bad cut, three
+different gates, four remat holds, and none of the holds named the real cause.**
+
+A thin tip is cut as "my change vs some base". If that base is older than current
+soup, merging the tip does not just add the change — it **reverts every shared
+file the tip touches** to the older content, silently dropping whatever soup added
+in between. The layer author sees their own diff and it looks correct.
+
+### Why it reads as three unrelated bugs
+
+Each revert surfaced at a *different* gate, in sequence, so each looked new:
+
+| Attempt | Gate that caught it | What the cut had reverted |
+|---|---|---|
+| 1 | `verify-soup-web-dist` | `sessionRowRefChips`, `shouldStackIssueAndPr` (SessionList still imported them) |
+| 2 | `typecheck` | `showIssueChip` on SessionRowSummary, `TFunc` from relativeTime |
+| 3 | `tests` (25 failures) | `formatRelativeTime`'s months / almost-one-year buckets |
+
+The gates were working. The *diagnosis* kept restarting, because the symptom
+changed identity each round while the cause never did. Measured each time by
+comparing symbol counts against the last `--verify`-green tip:
+
+```bash
+for ref in <last-verify-green> <live-tip> <your-tip>; do
+  git show $ref:web/src/lib/relativeTime.ts | grep -c TFunc
+done
+```
+
+A count that is **high on the green tip and 0 on yours** is a revert, not a
+missing feature.
+
+### Prevention (from the layer author's own post-mortem, 2026-12-18)
+
+- **Union-retip against the last `--verify`-green tip**, never against live soup —
+  live soup may itself be unverified (see the unverified-promote warning, added
+  the same night, after a tip shipped with 11 typecheck errors).
+- **Remat always with `--verify`.** Without it the promote happens and nothing is
+  checked.
+- Diff the *shared* files your tip touches, not just your intended change.
+
+### The specific UI bug underneath it
+
+Dual yellow rails were **two** painted rails: the soup's own `#1717` outer rail
+plus the upstream inner rail, both drawn. Tailwind `flex` / `py-2` on the outer
+shell also overrode the grid density CSS. Rules that fell out of it:
+
+- never put Tailwind `flex` on `.session-list-row`
+- exactly **one** `border-l` shell
+
+### Upstream impact: none
+
+Upstream `tiann/hapi#2891` @ `32d8dd032` has **no** dual-rail bug — it paints the
+rail on the control only. The freeze stands and no upstream code change came out
+of this. The pain was entirely absorb/retip, not the PR's design. Worth recording
+because "soup dogfood hurt" is routinely misread as "the PR is wrong".
