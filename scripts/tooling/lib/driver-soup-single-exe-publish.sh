@@ -712,6 +712,26 @@ driver_soup_fleet_seal_channel_notes() {
         fi
     fi
 
+    # BOOTSTRAP-GAP WARNING (2026-12-18). An empty baseline on a channel that
+    # ALREADY has a published tag is not a genuine first-ever seal — it means a
+    # previous seal (or some other route) moved the channel without leaving a
+    # baseline, so the catch-up range silently narrows to the last internal soup
+    # publish. That is how the 2026-12-18 seal shipped 42 commits of housekeeping
+    # in place of the real 857-commit, 16-day range, with nothing erroring and a
+    # well-formed manifest. Warn rather than fail: a narrow changelog is not worth
+    # refusing a seal over, but it must not pass silently.
+    if [[ -z "$body" ]] && [[ -z "${baseline_tag:-}" ]]; then
+        local _published_tag
+        _published_tag="$(curl -fsSL "$manifest_url" 2>/dev/null | jq -r '.tag // empty' 2>/dev/null || true)"
+        if [[ -n "$_published_tag" && "$_published_tag" != "$sealed_tag" ]]; then
+            echo "WARNING: fleet-seal: no notes baseline recorded, but channel ${channel} already publishes ${_published_tag}." >&2
+            echo "         Catch-up notes are being SKIPPED and the changelog will cover only the last internal" >&2
+            echo "         soup publish, not ${_published_tag} → ${sealed_tag}. To emit the full range:" >&2
+            echo "           printf '%s\\n' ${_published_tag} > $(driver_soup_fleet_notes_baseline_path)" >&2
+            echo "         then re-run the seal (same tag, idempotent)." >&2
+        fi
+    fi
+
     if [[ -z "$body" && -f "$tip_dir/NOTES.md" ]]; then
         body="$(cat "$tip_dir/NOTES.md")"
         body="${body%"${body##*[![:space:]]}"}"
