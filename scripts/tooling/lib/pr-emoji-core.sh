@@ -488,6 +488,74 @@ pec_is_cold_review_stage() {
     return 1
 }
 
+# pec_codex_fork_verdict_from_comments COMMENTS_JSON [HEAD_SHA]
+# Pick the fork Codex verdict body for chip scoring. Prefer the EXPLICIT
+# artefact (codex-review-receipt / Reviewed commit / codex-review-state:v1)
+# over created_at ordering — the connector rewrites tracker comments in place
+# (heavygee/hapi#389: created_at 2026-12-11, updated_at seven days later with
+# the current tip SHA). created_at|last then returns a stale receipt while the
+# live verdict sits in the rewrite. Match the artefact (same shape as
+# hapi-pr-status.sh), tip-match Reviewed commit / commit_sha to HEAD when
+# known, fall back to ordering only when no verdict artefact exists.
+# Prints: "<commit_or_->\n<body>"  (commit enables the classify_one staleness gate)
+pec_codex_fork_verdict_from_comments() {
+    local comments_json="${1-}" head="${2:-}"
+    [[ -n "$comments_json" ]] || { printf '%s\n' "-" ""; return 0; }
+    printf '%s' "$comments_json" | jq -r --arg head "$head" '
+        def is_codex:
+            ((.user.login // "") | test("chatgpt-codex-connector"));
+        def body: (.body // "");
+        def has_receipt: (body | test("codex-review-receipt"));
+        def has_state: (body | test("codex-review-state:v1"));
+        def has_reviewed: (body | test("Reviewed commit"));
+        def is_verdict: (has_receipt or has_state or has_reviewed);
+        def reviewed_sha:
+            # jq 1.6: no ?. — use try/catch. Prefer Reviewed commit prose, else
+            # codex-review-state commit_sha JSON.
+            (body
+             | (try (capture("Reviewed commit:\\*{0,2}\\s*`(?<s>[0-9a-f]{7,40})`"; "i") | .s) catch null)
+               // (try (capture("\"commit_sha\"\\s*:\\s*\"(?<s>[0-9a-f]{40})\""; "i") | .s) catch null)
+               // null);
+        def tip_match($sha):
+            ($sha != null)
+            and (($head | length) >= 7)
+            and (
+                ($head | startswith($sha))
+                or ($sha | startswith($head[0:($sha | length)]))
+            );
+        def at: (.updated_at // .created_at // "");
+        # Prefer explicit receipt / Reviewed commit over state-only rewrite;
+        # within that class, newest at (updated_at so in-place rewrites win).
+        def pick_preferred:
+            (map(select(has_receipt or has_reviewed)) | sort_by(at) | reverse | .[0])
+            // (sort_by(at) | reverse | .[0]);
+        (map(select(is_codex)) // []) as $all
+        | ($all | map(select(is_verdict)) // []) as $verdicts
+        | (
+            if ($verdicts | length) == 0 then
+                ($all | sort_by(.created_at) | last // null)
+            elif ($head | length) >= 7 then
+                ($verdicts
+                 | map(. + {sha: reviewed_sha})
+                 | map(select(.sha != null and tip_match(.sha)))
+                ) as $matched
+                | if ($matched | length) > 0 then
+                    ($matched | pick_preferred)
+                  else
+                    ($verdicts | pick_preferred)
+                  end
+            else
+                ($verdicts | pick_preferred)
+            end
+          ) as $pick
+        | if $pick == null then
+            "-\n"
+          else
+            (($pick | reviewed_sha) // "-") + "\n" + ($pick.body // "")
+          end
+    '
+}
+
 # pec_tsv_undash S → empty string if S is the empty-field sentinel "-", else S.
 # Pair with emitters that write "-" for empty optional TSV fields. bash `read`
 # with IFS=$'\t' collapses consecutive tabs (tab is IFS *whitespace*), so a

@@ -846,5 +846,94 @@ else
     echo "FAIL: batch must parse via pec_pr_classify_row_parse" >&2
 fi
 
+# ---------------------------------------------------------------------------
+# Fork Codex verdict: prefer explicit receipt / tip-match over created_at
+# (heavygee/hapi#389 — connector rewrites tracker in place).
+# ---------------------------------------------------------------------------
+TIP_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+TIP_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# Hazard: rewritten tracker carries TIP_A (live); newer-created receipt is TIP_B
+# with a [Major]. created_at|last would pick the Major; we must pick tip-matched A.
+HAZARD=$(jq -nc --arg a "$TIP_A" --arg b "$TIP_B" '
+  [
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-11T20:46:13Z",
+      updated_at:"2026-12-18T00:11:53Z",
+      body:("<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":\"" + $a + "\",\"has_any_findings\":false}} -->\nNo findings at tip A.")
+    },
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-17T15:37:37Z",
+      updated_at:"2026-12-17T15:37:37Z",
+      body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + ($b[0:10]) + "`\n[Major] stale finding on tip B")
+    }
+  ]')
+HAZ_OUT="$(pec_codex_fork_verdict_from_comments "$HAZARD" "$TIP_A")"
+HAZ_SHA="${HAZ_OUT%%$'\n'*}"
+HAZ_BODY="${HAZ_OUT#*$'\n'}"
+eq "hazard tip-match picks tip A sha" "$HAZ_SHA" "$TIP_A"
+[[ "$HAZ_BODY" != *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: hazard picked stale Major receipt" >&2; }
+[[ "$HAZ_BODY" == *"tip A"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: hazard body should be tip A tracker" >&2; }
+
+# created_at|last baseline would pick B — document the defect class.
+CREATED_LAST_BODY="$(printf '%s' "$HAZARD" | jq -r '
+  map(select(.user.login|test("chatgpt-codex"))) | sort_by(.created_at) | last | .body')"
+[[ "$CREATED_LAST_BODY" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: fixture no longer exercises created_at|last hazard" >&2; }
+
+# Tip-matched receipt beats older tip-matched state when both match.
+BOTH=$(jq -nc --arg a "$TIP_A" '
+  [
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-11T20:46:13Z",
+      updated_at:"2026-12-18T00:11:53Z",
+      body:("<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":\"" + $a + "\",\"has_any_findings\":false}} -->\nstate rewrite")
+    },
+    {
+      user:{login:"chatgpt-codex-connector[bot]"},
+      created_at:"2026-12-18T00:11:51Z",
+      updated_at:"2026-12-18T00:11:51Z",
+      body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + ($a[0:10]) + "`\nDidn'\''t find any major issues. receipt")
+    }
+  ]')
+BOTH_OUT="$(pec_codex_fork_verdict_from_comments "$BOTH" "$TIP_A")"
+[[ "${BOTH_OUT#*$'\n'}" == *"receipt"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: tip-matched receipt should beat state rewrite" >&2; }
+
+# No head → still prefer receipt over created_at-oldest rewrite.
+NOHEAD_OUT="$(pec_codex_fork_verdict_from_comments "$HAZARD" "")"
+[[ "${NOHEAD_OUT#*$'\n'}" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: without head, prefer explicit receipt" >&2; }
+
+# No verdict artefacts → created_at last fallback.
+PLAIN=$(jq -nc '
+  [
+    {user:{login:"chatgpt-codex-connector[bot]"},created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z",body:"old chatter"},
+    {user:{login:"chatgpt-codex-connector[bot]"},created_at:"2026-06-01T00:00:00Z",updated_at:"2026-06-01T00:00:00Z",body:"newer chatter"}
+  ]')
+eq "no artefact → created_at last" \
+    "$(pec_codex_fork_verdict_from_comments "$PLAIN" "$TIP_A" | tail -n +2)" \
+    "newer chatter"
+
+# Batch must call the pure picker (wiring).
+if grep -q 'pec_codex_fork_verdict_from_comments' "$BATCH" \
+    && grep -q 'fetch_latest_bot_review "\$n" "\$head_oid"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch must tip-pass head into pec_codex_fork_verdict_from_comments" >&2
+fi
+# Must not still use created_at|last as the primary fork selector.
+if sed -n '/OWNER" == "heavygee"/,/else/p' "$BATCH" | grep -q 'sort_by(.created_at)'; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: fork path still sorts connector comments by created_at as primary" >&2
+else
+    PASS=$((PASS + 1))
+fi
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

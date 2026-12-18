@@ -91,14 +91,15 @@ gh_t() {
 }
 
 # Prints the bot verdict as: "<commit_id-or-'-'>\n<body…>"
-# The commit_id is the review's OWN field — no body scraping. A verdict for a
-# different commit is not a verdict for this tip (see the staleness gate in
-# classify_one): tiann/hapi#945 chipped ✅ "self-merge eligible" off a review of
-# a commit 984 behind the tip, and carries bot-skip so no fresh one will come.
-# Fork issue-comment reviews carry no commit_id, so they emit "-" (unassessable)
-# and the staleness gate stays off for them.
+# Upstream: commit_id is the review's OWN field — no body scraping. A verdict
+# for a different commit is not a verdict for this tip (staleness gate in
+# classify_one): tiann/hapi#945 chipped ✅ off a review 984 behind the tip.
+# Fork: connector issue-comments have no commit_id field; we extract Reviewed
+# commit / codex-review-state commit_sha via pec_codex_fork_verdict_from_comments
+# (explicit receipt over created_at — #389 rewrite hazard). Optional HEAD_SHA
+# (arg 2) enables tip-match selection.
 fetch_latest_bot_review() {
-    local n="$1" label
+    local n="$1" head_sha="${2:-}" label
     label="$(gh_t pr view "$n" --repo "$REPO" --json labels \
         --jq '[.labels[].name]|contains(["cold-review-clean"])' 2>/dev/null || echo false)"
     if [[ "$label" == "true" ]]; then
@@ -126,14 +127,10 @@ fetch_latest_bot_review() {
     # the real tip — body-grep then false-[Major] (⚠️) while tip is Findings:None.
     # --slurp cannot combine with --jq (gh 2.96); pipe pages through jq `add`.
     if [[ "$OWNER" == "heavygee" ]]; then
-        printf '%s\n' "-"
-        gh_t api "repos/${REPO}/issues/${n}/comments" --paginate --slurp 2>/dev/null \
-            | jq -r 'add
-                | map(select(.user.login|test("^chatgpt-codex-connector")))
-                | sort_by(.created_at)
-                | last
-                | .body // empty' \
-            2>/dev/null || echo ""
+        local comments_json
+        comments_json="$(gh_t api "repos/${REPO}/issues/${n}/comments" --paginate --slurp 2>/dev/null \
+            | jq -c 'add // []' 2>/dev/null || echo '[]')"
+        pec_codex_fork_verdict_from_comments "$comments_json" "$head_sha"
     else
         gh_t api "repos/${REPO}/pulls/${n}/reviews" --paginate --slurp 2>/dev/null \
             | jq -r 'add
@@ -685,7 +682,9 @@ classify_one() {
     fi
     [[ "$review_decision" == "CHANGES_REQUESTED" ]] && review_changes=1
 
-    bot_review="$(fetch_latest_bot_review "$n")"
+    # Pass tip HEAD so fork Codex selection tip-matches Reviewed commit /
+    # commit_sha (not created_at) — see pec_codex_fork_verdict_from_comments.
+    bot_review="$(fetch_latest_bot_review "$n" "$head_oid")"
     bot_commit="${bot_review%%$'\n'*}"
     if [[ "$bot_review" == *$'\n'* ]]; then
         bot_body="${bot_review#*$'\n'}"
@@ -801,7 +800,7 @@ export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _em
     pec_decide_emoji pec_gate_draft_blocked pec_labels_csv_has \
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
     pec_default_sticky_ping pec_checks_inherited_action pec_is_cold_review_stage \
-    pec_trim_ws pec_tsv_undash pec_pr_classify_row_parse \
+    pec_trim_ws pec_tsv_undash pec_pr_classify_row_parse pec_codex_fork_verdict_from_comments \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \
