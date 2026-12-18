@@ -354,7 +354,16 @@ export class RpcGateway {
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
-        museaiMode?: MuseaiOperatingMode
+        museaiMode?: MuseaiOperatingMode,
+        /**
+         * Explicit override for the runner's auto-create default. Needed for
+         * a resume carrying `existingSessionId` whose prior launch never
+         * actually started (no native thread, no messages) - the runner
+         * otherwise treats any `existingSessionId` as "the workspace must
+         * already exist" (tiann/hapi#2950), which is wrong for a session
+         * that never got far enough to create one.
+         */
+        approvedNewDirectoryCreation?: boolean
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -399,6 +408,7 @@ export class RpcGateway {
                     startingMode,
                     forkSession: forkSession === true,
                     resumeSessionAt,
+                    approvedNewDirectoryCreation,
                     // The fork's #2062 hub-wide session-start wait. It was
                     // RESOLVED above and then never put on the wire, so the
                     // runner never received it and the setting did nothing.
@@ -429,9 +439,15 @@ export class RpcGateway {
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
+                    // On resume this collapses to a plain string error with no
+                    // follow-up approval flow wired up, so the message must
+                    // not promise an "approve" action the caller cannot take -
+                    // give a recovery step performable on the machine instead.
                     return {
                         type: 'error',
-                        message: `Directory creation requires approval: ${obj.directory}`,
+                        message: obj.isResume === true
+                            ? `The workspace for this session no longer exists: ${obj.directory}. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then resume again, or archive this session.`
+                            : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
                     }
                 }

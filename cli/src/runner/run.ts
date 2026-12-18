@@ -44,7 +44,7 @@ import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient'
 import { startRunnerControlServer } from './controlServer'
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree'
-import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation } from './validateWorkspaceDirectory'
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeCwdSpawnError } from './validateWorkspaceDirectory'
 import { buildSpawnAuthEnv } from './spawnAuth'
 import { resolveCursorSpawnSessionType } from '@/cursor/utils/cursorMcpOverlay'
 import { buildMachineMetadata } from '@/agent/sessionFactory'
@@ -684,7 +684,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       });
 
       const { directory, sessionId, machineId } = options;
-      const isResumeSpawn = options.existingSessionId !== undefined || options.resumeSessionId !== undefined;
+      const isResumeSpawnRequest = isResumeSpawn(options);
       const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       const availability = getAgentAvailability(agent);
@@ -768,6 +768,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
+            ...(isResumeSpawnRequest ? { isResume: true } : {}),
           };
         }
         if (validation.type === 'error') {
@@ -944,7 +945,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (spawnErrorBeforePidCheck) {
             details.push(formatSpawnError(spawnErrorBeforePidCheck));
           }
-          const errorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          const baseErrorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+          // not found" - the OS process never starts either way, so this is
+          // the common no-PID case for a workspace that vanished between
+          // validation and spawn. Check the cwd directly rather than leaving
+          // the diagnostic naming only the agent binary.
+          const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
           logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
           reportSpawnOutcomeToHub?.({
             type: 'error',
@@ -1053,11 +1060,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated
-            ? (isResumeSpawn
-              ? `The path '${directory}' did not exist and was recreated as an empty folder for this resumed session. The original workspace (e.g. a git worktree) may have been removed.`
-              : `The path '${directory}' did not exist. We created a new folder and spawned a new session there.`)
-            : undefined
+          message: directoryCreated ? describeDirectoryCreatedMessage(directory, isResumeSpawnRequest) : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -1109,12 +1112,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // directly so a workspace that vanished between validation and
             // spawn (e.g. a worktree removed in that window) is reported by
             // path, not confused for a missing agent executable.
-            const cwdMissing = (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(spawnDirectory);
-            errorAwaiter(
-              cwdMissing
-                ? `Workspace directory '${spawnDirectory}' does not exist. ${buildWebhookFailureMessage('process-error-before-webhook')}`
-                : buildWebhookFailureMessage('process-error-before-webhook')
-            );
+            errorAwaiter(describeCwdSpawnError(spawnDirectory, buildWebhookFailureMessage('process-error-before-webhook')));
           }
           // A ChildProcess error is not itself proof that the OS process exited.
           // Keep tracking a live PID so machine StopSession can still terminate it.
@@ -1322,19 +1320,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return spawnResult;
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
+        const baseErrorMessage = `Failed to spawn session: ${rawErrorMessage}`;
+        // This catch wraps the whole spawn+webhook-wait flow, so an
+        // intermediate throw (e.g. a file operation against spawnDirectory)
+        // can land here with the same binary-vs-cwd ENOENT ambiguity as the
+        // no-PID and process 'error' paths above - check the cwd directly
+        // rather than leaving this one generic diagnostic unchecked.
+        const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
         await cleanupCopiedCodexConfig('exception');
         await maybeCleanupWorktree('exception');
         reportSpawnOutcomeToHub?.({
           type: 'error',
           details: {
-            message: `Failed to spawn session: ${errorMessage}`
+            message: errorMessage
           }
         });
         return {
           type: 'error',
-          errorMessage: `Failed to spawn session: ${errorMessage}`
+          errorMessage
         };
       }
     };

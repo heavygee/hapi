@@ -5161,7 +5161,16 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             } else if (child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Invalid archived fork reservation')
             if (attempt.spawnAttempted) {
                 const stopped = await this.rpcGateway.stopRunnerSession(machineId, childId)
-                if (stopped !== 'stopped' && stopped !== 'already_gone') throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
+                // A runner that never saw this child at all (e.g. the
+                // missing-workspace approval gate rejected it pre-exec)
+                // reports 'unknown', not 'already_gone' - the runner has no
+                // tracked PID and no verified-exit tombstone to report
+                // either. Accept that only when our own record agrees
+                // nothing ever activated; a child the hub saw go active
+                // still needs a confirmed stop before retrying.
+                const confirmed = stopped === 'stopped' || stopped === 'already_gone'
+                    || (stopped === 'unknown' && !child.active)
+                if (!confirmed) throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
             }
             if (!attempt.nativeSessionId) {
                 const result = await this.rpcGateway.forkArchivedCodex(machineId, {
@@ -8249,6 +8258,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         let flavor: AgentFlavor
         let resumeToken: string | undefined
         let directory: string
+        // A never-started session's prior launch attempt never created a
+        // native thread or a single message, so its workspace directory may
+        // never have been created either - unlike a genuine resume (the
+        // other branch), it must not be forced through the
+        // missing-workspace approval gate just because it carries an
+        // existingSessionId (tiann/hapi#2950's isResumeSpawn() otherwise
+        // treats any existingSessionId as "must already exist").
+        let isNeverStartedFreshSpawn = false
 
         if (targetResult.type === 'success') {
             flavor = targetResult.target.flavor
@@ -8262,6 +8279,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             flavor = this.resolveFlavor(session)
             resumeToken = undefined
             directory = metadata.path
+            isNeverStartedFreshSpawn = true
         } else {
             return targetResult
         }
@@ -8482,7 +8500,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 undefined,
                 undefined,
                 resumePeerMintNonce,
-                session.museaiMode ?? session.metadata?.preferredMuseaiMode
+                session.museaiMode ?? session.metadata?.preferredMuseaiMode,
+                isNeverStartedFreshSpawn ? true : undefined
             )
 
             if (spawnResult.type !== 'success') {
@@ -8491,7 +8510,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
-                if (requiresPiNativeReady) {
+                // childStarted:false (e.g. the missing-workspace approval gate)
+                // means the runner refused before exec - no OS child ever
+                // started, so there is nothing to terminate or quarantine.
+                // Skipping this matches the Codex childStarted:false branch
+                // above; running it anyway risked stopRunnerSession reporting
+                // an unconfirmed/unknown status for a session with no
+                // tracked child and quarantining a plainly retriable rejection.
+                if (requiresPiNativeReady && spawnResult.childStarted !== false) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
                         access.sessionId,
