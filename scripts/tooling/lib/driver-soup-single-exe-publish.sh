@@ -879,6 +879,31 @@ driver_soup_fleet_seal_github_channel() {
     notes="$(driver_soup_fleet_seal_channel_notes "$tip_dir" "$sealed_tag" "$tip_sha")"
     # Ensure NOTES.md asset matches the channel body (pets download this file).
     printf '%s\n' "$notes" >"$staging/NOTES.md"
+    # And the MANIFEST, which is what Layer A actually polls (2026-12-18).
+    # `manifest.json` is copied verbatim from the tip dir (:263), where
+    # `releaseNotes` was written at PUBLISH time by the rebuild — not at seal
+    # time. So the catch-up changelog reached NOTES.md and the GitHub release
+    # body while every subscriber kept reading the narrow publish-time notes.
+    # The 2026-12-18 seal and re-seal both showed 700 commits in the body and 42
+    # in the manifest for exactly this reason.
+    #
+    # Rewrites the STAGED copy only, so the published asset and the local
+    # artifact do not silently diverge in any other field. Safe against hash
+    # self-coverage: the manifest hashes only the five platform binaries
+    # (`binaries[].path`) and `verification` carries no digests, so no recorded
+    # sha256 covers manifest.json itself. Verified before writing this.
+    if [[ -f "$staging/manifest.json" ]] && command -v jq >/dev/null 2>&1; then
+        local _mtmp
+        _mtmp="$(mktemp "${TMPDIR:-/tmp}/hapi-fleet-manifest.XXXXXX")"
+        if jq --arg n "$notes" '.releaseNotes = $n' "$staging/manifest.json" >"$_mtmp" 2>/dev/null \
+            && [[ -s "$_mtmp" ]]; then
+            mv -f "$_mtmp" "$staging/manifest.json"
+            echo "fleet-seal: manifest.json releaseNotes ← channel notes ($(printf '%s' "$notes" | grep -c '^- ') commit line(s))" >&2
+        else
+            rm -f "$_mtmp"
+            echo "WARNING: fleet-seal: could not rewrite manifest.json releaseNotes — subscribers will read publish-time notes" >&2
+        fi
+    fi
     if [[ ! " ${files[*]} " =~ " $staging/NOTES.md " ]]; then
         files+=("$staging/NOTES.md")
     fi
