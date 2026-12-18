@@ -6,6 +6,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import {
     clearSessionLastNotify,
     deleteArchivedSessions,
+    clearSessionBlockedAck,
     deleteSession,
     getOrCreateSession,
     adoptPreallocatedSession,
@@ -29,7 +30,8 @@ import {
     replaceSessionTodos,
     touchSessionUpdatedAt,
     updateSessionAgentState,
-    updateSessionMetadata
+    updateSessionMetadata,
+    replaceSessionNotifyAfterTruncate
 } from './sessions'
 
 export class SessionStore {
@@ -104,7 +106,7 @@ export class SessionStore {
 
     setSessionLastNotify(
         id: string,
-        signal: { status: string; at: number; note: string | null },
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null },
         namespace: string
     ): boolean {
         return setSessionLastNotify(this.db, id, signal, namespace)
@@ -112,14 +114,32 @@ export class SessionStore {
 
     setSessionBlockedAck(
         id: string,
-        ack: { at: number; reason: string },
+        ack: { at: number; reason: string; keys?: string[] | null; livePendingKeys?: ReadonlySet<string> },
         namespace: string
     ): boolean {
         return setSessionBlockedAck(this.db, id, ack, namespace)
     }
 
-    clearSessionLastNotify(id: string, namespace: string): boolean {
-        return clearSessionLastNotify(this.db, id, namespace)
+    clearSessionBlockedAck(id: string, namespace: string, at?: number): boolean {
+        return clearSessionBlockedAck(this.db, id, namespace, at)
+    }
+
+    clearSessionLastNotify(
+        id: string,
+        namespace: string,
+        clearedAt: number = Date.now()
+    ): boolean {
+        return clearSessionLastNotify(this.db, id, namespace, clearedAt)
+    }
+
+    replaceNotifyAfterTruncate(
+        id: string,
+        namespace: string,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        clearedAt: number = Date.now(),
+        clearedAuthorAt: number | null = null
+    ): boolean {
+        return replaceSessionNotifyAfterTruncate(this.db, id, namespace, signal, clearedAt, clearedAuthorAt)
     }
 
     setSessionTeamState(id: string, teamState: unknown, updatedAt: number, namespace: string): boolean {

@@ -883,37 +883,35 @@ its only upgrade is a **service re-exec**:
 only. PR #171 stays open; landing or closing it is an operator call. Re-enable
 the timer once #171 is on `main` and the script path exists.
 
-### Binary-only pets cannot show release notes (instrument contract gap)
+### Binary-only pets and release notes (#335)
 
-`offer.releaseNotes` has exactly one source: `soupTipToUpgradeOffer()`, reached
-only when `readPublishedSoupTip()` finds a materialised tip under
-`soup-artifacts/<tag>/`. No other offer path sets it — not npm, not a bare
-`hub-artifact` offer. **A hub with no local tip tree cannot display notes no
-matter what is published**, and the banner then renders
-`runner.skew.banner.whatsNewEmpty`: *"No release notes published for this tip
-yet."*
+A local materialised tip still wins: `attachSoupTipKnowledge` /
+`soupTipToUpgradeOffer()` fill `soupTag` and `releaseNotes` from
+`soup-artifacts/<tag>/` when `readPublishedSoupTip()` finds one.
 
-That message is misleading in exactly the case it fires. It reads as a
-publishing failure and points at the foundry and GitHub; the actual condition
-is "this hub has nowhere local to read notes from". On 2026-11-12..17 that
-wording sent several days of investigation to the publishing side — notes were
-correct in the `hapi-fleet` manifest the whole time — while the real gap sat on
-the consuming host.
+When that reader returns null, the hub hashes the running executable, matches
+the digest against public soup `manifest.json` `binaries[].sha256`, and reads
+that tag's **public GitHub release body**. This is knowledge only: no
+materialize, no retarget, no apply. `HAPI_UPGRADE_CHANNEL=off` remains a hard
+kill for apply (#360 P1). The moving `hapi-fleet` release body is never used
+as a fallback for a build this host is not running.
 
-**Who this hits.** Externally-managed *instrument* hosts — any host where a
-config-management layer owns which build is installed. They install the sealed
-`hapi-fleet` **binary** with `HAPI_UPGRADE_CHANNEL=off` and no
-`HAPI_UPSTREAM_SEAL_URL`. Their updater swaps the `hapi` binary on `PATH` and
-never materialises `soup-artifacts/<tip>/`. They are fleet members by binary,
-not by seal subscription, so the overlay that carries notes never applies.
-Shipping a corrected consumer binary does not help them — there is still no tip
-tree to read.
+`HAPI_RELEASE_NOTES_FETCH` defaults **on**. Set it to `off`, `0`, `false`, or
+`no` on hosts with a no-egress contract. A failed fetch times out in 1.5s and
+the miss is cached for 15 minutes.
 
-**Therefore:** sealing again can never fix such a host's banner. Either the
-consuming host gains tip metadata (its installer stages the manifest alongside
-the binary), or the offer path stops depending on `soup-artifacts` for hosts
-whose channel is `off` — e.g. the tag and notes embedded in the binary at build
-time, as `hub/src/web/embeddedAssets.generated.ts` already does for web assets.
+If several tags share a digest, the same bytes were sealed twice and the notes
+may differ. Prefer the upgrade-marker tag when it matches; otherwise prefer
+the newest matching `hapi-soup-v*`.
+
+Externally-managed hosts that install the sealed binary with
+`HAPI_UPGRADE_CHANNEL=off` and never materialise `soup-artifacts/<tip>/` are
+the original #335 case. Staging the manifest locally still works for hosts
+that cannot egress.
+
+The banner string `runner.skew.banner.whatsNewEmpty` (*"No release notes
+published for this tip yet."*) still fires when the offer has no
+`releaseNotes`. Historically that was misread as a publishing failure.
 
 Tracked as **heavygee/hapi#335**; site-neutral triage steps in
 [`fleet-release-notes-missing.md`](./fleet-release-notes-missing.md).
@@ -1128,3 +1126,39 @@ Retraction: the previous entry says "the writer is unidentified. Do not assume i
 was the remat". That was correct caution with the evidence I had, and it is now
 wrong — it WAS the remat, in its publish stage, which is why no external writer
 was ever found.
+
+### A conflict resolution containing a TEMPORARY statement is a rerere landmine
+
+Flagging an unresolvable conflict instead of guessing is right — it is how the
+#358-vs-#383 contradiction reached its owner and got settled in code rather than
+by a merge decision. But if the resolution embeds a temporary statement
+("UNRECONCILED — owner to settle"), rerere records it as THE answer for that
+conflict and will replay it over the real answer once the owner writes one. No
+conflict is shown. Canon silently reverts to the placeholder.
+
+Observed 2026-12-10: the owner wrote the resolved semantics on fork main
+(`da3bcfd53`), while the soup tip still carried the placeholder banner, and
+rerere held a recorded postimage of it. The next remat would have merged their
+text into the tip, hit the same conflict hash, and auto-applied the placeholder.
+
+**Find it (read-only, no merge needed):**
+
+```
+grep -rl '<the placeholder text>' .git/rr-cache
+# -> .git/rr-cache/<conflict-id>/postimage
+ls -la .git/rr-cache/<conflict-id>/        # preimage + postimage, dated
+```
+
+`git rerere forget <path>` only works with the conflict in progress, which you
+will not have outside a remat — and a trial merge against the soup is
+guard-refused. Grepping rr-cache locates the entry without either.
+
+**Clear it:** back up the postimage, then remove the entry directory. The
+conflict then surfaces normally on the next remat and gets resolved against
+current reality. Deleting one entry is low-risk: it only means that single
+conflict is no longer auto-resolved.
+
+**So the rule:** when you flag rather than decide, the flag needs an expiry plan.
+"The owner will edit fork main" is not sufficient, because a merge cache
+outranks them. Either clear the rr-cache entry when the flag is resolved, or do
+not put a time-limited claim inside a recorded resolution.

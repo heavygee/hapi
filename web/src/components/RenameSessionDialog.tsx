@@ -7,7 +7,7 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/use-translation'
-import { useFue } from '@/lib/use-fue'
+import { disableAllFue, useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 
 type RenameSessionDialogProps = {
@@ -203,6 +203,8 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                                 dismissLabel={t('fue.gotIt')}
                                 closeAriaLabel={t('fue.closeAriaLabel')}
                                 anchorRef={titleLockButtonRef}
+                                onSecondaryAction={disableAllFue}
+                                secondaryActionLabel={t('fue.dontShowAgain')}
                             />
                         ) : null}
                     </div>

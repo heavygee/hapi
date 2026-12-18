@@ -3,12 +3,16 @@ import { logger } from '@/ui/logger';
 import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
-import { asString, isObject, isDisplayLinksToolName, redactDisplayLinksToolInput } from '@hapi/protocol';
+import { asString, isObject, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
+
+function redactIfDisplayLinks(name: string, input: unknown): unknown {
+    return shouldRedactDisplayLinksToolInput(name) ? redactDisplayLinksToolInput(input) : input;
+}
 
 function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
@@ -137,21 +141,28 @@ function looksLikePath(value: string): boolean {
  * Restored 2026-12-02: the 0.37.0 absorb took upstream's copy of this file and
  * dropped every one of the fork's redaction points.
  *
- * AFTER tiann/hapi#2741 LANDS, DO NOT LEAVE THIS ON isDisplayLinksToolName.
- * That predicate matches ANY `*_display_links`, including a third party's
- * `other_server_display_links`, and blanket-redacting those was raised as a
- * review Minor on #2741. #2741 adds the narrower pair the hub/export path uses:
- * shouldRedactDisplayLinksToolInput = bare `display_links` / "Display Links"
- * OR isHapiDisplayLinksToolName (/^hapi_..._display_links$/). Neither exists in
- * the tree yet, which is the only reason this uses the broad matcher — the
- * live tip used it too. Switch when they arrive, and keep the suffix-style test
- * so a dropped HAPI name is still caught. #2741 also drops `texts` in favour of
- * HTTP(S) link cards, so the regression guard's payload needs updating with it.
+ * SWITCHED 2026-12-17 when #2741 was absorbed, as instructed below. Kept here
+ * because the reasoning still governs the call site.
+ *
+ * The old broad predicate (isDisplayLinksToolName) matched ANY `*_display_links`,
+ * including a third party's `other_server_display_links`; blanket-redacting those
+ * was raised as a review Minor on #2741. This now calls
+ * shouldRedactDisplayLinksToolInput.
+ *
+ * CORRECTION to the original note: it predicted that predicate would match bare
+ * `display_links` OR isHapiDisplayLinksToolName. What actually shipped is
+ * hapi-only (/^hapi_<uuid>_display_links$/) — upstream's own
+ * messageConverter.test.ts asserts bare `display_links` is NOT redacted
+ * ("HAPI publisher only"). That is sound here only because startHappyServer
+ * advertises the tool as hapi_<sessionId>_display_links (bare names collide
+ * across concurrent Cursor overlays, forum 148059), so HAPI's own input still
+ * gets redacted and third-party relays are left alone.
+ *
+ * DIVERGENCE: the note also expected #2741 to drop `texts`. Upstream did; this
+ * tree KEEPS them (DisplayText has 5 live consumers), so texts still travel
+ * through HAPI's own per-session tool and are still redacted by the above.
  * Source: /sessions/6a109dcf-9977-4d58-b526-78fb1b41cd76, which owns #2741.
  */
-function redactIfDisplayLinks(name: string, input: unknown): unknown {
-    return isDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input;
-}
 
 function hasUsableFilePath(input: unknown): boolean {
     if (!isObject(input)) return false;
@@ -1113,6 +1124,7 @@ export class AcpMessageHandler {
             name = canonical.name;
             input = canonical.input;
         }
+        input = redactIfDisplayLinks(name, input);
 
         input = redactIfDisplayLinks(name, input);
         this.toolCalls.set(toolCallId, { name, input });
@@ -1195,8 +1207,7 @@ export class AcpMessageHandler {
                         const derivedName = deriveToolNameFromUpdate(update);
                         name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
                     }
-                    input = nextInput;
-                    input = redactIfDisplayLinks(name, input);
+                    input = redactIfDisplayLinks(name, nextInput);
                     this.toolCalls.set(toolCallId, { name, input });
                     rederived = true;
                 }

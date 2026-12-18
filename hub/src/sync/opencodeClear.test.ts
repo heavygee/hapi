@@ -700,6 +700,7 @@ describe('SyncEngine.clearOpenCodeSession', () => {
                 undefined,
                 undefined,
                 // resumeSessionAt — Claude-only history flag (drops guard not emitted)
+                undefined,
                 undefined
             )
             expect(engine.getSessionByNamespace(replacementSessionId, 'default')?.metadata).toMatchObject({

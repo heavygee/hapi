@@ -46,6 +46,21 @@ cli/src/codex/utils/codexVersion.test.ts
 # calls it "the same function with identical behavior". 0 consumers left.
 hub/src/sync/forkTranscript.test.ts
 
+# The fork relocated the tunwg pin OUT of hub/scripts/download-tunwg.ts into
+# hub/src/upgrade/tunwgPin.ts, which is live and consumed by
+# hub/src/upgrade/cliArtifact.ts for compile-time binary fetch. Upstream's
+# script-local TUNWG_ASSETS therefore does not exist here and this test fails to
+# load outright: "Export named 'TUNWG_ASSETS' not found in module
+# .../hub/scripts/download-tunwg.ts". The IMPLEMENTATION is present, not
+# vanished — only this upstream script test is absent. Coverage for the
+# relocated API lives in hub/src/upgrade/tunwgPin.test.ts (heavygee/hapi#391):
+# fetchImpl / ensureVerifiedPinnedFile seam landed, and the five behaviours
+# that previously could not port (pinned-tag URL, keep-matching, replace-
+# mismatched, keep-on-bad-replacement, all-platforms-plus-licence) are green
+# there. Heal 122 still deletes this file on every recompose because the
+# script API remains fork-shaped — that is layout, not unpaid coverage debt.
+hub/scripts/download-tunwg.test.ts
+
 # Upstream 01dabad20 "fix(sessions): stabilize ordering by latest user input"
 # deleted BOTH of these across web, iOS and Android, replacing the fixed-order
 # setting with lastUserMessageAt ordering plus the per-list view sort. The

@@ -129,9 +129,23 @@ describe('resolveUpstreamSealApplyDecision', () => {
         expect(d.apply).toBe(true)
     })
 
-    it('alert and silent do not materialize when env unset', () => {
-        expect(resolveUpstreamSealApplyDecision({ env: {}, policy: 'alert' }).apply).toBe(false)
+    it('alert stages tip when env unset (offer notes; no auto-apply)', () => {
+        const d = resolveUpstreamSealApplyDecision({ env: {}, policy: 'alert' })
+        expect(d.apply).toBe(true)
+        expect(d.reason).toMatch(/stage tip for offer/)
+    })
+
+    it('silent does not materialize when env unset', () => {
         expect(resolveUpstreamSealApplyDecision({ env: {}, policy: 'silent' }).apply).toBe(false)
+    })
+
+    it('env kill-switch wins over alert staging', () => {
+        const d = resolveUpstreamSealApplyDecision({
+            env: { HAPI_UPSTREAM_SEAL_APPLY: '0' },
+            policy: 'alert',
+        })
+        expect(d.apply).toBe(false)
+        expect(d.reason).toMatch(/HAPI_UPSTREAM_SEAL_APPLY/)
     })
 })
 
@@ -160,13 +174,23 @@ describe('resolveUpstreamSealConfig', () => {
         expect(cfg?.manifestUrl).toBe('https://artifacts.example/fleet-latest/manifest.json')
     })
 
-    it('alert policy disables apply even when env unset (no legacy default-on)', () => {
+    it('alert policy stages tip when env unset (offer notes path)', () => {
         const cfg = resolveUpstreamSealConfig(
             { HAPI_UPSTREAM_SEAL_URL: 'https://artifacts.example/fleet-latest/manifest.json' },
             { policy: 'alert' },
         )
-        expect(cfg?.apply).toBe(false)
+        expect(cfg?.apply).toBe(true)
         expect(cfg?.applyReason).toMatch(/fleetUpgradePolicy=alert/)
+        expect(cfg?.applyReason).toMatch(/stage tip for offer/)
+    })
+
+    it('silent policy disables apply even when env unset', () => {
+        const cfg = resolveUpstreamSealConfig(
+            { HAPI_UPSTREAM_SEAL_URL: 'https://artifacts.example/fleet-latest/manifest.json' },
+            { policy: 'silent' },
+        )
+        expect(cfg?.apply).toBe(false)
+        expect(cfg?.applyReason).toMatch(/fleetUpgradePolicy=silent/)
     })
 })
 
@@ -354,7 +378,7 @@ describe('runUpstreamSealTick', () => {
         )
     })
 
-    it('holds materialize when apply=false', async () => {
+    it('holds materialize when apply=false (silent / kill-switch)', async () => {
         root = mkdtempSync(join(tmpdir(), 'upstream-seal-hold-'))
         const config: UpstreamSealConfig = {
             manifestUrl: 'https://example.test/fleet-latest/manifest.json',
@@ -364,8 +388,8 @@ describe('runUpstreamSealTick', () => {
             arch: 'x64',
             publicUrl: null,
             apply: false,
-            policy: 'alert',
-            applyReason: 'fleetUpgradePolicy=alert (materialize only when auto)',
+            policy: 'silent',
+            applyReason: 'fleetUpgradePolicy=silent (materialize only when auto or alert)',
         }
         const tick = await runUpstreamSealTick({
             config,
@@ -376,7 +400,39 @@ describe('runUpstreamSealTick', () => {
         })
         expect(tick.action).toBe('new')
         expect(tick.materialized).toBe(false)
-        expect(tick.reason).toMatch(/fleetUpgradePolicy=alert/)
+        expect(tick.reason).toMatch(/fleetUpgradePolicy=silent/)
+    })
+
+    it('stages tip under alert policy so offer can carry release notes', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-alert-stage-'))
+        let materializeCalls = 0
+        const config: UpstreamSealConfig = {
+            manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+            pollIntervalMs: 60_000,
+            artifactsRoot: root,
+            platform: 'linux',
+            arch: 'x64',
+            publicUrl: null,
+            apply: true,
+            policy: 'alert',
+            applyReason: 'fleetUpgradePolicy=alert (stage tip for offer; no auto-apply)',
+        }
+        const tick = await runUpstreamSealTick({
+            config,
+            fetchManifest: async () => manifest,
+            materialize: async (opts) => {
+                materializeCalls += 1
+                const tipDir = join(opts.artifactsRoot, opts.manifest.tag)
+                mkdirSync(tipDir, { recursive: true })
+                writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(opts.manifest))
+                writeFileSync(join(tipDir, 'NOTES.md'), '# offered tip\n')
+                return { tipDir, onDiskSha256: tipSha }
+            },
+        })
+        expect(tick.action).toBe('new')
+        expect(tick.materialized).toBe(true)
+        expect(materializeCalls).toBe(1)
+        expect(tick.tag).toBe(manifest.tag)
     })
 
     it('promotes fleet-latest when hub digest matches but remote tag/secondaries moved', async () => {
@@ -743,9 +799,9 @@ describe('startUpstreamSealSubscriber alert notify', () => {
             platform: 'linux',
             arch: 'x64',
             publicUrl: null,
-            apply: false,
+            apply: true,
             policy: 'alert',
-            applyReason: 'fleetUpgradePolicy=alert (materialize only when auto)',
+            applyReason: 'fleetUpgradePolicy=alert (stage tip for offer; no auto-apply)',
         }
         let ticks = 0
         const sub = startUpstreamSealSubscriber({
@@ -757,7 +813,8 @@ describe('startUpstreamSealSubscriber alert notify', () => {
                     reason: 'digest differs (fleetUpgradePolicy=alert)',
                     tag: manifest.tag,
                     remoteSha256: tipSha,
-                    materialized: false,
+                    // Staging for offer notes must not suppress external notify
+                    materialized: true,
                 }
             },
             onAlert: async (event) => {
@@ -789,7 +846,7 @@ describe('startUpstreamSealSubscriber alert notify', () => {
             publicUrl: null,
             apply: false,
             policy: 'silent',
-            applyReason: 'fleetUpgradePolicy=silent (materialize only when auto)',
+            applyReason: 'fleetUpgradePolicy=silent (materialize only when auto or alert)',
         }
         const sub = startUpstreamSealSubscriber({
             config,
@@ -811,7 +868,7 @@ describe('startUpstreamSealSubscriber alert notify', () => {
 
     it('getPolicy re-evaluates apply each tick (#360 P1)', async () => {
         const seen: boolean[] = []
-        let policy: 'alert' | 'auto' = 'alert'
+        let policy: 'silent' | 'auto' = 'silent'
         const config: UpstreamSealConfig = {
             manifestUrl: 'https://example.test/fleet-latest/manifest.json',
             pollIntervalMs: 60_000,
@@ -820,8 +877,8 @@ describe('startUpstreamSealSubscriber alert notify', () => {
             arch: 'x64',
             publicUrl: null,
             apply: false,
-            policy: 'alert',
-            applyReason: 'startup snapshot alert',
+            policy: 'silent',
+            applyReason: 'startup snapshot silent',
         }
         const sub = startUpstreamSealSubscriber({
             config,
@@ -861,5 +918,37 @@ describe('startUpstreamSealSubscriber alert notify', () => {
         await new Promise((r) => setTimeout(r, 30))
         sub2.stop()
         expect(seen2[0]).toBe(true)
+    })
+
+    it('getPolicy alert stages tip (apply=true) without requiring auto', async () => {
+        const seen: { apply: boolean; policy: string }[] = []
+        const config: UpstreamSealConfig = {
+            manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+            pollIntervalMs: 60_000,
+            artifactsRoot: '/tmp/unused-seal-alert-policy',
+            platform: 'linux',
+            arch: 'x64',
+            publicUrl: null,
+            apply: false,
+            policy: 'silent',
+            applyReason: 'startup snapshot',
+        }
+        const sub = startUpstreamSealSubscriber({
+            config,
+            getPolicy: () => 'alert',
+            runTick: async ({ config: cfg }) => {
+                seen.push({ apply: cfg.apply, policy: cfg.policy })
+                return {
+                    action: 'new',
+                    reason: cfg.applyReason,
+                    tag: manifest.tag,
+                    remoteSha256: tipSha,
+                    materialized: cfg.apply,
+                }
+            },
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        sub.stop()
+        expect(seen[0]).toEqual({ apply: true, policy: 'alert' })
     })
 })

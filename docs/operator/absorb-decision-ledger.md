@@ -488,6 +488,402 @@ inert, not lying — nothing renders a retry control that does nothing), and the
 standing instruction for this round was not to widen into a feature port ahead
 of getting a good tip up. It is the first thing to pick up afterwards.
 
+## Round 6 (2026-12-14..17) — tip-forward absorb of fork main level with upstream
+
+Fork main was synced level with upstream (+2005/-0) by the #2953 peer; merging
+that into the 91-layer soup conflicted across **39 files / 67 hunks**. The live
+tip `b4042ac94` was never moved while this was in flight — every failed attempt
+rolled back atomically, nine in total.
+
+**First, a hygiene finding about this file.** Until this round the ledger
+existed *only* on soup layer branches and had never been on fork main, while
+`config/soup-base-completeness-allow.txt` cited it as the evidence of record for
+every allowlisted deletion. Any remat that dropped the carrying layer would have
+taken 504 lines of decision history with it, and the citation would have gone
+dangling with no error. It is now committed on fork main. Related: resolution
+ledgers written only into `driver/integration-wip` merge messages are destroyed
+by `remat_rollback_live_tip` — this round's ledger was lost eight times that way
+before being moved here.
+
+### Mechanical
+
+15 hunks were import-block churn, resolved as deduplicated unions.
+
+### Where the FORK won
+
+| File | Why |
+|------|-----|
+| `cli/src/agent/sessionFactory.ts` | Strict superset: upstream's `cursorSessionProtocol` line **plus** 8 fork flavours and the documented `dshSessionId` resume anchor. Theirs deletes resume for 8 flavours. |
+| `web/src/lib/messageDelivery.ts` | #1466: the fork removed automatic steer so every submission queues and the operator presses Steer. Fork main returns `undefined`, letting the hub apply its Settings→Chat default and re-enabling delivery into a running turn. **Deliberate product divergence — operator should know.** |
+| `web/src/lib/messageDelivery.test.ts` | Must match the code decision above. |
+| `web/src/lib/sessionListSearch.ts` | Fork helper returns `[number, '#N', 'repo#N']` — superset of fork main's two tokens. Kept `pr: 6` over `pr: 3`: the surviving doc comment computes its thresholds from 6 (#2842). |
+| `hub/scripts/download-tunwg.ts` | See the tunwg row below. |
+
+### Where UPSTREAM won
+
+`runtime.ts` `newlyAllocated` fences, `ChatView.swift`, `HubSession.swift`,
+`HappyThread.tsx`, `SystemMessage.test.tsx`, `TranscriptionProviderOnboard.tsx`,
+`registry.test.ts`, `docs/voice-assistant.md`,
+`transcriptionProviders.{ts,test.ts}`, `settings/index.test.tsx`,
+`SessionList.tsx`, `syncEngine.ts`, `sessionCache.ts` — fork main is the newer
+integration for each.
+
+### BOTH
+
+`SessionMetadata.swift` (fork `museaiSessionId` + upstream `codexRuntime`),
+`sessionSummary.ts`, `shareTurnMetadata.ts`, `claudeSessions.ts`,
+`SessionHeader.test.tsx`.
+
+### Grafts — neither side alone is correct
+
+- `cli/src/claude/session.ts` — adopt `withNativeSessionId`, keep the fork's
+  `extras`, which fork main's call drops. `{...metadata, ...extras}` reproduces
+  fork precedence.
+- `hub/src/store/index.ts` — fork side at the call site for #360 P1 ordering,
+  **plus** `ensureUninvokedLocalMessageIndex` grafted into `finishSchemaInit`:
+  the wrapper carried 2 of fork main's 3 calls, so ours alone left that index
+  defined and never created.
+- `web/src/components/SessionHeader.tsx` — fork main's `showMobileMetadata`
+  condition + the fork's `linkedIssue` line.
+- `web/src/components/settings/transcriptionProviders.ts` — took theirs, then
+  grafted back the `always-available generic` wording, which is a **declared
+  layer sentinel**. A prose-only resolution left behaviour intact and the marker
+  gone; the sentinel gate correctly blocked the promote. Rerere had cached that
+  bad resolution (preimage carried the phrase, postimage zero) and replayed it
+  until the single entry was removed.
+
+### Six fork capabilities this merge would otherwise have dropped silently
+
+Each would have produced a **green tree**.
+
+1. Muse.ai operation types in `sessionCache.ts` (13 → 0 under wholesale-theirs;
+   the museai layer is already composed, so re-applying it restores nothing).
+2. `events.repointSession` / `inbox.repointSession` — 0 occurrences on fork
+   main, which restructured the delete path and stranded the fork's block.
+3. `museaiMode` in `RuntimeConfigKey` — the merge kept all 16 call sites while
+   the type union lost the key: referenced but undeclared.
+4. `setFleetPolicy` in `settings/index.test.tsx` — judged "whitespace-only" from
+   a 120-char-truncated diff; the real difference was past the cut.
+5. `getVisibleSessionPreview`'s `isRequired` — option absent from the type while
+   2 call sites passed it; fork main passes it at 4, so 2 more were added.
+6. `isFollowingTail` in `HappyThread.tsx` — call sites arrived with fork main's
+   width-reflow block; the declaration did not.
+
+Muse.ai is now first-class in `shared/src/flavors.ts`: added to
+`NativeSessionIdField` plus the 6 native-id properties fork main's `defineFlavor`
+requires, with `nativeIdDedupPolicy: null` because the soup's `sessionCache`
+carried 0 `museaiSessionId` — Muse.ai never participated in dedup there, which
+is the documented "clients never collapse those" set alongside Kimi and DSH.
+That retired two now-redundant special cases grafted into `sessionResume.ts` and
+`syncEngine.ts`.
+
+### Census method
+
+Derived from the `fork-main..soup` diff rather than from a found-set, because a
+found-set silently becomes the spec. The `*SessionId` family,
+`MACHINE_LOCAL_AGENT_FLAVORS` and the iOS `sessionReviewComments` helpers all
+read as soup-only-now-zero, and all three are **supersessions, not losses**:
+`getSessionDedupKey` keys on `nativeIdDedup` + `isMachineScopedNativeIdField`,
+and the iOS review feature is present under fork main's richer `diffReview`
+store API (`send`/`isSending`/`sendFailed`/`clear`/`comments`) with
+`formatReviewPrompt` intact.
+
+### tunwg — the pin moved to runtime, so upstream's script test cannot load
+
+**Decision: FORK for `hub/scripts/download-tunwg.ts`; upstream's
+`hub/scripts/download-tunwg.test.ts` excised via `soup-heals/122`.**
+
+The fork moved the tunwg pin out of the build script into
+`hub/src/upgrade/tunwgPin.ts`, a runtime module consumed by
+`hub/src/upgrade/cliArtifact.ts` (`TUNWG_PINS`, `TUNWG_RELEASE_TAG`,
+`assertTunwgDigest`, `ensurePinnedTunwgBinary`, `ensurePinnedTunwgForCompile`).
+Upstream keeps everything script-local, where `TUNWG_ASSETS` has exactly two
+consumers: the script and its own test. Ours is the richer placement, so theirs
+gives way.
+
+The cost: upstream's test file arrives **cleanly from the base** — no conflict,
+nothing to resolve — and then fails to *load*:
+
+```
+# Unhandled error between tests
+SyntaxError: Export named 'TUNWG_ASSETS' not found in module '.../hub/scripts/download-tunwg.ts'
+```
+
+**Why this cost a full gate cycle to find, which is the reusable part.** A
+load-time failure is counted in the totals (`1 fail / 1 error`) but names no
+test, so the suite reports a failure with **zero `(fail)` markers** — grepping
+for the marker returns nothing and it reads exactly like a teardown flake,
+especially beside 22 unrelated "Cannot use a closed database" lines. What killed
+the flake hypothesis was a controlled re-run on a byte-identical tree (verified
+by an empty `git diff --stat` between the two merge commits) returning identical
+counts. Search `Unhandled error between tests`, not the marker.
+
+Removed by a heal rather than a hand edit, because the file arrives from the
+base on every recompose and a hand edit evaporates with the next rollback. It is
+the first heal that deletes a file; `git apply --check -3` passes only with the
+path **staged** — with the file merely on disk it fails `does not exist in
+index`, since `-3` reads the index, not the worktree.
+
+**Coverage debt, accepted explicitly rather than hidden.** Upstream's 7 cases
+against the fork's 3 is a real loss. The mapping is only partly portable:
+
+| Upstream | Fork equivalent |
+|----------|-----------------|
+| `TUNWG_ASSETS` | `TUNWG_PINS` |
+| `TUNWG_VERSION` | `TUNWG_RELEASE_TAG` |
+| `tunwgAssetUrl` | `releaseDownloadUrl` |
+| `ensureVerifiedFile({url, destPath, sha256, fetchImpl})` | `ensurePinnedTunwgBinary({toolsDir, platformKey})` — **no fetch seam** |
+| `downloadTunwg` | not exported (script `main()`) |
+
+Five of the seven drive `ensureVerifiedFile` with a fake fetch;
+`ensurePinnedTunwgBinary` derives its own destination and fetches for real, so
+porting them means adding injection to a runtime upgrade path — a source change,
+not a test port, and not one to smuggle into a 39-file absorb. Left uncovered:
+downloads-from-pinned-tag-never-`latest`, keeps an existing matching file
+without downloading, replaces a mismatched existing file, keeps a mismatched
+file when the replacement also mismatches, and all-platforms-plus-licence.
+**Queued:** add the `fetchImpl` seam, then port those five.
+
+**Flagged, not silently changed — the pins differ by seven months:** fork
+`TUNWG_RELEASE_TAG` is `v26.01.13+359bfa2`; upstream `TUNWG_VERSION` is
+`v26.08.03+122a6d0`. Keeping ours keeps the soup on the January pin. A bump
+needs sha256 digests recomputed from the real release assets, so it is a
+deliberate task with a verification step, not a merge resolution. **Operator's
+call.**
+
+### Three web regressions the gate caught only after the hub suite went green
+
+All three are consequences of resolutions in this round, and all three were
+invisible until the hub suite stopped failing first. Each is now a heal.
+
+**`SessionList.tsx` — the focusable row control lost its class (heal 123).**
+The soup carries `session-row-control` twice: once in the naming-convention
+comment and once as the inner element's actual className. The merge kept the
+**comment** and dropped the **className**, putting `session-list-item` on the
+inner element instead — so the class and `data-session-scroll-anchor` each sat on
+both the outer and inner div. That is the precise split the comment above it
+warns about, and whose history it records as "four separate bugs across JS and
+CSS all traced back to this same split". `closest('.session-list-item')` then
+resolved to the inner element, leaving `role="button"` an **ancestor** rather
+than a descendant, and `SessionListScrollAnchor`'s
+`.session-list-item[data-session-scroll-anchor]` query could match a row's inner
+control instead of the row. Caught by the fork's own DOM-invariant test, which
+does not exist on fork main. Fixed by restoring `session-row-control` and
+removing the duplicated anchor attribute; 22 SessionList test files / 459 tests
+pass after it.
+
+**`locales/en.ts` — 31 keys dropped (heal 124).** The file resolved to the soup
+side, so keys fork main added were lost and the UI rendered raw key paths:
+the composer's send menu showed `settings.chat.followUpDefault.steer` instead of
+"Steer". Only 2 tests caught it; the other 29 keys were silent, which is the
+property that matters — a missing translation is not a crash. Resolved as a
+**union**, which is the correct shape here because both sides only ever *add* to
+a flat key map (1612 single-line entries, no continuations). ~20 of the 31 are
+`settings.shortcuts.*`, which belong to a feature this tree deliberately
+excises, so those land as inert strings rather than live UI.
+
+A measurement note worth keeping, because the first number was wrong and briefly
+became a headline: an initial shell pipeline reported **231** missing keys. It
+used `tr -d " ':"`, which mangles any key containing a space, and fed `comm`
+improperly sorted input. A proper parse gives **31**. Parse structured files with
+a parser; `grep | tr | comm` is not one.
+
+**`settings/display.tsx` — a duplicated toggle (heal 125).** The merge unioned
+`sessionHeaderOptions` and produced `project` **twice**, so two checkboxes shared
+the accessible name "Project" and `getByRole` failed with "found multiple
+elements" rather than "not found" — an ambiguity failure, which reads nothing
+like a dropped feature. Fork main's order is a strict superset (it adds
+`agentIcon`); the merge took fork main's `agentIcon, project, machine` *and* the
+soup's `machine, project`. Deleting the second `project` restores fork main's
+order exactly. This is the union-vs-rewrite rule from earlier in this round
+biting in the other direction: the options list is a shared list both sides add
+to, but the ordering around `project` was a *rewrite*, and unioning a rewrite
+duplicates.
+
+### Heal 118 broke its own consumer (heal 126)
+
+Worth its own row because it is the same class as everything above, authored by
+the fix rather than by the merge. Heal 118 added `museaiSessionId` to
+`NativeSessionIdField` and gave museai the six native-id properties fork main's
+`defineFlavor` requires. `shared/src/flavors.test.ts` keeps its **own**
+declaration `TABLE` of every flavor and asserts `getNativeIdFields()` matches it
+exactly, so adding a field to the registry without adding its row makes that
+assertion fail — producer updated, consumer not.
+
+Caught only in the `shared` suite, which is the point: the earlier attempts
+never reached it, because hub failed first. Five packages run in this gate and
+the pre-flight for the previous attempt verified **two** — a tree was
+resubmitted on partial measurement and a full cycle was spent learning that.
+All five are now run locally before any resubmit: hub 3779/0, web 519 files
+6029/0 (+1 expected), shared 970/0, relay 118/0, cli 7140/0 (39 skipped).
+
+The row's values were read out of the museai spec rather than quoted from this
+ledger: `nativeIdDedupPolicy: null`, `machineScopedNativeId: false`, and null
+for recovery/transcript/chatStore/binding. The comment above the table also
+claimed "Only gemini keeps one identity across machines", which museai now makes
+false — corrected in the same heal, because a comment asserting a uniqueness
+that no longer holds is exactly the kind that outlives its code.
+
+Checked the other enumerations museai could have been missing from. The one
+that matters, `shared/src/schemas.ts`, already carries
+`museaiSessionId: z.string().optional()` — had it not, zod would have stripped
+every Muse.ai id silently, which is the same failure mode as the `aroundId`
+row in section A.
+
+### Verification standard used this round
+
+0 conflict markers in the worktree **and** 0 unmerged index entries — both,
+because an index that says "resolved" while the worktree says otherwise is how a
+wrong resolution ships. One anchor in this round matched non-uniquely and
+deleted ~1,900 lines of `syncEngine.ts`, leaving it brace-balanced and
+marker-free; only a call site in `web/routes/sessions.ts` exposed it. Symbol
+counts, not marker scans, are what caught it.
+
+## What this round drops, in plain terms — the complete list
+
+Written 2026-12-17 on the operator's direct ask: everything this absorb removes,
+overwrites, leaves out or defers, not only the items that came up in
+conversation. Every claim below was re-measured against the live tip
+**ff11e9496** rather than taken from the rows above.
+
+### 1. Fork capabilities that were nearly dropped — and are NOT dropped
+
+Six, each of which would have produced a **green tree** if missed. All six
+verified present in ff11e9496 by symbol count, not by trusting the row above:
+
+| # | Capability | Live in tip |
+|---|------------|-------------|
+| 1 | Muse.ai operation types in `sessionCache.ts` | 17 refs |
+| 2 | `events.repointSession` / `inbox.repointSession` | 10 refs |
+| 3 | `museaiMode` in `RuntimeConfigKey` | 96 refs |
+| 4 | `setFleetPolicy` in settings | 4 refs |
+| 5 | `getVisibleSessionPreview`'s `isRequired` | `SessionList.tsx`, 16 `isRequired` refs |
+| 6 | `isFollowingTail` | `AssistantChat/HappyThread.tsx`, 7 files inc. iOS |
+
+Nothing on this list is a loss. It is on the list because the merge would have
+removed each silently, and because two of the six only surfaced when a census was
+derived from the diff rather than from a found-set.
+
+### 2. Fork behaviour deliberately KEPT over upstream — live divergences
+
+Not drops, but the operator should know the fork is now different here:
+
+- **`web/src/lib/messageDelivery.ts`** — the fork removed automatic steer, so
+  every submission queues and the operator presses Steer. Fork main would return
+  `undefined` and let the hub apply its Settings→Chat default, re-enabling
+  delivery into a running turn. **This is the one with day-to-day behavioural
+  consequence.**
+- **`cli/src/agent/sessionFactory.ts`** — kept because it is a strict superset:
+  upstream's `cursorSessionProtocol` line plus 8 fork flavours and the documented
+  `dshSessionId` resume anchor. Taking upstream would have deleted resume for 8
+  flavours.
+- **`web/src/lib/sessionListSearch.ts`** — fork helper returns three tokens where
+  fork main returns two; `pr: 6` kept over `pr: 3` because the surviving doc
+  comment computes its thresholds from 6.
+- **`hub/scripts/download-tunwg.ts`** — see item 4.
+- **`transcriptionProviders.ts`** — took upstream, then grafted back the
+  `always-available generic` wording, which is a declared layer sentinel.
+
+### 3. UPSTREAM capability deliberately left out — 24 allowlisted files
+
+This is the real "left out" list, and the important framing is that it is
+**upstream** work absent from the fork-shaped tree, not fork work deleted:
+
+- **4 test files whose own modules upstream itself deleted** —
+  `AgentPtyManager.test.ts`, `appServerWrappedEvents.test.ts`,
+  `codexVersion.test.ts`, `forkTranscript.test.ts`. Zero consumers; upstream moved
+  or removed the implementations. No capability lost either way.
+- **4 files for fixed session ordering** — `useFixedSessionOrder.{ts,test.ts}`,
+  `sessionOrder.{ts,test.ts}`. Upstream deleted its **own** feature (#2033) and
+  replaced it with `lastUserMessageAt` ordering. The web-local `sessionOrder`
+  shadowed the shared module under the same exported names with a *different* key
+  (`createdAt ?? updatedAt` vs `lastUserMessageAt ?? createdAt`), so the two
+  orderings could never agree — removing it fixed a real inconsistency.
+- **5 files for upstream 0.37.0 web grouping** — `DissolveGroupButton.tsx`,
+  `SessionFilesPanel.tsx`, `SessionChat.config-visibility.test.tsx`,
+  `SessionChat.shortcuts.test.tsx`, `SessionList.groups.test.tsx`. Deferred
+  because upstream ships grouping as a structural rewrite of the session list
+  and this tree is fork-shaped there. **This block has a written exit condition:
+  delete it the moment upstream grouping is adopted.** It may now be partly met —
+  this round took upstream's `SessionList.tsx` — and that is checked in item 6.
+  Verified this round: `DissolveGroupButton.tsx` has **zero** references anywhere
+  in the tip, so its absence strands no consumer; `DissolveGroupDialog` is present
+  and driven directly by `SessionList.tsx`.
+- **10 files across shortcuts / grouping / codexPatch** — the keyboard-shortcuts
+  settings feature (`chatShortcuts.ts`, `useChatShortcuts.ts`,
+  `settings/shortcuts.tsx`), `sessionGroups.{ts,test.ts}`, and several test files.
+  Note on one of them, recorded in the allowlist itself: `codexPatch`'s commit
+  (#2683) **was** adopted — only the test stays out because it imports from
+  `ProjectGroupRow`. The behaviour is live; do not read that line as the fix being
+  absent.
+- **1 file this round: `hub/scripts/download-tunwg.test.ts`** — see item 4.
+
+### 4. Coverage genuinely lost this round
+
+One item, stated plainly because it is the only real reduction:
+
+**Upstream's 7 tunwg test cases versus the fork's 3.** The fork moved the tunwg
+pin out of the build script into `hub/src/upgrade/tunwgPin.ts`, where
+`cliArtifact.ts` consumes it for compile-time binary fetch — the richer
+placement, so upstream's script-local version gave way. Upstream's test then
+could not even load (`TUNWG_ASSETS` does not exist here) and is excised by heal
+122. Five of its seven cases cannot be ported because they drive
+`ensureVerifiedFile` with an injected fetch and `ensurePinnedTunwgBinary` has no
+such seam. **Uncovered as a result:** downloads-from-pinned-tag-never-`latest`,
+keeps an existing matching file without downloading, replaces a mismatched
+existing file, keeps a mismatched file when the replacement also mismatches, and
+all-platforms-plus-licence. Queued: add the `fetchImpl` seam, then port.
+
+### 5. Fork code excised and still held out — 4 standing registry entries
+
+Not from this round, but enforced by it, and the operator asked for everything:
+
+- `hub/src/web/peerCapability.ts` and `verifyPeerSessionCapability` — the
+  session-id-bound HMAC half of the rejected #1473 "fortress" stack. Closed
+  upstream without merge as overweight; canon moved to soft nametag. Verified
+  this round: the symbol's only 5 appearances in the tip are the registry, its
+  checker script, and three docs — **zero product code**.
+- `web/src/components/SessionListFilterMenu.tsx` and `web/src/lib/sessionListFilter.ts`
+  — an upstream contributor's own abandoned first draft of #1772, superseded by
+  their later `SessionListViewMenu.tsx`. Held out so a layer cut from an old tip
+  cannot reinstate the dead draft.
+
+### 6. Deferred, with the reason and who holds it
+
+- **`fetchImpl` seam + tunwg test port** (item 4). Mine.
+- **The fork's tunwg pin is `v26.01.13+359bfa2` against upstream's
+  `v26.08.03+122a6d0`** — seven months behind. Not bumped: the sha256 digests
+  must be recomputed from the real release assets, which is a deliberate task
+  with a verification step, not a merge resolution. **Operator's call.**
+- **The 0.37.0 grouping block's exit condition** (item 3). This round took
+  upstream's `SessionList.tsx`, so it may now be satisfied. Not acted on because
+  there is no evidence the web suite passes with those files restored, and
+  guessing would have cost another full gate cycle. Queued as a measurement.
+- **`feat/blocker-resolution-notifier`** — the real notify-on-clear fix does not
+  exist anywhere (verified: `git log --all -G` over hub/src, web/src and cli/src
+  returns 0 commits for every candidate symbol, positive-controlled against
+  `WORK_AD_STATUSES`). Spawned to a builder for Variant A; upstream issue routed
+  to the discovery seat.
+- **`feat/blocked-reference-index-2730`** — the fork's opt-in Blocked index
+  (`blockedSectionEnabled`: 0 refs in tip, 37 on branch). Real unlanded fork work,
+  but absorb-scale: its core commit alone conflicts in 11 files. Upstream's own
+  #2730 fix **is** already in the tip, so the issue is not open — this is an
+  amendment on top.
+- **`1996-fold-blocked-filter`** — routed back to its owner. Its tip is authored
+  21 minutes BEFORE the soup's own `f7780900f`, which reconciled that same blocked
+  UI; composing it would re-litigate a fix whose message explains itself.
+
+### A correction to this ledger's own text
+
+The round-6 note above says the museai registry work "retired two now-redundant
+special cases grafted into `sessionResume.ts` and `syncEngine.ts`". Re-measured:
+there is no `hub/src/sync/sessionResume.ts` in this tree — the module is
+`web/src/lib/sessionResume.ts` — and museai references remain in both it (3) and
+`syncEngine.ts` (8). The registry made those paths redundant; it did not delete
+them. "Retired two special cases" overstates what happened, and the path was
+wrong. Corrected here rather than quietly left, because this file is cited as the
+evidence of record for allowlist entries.
+
 ## What this ledger does NOT yet cover
 
 Stated plainly so the gaps are not mistaken for completeness:

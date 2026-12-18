@@ -5,5 +5,6 @@
 export {
     formatAbsoluteDateTime,
     formatRelativeTime,
+    formatSessionRowRelativeTime,
     type TFunc
 } from './relativeTime'

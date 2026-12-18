@@ -28,6 +28,7 @@ import type {
     CursorImportRequest,
     CursorImportResponse,
     CopilotAgentMode,
+    MuseaiOperatingMode,
     FileSearchResponse,
     MachinesResponse,
     MessageContextResponse,
@@ -222,6 +223,28 @@ export class ApiError extends Error {
         this.code = code
         this.body = body
     }
+}
+
+export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
+
+export interface GithubCredentialCheck {
+    result: GithubCredentialCheckResult
+    login: string | null
+    /** ISO 8601, or null when GitHub reported no expiry. */
+    expiresAt: string | null
+    visibleRepoCount: number | null
+    visibleRepos: string[]
+    hasMoreRepos: boolean
+    classicScopes: string[] | null
+    error: string | null
+    checkedAt: string
+}
+
+export interface GithubCredentialStatus {
+    configured: boolean
+    hint: string | null
+    broadScopeWarning: boolean
+    check: GithubCredentialCheck | null
 }
 
 // Chunk the visible-session scope so one oversized POST body cannot be rejected
@@ -1501,7 +1524,8 @@ export class ApiClient {
         serviceTier?: 'fast' | 'standard',
         collaborationMode?: CodexCollaborationMode,
         copilotAgentMode?: CopilotAgentMode,
-        startingMode?: 'remote' | 'pty'
+        startingMode?: 'remote' | 'pty',
+        museaiMode?: MuseaiOperatingMode
     ): Promise<SpawnResponse> {
         return await this.request<SpawnResponse>(`/api/machines/${encodeURIComponent(machineId)}/spawn`, {
             method: 'POST',
@@ -1518,6 +1542,7 @@ export class ApiClient {
                 serviceTier,
                 collaborationMode,
                 copilotAgentMode,
+                museaiMode,
                 startingMode
             })
         })
@@ -1660,6 +1685,13 @@ export class ApiClient {
         })
     }
 
+    async setMuseaiMode(sessionId: string, mode: MuseaiOperatingMode): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/museai-mode`, {
+            method: 'POST',
+            body: JSON.stringify({ mode })
+        })
+    }
+
     async getSessionCopilotReasoningEffortOptions(sessionId: string): Promise<CopilotReasoningEffortResponse> {
         return await this.request<CopilotReasoningEffortResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/copilot-reasoning-effort-options`
@@ -1771,13 +1803,24 @@ export class ApiClient {
     }
 
     /** #1717: manually mark a blocked session as not blocked, with a rationale. */
-    async acknowledgeSessionBlocked(sessionId: string, reason: string): Promise<void> {
+    // Upstream's reviewed signature (#2520): a bare timestamp watermark cannot
+    // tell two blockers apart, so the ack carries the blocker's identity.
+    async acknowledgeSessionBlocked(
+        sessionId: string,
+        reason: string,
+        observed?: { at: number; key: string }
+    ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
             method: 'PUT',
-            body: JSON.stringify({ reason })
+            body: JSON.stringify(observed === undefined
+                ? { reason }
+                : { reason, observedAt: observed.at, observedKey: observed.key })
         })
     }
 
+    // Fork keeps the wider signature: `requireArchived` is a superset upstream's
+    // one-arg callers still satisfy. The conflict hunk cut through both methods,
+    // so taking either side wholesale silently deleted one of them.
     async deleteSession(sessionId: string, options?: { requireArchived?: boolean }): Promise<void> {
         const params = new URLSearchParams()
         if (options?.requireArchived) params.set('requireArchived', '1')
@@ -1976,6 +2019,29 @@ export class ApiClient {
         return await this.request('/api/voice/transcription/credentials', {
             method: 'PUT',
             body: JSON.stringify(update),
+        })
+    }
+
+    async fetchGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential')
+    }
+
+    async setGithubCredential(token: string): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'PUT',
+            body: JSON.stringify({ token }),
+        })
+    }
+
+    async clearGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'DELETE',
+        })
+    }
+
+    async recheckGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential/recheck', {
+            method: 'POST',
         })
     }
 

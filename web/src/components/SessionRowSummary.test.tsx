@@ -770,14 +770,14 @@ describe('SessionRowSummary combined activity and unread indicator', () => {
 
 function expectUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-semibold')
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-semibold')
 }
 
 // While work runs, the blue spinner carries unread; the at-rest bold title
 // would make a working session look finished.
 function expectRunningUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-normal')
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-normal')
 }
 
 describe('SessionRowSummary time label', () => {
@@ -799,13 +799,37 @@ describe('SessionRowSummary time label', () => {
             <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
         )
         const view = render(row(false, true))
-        expect(screen.getByText('5m ago')).toBeInTheDocument()
+        expect(screen.getByText('stopped 5m')).toBeInTheDocument()
 
         // Other callers (Active first off, mention tooltips) keep the activity time.
         view.rerender(row(false))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
         view.rerender(row(true, true))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
+    })
+
+    it('dates a stopped-age tooltip from the stop time the row displays', () => {
+        vi.useFakeTimers()
+        const now = 1_800_000_000_000
+        vi.setSystemTime(now)
+        const updatedAt = now - 12 * 60 * 60_000
+        const activeAt = now - 5 * 60_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        updatedAt,
+                        activeAt,
+                        backgroundTaskCount: 0,
+                    })}
+                    showStoppedTime
+                />
+            </I18nProvider>
+        )
+        const title = screen.getByTestId('session-row-age').getAttribute('title') ?? ''
+        expect(title).toContain(new Date(activeAt).toLocaleString())
+        expect(title).not.toContain(new Date(updatedAt).toLocaleString())
     })
 
     it('advances the relative time without a parent render', () => {
@@ -820,7 +844,7 @@ describe('SessionRowSummary time label', () => {
         expect(screen.getByText('just now')).toHaveClass('translate-y-[0.5px]')
 
         act(() => { vi.advanceTimersByTime(2 * 60_000) })
-        expect(screen.getByText('2m ago')).toBeInTheDocument()
+        expect(screen.getByText('2m')).toBeInTheDocument()
     })
 
     it('accents the time for unread output only once work stops', () => {
@@ -847,10 +871,10 @@ describe('SessionRowSummary time label', () => {
                 })} />
             </I18nProvider>
         )
-        expect(screen.queryByText('just imported from Codex')).toBeNull()
+        expect(screen.queryByText('imported from Codex just now')).toBeNull()
 
         act(() => { markCodexSessionsImported(['codex-thread']) })
-        expect(screen.getByText('just imported from Codex')).toBeInTheDocument()
+        expect(screen.getByText('imported from Codex just now')).toBeInTheDocument()
     })
 })
 

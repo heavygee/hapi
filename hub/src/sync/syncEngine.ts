@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, BLOCKED_NOTIFY_STALE_MS, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, type LocalResumeTarget, type ResumableSession, type SessionEndReason, buildOverseerSessionIdentity, deriveSeverity, mergeEventPayloadWithSession, operatorPinIdempotencyKey, type InboxOperatorAction, hasActiveSteeringTurn } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, buildOverseerSessionIdentity, deriveSeverity, hasActiveSteeringTurn, isBlockedNotifyStatus, isKnownFlavor, isLiveLifecycleState, isSteeringSupportedForSession, matchesClaudeSessionId, mergeEventPayloadWithSession, notifyBlockerKey, operatorPinIdempotencyKey, type InboxOperatorAction, type LocalResumeTarget, type ResumableSession, type SessionEndReason, type SessionReadStateRequest, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, isSameNativeIdDedupIdentity, resolveNativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -41,6 +41,7 @@ import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQ
 import { upsertExternalRef, type SteerQueuedMessageResponse, MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
+import type { MuseaiOperatingMode } from '@hapi/protocol/types'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
 import type { StoredMessage } from '../store/types'
 import type {
@@ -99,12 +100,23 @@ import {
     defaultProvenanceMessageScanOptions,
     type ProvenanceMessageScanOptions,
 } from '@hapi/protocol/provenanceMessageAudit'
-import { buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage } from './workGraphNotifyIngest'
+import { type OperatorUnblockClearedBy, buildOperatorUnblockEvent, extractSessionNotifySignal, ingestNotifySummaryFromMessage, isOperatorReplyMessage, deliveredOperatorReplyAt, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, isDeliveredOperatorReply } from './workGraphNotifyIngest'
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
 const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
 import { SessionEnumerationCache } from './sessionEnumerationCache'
+
+type BlockedAckSource = OperatorUnblockClearedBy['kind']
+import {
+    blockerResolutionCheckIntervalMs,
+    createBlockerResolutionSweepState,
+    createGithubIssueFetcher,
+    isBlockerResolutionEnabled,
+    runBlockerResolutionSweep,
+    sessionStillHasBlocker,
+    type BlockerResolutionSweepState,
+} from './blockerResolution'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
 import {
     readAutoBridgeTransientModelErrorsEnabled,
@@ -112,6 +124,25 @@ import {
 } from '../config/autoBridgeTransientModelErrors'
 import { getConfiguration } from '../configuration'
 import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
+
+/** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
+/** Ceiling for `findNotifySignalInTranscript`'s paging retry (#1717
+ *  cold-review round 30) — matches `getMessages`'s own hard cap, so paging
+ *  past it would just re-read the identical last-200 rows forever. */
+const NOTIFY_BACKFILL_MESSAGE_SCAN_MAX = 200
+/** Page size for `deriveNotifyStateFromTranscriptChunked`'s fallback read
+ *  (#1717 cold-review round 36) — bounds how much of a long transcript is
+ *  decoded before yielding, rather than one unbounded `getAllMessages`. */
+const NOTIFY_BACKFILL_CHUNK_SIZE = 500
+/** Extra attempts `deriveNotifyStateFromTranscriptChunked` makes after an
+ *  epoch change invalidates a scan (#1717 cold-review round 36) — bounded
+ *  so a session under genuinely constant mutation still gives up rather
+ *  than retrying forever. */
+const NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES = 2
+/** Rewind reconciliation scans deeper than the startup backfill: the retained
+ *  footer can sit behind a run of sidechain or tool rows, and missing it there
+ *  does not merely delay the signal — the replacement write clears it. */
+const NOTIFY_REWIND_MESSAGE_SCAN = 60
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
@@ -201,6 +232,43 @@ function asRecord(value: unknown): Record<string, unknown> | null {
         : null
 }
 
+/** [hub-arrival time, seq] position tuple used by the notify derivation's
+ *  "at or before a boundary" comparisons. Module-level so a cross-session
+ *  caller (`computeNotifyStateAcrossDuplicateSessions`'s override check) can
+ *  compare a candidate message against another session's OWN boundary
+ *  using the exact same seq tiebreak the single-session derivation uses
+ *  internally — an untimestamped Codex import stamps every row in its
+ *  batch with the same hub-arrival time, so dropping the tiebreak lets an
+ *  initiating prompt tie its own still-open footer's timestamp and read as
+ *  "at or before" it, same bug the tiebreak exists to prevent in the
+ *  first place. */
+type NotifyPosition = [number, number]
+type DerivedNotifyState = {
+    signal: {
+        status: string
+        at: number
+        note: string | null
+        receivedAt?: number | null
+        /** `notifySignalIdentity`'s identity for this footer — a native
+         *  message id when one exists, content otherwise. Two footers can
+         *  share every displayed field (status, note, author time) while
+         *  being genuinely distinct occurrences; identity is what tells
+         *  them apart when a stronger signal than content is available
+         *  (#1717 cold-review round 36). */
+        identity: string
+    } | null
+    boundaryAt: number | null
+    /** Full tiebreak-aware position of the boundary, for a caller that
+     *  needs to compare a FOREIGN message against THIS session's own
+     *  boundary precisely — see `computeNotifyStateAcrossDuplicateSessions`.
+     *  `boundaryAt` alone drops the seq tiebreak. */
+    boundaryPosition: NotifyPosition | null
+    authorCutoff: number | null
+}
+function positionAtOrBefore(a: NotifyPosition, b: NotifyPosition): boolean {
+    return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+}
+
 function normalizeUserMessageText(value: string): string | undefined {
     const text = value.trim().replace(/\s+/g, ' ')
     return text.length > 0 ? text : undefined
@@ -244,6 +312,9 @@ function extractClaudeUserMessageTextFromAgentOutput(content: unknown): string |
     return extractUserMessageText(message.content)
 }
 
+// Union: the fork-only SyncEngineOptions (hub-upgrade offer, heavygee/hapi#284,
+// live in startHub + 4 suites) and upstream's new rewind-hash helpers both
+// landed at the same spot. Neither side defines the other's symbol.
 export type SyncEngineOptions = {
     /**
      * Resolve the current hub upgrade offer (channel + version + optional artifact).
@@ -254,6 +325,56 @@ export type SyncEngineOptions = {
     /** Ensure hub-artifact bytes exist; returns offer with sha256 filled. */
     prepareArtifactOffer?: (offer: HubUpgradeOffer, platform: string, arch: string) => Promise<HubUpgradeOffer>
     }
+
+/**
+ * The stable field set an OpenCode rewind reservation hashes its transcript
+ * against (#1717 cold-review round 21).
+ *
+ * `hashOpenCodeRewindTranscript` used to hash `JSON.stringify` of the whole
+ * `StoredMessage` array. `StoredMessage` keeps growing — this PR alone added
+ * `sweptAt` / `receivedAt` / `agentDelivered` — and every one of those fields
+ * is emitted as `null` even for an untouched row migrated from an older
+ * schema version. A reservation hashed before a hub upgrade can never match
+ * the same, unchanged transcript hashed after it: the hash input gained keys
+ * the old hub never wrote. The hub then rejected an already-applied native
+ * rewind as "source transcript changed" and kept retrying against a
+ * reservation it could never satisfy, blocking new prompts.
+ *
+ * Projecting to this fixed, named field set — the contract as it stood before
+ * this PR — means a FUTURE field addition to `StoredMessage` cannot silently
+ * repeat the same regression; it would have to touch this function on
+ * purpose.
+ */
+function hashableOpenCodeRewindFields(message: StoredMessage): Record<string, unknown> {
+    // Reproduces `toStoredMessage`'s pre-#1717 shape BYTE FOR BYTE: same key
+    // order, and the three conditional fields OMITTED when absent rather than
+    // defaulted to `null` (cold-review round 22). `JSON.stringify` preserves
+    // insertion order and distinguishes a missing key from a `null` one, so
+    // either difference alone still changes the hash string for an unchanged
+    // transcript — defeating the point of this function. `sweptAt` /
+    // `receivedAt` / `agentDelivered` are genuinely new and stay excluded
+    // entirely, not nulled: a pre-upgrade hub's serialized row never had
+    // those keys at all.
+    return {
+        id: message.id,
+        sessionId: message.sessionId,
+        ...(message.contentRevision !== undefined ? { contentRevision: message.contentRevision } : {}),
+        content: message.content,
+        createdAt: message.createdAt,
+        seq: message.seq,
+        localId: message.localId,
+        invokedAt: message.invokedAt,
+        scheduledAt: message.scheduledAt,
+        ...(message.deliveryState !== undefined ? { deliveryState: message.deliveryState } : {}),
+        ...(message.deliveryPending !== undefined ? { deliveryPending: message.deliveryPending } : {})
+    }
+}
+
+export function hashOpenCodeRewindTranscript(messages: StoredMessage[]): string {
+    return createHash('sha256')
+        .update(JSON.stringify(messages.map(hashableOpenCodeRewindFields)))
+        .digest('hex')
+}
 
 /** What the receipt service watches in a session; snapshotted before an in-place patch. */
 type WatchedState = { thinking: boolean; active: boolean }
@@ -290,7 +411,19 @@ export class SyncEngine {
     private readonly rpcGateway: RpcGateway
     private readonly overseerEvents: OverseerEventRecorder
     private readonly overseerByNamespace: Map<string, OverseerEntity>
+    /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
+    private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
     private inactivityTimer: NodeJS.Timeout | null = null
+    /**
+     * Set by stop(). The #2966 blocker-resolution sweep is launched
+     * fire-and-forget from the inactivity tick (`void this.reconcileBlockerResolutions()`),
+     * so a sweep that began before stop() can still be awaiting a GitHub or peer
+     * check when the store closes, and would then touch sessionCache/store after
+     * close. stop() clears the interval, which prevents NEW sweeps; this flag is
+     * what stops an IN-FLIGHT one. Checked on entry and again immediately before
+     * applying a clearance, because the await window spans both.
+     */
+    private blockerResolutionStopped = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -313,6 +446,13 @@ export class SyncEngine {
     private readonly piUnexpectedTempOriginalIds = new Map<string, string>()
     /** Serialize scratchlist uploads per session so disk-byte caps cannot race. */
     private readonly scratchlistUploadTails = new Map<string, Promise<unknown>>()
+    private readonly recoverNativeIdFromMessages: Record<
+        NativeIdRecoverySource,
+        (sessionId: string, namespace: string, field: NativeSessionIdField) => string | null
+    > = {
+        [NativeIdRecovery.Claude]: (sessionId, namespace, field) => this.recoverClaudeSessionIdFromMessages(sessionId, namespace, field),
+        [NativeIdRecovery.Codex]: (sessionId, namespace, field) => this.recoverCodexSessionIdFromMessages(sessionId, namespace, field),
+    }
     /** Coalesce duplicate clear requests so retries cannot spawn two fresh sessions. */
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
@@ -496,7 +636,29 @@ export class SyncEngine {
         // tip-forward dropped this call present on fork main (#360 P2).
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
-        this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
+        this.inactivityTimer = setInterval(() => {
+            try {
+                this.expireInactive()
+            } catch (error) {
+                // A timer must not throw into a closed resource. If the store has
+                // gone (an engine outliving its Store — in tests, a suite that
+                // never called stop(); in the hub, a shutdown race), the tick
+                // reaches a dead database through expireInactive's piggybacked
+                // releaseMatureScheduledMessages and raises `Cannot use a closed
+                // database`. The engine is unusable at that point, so retire its
+                // own timer rather than raising the same error every 5s inside
+                // whatever unrelated work happens to be running. Narrow on
+                // purpose: anything else still propagates.
+                if (error instanceof RangeError && /closed database/i.test(error.message)) {
+                    if (this.inactivityTimer) {
+                        clearInterval(this.inactivityTimer)
+                        this.inactivityTimer = null
+                    }
+                    return
+                }
+                throw error
+            }
+        }, 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible
         // SQLite rows — requeue after caches are warm.
         this.requeuePendingJobTerminalWakes()
@@ -510,6 +672,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.blockerResolutionStopped = true
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -621,31 +784,92 @@ export class SyncEngine {
         return this.sessionCache.getSessions()
     }
 
+    /** See `SessionCache.hubGeneration` (#1717 cold-review round 29). */
+    get hubGeneration(): string {
+        return this.sessionCache.hubGeneration
+    }
+
     /**
      * Operator manually marks a session unblocked (#1717).
      *
      * Two effects, deliberately: it dismisses the chrome, AND it writes a
      * work-graph event. Replying to an agent leaves the rationale in the
-     * transcript for anyone (or the overseer) to read later; dismissing
+     * transcript for anyone to read later; dismissing
      * silently would leave a state change with no "why", which is exactly the
      * gap the reason prompt exists to close.
      */
-    acknowledgeSessionBlocked(sessionId: string, reason: string): { at: number; reason: string } | null {
+    /** Confirmed prompt delivery cleared the agent's last self-report (#1717). */
+    clearSessionLastNotifyOnDelivery(sessionId: string, deliveredAt?: number): void {
+        // A hub stamp, and compared only against other hub stamps: a footer's
+        // hub ARRIVAL on the way in, and the author time of the footer this
+        // delivery superseded on the way past. The footer's own timestamp is
+        // the runner's clock and is never measured against this.
+        this.sessionCache.clearSessionLastNotify(sessionId, deliveredAt)
+    }
+
+    /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
+    acknowledgeSessionBlocked(
+        sessionId: string,
+        reason: string,
+        observedAt?: number,
+        observedKey?: string,
+        /**
+         * Who cleared the block (#1717 / #2888 / #2966). Defaults to web.
+         * Hub auto-resolution passes `'hub'`; agent self-clear passes `'agent'`.
+         */
+        source: BlockedAckSource = 'web'
+    ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
 
-        const priorNotify = session.lastNotify ?? null
-        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason)
+        // The ledger has to describe the blocker the operator READ, not
+        // whatever the session reports at confirmation time. If a newer footer
+        // landed while they were typing, recording that one attaches their
+        // reason to something they never saw.
+        const observedNotify = session.lastNotify
+            && (!observedKey || observedKey === `notify:${session.lastNotify.at}`)
+            ? session.lastNotify
+            : null
+        const priorNotify = observedNotify
+        // Watermark the blocker the operator actually reviewed, not the hub's
+        // receive time. A permission request or footer that landed between the
+        // dialog opening and this call is a blocker they never saw, and
+        // stamping `now` would silence it under a reason written for another.
+        // Clamped so a skewed or forged client clock cannot dismiss the future.
+        const ackAt = typeof observedAt === 'number'
+            ? Math.min(observedAt, Date.now())
+            : Date.now()
+        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
         if (!ack) return null
 
+        // The ledger records WHEN THE CLEARER DECIDED, which is now — not the
+        // blocker's own timestamp, and not `ack.at`, which is kept monotonic
+        // and so may belong to a newer prompt than the one just dismissed.
+        // The log sorts by event time, so either of those filed today's
+        // rationale among days-old activity, or outside a recent-events window
+        // entirely. What was dismissed is carried as detail instead.
+        // Hub auto-resolution (#2966) reuses this path for status correction
+        // only — same ack chrome, source 'hub', never a resume.
+        const decidedAt = Date.now()
+        const clearedBy: OperatorUnblockClearedBy = source === 'agent'
+            ? { kind: 'agent', sessionId }
+            : source === 'hub'
+                ? { kind: 'hub' }
+                : { kind: 'web' }
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
                 sessionId,
                 ownerUserId: this.hubOwnerUserId,
                 reason,
-                acknowledgedAt: ack.at,
-                priorNotify: priorNotify
-            }), { ts: ack.at })
+                acknowledgedAt: decidedAt,
+                observedAt: ackAt,
+                // Carry the identity even when the footer it named has already
+                // been replaced: an event that records the reason with null
+                // prior fields cannot be matched back to what was dismissed.
+                observedKey: observedKey ?? null,
+                priorNotify: priorNotify,
+                clearedBy
+            }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
             // because the event log rejected the row.
@@ -668,35 +892,764 @@ export class SyncEngine {
      * restart. That is accepted: the candidate set is already bounded by both
      * the 24h window and `NOTIFY_BACKFILL_MAX_SESSIONS`, and a "we looked and
      * found nothing" marker would be more state than the scan costs.
+     *
+     * `maxSessions` bounds each BATCH's transcript-scanning work, not the
+     * total candidate set (#1717 cold-review round 27): a `.slice` cutting
+     * the newest-first-sorted list off at the cap permanently excluded the
+     * 201st-and-later recently-active session, even one whose last message
+     * is a genuinely unanswered footer — every restart kept rescanning the
+     * same 200 newer sessions and never reached it until something else
+     * made it speak again. Looping in batches instead covers every
+     * candidate inside the 24h window while still scanning transcripts
+     * `maxSessions` at a time per batch.
+     *
+     * Yields after every session, not just every batch (#1717 cold-review
+     * round 34): a session whose scan falls through to the unbounded
+     * transcript read (rounds 33/34) can take real time on its own, and a
+     * fleet of them hitting that path on the SAME restart previously ran
+     * back-to-back inside this one timer callback, delaying REST and
+     * Socket.IO traffic for however long the whole candidate set took.
+     * `setImmediate` lets queued I/O drain between sessions without
+     * changing which sessions get scanned or what they resolve to.
      */
-    backfillRecentNotifySignals(options: { now?: number; maxSessions?: number } = {}): number {
+    async backfillRecentNotifySignals(options: { now?: number; maxSessions?: number } = {}): Promise<number> {
         const now = options.now ?? Date.now()
         const maxSessions = options.maxSessions ?? NOTIFY_BACKFILL_MAX_SESSIONS
         const candidates = this.sessionCache.getSessions()
             .filter((session) => !session.lastNotify
                 && now - session.updatedAt <= BLOCKED_NOTIFY_STALE_MS)
             .sort((a, b) => b.updatedAt - a.updatedAt)
-            .slice(0, maxSessions)
 
         let stamped = 0
-        for (const session of candidates) {
-            const messages = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN)
-            // Newest first: the most recent footer is the session's current
-            // self-report, and older ones have already been superseded.
-            for (let index = messages.length - 1; index >= 0; index -= 1) {
-                const message = messages[index]!
-                // Stop at the newest operator prompt. Anything older was already
-                // answered, and clear-on-new-turn deliberately erased it — a
-                // restart must not resurrect a blocker the operator dealt with.
-                if (isOperatorReplyMessage(message.content)) break
-                const signal = extractSessionNotifySignal(message.content, message.createdAt)
-                if (!signal) continue
-                this.sessionCache.setSessionLastNotify(session.id, signal)
-                stamped += 1
-                break
+        for (let offset = 0; offset < candidates.length; offset += maxSessions) {
+            const batch = candidates.slice(offset, offset + maxSessions)
+            for (const session of batch) {
+                if (await this.restoreNotifySignalFromTranscript(session.id)) stamped += 1
+                await new Promise<void>((resolve) => setImmediate(resolve))
             }
         }
         return stamped
+    }
+
+    /**
+     * Re-derive `lastNotify` from the stored transcript, newest footer wins.
+     *
+     * Returns true when a footer was found and stamped.
+     */
+    private async restoreNotifySignalFromTranscript(sessionId: string): Promise<boolean> {
+        const signal = await this.findNotifySignalInTranscript(sessionId)
+        if (!signal) return false
+        this.sessionCache.setSessionLastNotify(sessionId, signal)
+        return true
+    }
+
+    /**
+     * Newest eligible footer in the retained transcript, or null.
+     *
+     * Pages the scan window outward, but a FOUND SIGNAL only short-circuits
+     * once we've seen ENOUGH of the transcript to rule out an earlier
+     * occurrence of its identity, not just once ANY boundary happens to be
+     * in view (#1717 cold-review round 32 — the round 31 fix still stopped
+     * one case too early). A reply that exists in the current window but
+     * is unrelated to the found footer can set `boundaryAt` non-null
+     * without the window reaching far enough back to contain the ORIGINAL
+     * footer+reply pair a later exact-text replay needs to be recognized
+     * against — `deriveNotifyStateFromTranscript` can then read that
+     * replay as live, having nothing in view to supersede it with.
+     *
+     * The asymmetry that makes this safe to bound: a CONCLUSIVELY IDLE
+     * result (`signal === null` with a boundary established) is stable
+     * under MORE history — every message paging-further reveals is OLDER
+     * than everything already seen, hence at-or-before the same boundary,
+     * hence superseded by POSITION alone regardless of content. A result
+     * reporting something LIVE has no equivalent guarantee — an identical,
+     * already-answered occurrence could still be waiting further back —
+     * so only the idle case may return early; a found signal keeps paging
+     * to the cap, where whatever was last found becomes the best
+     * available answer.
+     *
+     * The cap itself is a hard ceiling, not just this loop's own choice:
+     * `store.messages.getMessages` never returns more than its own 200-row
+     * limit regardless of the depth requested, so widening `depth` further
+     * cannot reach a footer — or the reply/original pair that would
+     * supersede a replay of one — sitting beyond the newest 200 rows
+     * (#1717 cold-review round 33). Falling through to a full scan closes
+     * the gap; only the rare session whose signal survived every doubling
+     * up to the cap pays for it, since anything else resolved well under
+     * it. That fallback reads in bounded pages with a yield between each
+     * rather than one synchronous decode of the whole transcript (#1717
+     * cold-review round 36) — this is the one caller unbounded enough to
+     * make that cost worth paying for; the other three (reconcile-after-
+     * rewind, reconcile-after-import, cross-duplicate-session resolution)
+     * are each already rare enough on their own that one synchronous scan
+     * is an acceptable cost.
+     *
+     * The idle short-circuit's own stability argument assumed `seq`
+     * tracks real arrival order, which `mergeSessionMessages` breaks: it
+     * shifts the destination's existing rows ABOVE every incoming source
+     * row, so an OLDER destination reply can sit inside a small window
+     * while a NEWER, still-unanswered source footer sits at a LOWER seq
+     * just outside it — paging further back after a merge can reveal
+     * something NEWER, not just older (#1717 cold-review round 34).
+     * `getMessageEpoch` is bumped by every merge (and rewind, a false
+     * positive here but a safe one), so epoch 0 is the one case the
+     * original ordering assumption is still actually true for — the
+     * short-circuit stays restricted to that case; everything else pages
+     * to the cap and falls through like the found-signal path already
+     * does.
+     */
+    private async findNotifySignalInTranscript(
+        sessionId: string,
+        scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
+    ): Promise<{ status: string; at: number; note: string | null; seq?: number | null } | null> {
+        if (scanDepth === null) return (await this.deriveNotifyStateFromTranscriptChunked(sessionId))?.signal ?? null
+        const seqOrderIsArrivalOrder = this.store.messages.getMessageEpoch(sessionId) === 0
+        let depth = scanDepth
+        for (;;) {
+            const result = this.deriveNotifyStateFromTranscript(sessionId, depth)
+            if (seqOrderIsArrivalOrder && result.signal === null && result.boundaryAt !== null) return null
+            if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) {
+                return (await this.deriveNotifyStateFromTranscriptChunked(sessionId))?.signal ?? null
+            }
+            depth = Math.min(depth * 4, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        }
+    }
+
+    /**
+     * Derive both the surviving footer and its clear boundary from the
+     * transcript, each in the only domain that can order it (#1717).
+     *
+     * Two separate comparisons, deliberately not one sort:
+     *
+     *  - footer vs footer: both were stamped by the same agent runner inside
+     *    one transcript, so authorship time is authoritative between them.
+     *    Insertion `seq` is not — Claude replays an older footer after a newer
+     *    one and it lands at a HIGHER seq while being older in fact.
+     *  - footer vs reply: the footer's own timestamp is the runner's clock and
+     *    the reply's is the hub's, so no comparison between those is sound in
+     *    either direction. The footer's hub ARRIVAL is, because the boundary is
+     *    a hub stamp too. A position cannot serve: cancelling a queued row
+     *    frees its `seq` for reuse, and a merge renumbers one side's positions
+     *    into something synthetic rather than real.
+     *
+     * A single ordering key cannot satisfy both, which is why mixing hub
+     * invocation times with runner footer times could drop a blocker still
+     * visible in the transcript whenever the two clocks disagreed.
+     */
+    private deriveNotifyStateFromTranscript(
+        sessionId: string,
+        scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
+    ): DerivedNotifyState {
+        const scanned = scanDepth === null
+            ? this.store.messages.getAllMessages(sessionId)
+            : this.store.messages.getMessages(sessionId, scanDepth)
+        return this.deriveNotifyStateFromMessages(scanned)
+    }
+
+    /**
+     * Same derivation as `deriveNotifyStateFromTranscript`, but reading the
+     * full transcript in bounded pages with a yield between each rather
+     * than one synchronous `getAllMessages` decode (#1717 cold-review
+     * round 36). Only the startup backfill's unbounded fallback uses
+     * this — every other caller already bounds its own read depth or
+     * accepts paying for one full scan on a rare rewind, so there is no
+     * need to route them through an extra await.
+     *
+     * Each yield is a window for a concurrent change to invalidate a page
+     * already read — most importantly a rewind deleting a row, whose OWN
+     * reconciliation then correctly derives and writes state from the
+     * retained history while this scan's accumulated pages still contain
+     * the deleted row. Finishing anyway and returning its signal would
+     * let a caller that stamps it (the backfill) overwrite that correct,
+     * more recent write with one computed from data that no longer
+     * exists (#1717 cold-review round 36). `getMessageEpoch` is bumped by
+     * every rewind and merge, but ALSO by changes with nothing to do
+     * with notify state at all — cancelling a future-scheduled prompt,
+     * for one — which do no reconciliation of their own, so discarding
+     * unconditionally on any epoch change left a session with a
+     * genuinely unanswered footer sitting out of Blocked until the next
+     * restart's scan or a fresh live report. Retrying a bounded number of
+     * times absorbs exactly that case — a retry against an epoch a
+     * rewind already reconciled just recomputes the same correct answer
+     * reconciliation already wrote, so there is no harm in not knowing
+     * which kind of change it was.
+     */
+    private async deriveNotifyStateFromTranscriptChunked(sessionId: string): Promise<DerivedNotifyState | null> {
+        for (let attempt = 0; attempt <= NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES; attempt += 1) {
+            const result = await this.deriveNotifyStateFromTranscriptChunkedOnce(sessionId)
+            if (result !== null) return result
+        }
+        return null
+    }
+
+    /** One attempt of the scan `deriveNotifyStateFromTranscriptChunked` retries. */
+    private async deriveNotifyStateFromTranscriptChunkedOnce(sessionId: string): Promise<DerivedNotifyState | null> {
+        const epochBefore = this.store.messages.getMessageEpoch(sessionId)
+        const scanned: StoredMessage[] = []
+        let afterSeq = 0
+        for (;;) {
+            const page = this.store.messages.getMessagesPage(sessionId, afterSeq, NOTIFY_BACKFILL_CHUNK_SIZE)
+            if (page.length === 0) break
+            scanned.push(...page)
+            afterSeq = page[page.length - 1]!.seq
+            if (page.length < NOTIFY_BACKFILL_CHUNK_SIZE) break
+            await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        if (this.store.messages.getMessageEpoch(sessionId) !== epochBefore) return null
+        return this.deriveNotifyStateFromMessages(scanned)
+    }
+
+    private deriveNotifyStateFromMessages(scanned: StoredMessage[]): DerivedNotifyState {
+        // Position in the hub's arrival order, with `seq` breaking ties.
+        //
+        // The tie-break is not cosmetic: a Codex Desktop transcript carries no
+        // per-message timestamps, so the importer stamps every row with the
+        // same import time. Comparing arrival alone then made a transcript's
+        // FINAL message — an unanswered blocked footer — compare equal to the
+        // prompt that started it and read as already answered, so the
+        // conversation went missing from Blocked entirely. `seq` is the native
+        // transcript order for imported rows, which is exactly the information
+        // the timestamps lack.
+        const position = (message: StoredMessage): NotifyPosition =>
+            [messageReceivedAt(message), message.seq]
+        const atOrBefore = positionAtOrBefore
+
+        // Where the operator's most recent genuine reply sits. Only a reply the
+        // agent was actually given counts: a locally handled slash command has
+        // `invoked_at` stamped but answered nothing.
+        let boundary: NotifyPosition | null = null
+        let boundaryAt: number | null = null
+        for (const message of scanned) {
+            if (!isDeliveredOperatorReply(message)) continue
+            const here: NotifyPosition = [operatorReplyDeliveredAt(message), message.seq]
+            if (boundary === null || !atOrBefore(here, boundary)) {
+                boundary = here
+                boundaryAt = here[0]
+            }
+        }
+
+        // Reconstruct the author cutoff that live ingestion holds in
+        // `last_notify_cleared_author_at`.
+        //
+        // That cutoff is SESSION state, so a derivation that reads only the
+        // transcript cannot see it — and a rewind retaining both the reply and
+        // an older footer replay would hand back the replay that live
+        // ingestion had already rejected, reopening an answered turn. The
+        // transcript does carry the equivalent: any footer that arrived at or
+        // before the boundary belongs to a turn the reply superseded, so
+        // nothing authored at or before the newest of those can be current.
+        let authorCutoff: number | null = null
+        // Identities of the footers the boundary superseded. A Claude replay
+        // is the SAME footer stored a second time — same status, same note,
+        // same author timestamp — and it arrives after the reply, so neither
+        // arrival nor a strict author comparison can reject it. Identity can.
+        // This is what keeps the strict comparison below safe: equal author
+        // times are accepted for a genuinely new footer (an untimestamped
+        // import synthesizes one timestamp for every row) but refused for an
+        // exact duplicate of something already answered.
+        const supersededIdentities = new Set<string>()
+        const identity = notifySignalIdentity
+        const footers: Array<{
+            signal: { status: string; at: number; note: string | null }
+            position: NotifyPosition
+            identity: string
+        }> = []
+        for (const message of scanned) {
+            const signal = extractSessionNotifySignal(message.content, message.createdAt)
+            if (!signal) continue
+            const here = position(message)
+            footers.push({ signal, position: here, identity: identity(message, signal) })
+            if (boundary !== null && atOrBefore(here, boundary)) {
+                if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
+                supersededIdentities.add(identity(message, signal))
+            }
+        }
+
+        // The newest footer the boundary does not already answer. Eligibility
+        // is decided on arrival order (same clock as the boundary) and on the
+        // author cutoff (same clock as the other footers); which of the
+        // eligible ones is newest is decided on AUTHOR time.
+        let best: {
+            signal: { status: string; at: number; note: string | null }
+            position: NotifyPosition
+            identity: string
+        } | null = null
+        for (const footer of footers) {
+            if (boundary !== null && atOrBefore(footer.position, boundary)) continue
+            // STRICTLY older, not "at or older". An untimestamped Codex
+            // Desktop import synthesizes one timestamp for every row, so an
+            // earlier turn's footer sets a cutoff EQUAL to the final footer's
+            // author time — and `<=` then discarded a blocker that is still
+            // unanswered and is the last thing in the transcript. Where the
+            // author clock cannot discriminate, position already has: this
+            // footer is after the boundary. A genuine replay is strictly
+            // older than the footer it duplicates, so `<` still rejects it.
+            if (authorCutoff !== null && footer.signal.at < authorCutoff) continue
+            // An exact duplicate of a footer the reply already answered.
+            if (supersededIdentities.has(footer.identity)) continue
+            if (best === null
+                || footer.signal.at > best.signal.at
+                || (footer.signal.at === best.signal.at && !atOrBefore(footer.position, best.position))) {
+                best = footer
+            }
+        }
+        return {
+            signal: best === null ? null : { ...best.signal, receivedAt: best.position[0], identity: best.identity },
+            boundaryAt,
+            boundaryPosition: boundary,
+            authorCutoff
+        }
+    }
+
+    /**
+     * Reconcile the persisted notify signal after history truncation (#1717).
+     *
+     * A rewind can delete the very message whose footer is driving the blocked
+     * chrome. Nothing else repairs that: a Codex rollback does not start a new
+     * turn, so the clear-on-new-turn transition never fires, and the next
+     * refresh simply re-reads the stale columns.
+     */
+    private reconcileNotifySignalAfterTruncate(sessionId: string): void {
+        // Derive FIRST, then write the signal and its boundary together.
+        //
+        // Clearing and restoring as two steps made the restore fail its own
+        // check: the clear stamps the boundary at `now`, and the retained
+        // footer predates that, so a session whose retained history still ends
+        // blocked dropped out of the Blocked section entirely. After a
+        // truncation the transcript is the truth, not arrival order.
+        const session = this.sessionCache.getSession(sessionId)
+        if (!session) return
+        // Scan ALL retained history. Any fixed window is wrong here: a miss
+        // does not delay the signal, it writes null and drops the session out
+        // of Blocked while its transcript still ends unanswered. Rewind is
+        // rare, so the full read is affordable.
+        // Scope the boundaries to the surviving transcript too. They were left
+        // describing deleted history, and the clear's MAX meant no later
+        // delivery could lower them again — so after a rewind the session
+        // could reject every genuine footer it went on to emit.
+        const retained = this.deriveNotifyStateFromTranscript(sessionId, null)
+        this.sessionCache.replaceNotifyAfterTruncate(
+            sessionId,
+            retained.signal,
+            retained.boundaryAt ?? 0,
+            retained.authorCutoff
+        )
+    }
+
+    /**
+     * Re-derive the blocked signal after importing a transcript (#1717).
+     *
+     * An import replays historical rows through live ingestion, which saves
+     * each footer as it passes but never clears one: an imported reply does
+     * not go through the CLI delivery callback, so nothing marks the footer it
+     * answered as answered. The conversation entered Blocked on a footer its
+     * own transcript closes.
+     *
+     * The ordinary derivation is correct here, because an imported row carries
+     * the transcript's own time in BOTH `received_at` and `invoked_at` — so
+     * its footers and its replies are directly comparable, exactly as live
+     * rows are in the hub's clock. Only the one-shot re-derivation is needed.
+     */
+    reconcileNotifySignalAfterImport(sessionId: string): void {
+        if (!this.sessionCache.getSession(sessionId)) return
+        const derived = this.deriveNotifyStateFromTranscript(sessionId, null)
+        this.sessionCache.replaceNotifyAfterTruncate(
+            sessionId,
+            derived.signal,
+            derived.boundaryAt ?? 0,
+            derived.authorCutoff
+        )
+    }
+
+    /**
+     * Compute the blocked/notify projection across a Codex Desktop
+     * duplicate-session merge group, from every session's OWN untouched
+     * pre-merge messages (#1717). Does NOT commit the result — see
+     * `applyReconciledNotifyState`, which a caller must invoke AFTER the
+     * merge finishes touching the transcript, not before.
+     *
+     * Each session's own signal is derived independently, via the ordinary
+     * SINGLE-session derivation — never combined across sessions on a raw
+     * timestamp. A Codex Desktop import carries NO per-row timestamp at all;
+     * every row of one import batch is stamped with that import's OWN wall
+     * clock moment, which can land arbitrarily far after (or before) a
+     * live session's real activity on the SAME thread. Comparing "latest by
+     * hub arrival" across sessions therefore compares two numbers that do
+     * not mean the same thing, and an import whose own transcript genuinely
+     * ends blocked can beat a live session that already answered the exact
+     * same footer, purely because the import happened to run later in
+     * wall-clock terms than the live reply did.
+     *
+     * What IS sound across sessions is CONTENT: if session A's own
+     * self-consistent timeline shows a reply answering a footer with a given
+     * status+note, that fact holds regardless of what any OTHER session's
+     * copy of the same footer is stamped with. So a session's own blocked
+     * signal is overridden (treated as already answered) when ANY session
+     * in the group — using only ITS OWN clock, full tiebreak included — shows
+     * that same status+note at or before ITS OWN boundary. Dropping the seq
+     * tiebreak here (comparing bare `messageReceivedAt` numbers) reopens
+     * exactly the bug the tiebreak exists to prevent: an untimestamped
+     * import stamps its initiating prompt and its own still-open footer with
+     * the SAME arrival time, so a bare `<=` reads the footer as "at or
+     * before" the prompt's own position and misreads it as answered by it.
+     *
+     * Among whatever's left unresolved, the representative is picked by the
+     * SAME deterministic order the merge already sorts its sessions into
+     * (most messages, then newest `updatedAt`, then session id) — preferring
+     * canonical's own signal, falling back to the first surviving duplicate
+     * in that order. This is the exact order the row-dedup loop in the merge
+     * processes sources in, so the chosen signal and whichever row the
+     * content-dedup happens to keep are never pointing at different events.
+     *
+     * `sessionIds` MUST already be in that order — this function trusts the
+     * caller's sort (`survivors[0]`) rather than re-deriving it, so passing
+     * an arbitrary order silently changes which signal represents the
+     * group, with nothing here to catch it.
+     *
+     * The winner's own dismissal is SNAPSHOTTED here, not transferred
+     * here: when the winner is a source about to be deleted, its ack
+     * keys only exist before the merge removes that session, so there is
+     * no later point left to READ them from — but the WRITE, like
+     * canonical's own strip below, is deferred to
+     * `applyReconciledNotifyState` (returned as `pendingAckTransfer`),
+     * for the same reason: writing it immediately committed the merge
+     * even when the caller's own later steps refused it. Applying the
+     * strip BEFORE the transfer there, in that fixed order, is what
+     * keeps the two from clobbering each other when both apply to the
+     * SAME coincidental key (#1717 cold-review round 36) — see the
+     * comment where `pendingAckTransfer` is computed, below.
+     */
+    computeNotifyStateAcrossDuplicateSessions(
+        // Caller's deterministic merge order (most messages, newest
+        // `updatedAt`, then session id) — canonical first. See the doc
+        // comment above; this function does not re-sort.
+        sessionIds: string[],
+        canonicalSessionId: string,
+        namespace: string
+    ): {
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+        boundaryAt: number | null
+        authorCutoff: number | null
+        /** Computed but not yet applied — see `applyReconciledNotifyState`
+         *  (#1717 cold-review round 36). `null` when canonical's own
+         *  dismissal needs no change. */
+        pendingCanonicalAckEdit:
+            | { kind: 'clear' }
+            | { kind: 'set'; at: number; reason: string; keys: string[] }
+            | null
+        /** Winner's own ack, snapshotted before the merge can delete that
+         *  session, for `applyReconciledNotifyState` to transfer onto
+         *  canonical AFTER `pendingCanonicalAckEdit` above — applying the
+         *  strip and the transfer in that order is what keeps a
+         *  winningKey the winner legitimately owns from being removed by
+         *  a strip computed before the transfer added it back (#1717
+         *  cold-review round 36). `null` when the winner IS canonical
+         *  (nothing to transfer) or has nothing to transfer.
+         */
+        pendingAckTransfer: {
+            fromSessionId: string
+            winningKey: string
+            sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        } | null
+    } {
+        let pendingCanonicalAckEdit: {
+            kind: 'clear'
+        } | {
+            kind: 'set'
+            at: number
+            reason: string
+            keys: string[]
+        } | null = null
+        let pendingAckTransfer: {
+            fromSessionId: string
+            winningKey: string
+            sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        } | null = null
+        const perSession = sessionIds.map((sessionId) => ({
+            sessionId,
+            ackKeys: this.store.sessions.getSessionByNamespace(sessionId, namespace)?.blockedAckKeys ?? [],
+            derived: this.deriveNotifyStateFromTranscript(sessionId, null)
+        }))
+
+        // No cross-session "already resolved" check (#1717 cold-review
+        // round 31) — there used to be one here, matching a candidate's
+        // signal against a SIBLING's transcript by status+note CONTENT.
+        // Content equality is not evidence the two occurrences are the
+        // SAME real event: the self-exclusion fix (round 29) already
+        // proved recurring identical text is a real pattern, not
+        // hypothetical, and nothing stops the SAME pattern splitting
+        // across two duplicate sessions' independently-synced histories
+        // instead of within one. Matching would need a stable cross-copy
+        // identity to be sound, and #1717 (filed as hapi#2577) traced that
+        // none exists today for any flavor's live-vs-imported pairing —
+        // the dominant real scenario this code has to handle.
+        //
+        // Given that, the only safe default is to decline: a session's own
+        // self-consistent derivation (which DOES use real identity for its
+        // own within-session ordering) is trusted as-is, full stop. The
+        // cost is a dismissal legitimately recorded on a sibling session
+        // occasionally not carrying across the merge — an answered blocker
+        // stays visible until something touches it directly. That is the
+        // safe direction to be wrong in; the alternative (matching by
+        // content) can hide a genuinely unanswered blocker instead, which
+        // is the failure this entire subsystem exists to prevent.
+        const survivors = perSession.filter((source) => source.derived.signal !== null)
+        // When survivors report DIFFERENT content, the representative is
+        // whichever one's signal is newest by author time, not whichever
+        // sorts first in the merge's canonical-selection order (most
+        // messages, newest updatedAt) — that order answers "which
+        // session's OTHER metadata to keep," a different question from
+        // "which blocker is most current" (#1717 cold-review round 32). A
+        // session can have fewer messages and still be reporting the
+        // genuinely later real episode; picking the first survivor in
+        // merge order silently preferred an older blocker from a longer
+        // duplicate over a newer one from a shorter sibling.
+        //
+        // But when every survivor reports the IDENTICAL status+note, author
+        // time stops being a safe tie-break: an untimestamped Codex import
+        // stamps every row with the import's OWN wall-clock moment, not a
+        // real conversation timestamp (#1717 cold-review round 25's test
+        // scenario — two projections of the SAME event, each a duplicate's
+        // own import batch artifact). Comparing those as if "later" meant
+        // "more current" would just be cross-session content+timestamp
+        // matching again, wearing a tie-break's clothes. Identical content
+        // keeps the deterministic merge order instead — the question is
+        // genuinely undecidable from the data, same reasoning as declining
+        // to resolve by content above, so pick the SAME default that
+        // reasoning already settled on.
+        //
+        // Picking by author time across DIFFERENT content is itself only
+        // safe between two signals of the SAME polarity — two blockers, or
+        // two non-blocking reports. Between a blocked survivor and a
+        // non-blocking one it reopens the exact question round 31 declined
+        // to answer by content, just dressed as a timestamp comparison: an
+        // untimestamped import stamps its last row with the IMPORT's own
+        // wall-clock moment, which can land after a live session's
+        // genuinely earlier blocked report in raw numeric terms while the
+        // import's real episode is actually OLDER — a later number does
+        // not mean it actually resolved the other session's blocker
+        // (#1717 cold-review round 33). Restrict the pool to blocked
+        // survivors whenever any exist; a non-blocking report only wins
+        // when nothing survived blocked.
+        //
+        // "Blocked" means any status the list itself treats as a blocker
+        // (`stalled`, `needs_decision`, ... — not just the literal string
+        // `blocked`), and a survivor whose OWN session already dismissed
+        // that exact signal does not count as an unresolved one either
+        // (#1717 cold-review round 34) — otherwise a newer, already-
+        // acknowledged report could still outrank a distinct, genuinely
+        // unresolved blocker from a sibling purely by author time, and a
+        // live session reporting `stalled` (true but not literally
+        // "blocked") lost to a stale import's `done` for the same reason
+        // round 33 fixed for the literal status.
+        const unresolvedBlockedSurvivors = survivors.filter((source) => {
+            const signal = source.derived.signal!
+            if (!isBlockedNotifyStatus(signal.status)) return false
+            return !source.ackKeys.includes(notifyBlockerKey(signal.at))
+        })
+        const pool = unresolvedBlockedSurvivors.length > 0 ? unresolvedBlockedSurvivors : survivors
+        const distinctContents = new Set(
+            pool.map((source) => `${source.derived.signal!.status} ${source.derived.signal!.note ?? ''}`)
+        )
+        const winner = distinctContents.size <= 1
+            ? (pool[0] ?? null)
+            : pool.reduce<typeof pool[number] | null>(
+                (latest, candidate) => (
+                    latest === null || candidate.derived.signal!.at > latest.derived.signal!.at
+                ) ? candidate : latest,
+                null
+            )
+
+        if (winner && winner.derived.signal !== null) {
+            const winningKey = notifyBlockerKey(winner.derived.signal.at)
+            // `notifyBlockerKey` is a function of the timestamp alone, so a
+            // DISTINCT footer that happens to share CANONICAL's own author
+            // time with something canonical already dismissed produces the
+            // SAME key — exactly the untimestamped-import coincidence round
+            // 25 already established happens in practice. Left untouched,
+            // canonical's stale dismissal of its OWN (different) footer
+            // would silently suppress the winner's unrelated one on the
+            // web side, which only ever sees keys, never content (#1717
+            // cold-review round 36). Strip it first, before anything else
+            // runs: canonical's own derivation is the one piece of content
+            // identity actually available here to tell the two apart.
+            const canonicalEntry = perSession.find((source) => source.sessionId === canonicalSessionId)
+            const canonicalSignal = canonicalEntry?.derived.signal ?? null
+            // A reply can answer canonical's OWN footer between the
+            // dismissal and this merge, leaving `canonicalSignal` null —
+            // its transcript derives nothing current — while the stale
+            // key sticks around (#1717 cold-review round 36, the gap in
+            // the first pass at this exact fix: requiring a CURRENT
+            // canonical signal to differ from the winner's meant an
+            // ALREADY-ANSWERED canonical footer had nothing to compare
+            // against and the key survived unexamined). Default to
+            // stripping a colliding key; only a canonical signal whose
+            // IDENTITY — not just its displayed content — matches the
+            // winner's is positive evidence the key is actually FOR the
+            // surviving occurrence, not a coincidence. Content equality
+            // alone is not identity: two footers can share every
+            // displayed field (status, note, author time) while a native
+            // message id proves they are genuinely distinct occurrences
+            // (the second pass at this fix compared content and still
+            // missed exactly that case — #1717 cold-review round 36).
+            // `notifySignalIdentity` already prefers that id when one
+            // exists, falling back to content only when it does not, so
+            // comparing identities subsumes the content comparison for
+            // the one case content comparison is actually sound in.
+            const canonicalAckKeyIsForWinner = canonicalSignal !== null
+                && canonicalSignal.identity === winner.derived.signal.identity
+            const staleCollision = !canonicalAckKeyIsForWinner
+                && (canonicalEntry?.ackKeys ?? []).includes(winningKey)
+            if (staleCollision && canonicalEntry) {
+                const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)
+                const canonicalStored = this.store.sessions.getSessionByNamespace(canonicalSessionId, namespace)
+                if (canonicalStored?.blockedAckAt != null) {
+                    // Computed here, but NOT written here — see
+                    // `pendingCanonicalAckEdit` below and this function's own
+                    // "NOT committed yet" convention for `signal` (#1717
+                    // cold-review round 36). Writing immediately committed
+                    // the strip even when the caller's own merge later
+                    // refused (e.g. source deletion blocked on an
+                    // unconfirmed resume) — the canonical footer could then
+                    // reappear on a cache refresh with no replacement ever
+                    // actually applied, because nothing rolled the strip
+                    // back when the merge it was computed for did not
+                    // happen.
+                    pendingCanonicalAckEdit = sanitizedKeys.length === 0
+                        ? { kind: 'clear' }
+                        : {
+                            kind: 'set',
+                            at: canonicalStored.blockedAckAt,
+                            reason: canonicalStored.blockedAckReason ?? '',
+                            keys: sanitizedKeys
+                        }
+                }
+            }
+
+            // Only the WINNER's own acknowledgement ever transfers — never
+            // a sibling's, even one whose content happens to match (#1717
+            // cold-review round 31, same reasoning as declining the
+            // cross-session resolve above). The winner's own ack is the
+            // one case identity is actually certain: it is the session's
+            // own acknowledgement of its own signal, by construction, not
+            // a content match across two distinct objects.
+            //
+            // Snapshotted here, not transferred here (#1717 cold-review
+            // round 36): when canonical answered its OWN dismissed footer
+            // (making `staleCollision` strip that key above) and the
+            // winner is a DISTINCT, ALSO-dismissed footer sharing that
+            // same coincidental key, writing the transfer eagerly — union
+            // merging the winner's key into canonical's keys immediately
+            // — and the strip as a separately-computed, deferred
+            // snapshot of canonical's PRE-transfer keys raced each other:
+            // applying the stale snapshot after the eager transfer wiped
+            // out the very key the transfer had just legitimately added.
+            // Reading the winner's ack now (before a source winner can be
+            // deleted) but applying both in the fixed order strip-then-
+            // transfer in `applyReconciledNotifyState` is what keeps them
+            // from clobbering each other regardless of which one (if
+            // either) actually has something to do.
+            if (winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0) {
+                const winnerStored = this.store.sessions.getSessionByNamespace(winner.sessionId, namespace)
+                if (winnerStored) {
+                    pendingAckTransfer = {
+                        fromSessionId: winner.sessionId,
+                        winningKey,
+                        sourceSnapshot: {
+                            blockedAckAt: winnerStored.blockedAckAt,
+                            blockedAckKeys: winnerStored.blockedAckKeys,
+                            blockedAckReason: winnerStored.blockedAckReason
+                        }
+                    }
+                }
+            }
+        }
+
+        return {
+            signal: winner?.derived.signal ?? null,
+            boundaryAt: winner?.derived.boundaryAt ?? Date.now(),
+            authorCutoff: winner?.derived.authorCutoff ?? null,
+            pendingCanonicalAckEdit,
+            pendingAckTransfer
+        }
+    }
+
+    /**
+     * Commit a projection already computed by
+     * `computeNotifyStateAcrossDuplicateSessions` (#1717).
+     *
+     * MUST run AFTER the merge finishes copying and emitting appended
+     * transcript rows, never before: `emitImportedMessageEvents` replays
+     * each copied row through live ingestion
+     * (`SyncEngine.handleRealtimeEvent`'s `message-received` branch), which
+     * unconditionally overwrites the session's notify signal from whatever
+     * footer content that ONE row happens to carry — with no knowledge that
+     * a correct, already-computed reconciliation already accounted for it.
+     * Replaying a copied REPLY never undoes that (an imported row never goes
+     * through the delivery-confirmation callback a real reply does), so an
+     * answered blocker could resurface as blocked purely from replaying its
+     * own already-resolved footer back through the live path. Committing
+     * the precomputed projection last makes it the final word regardless of
+     * what the replay touched.
+     *
+     * Also applies `pendingCanonicalAckEdit` when present, for the same
+     * reason and at the same point: a caller must not reach here unless
+     * the merge it was computed for actually succeeded (#1717 cold-review
+     * round 36).
+     */
+    applyReconciledNotifyState(
+        sessionId: string,
+        namespace: string,
+        computed: {
+            signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+            boundaryAt: number | null
+            authorCutoff: number | null
+            pendingCanonicalAckEdit?:
+                | { kind: 'clear' }
+                | { kind: 'set'; at: number; reason: string; keys: string[] }
+                | null
+            pendingAckTransfer?: {
+                fromSessionId: string
+                winningKey: string
+                sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+            } | null
+        }
+    ): void {
+        this.sessionCache.replaceNotifyAfterTruncate(
+            sessionId,
+            computed.signal,
+            computed.boundaryAt ?? Date.now(),
+            computed.authorCutoff
+        )
+        if (computed.pendingCanonicalAckEdit?.kind === 'clear') {
+            this.store.sessions.clearSessionBlockedAck(sessionId, namespace)
+        } else if (computed.pendingCanonicalAckEdit?.kind === 'set') {
+            const edit = computed.pendingCanonicalAckEdit
+            this.store.sessions.setSessionBlockedAck(sessionId, {
+                at: edit.at,
+                reason: edit.reason,
+                keys: edit.keys
+            }, namespace)
+        }
+        // Strip BEFORE transfer, never the reverse: both can touch the
+        // SAME coincidental key when canonical answered its own dismissed
+        // footer and the winner is a distinct, also-dismissed footer
+        // sharing that key. Applying the strip first, against canonical's
+        // pre-transfer keys, then letting the transfer's own fresh read
+        // union the winner's keys back in — reading canonical's keys
+        // AFTER the strip rather than before — is what keeps the winner's
+        // legitimate key from being removed by a strip that was computed
+        // before the transfer added it (#1717 cold-review round 36).
+        if (computed.pendingAckTransfer) {
+            const transfer = computed.pendingAckTransfer
+            this.transferBlockedAck(
+                transfer.fromSessionId,
+                sessionId,
+                namespace,
+                new Map([[transfer.winningKey, transfer.winningKey]]),
+                transfer.sourceSnapshot
+            )
+        }
     }
 
     private resolveOnlineMachineForSession(
@@ -779,7 +1732,8 @@ export class SyncEngine {
         }
 
         const metadata = access.session.metadata
-        if (metadata?.flavor !== 'cursor' || !metadata.path || !metadata.cursorSessionId) {
+        const nativeSessionId = getNativeSessionId(metadata, metadata?.flavor)
+        if (getNativeChatStore(metadata?.flavor) !== 'cursor' || !metadata?.path || !nativeSessionId) {
             return {
                 type: 'error',
                 message: 'Cursor resume metadata is unavailable',
@@ -800,7 +1754,7 @@ export class SyncEngine {
             const status = await this.rpcGateway.getCursorChatStoreStatus(
                 targetMachine.id,
                 metadata.path,
-                metadata.cursorSessionId,
+                nativeSessionId,
                 metadata.homeDir
             )
             return { type: 'success', status }
@@ -1159,7 +2113,13 @@ export class SyncEngine {
                     event.message.createdAt
                 )
                 if (notifySignal) {
-                    this.sessionCache.setSessionLastNotify(session.id, notifySignal)
+                    // Hub arrival is what the delivery boundary is compared
+                    // against — the footer's own timestamp is the runner's
+                    // clock, and a position is reusable and merge-renumbered.
+                    this.sessionCache.setSessionLastNotify(session.id, {
+                        ...notifySignal,
+                        receivedAt: messageReceivedAt(event.message)
+                    })
                 }
 
                 try {
@@ -2116,6 +3076,22 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     /** Move outliving jobs + redirects onto another session (pre-delete). */
     transferAttachedJobs(fromSessionId: string, toSessionId: string, namespace: string): void {
         this.sessionCache.transferAttachedJobs(fromSessionId, toSessionId, namespace)
+    }
+
+    /** The next turn is maintenance, so it must not clear the footer (#1717). */
+    markMaintenanceTurn(sessionId: string): void {
+        this.sessionCache.markMaintenanceTurn(sessionId)
+    }
+
+    /** Carry a dismissal across a merge that copies messages itself (#1717). */
+    transferBlockedAck(
+        fromSessionId: string,
+        toSessionId: string,
+        namespace: string,
+        notifyKeyRemap?: ReadonlyMap<string, string>,
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+    ): void {
+        this.sessionCache.transferBlockedAck(fromSessionId, toSessionId, namespace, notifyKeyRemap, sourceSnapshot)
     }
 
     /** Shared REST/SSE watermark allocator for attachedJob patches. */
@@ -3227,6 +4203,83 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
+        // #2966 Variant A: correct stale blocked self-reports when a cited
+        // blocker has cleared. Same tick piggyback as keepalive-idle — no
+        // new scheduler. Status correction only; never auto-resumes.
+        void this.reconcileBlockerResolutions()
+    }
+
+    /**
+     * Read-side blocker-resolution sweep (#2966 Variant A).
+     *
+     * Parses existing notify prose, checks live GitHub / peer state, and
+     * acknowledges via the existing blocked-ack path when every parsed
+     * reference is confidently resolved. Does not persist a durable blocker
+     * reference (no schema) and does not wake the session.
+     *
+     * Piggybacked on the inactivity tick (same comment at expireInactive) —
+     * not a logical part of expiry, shares the 5s cadence to avoid a second
+     * timer. Per-session checks are minutes-scale; see blockerResolution.ts
+     * rate-limit math. Auto-clear reasons use the `auto-resolved:` prefix so
+     * they stay distinguishable from operator acks (known Variant A limit).
+     */
+    private async reconcileBlockerResolutions(): Promise<void> {
+        if (this.blockerResolutionStopped) return
+        if (!isBlockerResolutionEnabled()) return
+        const state = this.blockerResolutionSweepState
+        // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
+        // make no outbound GitHub requests. Peer clears stay ungated.
+        // Tests may fire expireInactive before createConfiguration(); match the
+        // setting default (off) rather than throwing mid-suite.
+        let githubChecksEnabled = false
+        try {
+            githubChecksEnabled = getConfiguration().githubPrAwareness
+        } catch {
+            githubChecksEnabled = false
+        }
+        try {
+            await runBlockerResolutionSweep({
+                sessions: this.sessionCache.getSessions(),
+                state,
+                // Peer-only: 15m. With awareness on: 60m (anonymous 60/h).
+                intervalMs: blockerResolutionCheckIntervalMs({ githubChecksEnabled }),
+                deps: {
+                    githubChecksEnabled,
+                    // 403/429 → rate_limited; the sweep stamps
+                    // state.githubRateLimitedUntil (30m backoff) and fails closed.
+                    // Always-anonymous issue GET — no credential in Variant A.
+                    fetchGithubIssue: createGithubIssueFetcher({
+                        repoLastNetworkAt: state.repoLastNetworkAt
+                    }),
+                    // Namespace-required port — prose-named peer ids must not
+                    // cross namespace boundaries (confused deputy).
+                    getSession: (sessionId, namespace) =>
+                        this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                },
+                getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
+                applyClearance: (clearance) => {
+                    // Teardown guard: the sweep may have been awaiting a GitHub
+                    // or peer check while stop() ran, so re-check here as well as
+                    // on entry — this is the point that would write to a closed
+                    // store, and the await window sits between the two checks.
+                    if (this.blockerResolutionStopped) return false
+                    // Ordering guard: never ack a session that has already
+                    // left the blocking footer we evaluated against.
+                    const current = this.sessionCache.getSession(clearance.sessionId)
+                    if (!sessionStillHasBlocker(current, clearance)) return false
+                    const ack = this.acknowledgeSessionBlocked(
+                        clearance.sessionId,
+                        clearance.reason,
+                        clearance.observedAt,
+                        clearance.observedKey,
+                        'hub'
+                    )
+                    return ack != null
+                }
+            })
+        } catch (error) {
+            console.error('[blocker-resolution] sweep failed', error)
+        }
     }
 
     /**
@@ -3581,7 +4634,17 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 { touchUpdatedAt: false })
             this.sessionCache.refreshSession(actualSessionId)
         }
-        this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
+        // A future-scheduled message is deliberately withheld from the CLI by
+        // `MessageService.sendMessage`, so the agent has not been given the
+        // reply yet. Marking it queued would start a thinking turn that nothing
+        // ends, and (#1717) clear the blocked footer for a blocker the operator
+        // has not actually answered — cancelling the schedule would leave it
+        // erased. The matured-scheduled path marks it queued when it really is.
+        const futureScheduled = typeof payload.scheduledAt === 'number'
+            && payload.scheduledAt > Date.now()
+        if (!futureScheduled) {
+            this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
+        }
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
         // Hub-side queued prompt sets thinking=true before CLI keepalive — reset
         // A6.5 continuous-idle here too, not only on the rising-edge alive (#360 P2).
@@ -3855,7 +4918,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     private async waitForExactNativeForkBound(
         childId: string,
         expectedNativeSessionId: string,
-        metadataKey: 'grokSessionId' | 'piSessionId' | 'opencodeSessionId' | 'codexSessionId',
+        metadataKey: NativeSessionIdField,
         requireSessionReady: boolean,
         timeoutMs: number = 60_000
     ): Promise<boolean> {
@@ -4529,7 +5592,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // reject when a turn completes in between, so the token never pins
             // a tail the sampled cut does not cover (same guard as the
             // OpenCode rewind reservation).
-            const fingerprintBefore = createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+            const fingerprintBefore = hashOpenCodeRewindTranscript(rows)
             try {
                 nativeCut = await this.rpcGateway.previewForkBoundary(sessionId,
                     mode === 'message' ? { mode, messageLocalId } : { mode })
@@ -4537,7 +5600,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 return { type: 'error', message: error instanceof Error ? error.message : String(error) }
             }
             rows = this.store.messages.getAllMessages(sessionId)
-            if (createHash('sha256').update(JSON.stringify(rows)).digest('hex') !== fingerprintBefore) {
+            if (hashOpenCodeRewindTranscript(rows) !== fingerprintBefore) {
                 return { type: 'error', message: 'The source conversation changed while the preview was prepared; try again' }
             }
         }
@@ -4710,18 +5773,19 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     .filter(([localId]) => copiedLocalIds.has(localId))
             )
         }
+        const nativeIdField = getNativeSessionIdField(flavor)
         if (flavor === 'codex') {
-            childMetadata.codexSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'opencode') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
         } else if (flavor === 'grok') {
-            childMetadata.grokSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'pi') {
-            childMetadata.piSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'claude') {
             // Child will bind the forked Claude id after --fork-session starts.
-            childMetadata.claudeSessionId = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
         }
 
         // A Pi native fork already carries the branch's authoritative model and
@@ -4754,7 +5818,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     createdAt: message.createdAt,
                     localId: message.localId,
                     invokedAt: message.invokedAt,
-                    scheduledAt: message.scheduledAt
+                    scheduledAt: message.scheduledAt,
+                    // Carried, not dropped: without these, a copied footer's
+                    // position is judged on `createdAt` (the runner's own
+                    // clock) instead of real hub arrival, which can place a
+                    // slow-to-report footer "before" the prompt that
+                    // actually preceded its arrival and read it as already
+                    // answered (#1717 cold-review round 34).
+                    receivedAt: message.receivedAt,
+                    agentDelivered: message.agentDelivered
                 }))
             )
             this.sessionCache.rebuildTodosFromTranscript(childId)
@@ -4802,7 +5874,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // bound to the exact forked native id.
             if (flavor === 'grok') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'grokSessionId', false
+                    childId, rpcResult.nativeSessionId, nativeIdField, false
                 )
                 if (!bound) {
                     throw new Error('Grok fork could not load the forked native session')
@@ -4811,7 +5883,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
             if (flavor === 'pi') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'piSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('Pi fork could not load the exact native session before ready')
@@ -4823,7 +5895,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 // initialize, so only the validated session-ready fence proves
                 // the forked native session actually loaded.
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'opencodeSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('OpenCode fork could not load the forked native session')
@@ -5010,6 +6082,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
         this.scrubHistoryLocators(sessionId, namespace)
         this.sessionCache.rebuildTodosFromTranscript(sessionId)
+        this.reconcileNotifySignalAfterTruncate(sessionId)
         this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
         this.eventPublisher.emit({
             type: 'messages-invalidated',
@@ -5249,7 +6322,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             workerId: metadata.opencodeWorkerId, workerPid: metadata.opencodeWorkerProcess.pid, workerStartMarker: metadata.opencodeWorkerProcess.startMarker,
             requestedLocalId: localId, nativeMessageId, cutoffSeq: boundary.seq,
             sourceEpoch: this.store.messages.getMessageEpoch(session.id), sourceMaxSeq: Math.max(0, ...messages.map(m => m.seq)),
-            sourceTranscriptHash: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
+            sourceTranscriptHash: hashOpenCodeRewindTranscript(messages),
             reservationVersion: current.metadataVersion + 1, phase: 'reserved' }
         // Durable reservation before the first native/RPC await. No generic
         // metadata retry can reserve against a different source version.
@@ -5297,7 +6370,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 const rows = this.store.messages.getAllMessages(sessionId)
                 const hubBoundary = rows.find(m => m.localId === op.requestedLocalId && m.seq === op.cutoffSeq && m.invokedAt != null)
                 if (this.store.messages.getMessageEpoch(sessionId) !== op.sourceEpoch
-                    || createHash('sha256').update(JSON.stringify(rows)).digest('hex') !== op.sourceTranscriptHash
+                    || hashOpenCodeRewindTranscript(rows) !== op.sourceTranscriptHash
                     || Math.max(0, ...rows.map(m => m.seq)) !== op.sourceMaxSeq
                     || !hubBoundary
                     || this.store.messages.getUninvokedLocalMessages(sessionId).length) throw new Error('OpenCode source transcript changed')
@@ -5335,6 +6408,11 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             if (invalidated) {
                 const todos = this.store.messages.getAllMessages(sessionId).map(m => extractTodoWriteTodosFromMessageContent(m.content)).filter(Boolean).at(-1) ?? null
                 this.store.sessions.replaceSessionTodos(sessionId, todos, namespace)
+                // OpenCode rewinds here rather than through
+                // `truncateHubTranscriptFrom`, so it needs the same notify
+                // reconcile: a rollback starts no new turn, and the refresh
+                // below would otherwise restore the deleted footer's signal.
+                this.reconcileNotifySignalAfterTruncate(sessionId)
             }
             return next
         })
@@ -5981,6 +7059,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
+            museaiMode?: MuseaiOperatingMode
             autoBridgeTransientModelErrors?: boolean
             copilotAgentMode?: CopilotAgentMode
         }
@@ -6009,6 +7088,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
                 copilotAgentMode?: Session['copilotAgentMode']
+                museaiMode?: Session['museaiMode']
             }
         }
         if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
@@ -6052,7 +7132,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
         /** Leader of the group the new session joins (spawn_peer). */
-        groupLeaderId?: string
+        groupLeaderId?: string,
+        museaiMode?: MuseaiOperatingMode
     ): ReturnType<RpcGateway['spawnSession']> {
         // Fresh machine spawns historically omitted existingSessionId, so
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
@@ -6109,7 +7190,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 startingMode,
                 undefined,
                 preallocated ? allocatedSessionId : undefined,
-                resumeSessionAt
+                resumeSessionAt,
+                museaiMode
             )
         } catch (error) {
             // Ambiguous post-dispatch failure — keep the stub (child may exist).
@@ -6609,27 +7691,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             return null
         }
 
+        // Only the resolved flavor's declared id is honored; a stale id from
+        // another flavor cannot become this session's resume target.
         const flavor = this.resolveFlavor(session)
-        if (flavor === 'codex') {
-            return metadata.codexSessionId ?? this.recoverCodexSessionIdFromMessages(session.id, namespace)
-        }
-        if (flavor === 'gemini') return metadata.geminiSessionId ?? null
-        if (flavor === 'opencode') return metadata.opencodeSessionId ?? null
-        if (flavor === 'grok') return metadata.grokSessionId ?? null
-        if (flavor === 'agy') return metadata.agySessionId ?? null
-        if (flavor === 'cursor') return metadata.cursorSessionId ?? null
-        if (flavor === 'kimi') return metadata.kimiSessionId ?? null
-        if (flavor === 'copilot') return metadata.copilotSessionId ?? null
-        if (flavor === 'pi') return metadata.piSessionId ?? null
-        // The official DSH ACP server creates fresh sessions only; never fall
-        // through to a stale Claude id and advertise a false resume path.
-        // Upstream now returns the recorded DSH id when there is one, which
-        // honours that same rule — the guard was against the CLAUDE fallthrough,
-        // not against DSH resume — and adds the native resume the fork's
-        // `return null` silently refused.
-        if (flavor === 'dsh') return metadata.dshSessionId ?? null
+        const nativeId = getNativeSessionId(metadata, flavor)
+        if (nativeId !== undefined) return nativeId
 
-        return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
+        const recovery = getNativeIdRecoverySource(flavor)
+        if (recovery === null) return null
+        return this.recoverNativeIdFromMessages[recovery](session.id, namespace, getNativeSessionIdField(flavor))
     }
 
     resolveLocalResumeTarget(sessionId: string, namespace: string): LocalResumeTargetResult {
@@ -6681,7 +7751,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
                 collaborationMode: session.collaborationMode,
-                copilotAgentMode: session.copilotAgentMode
+                copilotAgentMode: session.copilotAgentMode,
+                museaiMode: session.museaiMode
             }
         }
     }
@@ -6708,6 +7779,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     permissionMode: target.permissionMode,
                     collaborationMode: target.collaborationMode,
                     copilotAgentMode: target.copilotAgentMode,
+                    museaiMode: target.museaiMode,
                     updatedAt: session?.updatedAt ?? 0,
                     name: session?.metadata?.name,
                     summary: session?.metadata?.summary?.text,
@@ -7207,7 +8279,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     // minted it; opencode and dsh need the same pinning pi has,
                     // or the resume lands on a same-host machine that never saw
                     // that session.
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -7243,7 +8315,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             }
         }
 
-        if (flavor === 'cursor' && resumeToken) {
+        if (getNativeChatStore(flavor) === 'cursor' && resumeToken) {
             try {
                 const chatStatus = await this.rpcGateway.getCursorChatStoreStatus(
                     targetMachine.id,
@@ -7409,7 +8481,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                 resumedStartingMode,
                 undefined,
                 undefined,
-                resumePeerMintNonce
+                resumePeerMintNonce,
+                session.museaiMode ?? session.metadata?.preferredMuseaiMode
             )
 
             if (spawnResult.type !== 'success') {
@@ -7887,18 +8960,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         return { type: 'success' }
     }
 
-    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const found = this.extractClaudeSessionId(messages[i].content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'claudeSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
 
-    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const content = messages[i].content
@@ -7907,7 +8980,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             const found = this.extractCodexParentThreadId(content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'codexSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
@@ -7988,7 +9061,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
     private persistRecoveredAgentSessionId(
         sessionId: string,
         namespace: string,
-        field: 'claudeSessionId' | 'codexSessionId',
+        field: NativeSessionIdField,
         agentSessionId: string
     ): string {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -8030,20 +9103,14 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
+        // Compare the identity dedup would match on, not raw fields: a patch
+        // that only records the missing machine of a machine-scoped row, or
+        // changes its runtime binding, makes it match different rows.
         const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
         const nextDsh = resolveConfirmedDshIdentity(next)
         return prevDsh?.machineId === nextDsh?.machineId
             && prevDsh?.sessionId === nextDsh?.sessionId
-            && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
-            && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
-            && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
-            && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
-            && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
-            && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
-            && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
-            && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
-            && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
-            && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
+            && isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(prev), resolveNativeIdDedupIdentity(next))
     }
 
     private canRunCursorDedup(session: Session): boolean {
@@ -8327,7 +9394,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
             // DSH dedup starts only from the confirmed publish in
             // session-updated. Keepalive, end and expiry must not collapse a
             // row before ACP has confirmed its native id.
-            if (session.metadata.flavor === 'dsh') return
+            if (getNativeIdDedupPolicy(session.metadata.flavor) === 'confirmed-dsh') return
             if (!this.canRunCursorDedup(session)) {
                 return
             }
@@ -8414,6 +9481,10 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
 
     async getAgentQuotas(machineId: string, options?: { refresh?: boolean }): ReturnType<RpcGateway['getAgentQuotas']> {
         return await this.rpcGateway.getAgentQuotas(machineId, options)
+    }
+
+    async ferryArtifact(machineId: string, params: Record<string, unknown>): Promise<unknown> {
+        return await this.rpcGateway.ferryArtifact(machineId, params)
     }
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {

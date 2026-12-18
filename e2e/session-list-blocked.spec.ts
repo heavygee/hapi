@@ -47,34 +47,53 @@ test.describe('#1717 blocked session-list chrome', () => {
         await page.screenshot({ path: 'test-results/blocked-2-scrolled-away.png' })
 
         await pill.click()
-        await expect(page.locator('[data-session-blocked="active"]').first()).toBeInViewport()
+        // `chooseBlockedJumpTarget`'s "up" branch picks `above[above.length -
+        // 1]` — nearest the (scrolled-to-bottom) viewport, which is the LAST
+        // blocked row in document order, not the first (#1717 cold-review
+        // round 29). Asserting `.first()` here checked an element the jump
+        // never targets and could pass or fail independent of whether the
+        // jump itself worked.
+        await expect(page.locator('[data-session-blocked="active"]').last()).toBeInViewport()
         await page.screenshot({ path: 'test-results/blocked-3-after-jump.png' })
     })
 
     test('still hints off-screen work when the section is collapsed', async ({ page }) => {
         // The collapsible panel animates grid-template-rows to 0fr rather than
         // unmounting, so collapsed rows stay in the DOM. Measuring presence
-        // alone would report "all visible" while nothing is on screen.
+        // alone would report "all visible" while nothing is on screen — but
+        // `collectOffscreenBlockers` positions a collapsed section's rows at
+        // its OWN header, so collapsing while that header is still on screen
+        // (as it is here, at the top of the list) genuinely means nothing is
+        // off-screen yet, and the pill correctly shows no direction.
         const pill = page.getByTestId('blocked-jump-pill')
+        const section = page.getByTestId('blocked-section')
         await expect(pill).not.toContainText('↑')
         await expect(pill).not.toContainText('↓')
 
-        await page.getByTestId('blocked-section').locator('[role="button"]').first().click()
+        await section.locator('[role="button"]').first().click()
+        await expect(pill).not.toContainText(/[↑↓↕]/)
 
+        // Now scroll the collapsed header itself out of view — the position
+        // the hint is actually measured from.
+        const scroller = page.locator('.app-scroll-y').first()
+        await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight })
+        await expect(section).not.toBeInViewport()
         await expect(pill).toContainText(/[↑↓↕]/)
+
+        // Clicking the pill expands the section (a collapsed, zero-height
+        // panel cannot be jumped into) and scrolls the target row into view.
+        await pill.click()
+        await expect(section.locator('[role="button"]').first()).toHaveAttribute('aria-expanded', 'true')
+        // Same "up" target as the non-collapsed case: the LAST blocked row
+        // in document order (#1717 cold-review round 29).
+        await expect(page.locator('[data-session-blocked="active"]').last()).toBeInViewport()
     })
 
-    test('the combined filter menu narrows the list to blocked work only', async ({ page }) => {
-        // #1996: blocked lens lives in the funnel menu, not a leftmost icon.
-        await expect(page.getByTestId('blocked-lens-toggle')).toHaveCount(0)
-        await expect(page.getByTestId('blocked-jump-pill')).toBeVisible()
+    test('the lens toggle narrows the list to blocked work only', async ({ page }) => {
+        const toggle = page.getByTestId('blocked-lens-toggle')
+        await toggle.click()
 
-        await page.getByTestId('session-list-filter-menu').click()
-        const option = page.getByTestId('session-list-filter-blocked')
-        await expect(option).toHaveAttribute('aria-checked', 'false')
-        await option.click()
-        await expect(option).toHaveAttribute('aria-checked', 'true')
-
+        await expect(toggle).toHaveAttribute('aria-pressed', 'true')
         await expect(page.getByTestId('session-blocked-chip')).toHaveCount(11)
         // Every remaining row carries the blocked flag.
         const rows = page.locator('[data-session-id]')
@@ -84,7 +103,7 @@ test.describe('#1717 blocked session-list chrome', () => {
         // directories whose only remaining rows floated into the section.
         await expect(page.locator('[data-testid="blocked-section"] ~ * >> text=coding/')).toHaveCount(0)
 
-        await page.screenshot({ path: 'test-results/blocked-4-filter-menu.png' })
+        await page.screenshot({ path: 'test-results/blocked-4-lens.png' })
     })
 })
 

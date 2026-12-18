@@ -49,7 +49,8 @@ No unmerged heavygee session owns this gap → **new issue + fix on this branch*
 | Upstream issue | DONE — [tiann/hapi#1395](https://github.com/tiann/hapi/issues/1395) |
 | Implement | DONE — `feat/session-header-project-path` @ `888b382ed` |
 | Peer-stack proof | DONE — PNG inlined; `e2e/peer/1395-session-header-project.spec.ts` |
-| Soup promote | BLOCKED — remat tip-forward conflict on `upstream/main` (unrelated files); hold active, Meta `05d9f0f2` pinged. Layer already in manifest. |
-| Upstream PR | HOLD until operator OK after `:3006` dogfood |
+| Soup promote | SUPERSEDED — layer @ `888b382ed` strict ancestor of tip `94b8cc729` (0 unique commits). Meta drops manifest entry. Feature also landed upstream as [#1635](https://github.com/tiann/hapi/pull/1635) closing #1395. |
+| Upstream PR | N/A — never opened; dogfood gate moot (shipped via absorb / #1635, not the gate) |
+| Closeout | DONE 2026-12-17 — issue comment, remote branch deleted, Meta acked |
 
 Hard rules: product edits only in this worktree; no operator docs in upstream PR; never merge `tiann/hapi`.

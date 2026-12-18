@@ -8,13 +8,8 @@ describe('dictation provider presets', () => {
 })
 
 describe('dictationOnboardProviders', () => {
-    test('always offers openai-compatible even with no credentials configured', () => {
-        expect(dictationOnboardProviders(false)).toEqual([
-            'elevenlabs',
-            'openai',
-            'groq',
-            'openai-compatible',
-        ])
+    test('always offers OpenAI-compatible so it can be set up from scratch', () => {
+        expect(dictationOnboardProviders(false)).toEqual(['elevenlabs', 'openai', 'groq', 'openai-compatible'])
     })
 
     test('keeps deepgram manageable once its credentials exist', () => {

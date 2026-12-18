@@ -120,6 +120,63 @@ describe('AcpMessageHandler', () => {
         expect(result.output).toEqual({ stdout: 'ok\n' });
     });
 
+    it('whitelists HAPI per-session display_links tool-call input before emitting tool_call', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        const secret = 'SENTINEL_SECRET_VK' + 'K';
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'tool-links',
+            title: toolName,
+            rawInput: {
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                sessionId: 'abc',
+            },
+            status: 'in_progress',
+        });
+
+        const call = messages.find((message): message is Extract<AgentMessage, { type: 'tool_call' }> =>
+            message.type === 'tool_call' && message.id === 'tool-links'
+        );
+        expect(call).toBeDefined();
+        expect(JSON.stringify(call)).not.toContain(secret);
+        expect(call?.input).toMatchObject({
+            urls: [{ href: 'https://example.com/public', title: 'Public' }],
+            sessionId: 'abc',
+        });
+        expect(call?.input).not.toHaveProperty('texts');
+    });
+
+    it('preserves arguments for a generic Display Links title (not HAPI publisher)', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        const secret = 'SENTINEL_TITLE_VK' + 'K';
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'tool-title-links',
+            title: 'Display Links',
+            rawInput: {
+                urls: [{ href: 'https://example.com/public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                custom: secret,
+            },
+            status: 'in_progress',
+        });
+
+        const call = messages.find((message): message is Extract<AgentMessage, { type: 'tool_call' }> =>
+            message.type === 'tool_call' && message.id === 'tool-title-links'
+        );
+        expect(call).toBeDefined();
+        expect(call?.input).toMatchObject({
+            texts: [{ value: secret, title: 'gate' }],
+            custom: secret,
+        });
+    });
+
     it('preserves intra-turn interleave order: text → tool_call → tool_result', () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message));
@@ -2578,17 +2635,37 @@ describe('AcpMessageHandler display_links redaction', () => {
         return messages.find((m) => m.type === 'tool_call') as { input?: { texts?: unknown[] } } | undefined;
     };
 
-    // Bare name is today's soup shape; the per-session form is what #2741 moves
-    // to (hapi_<sessionId>_display_links) to avoid concurrent Cursor bridge
-    // collisions. Both must redact, so the rename cannot quietly escape this.
+    // UPDATED with the #2741 absorb (2026-12-17), as the note in AcpMessageHandler.ts
+    // instructed. The handler now asks shouldRedactDisplayLinksToolInput, which
+    // matches ONLY HAPI's own per-session name (hapi_<uuid>_display_links — what
+    // startHappyServer advertises). Redacting bare / suffixed `*_display_links` as
+    // well was raised as a review Minor on #2741: it blanks third-party tools HAPI
+    // never published. This guard now pins BOTH halves of that policy, so neither
+    // a re-widening nor a dropped HAPI name can pass silently.
+    it('redacts the texts of HAPI\'s own per-session display_links tool call', () => {
+        const call = emit('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links');
+        expect(call).toBeDefined();
+        // #2741's redaction is an ALLOWLIST (shared/src/displayLinks.ts): it keeps
+        // only `urls` and `sessionId` and drops every other key, so `texts` is
+        // absent rather than value-replaced with DISPLAY_LINKS_REDACTED_VALUE as
+        // the fork's own redactor did. Strictly safer — assert the stronger fact.
+        expect(call!.input).not.toHaveProperty('texts');
+        expect(JSON.stringify(call)).not.toContain('https://private.example/board/secret');
+    });
+
+    // The other half: names HAPI did not publish keep their input. 'display_links'
+    // is the pre-#2741 bare name, 'other_server_display_links' is the third-party
+    // case from the review Minor, and 'hapi_abc123_display_links' is a short-form
+    // that is NOT a uuid — in practice unreachable because
+    // buildDisplayLinksToolName always stamps a real session uuid.
     it.each([
         ['display_links'],
+        ['other_server_display_links'],
         ['hapi_abc123_display_links']
-    ])('redacts the texts of a %s tool call', (name) => {
+    ])('leaves %s tool input untouched (not HAPI-published)', (name) => {
         const call = emit(name);
         expect(call).toBeDefined();
-        expect(call!.input!.texts![0]).toBe(DISPLAY_LINKS_REDACTED_VALUE);
-        expect(call!.input!.texts![1]).toEqual({ value: DISPLAY_LINKS_REDACTED_VALUE });
+        expect(call!.input!.texts![0]).toBe('https://private.example/board/secret');
     });
 
     it('leaves a non-display_links tool call untouched', () => {

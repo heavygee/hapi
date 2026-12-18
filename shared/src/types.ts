@@ -67,3 +67,4 @@ export type {
 
 export type { ClaudeModelPreset, GeminiModelPreset } from './models'
 export type { CopilotAgentMode } from './copilotModes'
+export type { MuseaiOperatingMode } from './museaiModes'

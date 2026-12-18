@@ -4,6 +4,7 @@ import {
     AttachmentMetadataSchema,
     CodexCollaborationModeSchema,
     CopilotAgentModeSchema,
+    MuseaiOperatingModeSchema,
     DecryptedMessageSchema,
     ExternalRefsSchema,
     GithubPrExternalRefSchema,
@@ -24,6 +25,7 @@ import type {
     Machine,
     Session
 } from './schemas'
+import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
 import type { SessionSummary } from './sessionSummary'
 import type { IssueFormAnswer, IssueTemplate } from './issueTemplates'
 
@@ -191,7 +193,8 @@ export type AuthResponse = {
     }
 }
 
-export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number }
+/** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
+export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number; hubGeneration?: string }
 export type ScratchlistSessionIdsResponse = { sessionIds: string[] }
 export type SessionContentMatch = {
     messageId: string
@@ -309,21 +312,29 @@ export const ClaudeTranscriptStatusSchema = z.object({
 
 export type ClaudeTranscriptStatus = z.infer<typeof ClaudeTranscriptStatusSchema>
 
+/** CLI-authored import/projection meta. Closed Zod object — declare fields or they strip. */
+export const CliImportedMessageMetaSchema = z.object({
+    sentFrom: z.literal('cli'),
+    // Optional Claude chain ids when a projected/imported user row carries them (#2853).
+    uuid: z.string().optional(),
+    parentUuid: z.string().nullable().optional()
+})
+
 export const CodexImportedMessageSchema = z.union([
     z.object({
         role: z.literal('user'),
         content: z.object({ type: z.literal('text'), text: z.string() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('codex'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('event'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     })
 ])
 
@@ -447,12 +458,12 @@ export const ClaudeImportedMessageSchema = z.object({
         z.object({
             role: z.literal('user'),
             content: z.object({ type: z.literal('text'), text: z.string() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         }),
         z.object({
             role: z.literal('agent'),
             content: z.object({ type: z.literal('output'), data: z.unknown() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         })
     ])
 })
@@ -534,6 +545,12 @@ export const SessionCopilotAgentModeRequestSchema = z.object({
 
 export type SessionCopilotAgentModeRequest = z.infer<typeof SessionCopilotAgentModeRequestSchema>
 
+export const SessionMuseaiModeRequestSchema = z.object({
+    mode: MuseaiOperatingModeSchema
+})
+
+export type SessionMuseaiModeRequest = z.infer<typeof SessionMuseaiModeRequestSchema>
+
 export const SessionModelRequestSchema = z.object({
     model: z.union([
         z.string().trim().min(1),
@@ -601,6 +618,30 @@ export const SetSessionPinnedRequestSchema = z.object({
 })
 
 export type SetSessionPinnedRequest = z.infer<typeof SetSessionPinnedRequestSchema>
+
+/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
+export const SetSessionBlockedAckRequestSchema = z.object({
+    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS),
+    /** Timestamp of the blocker the operator was looking at when they opened
+     *  the dialog. The watermark is set to this rather than to the hub's
+     *  receive time, so a blocker that arrived while the dialog was open is
+     *  not silently covered by a reason written for an earlier one.
+     *  Optional: an older client omits it and keeps the previous behaviour. */
+    observedAt: z.number().int().nonnegative().safe().optional(),
+    /** Identity of that blocker, so the acknowledgement covers exactly it
+     *  rather than everything older than its timestamp. */
+    observedKey: z.string().max(256).optional(),
+    /**
+     * Who is clearing this (tiann/hapi#2888). Omitted by the web client,
+     * which keeps the original 'web' (human-authored) ledger shape. The CLI
+     * `hapi ack-blocked` command and the `ack_blocked` MCP tool send 'agent'
+     * so the work-graph posterity record names a non-human principal
+     * (`WorkGraphPrincipal` already requires `on_behalf_of` for that case)
+     * instead of silently attributing a self-clear to the operator.
+     */
+    source: z.enum(['web', 'agent']).optional()
+})
+export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']
 
 /**
@@ -645,7 +686,6 @@ export const SCRATCHLIST_MAX_ENTRY_ID_LENGTH = 128
 
 import { ScratchlistAttachmentsArraySchema } from './scratchlistAttachments'
 import { SESSION_START_TIMEOUT_MS_MAX, SESSION_START_TIMEOUT_MS_MIN } from './sessionStartTimeout'
-import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
 
 export const ScratchlistEntryCreateRequestSchema = z.object({
     /**
@@ -1096,6 +1136,7 @@ export const SpawnSessionRequestSchema = z.object({
     serviceTier: z.enum(['fast', 'standard']).optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
     copilotAgentMode: CopilotAgentModeSchema.optional(),
+    museaiMode: MuseaiOperatingModeSchema.optional(),
     startingMode: z.enum(['remote', 'pty']).optional(),
     /** Session that asked for this spawn (spawn_peer). The hub derives the new
      *  session's group leader from it; an unknown id leaves the session ungrouped. */
@@ -2019,12 +2060,6 @@ export type ListCursorImportableSessionsRpcRequest = z.infer<typeof ListCursorIm
 
 export type ListCursorImportableSessionsRpcResponse = z.infer<typeof ListCursorImportableSessionsRpcResponseSchema>
 
-/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
-export const SetSessionBlockedAckRequestSchema = z.object({
-    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS)
-})
-
-export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 
 
 /** Lower-case header name; HTTP headers are case-insensitive. */

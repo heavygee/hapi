@@ -270,7 +270,7 @@ export function createMachinesRoutes(
         // Validate startingMode against the resolved agent (hub default may be
         // AGY/DSH even when the request omitted agent).
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'museai')
             && startingMode
             && startingMode !== 'remote'
         ) {
@@ -296,7 +296,11 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // Pi has an empty spawn catalog and must omit permissionMode.
+        // Launch-only flavors accept an explicit spawn-time mode. Muse.ai
+        // also keeps the resolved launch mode when the caller omitted one.
+        const runtimeModes = getPermissionModesForFlavor(resolved.agent)
+        const launchModes = getLaunchPermissionModesForFlavor(resolved.agent)
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
@@ -347,7 +351,8 @@ export function createMachinesRoutes(
             startingMode,
             namespace,
             undefined, // resumeSessionAt
-            groupLeaderId
+            groupLeaderId,
+            parsed.data.museaiMode
         )
         return c.json(result)
     })

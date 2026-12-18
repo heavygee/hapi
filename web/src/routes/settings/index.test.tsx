@@ -13,7 +13,7 @@ import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 import SettingsRunnerManagementPage from './runner-management'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setFleetPolicy, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled, setFleetPolicy } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -24,6 +24,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
     setFleetPolicy: vi.fn(),
+    setSessionHeaderMetadata: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
 
@@ -1053,6 +1054,422 @@ vi.mock('@/hooks/queries/useFeatures', () => ({
     }),
 }))
 
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: { githubPrAwareness: { enabled: false, source: 'default' } },
+        isLoading: false,
+        error: null,
+        refetch: async () => undefined,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
+    }),
+}))
+
 vi.mock('@/hooks/queries/useUpgradeInfo', () => ({
     useUpgradeInfo: () => ({ info: null, isLoading: false }),
     useSetFleetUpgradePolicy: () => ({ mutate: setFleetPolicy }),
@@ -1118,6 +1535,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
         preferences: {
             showLabels: true,
             agent: true,
+            agentIcon: true,
             project: true,
             model: true,
             reasoning: true,
@@ -1128,7 +1546,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
             updatedAt: false,
             worktree: true,
         },
-        setPreference: vi.fn(),
+        setPreference: setSessionHeaderMetadata,
     }),
 }))
 
@@ -1346,6 +1764,7 @@ describe('responsive settings pages', () => {
         fireEvent.click(appBadgeToggle)
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Agent icon' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
             // FORK LABEL: the fork renamed settings.display.sessionHeader.reasoning
             // from upstream's 'Effort' to 'Reasoning effort'. Base and upstream
@@ -1355,6 +1774,8 @@ describe('responsive settings pages', () => {
         expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Agent icon' }))
+        expect(setSessionHeaderMetadata).toHaveBeenCalledWith('agentIcon', false)
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
         // Fixed session order removed — SessionListView owns list order (#2263).
         //

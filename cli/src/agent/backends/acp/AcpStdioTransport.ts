@@ -14,7 +14,7 @@ import {
     registerActiveAcpTransport,
     unregisterActiveAcpTransport
 } from './agentCliGuard';
-import { matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
+import { isNoiseStderrLine, matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
 
 /** Marks transport-level failures whose request outcome is unknown (unlike an
  * explicit JSON-RPC error response). */
@@ -92,6 +92,8 @@ export class AcpStdioTransport {
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private stderrLineHandler: ((line: string) => void) | null = null;
+    private stderrLineBuffer = '';
     private buffer = '';
     private recentStderr = '';
     private stderrParseBuffer = '';
@@ -199,6 +201,7 @@ export class AcpStdioTransport {
             }
             const text = raw.trim();
             logger.debug(`[ACP][stderr] ${text}`);
+            this.emitStderrLines(raw);
             this.parseStderrRecords(raw);
             this.flushActionableStderrTail();
             this.stderrParseBuffer = this.stderrParseBuffer.slice(-AcpStdioTransport.RECENT_STDERR_WINDOW);
@@ -275,6 +278,20 @@ export class AcpStdioTransport {
 
     onStderrError(handler: ((error: AcpStderrError) => void) | null): void {
         this.stderrErrorHandler = handler;
+    }
+
+    onStderrLine(handler: ((line: string) => void) | null): void {
+        this.stderrLineHandler = handler;
+    }
+
+    private emitStderrLines(raw: string): void {
+        if (!this.stderrLineHandler || !raw) return;
+        const parts = (this.stderrLineBuffer + raw).split(/\r?\n/);
+        this.stderrLineBuffer = parts.pop() ?? '';
+        for (const line of parts) {
+            const trimmed = line.trim();
+            if (trimmed) this.stderrLineHandler(trimmed);
+        }
     }
 
     registerRequestHandler(method: string, handler: RequestHandler): void {
@@ -671,6 +688,14 @@ export class AcpStdioTransport {
         }
 
         const lowerText = text.toLowerCase();
+
+        // Noise before any keyword rule. Chromium's own log lines carry level
+        // words (ERROR) and status codes in their message part and would read
+        // as an authentication failure or a missing model; a bare `Error:` has
+        // no message at all. Neither says anything about the agent's request.
+        if (isNoiseStderrLine(text)) {
+            return 'none';
+        }
 
         // Cursor rejects `--model` / config ids with this exact stderr shape.
         // Require at least one non-space after the colon so a split before the

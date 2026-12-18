@@ -10,6 +10,7 @@ import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
+import { isDisplayLinksToolName } from '@hapi/protocol';
 import type { CodexMcpServerConfig } from './codexMcpServers';
 
 /**
@@ -50,9 +51,9 @@ export interface HapiMcpBridgeOptions {
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
     enableLinkPr?: boolean;
-    onChangeTitle?: (title: string) => void;
     /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
     enableDisplayLinks?: boolean;
+    onChangeTitle?: (title: string) => void;
     /** Session project cwd for relative spawn_peer directories (Codex --cd aware). */
     workingDirectory?: string;
     skillLookup?: {
@@ -92,8 +93,8 @@ export async function buildHapiMcpBridge(
         emitTitleSummary: options.emitTitleSummary,
         enableChangeTitle: options.enableChangeTitle,
         enableLinkPr: options.enableLinkPr,
-        onChangeTitle: options.onChangeTitle,
         enableDisplayLinks: options.enableDisplayLinks,
+        onChangeTitle: options.onChangeTitle,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})
@@ -122,6 +123,16 @@ export async function buildHapiMcpBridge(
     // instead of typing doubled-letter-mangled URLs.
     if (happyServer.toolNames.includes('display_links')) {
         tools.display_links = {
+            approval_mode: 'approve'
+        };
+    }
+    // Cursor-only (#1516) — per-session tool name. Codex/Claude consume this
+    // tools map for native auto-approve. Cursor's ~/.cursor/mcp.json overlay
+    // ignores approval_mode, and ACP permission requests lack verified MCP
+    // server identity, so Cursor keeps prompting (do not trust ACP titles).
+    const displayLinksToolName = happyServer.toolNames.find((name) => isDisplayLinksToolName(name));
+    if (displayLinksToolName) {
+        tools[displayLinksToolName] = {
             approval_mode: 'approve'
         };
     }
@@ -190,6 +201,13 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    // Own-session self-unblock (tiann/hapi#2888) — same hub REST route the
+    // web "Mark unblocked" dialog uses, scoped to the calling session only.
+    if (enabledTools.has('ack_blocked')) {
+        tools.ack_blocked = {
+            approval_mode: 'approve'
+        };
+    }
     // ping_peer / inspect_peer / spawn_peer / archive_peer are registered on the HTTP MCP
     // server / stdio bridge, but are not auto-approved: they target another
     // session (resume + inject, read peer histories, create + inject, or soft-archive).
@@ -197,6 +215,13 @@ export async function buildHapiMcpBridge(
         tools.skill_lookup = {
             approval_mode: 'approve'
         };
+    }
+    for (const name of ['ferry_list', 'ferry_export', 'ferry_import', 'ferry_deliver'] as const) {
+        if (enabledTools.has(name)) {
+            tools[name] = {
+                approval_mode: 'prompt'
+            };
+        }
     }
 
     return {

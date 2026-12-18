@@ -13,6 +13,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -97,6 +98,7 @@ function createApp(session: Session, opts?: {
     allocateAttachedJobVersion?: SyncEngine['allocateAttachedJobVersion']
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
+    acknowledgeSessionBlocked?: SyncEngine['acknowledgeSessionBlocked']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -239,7 +241,8 @@ function createApp(session: Session, opts?: {
         renameSession: opts?.renameSession ?? (async () => {}),
         updateSessionSummary: opts?.updateSessionSummary ?? (async () => {}),
         getPrimaryAttachedJobsBySessionIds: opts?.getPrimaryAttachedJobsBySessionIds ?? (() => new Map()),
-        allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now())
+        allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now()),
+        acknowledgeSessionBlocked: opts?.acknowledgeSessionBlocked ?? (() => ({ at: Date.now(), reason: 'handled' }))
     } as Partial<SyncEngine>
 
     const app = new Hono<WebAppEnv>()
@@ -706,6 +709,63 @@ describe('sessions routes', () => {
         })
 
         expect(response.status).toBe(400)
+    })
+
+    it('rejects a reason-only blocked-ack once the session already has a keyed dismissal (#1717 cold-review round 37)', async () => {
+        // There is no honest way to resolve this at the route: reusing the
+        // stale key set would report success while dismissing nothing new.
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: () => { throw new BlockedAckMissingKeyError('session-1') }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'second, no key' })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
+    it('accepts a blocked-ack that supplies a key', async () => {
+        const calls: Array<[string, string, number | undefined, string | undefined]> = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey) => {
+                calls.push([sessionId, reason, observedAt, observedKey])
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'handled', observedKey: 'request:r0' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
+    })
+
+    it('threads an agent-sourced blocked-ack through to the engine (tiann/hapi#2888)', async () => {
+        // The CLI/MCP self-unblock surface sends source: 'agent' so the
+        // work-graph posterity record can name the clearing session instead
+        // of silently attributing it to the operator.
+        const calls: Array<[string, string, number | undefined, string | undefined, string | undefined]> = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey, source) => {
+                calls.push([sessionId, reason, observedAt, observedKey, source])
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'resolved without a reply', observedAt: 123, observedKey: 'notify:123', source: 'agent' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'resolved without a reply', 123, 'notify:123', 'agent']])
     })
 
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
@@ -1899,6 +1959,25 @@ describe('sessions routes', () => {
         ])
     })
 
+    it('applies Yolo for a Muse.ai session', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'museai' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'yolo' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'yolo' }]
+        ])
+    })
+
     // FORK DIVERGENCE (replaces upstream's 'rejects Safe Yolo for Codex').
     // Neither the merge-base nor upstream lists safe-yolo in
     // CODEX_PERMISSION_MODES; the fork ADDED it, so this is the fork's feature
@@ -2720,6 +2799,30 @@ describe('sessions routes', () => {
         expect(unlimited.status).toBe(200)
         const unlimitedBody = await unlimited.json() as { sessions: Array<{ id: string }> }
         expect(unlimitedBody.sessions).toHaveLength(3)
+    })
+
+    it('carries the engine\'s hubGeneration on GET /sessions (#1717 cold-review round 29)', async () => {
+        const engine = {
+            getSessionsByNamespace: () => [],
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map<string, number>(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const }),
+            hubGeneration: 'generation-under-test'
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/sessions')
+        expect(response.status).toBe(200)
+        const body = await response.json() as { hubGeneration?: string }
+        expect(body.hubGeneration).toBe('generation-under-test')
     })
 
     it('searches message content only through the explicit content endpoint', async () => {

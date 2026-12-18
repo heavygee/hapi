@@ -112,6 +112,25 @@ EOF
 
 echo '{"logins":["tiann"]}' >"$WORK/pr-hold.json"
 
+# --- hermetic $HAPI_PRIMARY ------------------------------------------------
+# Provenance (cites / DROPPED / watch-only) is read from
+# $HAPI_PRIMARY/config/driver-manifest.yaml and deliberately ignores
+# HAPI_META_MANIFEST (lib/hapi-manifest-path.sh; #2376/#2526, 2026-11-20), so the
+# composition override alone can no longer stage a 🔧. Point the recipe at the
+# same fixture file. Without this the suite read the operator's live 139 KB
+# manifest and worktrees/, so its verdict depended on what the fleet happened to
+# be cooking. (That read also cost ~1/3 of the suite's CPU — measured 2m59 → 2m00
+# user on a 58-check subset — but it is not why the suite takes ~20 minutes: that
+# is ~60 sequential jq-heavy daily invocations on a contended box.)
+mkdir -p "$WORK/primary/config"
+ln -sf "$WORK/manifest.yaml" "$WORK/primary/config/driver-manifest.yaml"
+# A real repo: mw_member_complete asks git whether the PR head branch still
+# exists. Merged + layer DROPPED + worktree gone + branch alive = the wave-clear
+# member state (branch and archive still owed); the fixture must be able to say so.
+git init -q "$WORK/primary"
+git -C "$WORK/primary" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$WORK/primary" branch feat/shipped-thing
+
 run() {
     rm -f "$WORK/pings.log"
     HAPI_META_GH_BIN="$WORK/gh" \
@@ -120,6 +139,7 @@ run() {
     HAPI_META_PING_BIN="$WORK/ping" \
     HAPI_META_STATE="$WORK/state.json" \
     HAPI_META_MANIFEST="$WORK/manifest.yaml" \
+    HAPI_PRIMARY="$WORK/primary" \
     HAPI_META_DRIVER_STATUS_BIN="$WORK/driver-status" \
     HAPI_SETTINGS="$WORK/settings.json" \
     HAPI_PR_HOLD_CONFIG="$WORK/pr-hold.json" \
@@ -750,7 +770,14 @@ check "chip-over-peer: updates chip for session" "grep -q '43c0f634' <<<\"\$out\
 check "chip-over-peer: PUT status for #1087" "grep -q 'external-refs' '$WORK/put-refs.log'"
 
 # ============ 18. wave-clear: --no-ping stays ready; ping window unlocks tooling ============
-: >"$WORK/manifest.yaml"
+# A wave member is a merged PR the recipe *cites* (so not watch-only 🧹) whose
+# layer is DROPPED and worktree gone — Gate A clean, branch + archive still owed.
+# An empty manifest is NOT that state: uncited merges are 🧹 nothing-owed and
+# never join a wave (tiann/hapi#2526, 2026-11-20).
+cat >"$WORK/manifest.yaml" <<'EOF'
+# DROPPED: PR #300 merged upstream — layer removed, worktree gone.
+# - branch: feat/shipped-thing
+EOF
 rm -f "$WORK/state.json" "$WORK/pings.log"
 cat >"$WORK/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -769,7 +796,7 @@ cat >"$WORK/batch" <<'EOF'
 j='{}'
 for a in "$@"; do
     case "$a" in
-        300) j="$(echo "$j" | jq -c '. + {"300":{emoji:"🔧",action:"MERGED — clean up",prePr:false,merged:true}}')" ;;
+        300) j="$(echo "$j" | jq -c '. + {"300":{emoji:"🔧",action:"MERGED — clean up",prePr:false,merged:true,headRef:"feat/shipped-thing"}}')" ;;
     esac
 done
 echo "$j"
@@ -803,7 +830,7 @@ out="$(HAPI_META_TOOLING_SESSION_ID=meta-tooling-9999 run --no-ping --emit-event
 pings_np="$(cat "$WORK/pings.log" 2>/dev/null || true)"
 check "wave no-ping: no unlock ping" "[[ -z \"\$pings_np\" ]]"
 check "wave no-ping: state ready or collecting" "jq -e '.wave.status == \"ready\" or .wave.status == \"collecting\"' '$WORK/state.json' >/dev/null"
-check "wave no-ping: defer awaiting_ping_window in queue" "grep -qE 'awaiting_ping_window|WAVE CLEAR' <<<\"\$out\""
+check "wave no-ping: defer awaiting_ping_window in queue" "grep -q 'awaiting_ping_window' <<<\"\$out\""
 
 rm -f "$WORK/pings.log"
 out="$(HAPI_META_TOOLING_SESSION_ID=meta-tooling-9999 run --emit-events 2>&1)" || true
@@ -865,7 +892,7 @@ cat >"$WORK/batch" <<'EOF'
 j='{}'
 for a in "$@"; do
     case "$a" in
-        300) j="$(echo "$j" | jq -c '. + {"300":{emoji:"🔧",action:"MERGED — clean up",prePr:false,merged:true}}')" ;;
+        300) j="$(echo "$j" | jq -c '. + {"300":{emoji:"🔧",action:"MERGED — clean up",prePr:false,merged:true,headRef:"feat/shipped-thing"}}')" ;;
     esac
 done
 echo "$j"
@@ -1472,7 +1499,10 @@ check "hold-ack live-path forge: row still unacked" "jq -e --arg k 'heavygee/hap
 # ============ 26. blockedUpstream stickyPing=false — no hourly peer nags (#128) ============
 rm -f "$WORK/state.json" "$WORK/pings.log" "$WORK/events.log"
 # Gate A dirty so mixed blocked+🔧 still owes cleanup pings (not archive-only silence).
+# The `#300` cite comment is load-bearing: a layer line alone is not attributable
+# to the PR, and an uncited merge is 🧹 nothing-owed and never pings.
 cat >"$WORK/manifest.yaml" <<'EOF'
+# PR #300 still in soup — Gate A dirty
 - branch: feat/shipped-thing
 EOF
 cat >"$WORK/batch" <<'EOF'

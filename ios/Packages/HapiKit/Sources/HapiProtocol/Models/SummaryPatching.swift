@@ -119,6 +119,7 @@ public enum SummaryPatching {
             case .claude: flavorSessionId = metadata.claudeSessionId
             case .codex: flavorSessionId = metadata.codexSessionId
             case .dsh: flavorSessionId = nil
+            case .museai: flavorSessionId = metadata.museaiSessionId
             case .gemini: flavorSessionId = metadata.geminiSessionId
             case .opencode: flavorSessionId = metadata.opencodeSessionId
             case .grok: flavorSessionId = metadata.grokSessionId
@@ -144,6 +145,7 @@ public enum SummaryPatching {
             metadata.cursorSessionId,
             metadata.kimiSessionId,
             metadata.copilotSessionId,
+            metadata.museaiSessionId,
         ]
         return legacyFallbacks.compactMap { $0 }.first
     }
@@ -160,6 +162,7 @@ public enum SummaryPatching {
             worktree: metadata.worktree,
             groupLeaderId: metadata.groupLeaderId,
             agentSessionId: summaryAgentSessionId(metadata),
+            nativeIdDedup: NativeIdDedup.resolve(metadata),
             lifecycleState: metadata.lifecycleState,
             hapiMcpUrl: metadata.hapiMcpUrl
         )
@@ -279,6 +282,8 @@ public enum SummaryPatching {
         if current.flavor != next.flavor { return false }
         if current.groupLeaderId != next.groupLeaderId { return false }
         if current.agentSessionId != next.agentSessionId { return false }
+        // The list deduplicates by this identity; it can change while the shown id stays.
+        if current.nativeIdDedup != next.nativeIdDedup { return false }
         if current.lifecycleState != next.lifecycleState { return false }
         if current.worktree?.basePath != next.worktree?.basePath { return false }
         if current.worktree?.branch != next.worktree?.branch { return false }

@@ -11,7 +11,12 @@ export function parseMuseaiCommandOptions(commandArgs: string[]) {
     if (options.effort || options.modelReasoningEffort) {
         throw new Error('Muse.ai effort is configured by the ACP server')
     }
-    return { ...options, startingMode: 'remote' as const }
+    const modeIndex = commandArgs.indexOf('--museai-mode')
+    const museaiMode = modeIndex >= 0 ? commandArgs[modeIndex + 1] : undefined
+    if (museaiMode && museaiMode !== 'cloud_muse' && museaiMode !== 'local_coding') {
+        throw new Error('Invalid --museai-mode value (expected cloud_muse or local_coding)')
+    }
+    return { ...options, startingMode: 'remote' as const, museaiMode }
 }
 
 export const museaiCommand: CommandDefinition = {

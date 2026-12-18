@@ -50,6 +50,13 @@ export interface Settings {
     corsOrigins?: string[]
     /** Opt-in GitHub PR awareness for sessions (tiann/hapi#1162). Default off. */
     githubPrAwareness?: boolean
+    /**
+     * Hub-owned GitHub credential for PR/issue awareness (tiann/hapi#2969).
+     * Settings-backed only — distinct from the GITHUB_TOKEN/GH_TOKEN env
+     * credential the blocker-resolution sweep reads. See
+     * hub/src/config/githubCredential.ts for validation/recheck logic.
+     */
+    githubCredential?: import('./githubCredential').StoredGithubCredential
     // Push delivery (FCM + iOS/APNs) — persisted from env like the rest of
     // this section; interpreted by fcmConfig.ts / iosPushConfig.ts.
     androidPushMode?: string
@@ -333,6 +340,15 @@ export async function withSettingsLock<T>(
     settingsFile: string,
     work: () => Promise<T>
 ): Promise<T> {
+    // The cross-process lock is itself a `mkdir` next to the settings file, so
+    // the parent has to exist before we try to take it. `writeSettingsUnlocked`
+    // creates the directory, but it runs INSIDE the lock — on a fresh data dir
+    // the lock's own mkdir therefore failed with ENOENT and retried until the
+    // attempt budget ran out (50 x 100ms, the ~5s failure seen in CI).
+    const dir = dirname(settingsFile)
+    if (!existsSync(dir)) {
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+    }
     return withInProcessSettingsLock(settingsFile, () => withSettingsFileLock(settingsFile, work))
 }
 

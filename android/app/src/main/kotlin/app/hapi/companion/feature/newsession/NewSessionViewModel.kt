@@ -938,7 +938,7 @@ class NewSessionViewModel(
         // null (not probed/omitted/failed) keeps the option fully available.
         val grokAutoUnavailable = agent == "grok" && catalogs.grokAutoSupported == false
         val permission: PermissionUi = when {
-            agent == "pi" || agent == "dsh" -> PermissionUi.Managed
+            agent == "pi" || agent == "dsh" || agent == "museai" -> PermissionUi.Managed
             usesNativePermissionSelect(agent) -> PermissionUi.NativeSelect(
                 PermissionModes.forLaunch(agent).map { mode ->
                     val unavailable = grokAutoUnavailable && mode == PermissionMode.Auto

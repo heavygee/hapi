@@ -19,6 +19,7 @@ const removedGeminiCommand: CommandDefinition = {
 }
 
 const commandMap = new Map<string, () => Promise<CommandDefinition>>([
+    ['ack-blocked', async () => (await import('./ackBlocked')).ackBlockedCommand],
     ['agy', async () => (await import('./agy')).agyCommand],
     ['auth', async () => (await import('./auth')).authCommand],
     ['attach', async () => (await import('./attach')).attachCommand],
@@ -52,11 +53,13 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['ping-peer', async () => (await import('./pingPeer')).pingPeerCommand],
     ['inspect-peer', async () => (await import('./inspectPeer')).inspectPeerCommand],
     ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
+    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
     ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
     // Fork-only: upstream's lazy-map rewrite has no search-content entry.
     // Dropping it costs a served CLI command while still typechecking.
     ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
+    ['ferry', async () => (await import('./ferry')).ferryCommand],
     ['job', async () => (await import('./job')).jobCommand],
     ['usage', async () => (await import('./usage')).usageCommand],
     // Fork-only commands. Upstream's lazy-map rewrite has no entries for these,
@@ -66,8 +69,6 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     // but not `hapi version`, which the fork's own help documents (semver,
     // artifact generation, hub target, skew). `help` is already covered there.
     ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
-    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
-    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
     ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
     ['help', async () => helpCommand],
     ['version', async () => (await import('./version')).versionCommand],

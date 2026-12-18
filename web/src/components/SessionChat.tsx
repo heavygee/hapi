@@ -14,6 +14,7 @@ import type {
     CodexCollaborationMode,
     CodexModelSummary,
     CopilotAgentMode,
+    MuseaiOperatingMode,
     DecryptedMessage,
     PermissionMode,
     Session,
@@ -1522,6 +1523,7 @@ function SessionChatInner(props: SessionChatProps) {
         setPermissionMode,
         setCollaborationMode,
         setCopilotAgentMode,
+        setMuseaiMode,
         setModel,
         setModelReasoningEffort,
         setEffort,
@@ -1963,6 +1965,17 @@ function SessionChatInner(props: SessionChatProps) {
             console.error('Failed to set Copilot agent mode:', e)
         }
     }, [setCopilotAgentMode, props.onRefresh, haptic])
+
+    const handleMuseaiModeChange = useCallback(async (mode: MuseaiOperatingMode) => {
+        try {
+            await setMuseaiMode(mode)
+            haptic.notification('success')
+            props.onRefresh()
+        } catch (e) {
+            haptic.notification('error')
+            console.error('Failed to set Muse.ai mode:', e)
+        }
+    }, [setMuseaiMode, props.onRefresh, haptic])
 
     // Model mode change handler
     const handleModelChange = useCallback(async (model: SessionModelSelection): Promise<boolean> => {
@@ -2744,6 +2757,12 @@ function SessionChatInner(props: SessionChatProps) {
                         onCopilotAgentModeChange={
                             agentFlavor === 'copilot' && props.session.active && !controlledByUser
                                 ? handleCopilotAgentModeChange
+                                : undefined
+                        }
+                        museaiMode={props.session.museaiMode}
+                        onMuseaiModeChange={
+                            agentFlavor === 'museai' && props.session.active && !controlledByUser
+                                ? handleMuseaiModeChange
                                 : undefined
                         }
                         onPermissionModeChange={

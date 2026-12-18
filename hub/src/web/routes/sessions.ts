@@ -29,6 +29,7 @@ import {
     ScratchlistEntryUpdateRequestSchema,
     SessionCollaborationModeRequestSchema,
     SessionCopilotAgentModeRequestSchema,
+    SessionMuseaiModeRequestSchema,
     SessionEffortRequestSchema,
     SessionModelReasoningEffortRequestSchema,
     SessionServiceTierRequestSchema,
@@ -65,6 +66,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
@@ -287,7 +289,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now() })
+        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     app.get('/sessions/scratchlist-status', (c) => {
@@ -501,20 +503,23 @@ export function createSessionsRoutes(
 
     // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
     // Must be registered before /sessions/:id so "search" is not treated as an id.
-    app.get('/sessions/search', (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const qRaw = c.req.query('q') ?? ''
+    // POST JSON body keeps the query out of Hono's default access log (URL+query).
+    // GET remains for older clients; CLI/MCP search_peers uses POST (#2739).
+    const respondToSessionMetadataSearch = (
+        c: Context<WebAppEnv>,
+        engine: SyncEngine,
+        qRaw: string,
+        limitRaw: unknown,
+        missingQueryError: string
+    ) => {
         const normalizedQuery = normalizeSessionSearchQuery(qRaw)
         if (!normalizedQuery) {
-            return c.json({ error: 'query parameter q is required', code: 'bad_args' }, 400)
+            return c.json({ error: missingQueryError, code: 'bad_args' }, 400)
         }
 
-        const limitRaw = c.req.query('limit')
-        const parsedLimit = limitRaw === undefined ? 30 : Number(limitRaw)
+        const parsedLimit = limitRaw === undefined || limitRaw === null || limitRaw === ''
+            ? 30
+            : Number(limitRaw)
         // Cap matches GET /sessions (500). MCP/CLI public page stays ≤100; clients
         // request peerListFetchLimit (= page + caller/overflow pad, e.g. 102) so
         // hasMore stays honest after excluding the caller.
@@ -550,6 +555,57 @@ export function createSessionsRoutes(
         })
 
         return c.json({ sessions, q: normalizedQuery })
+    }
+
+    app.post(
+        '/sessions/search',
+        bodyLimit({
+            maxSize: 8 * 1024,
+            onError: (c) => c.json({ error: 'Session search request too large' }, 413)
+        }),
+        async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) {
+                return engine
+            }
+
+            let body: { q?: unknown; limit?: unknown } | null
+            try {
+                body = await c.req.json() as { q?: unknown; limit?: unknown }
+            } catch (error) {
+                if (error instanceof Error && error.name === 'BodyLimitError') {
+                    return c.json({ error: 'Session search request too large' }, 413)
+                }
+                body = null
+            }
+            if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+                return c.json({ error: 'Invalid body' }, 400)
+            }
+            if (body.q !== undefined && typeof body.q !== 'string') {
+                return c.json({ error: 'Invalid q' }, 400)
+            }
+            if (body.limit !== undefined && typeof body.limit !== 'number' && typeof body.limit !== 'string') {
+                return c.json({ error: 'Invalid limit' }, 400)
+            }
+
+            const qRaw = typeof body.q === 'string' ? body.q : ''
+            return respondToSessionMetadataSearch(c, engine, qRaw, body.limit, 'query field q is required')
+        }
+    )
+
+    app.get('/sessions/search', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        return respondToSessionMetadataSearch(
+            c,
+            engine,
+            c.req.query('q') ?? '',
+            c.req.query('limit'),
+            'query parameter q is required'
+        )
     })
 
     app.get('/sessions/:id/export', (c) => {
@@ -1600,6 +1656,40 @@ export function createSessionsRoutes(
         }
     })
 
+    app.post('/sessions/:id/museai-mode', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        if (flavor !== 'museai') {
+            return c.json({ error: 'Muse.ai mode is only supported for Muse.ai sessions' }, 400)
+        }
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            return c.json({ error: 'Muse.ai mode can only be changed for remote Muse.ai sessions' }, 409)
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SessionMuseaiModeRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        try {
+            await engine.applySessionConfig(sessionResult.sessionId, { museaiMode: parsed.data.mode })
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to apply Muse.ai mode'
+            return c.json({ error: message }, 409)
+        }
+    })
+
     app.post('/sessions/:id/model', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1970,7 +2060,21 @@ export function createSessionsRoutes(
             return c.json({ error: 'Invalid body: reason is required' }, 400)
         }
 
-        const ack = engine.acknowledgeSessionBlocked(sessionResult.sessionId, parsed.data.reason)
+        let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>
+        try {
+            ack = engine.acknowledgeSessionBlocked(
+                sessionResult.sessionId,
+                parsed.data.reason,
+                parsed.data.observedAt,
+                parsed.data.observedKey,
+                parsed.data.source
+            )
+        } catch (error) {
+            if (error instanceof BlockedAckMissingKeyError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
         if (!ack) {
             return c.json({ error: 'Failed to acknowledge' }, 500)
         }

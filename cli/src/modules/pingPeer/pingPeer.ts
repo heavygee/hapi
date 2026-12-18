@@ -25,6 +25,7 @@ import {
     type MessageDeliveryMode,
 } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
+import { normalizeDisplayedPeerTitle, stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
@@ -83,6 +84,8 @@ export type PingPeerSessionSummary = {
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
         summary?: { text?: string } | null
+        /** First-prompt title when name/summary are unset (web/list fallback). */
+        promptTitle?: string | null
         capabilities?: { concurrentClients?: boolean } | null
     } | null
 }
@@ -657,23 +660,55 @@ export function peerListFetchLimit(requestedLimit: number, options?: { excludeCa
 }
 
 /**
- * Web-parity title for peer shortlists: name → summary.text → basename(path) → id prefix.
+ * Web-parity title for peer shortlists: name → summary.text → promptTitle →
+ * basename(path) → id prefix (same cascade as getSessionTitle).
  * Collapses whitespace so agent-readable rows stay one line each.
  */
-export function resolvePeerSessionLabel(session: PingPeerSessionSummary): string {
+export function resolvePeerSessionLabel(
+    session: PingPeerSessionSummary,
+    options?: { maxChars?: number }
+): string {
+    const maxChars = options?.maxChars ?? MAX_PEER_LABEL_CHARS
     const meta = session.metadata
     const pathLabel = meta?.path?.split(/[\\/]/).filter(Boolean).pop()?.trim()
     const raw = meta?.name?.trim()
         || meta?.summary?.text?.trim()
+        || meta?.promptTitle?.trim()
         || pathLabel
         || session.id.slice(0, 8)
-    const collapsed = raw.replace(/\s+/g, ' ').trim()
+    // Same normalize as hub sessionSearchMatch so displayed phrases stay findable.
+    const collapsed = normalizeDisplayedPeerTitle(raw)
     if (!collapsed) {
         return session.id.slice(0, 8)
     }
-    return collapsed.length > MAX_PEER_LABEL_CHARS
-        ? collapsed.slice(0, MAX_PEER_LABEL_CHARS)
+    return collapsed.length > maxChars
+        ? collapsed.slice(0, maxChars)
         : collapsed
+}
+
+/**
+ * Empty-result copy for search-peers / search_peers. Hub still gets the raw
+ * query; only the echoed display string is sanitized so VT/C0 cannot hit stdout
+ * or MCP tool results when nothing matched.
+ */
+export function formatSearchPeersEmptyMessage(query: string): string {
+    const safe = normalizeDisplayedPeerTitle(query)
+    if (!safe) {
+        return 'No peer sessions matched the query.'
+    }
+    return `No peer sessions matched query '${safe}'.`
+}
+
+/**
+ * Peer list/search stdout + MCP text leave through formatPeerSessionsList.
+ * Strip VT/C0 per line at that boundary so a future emptyMessage / field path
+ * cannot echo raw controls even if a caller forgets the helper.
+ */
+function sanitizePeerDiscoveryOutput(text: string): string {
+    return text
+        .split('\n')
+        .map((line) => stripTerminalControls(line).trimEnd())
+        .join('\n')
 }
 
 const PEER_LIST_FOOTER =
@@ -690,11 +725,13 @@ export type SearchPeerSessionsOptions = {
 }
 
 /**
- * Keyword inventory via GET /api/sessions/search — not recency-bounded like list_peers.
+ * Keyword inventory via POST /api/sessions/search — not recency-bounded like list_peers.
+ * POST JSON keeps the query out of hub access logs (Hono logs URL+query).
  */
 export async function searchPeerSessions(
     options: SearchPeerSessionsOptions
 ): Promise<PingPeerSessionSummary[]> {
+    assertPeerToolsEnabled()
     const query = options.query.trim()
     if (!query) {
         throw new PingPeerError('bad_args', 'search query is required')
@@ -705,11 +742,14 @@ export async function searchPeerSessions(
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
 
     const limit = options.limit ?? 30
-    const response = await http.get(
+    const response = await http.post(
         `${apiUrl}/api/sessions/search`,
+        { q: query, limit },
         {
-            headers: authHeaders(jwt),
-            params: { q: query, limit },
+            headers: {
+                ...authHeaders(jwt),
+                'Content-Type': 'application/json'
+            },
             timeout: 15_000,
             validateStatus: () => true
         }
@@ -718,9 +758,27 @@ export async function searchPeerSessions(
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
             : `HTTP ${response.status}`
+        if (response.status === 401 || response.status === 403) {
+            throw new PingPeerError(
+                'auth_failed',
+                `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+            )
+        }
+        if (response.status === 503) {
+            throw new PingPeerError(
+                'send_failed',
+                `hub unavailable while searching sessions (${detail}). Hub URL: ${apiUrl}`
+            )
+        }
+        if (response.status === 404) {
+            throw new PingPeerError(
+                'not_found',
+                `session search endpoint missing (${detail}). Hub URL: ${apiUrl} may be an older hub without POST /api/sessions/search`
+            )
+        }
         throw new PingPeerError(
-            'auth_failed',
-            `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+            'send_failed',
+            `failed to search sessions (${detail}). Hub URL: ${apiUrl}`
         )
     }
     const body = response.data
@@ -750,10 +808,10 @@ export function formatPeerSessionsList(
         ? sessions.filter((session) => session.id !== excludeId)
         : sessions
     if (filtered.length === 0) {
-        if (options.emptyMessage) return options.emptyMessage
-        return options.includeInactive
+        if (options.emptyMessage) return sanitizePeerDiscoveryOutput(options.emptyMessage)
+        return sanitizePeerDiscoveryOutput(options.includeInactive
             ? 'No peer sessions found on this hub/namespace.'
-            : 'No active peer sessions found on this hub/namespace.'
+            : 'No active peer sessions found on this hub/namespace.')
     }
     const callerMachineId = caller?.metadata?.machineId ?? null
     const callerPath = caller?.metadata?.path ?? null
@@ -785,7 +843,7 @@ export function formatPeerSessionsList(
                 ? '… more matches (narrow with inspect_peer / ping_peer by id)'
                 : `… ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
         }
-        return [legend, ...rows, ...tail].join('\n')
+        return sanitizePeerDiscoveryOutput([legend, ...rows, ...tail].join('\n'))
     }
     const omitted = sorted.length - rows.length
     if (options.hasMore) {
@@ -794,7 +852,7 @@ export function formatPeerSessionsList(
         rows.push(`  … ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
     }
     rows.push(PEER_LIST_FOOTER)
-    return rows.join('\n')
+    return sanitizePeerDiscoveryOutput(rows.join('\n'))
 }
 
 type SteeringIneligibility = 'inactive' | 'unsupported' | 'local' | 'idle'

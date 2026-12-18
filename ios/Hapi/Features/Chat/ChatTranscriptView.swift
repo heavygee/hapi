@@ -37,6 +37,36 @@ enum TranscriptRow: Identifiable, Equatable {
     func spacing(after previous: TranscriptRow?) -> CGFloat {
         return role.spacing(after: previous?.role)
     }
+
+    /// Structural cell-recycling bucket so cells with matching SwiftUI view
+    /// graphs (`ProseTextView`, `CodeBlockView`, `NativeMarkdownTableView`,
+    /// `UserTextBlockView`, `ToolGroupBlockView`, …) reuse their underlying
+    /// UIKit/SwiftUI views instead of rebuilding them.
+    func reuseIdentifier(markdownCache: MarkdownRenderCache) -> String {
+        switch self {
+        case .history: return "history"
+        case .thinking: return "thinking"
+        case .group: return "tool-group"
+        case .withActions(let inner, _): return inner.reuseIdentifier(markdownCache: markdownCache)
+        case .message(.toolGroup, _): return "tool-group"
+        case .message(.block(let block), _):
+            switch block {
+            case .userText: return "user"
+            case .agentText(let text):
+                if let kind = markdownCache.cachedReuseKind(text.text) {
+                    return "agent-\(kind)"
+                }
+                return "agent-text"
+            case .agentReasoning: return "reasoning"
+            case .agentEvent: return "event"
+            case .cliOutput: return "cli"
+            case .generatedImage: return "media"
+            case .displayLinks: return "display-links"
+            case .codexReview: return "review"
+            case .toolCall: return "tool"
+            }
+        }
+    }
 }
 
 struct ChatTranscriptView: View {

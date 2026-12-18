@@ -1,4 +1,5 @@
 import { createConfiguration, type ConfigSource } from './configuration'
+import { clearNameOnceTitleLocks } from './config/clearNameOnceTitleLocks'
 import { Store } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
@@ -6,6 +7,7 @@ import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
 import { readAgentTitlePolicy } from './config/agentTitlePolicy'
+import { startGithubCredentialRecheckTimer } from './config/githubCredential'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
@@ -39,6 +41,10 @@ import {
     soupTipGeneration,
     soupTipToUpgradeOffer,
 } from './upgrade/soupArtifact'
+import {
+    attachSoupTipKnowledgeFromFetchCache,
+    refreshFetchedSoupReleaseNotes,
+} from './upgrade/soupReleaseNotesFetch'
 import {
     resolveUpstreamSealConfig,
     startUpstreamSealSubscriber,
@@ -144,6 +150,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let tunnelManager: TunnelManager | null = null
     let upstreamSealSubscriber: UpstreamSealSubscriber | null = null
     let disposeFleetUpgradeAlertWebhook: (() => void) | null = null
+    let stopGithubCredentialRecheck: (() => void) | null = null
 
     let cachedUpgradeOffer: {
         at: number
@@ -180,6 +187,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                     || (tipNow.tag && !cached.soupTag?.trim())
                 )) {
                     cachedUpgradeOffer = null
+                } else if (!tipNow) {
+                    const filled = attachSoupTipKnowledgeFromFetchCache(cached, null)
+                    if (filled.soupTag?.trim() && filled.releaseNotes?.trim()) {
+                        cachedUpgradeOffer = { ...cachedUpgradeOffer, offer: filled }
+                        return filled
+                    }
+                    return cached
                 } else {
                     return cached
                 }
@@ -197,7 +211,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         // despite HAPI_UPGRADE_CHANNEL=off (#360 P1). Tip identity + notes are
         // knowledge-only and must still reach the banner (#335).
         if (offer.channel === 'off') {
-            const withKnowledge = attachSoupTipKnowledge(offer, readPublishedSoupTip())
+            const tip = readPublishedSoupTip()
+            let withKnowledge = attachSoupTipKnowledge(offer, tip)
+            if (!tip) {
+                withKnowledge = attachSoupTipKnowledgeFromFetchCache(withKnowledge, null)
+                void refreshFetchedSoupReleaseNotes().then((fetched) => {
+                    if (fetched) {
+                        cachedUpgradeOffer = null
+                    }
+                })
+            }
             cachedUpgradeOffer = { at: now, platform, arch, offer: withKnowledge }
             return withKnowledge
         }
@@ -337,6 +360,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const agentTitlePolicy = await readAgentTitlePolicy(config.dataDir)
     console.log(`[Hub] agentTitlePolicy: ${agentTitlePolicy}`)
 
+    // Re-validate a saved GitHub credential periodically so expiry/scope
+    // drift surfaces on its own rather than only at the next settings visit.
+    stopGithubCredentialRecheck = startGithubCredentialRecheckTimer(config.dataDir)
+
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()
@@ -367,7 +394,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
         onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),
-        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId)
+        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId),
+        onPromptDelivered: (sessionId, deliveredAt) =>
+            syncEngine?.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt),
+        onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager, {
@@ -433,12 +463,28 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // until every agent speaks again. Deferred off the startup path — it is a
     // bounded catch-up scan, not something the first request should wait on.
     setTimeout(() => {
-        try {
-            syncEngine?.backfillRecentNotifySignals()
-        } catch (error) {
+        syncEngine?.backfillRecentNotifySignals().catch((error) => {
             console.error('[notify-backfill] failed', error)
-        }
+        })
     }, 0)
+    // Reconcile leftover name_once padlocks after an interrupted allow_rename switch (#2831).
+    if (agentTitlePolicy === 'allow_rename') {
+        const cleared = await clearNameOnceTitleLocks(
+            syncEngine.getSessions(),
+            async (sessionId) => {
+                const live = syncEngine!.getSession(sessionId)?.metadata as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                } | null | undefined
+                if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                    await syncEngine!.renameSession(sessionId, undefined, false)
+                }
+            }
+        )
+        if (cleared > 0) {
+            console.log(`[Hub] Cleared ${cleared} stale name_once title lock(s)`)
+        }
+    }
 
     const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []
@@ -623,10 +669,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Layer A: optional upstream seal subscriber (standalone hubs). When
     // HAPI_UPSTREAM_SEAL_URL / HAPI_UPSTREAM_SEAL_TAG is set, poll remote
     // fleet-latest manifest, digest-compare, materialize into local
-    // soup-artifacts when hub policy is auto (#358) — then existing offer +
-    // per-machine keepalive policy apply to runners. alert fires the pluggable
-    // external notify hook (HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL consumer).
-    // Foundry (oos) leaves this unset. No companion process.
+    // soup-artifacts when hub policy is auto or alert (#358/#388: alert stages
+    // for offered-tip notes; keepalive auto-apply remains auto-only). After
+    // materialize under auto, fork #383 forceAlert push-upgrades THIS hub's
+    // runners (seal-adoption lane; kitchen tip thrash is remat-only). Soft
+    // keepalive is reconnect backup. alert also fires the pluggable external
+    // notify hook — staging must not suppress it (#388). Foundry (oos) leaves
+    // UPSTREAM_SEAL unset. No companion process.
     disposeFleetUpgradeAlertWebhook = registerEnvFleetUpgradeAlertWebhook(process.env)
     if (disposeFleetUpgradeAlertWebhook) {
         console.log('[Hub] fleet upgrade alert webhook: HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL set')
@@ -650,10 +699,51 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             },
             onResult: (result) => {
                 if (result.materialized) {
+                    const hubPolicy = getFleetUpgradePolicy()
                     console.log(
                         `[Hub] upstream seal materialized ${result.tag} `
-                        + `(sha256 ${result.remoteSha256?.slice(0, 12)}…)`,
+                        + `(sha256 ${result.remoteSha256?.slice(0, 12)}…; policy=${hubPolicy})`,
                     )
+                    // Fork #383: forceAlert push only when hub policy is auto.
+                    // Under alert (#388), materialize stages tip+NOTES for the
+                    // offer decision surface — do NOT push-apply runners.
+                    // Kitchen tip thrash is a separate remat lane. Soft keepalive
+                    // remains reconnect backup.
+                    if (
+                        hubPolicy === 'auto'
+                        && process.env.HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE !== '1'
+                    ) {
+                        const engine = syncEngine
+                        if (engine) {
+                            const machineIds = engine
+                                .getOnlineMachinesByNamespace('default')
+                                .map((m) => m.id)
+                            if (machineIds.length > 0) {
+                                void engine
+                                    .pushFleetUpgrade({
+                                        namespace: 'default',
+                                        machineIds,
+                                        forceAlert: true,
+                                    })
+                                    .then(({ results }) => {
+                                        const upgraded = results.filter((r) => r.action === 'upgraded').length
+                                        const already = results.filter((r) => r.action === 'already-current').length
+                                        const errors = results.filter((r) => r.action === 'error').length
+                                        console.log(
+                                            `[Hub] upstream seal push-upgrade: `
+                                            + `upgraded=${upgraded} already=${already} errors=${errors} `
+                                            + `(tag ${result.tag})`,
+                                        )
+                                    })
+                                    .catch((err) => {
+                                        console.warn(
+                                            '[Hub] upstream seal push-upgrade failed:',
+                                            err instanceof Error ? err.message : err,
+                                        )
+                                    })
+                            }
+                        }
+                    }
                 } else if (result.action === 'new') {
                     console.log(
                         `[Hub] upstream seal newer (${result.tag}) but apply skipped: `
@@ -702,6 +792,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             upstreamSealSubscriber = null
             disposeFleetUpgradeAlertWebhook?.()
             disposeFleetUpgradeAlertWebhook = null
+            stopGithubCredentialRecheck?.()
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()

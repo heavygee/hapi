@@ -1,6 +1,6 @@
 # `hapi-dogfood-shot` — reliable proof capture + easy inline/PR display
 
-**Not a test runner.** Vitest / Playwright `expect(...)` stay the tests. This tool makes the *proof artifact* path reliable and zero-think:
+**Not a test runner.** Vitest / Playwright `expect(...)` stay the tests. This tool makes the *proof artifact* path reliable and zero-think. Capture is **dark mode** (`hapi-appearance=dark`, `colorScheme: 'dark'`), matching what the operator sees:
 
 1. PNG lands under `localdocs/playwright-runs/` (gitignored)
 2. Same PNG inlines into the current HAPI session (`display_image`)

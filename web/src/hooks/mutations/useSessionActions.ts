@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor, isKnownFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
+import type { CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
@@ -24,6 +24,7 @@ export function useSessionActions(
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
     setCopilotAgentMode: (mode: CopilotAgentMode) => Promise<void>
+    setMuseaiMode: (mode: MuseaiOperatingMode) => Promise<void>
     setModel: (model: { provider: string; modelId: string } | string | null) => Promise<void>
     setModelReasoningEffort: (modelReasoningEffort: string | null) => Promise<void>
     setEffort: (effort: string | null) => Promise<void>
@@ -36,7 +37,7 @@ export function useSessionActions(
     updateSessionSummary: (text: string, titleLocked?: boolean) => Promise<void>
     setPinMode: (mode: 'none' | 'project' | 'global') => Promise<void>
     /** #1717: dismiss blocked chrome with a required rationale. */
-    acknowledgeBlocked: (reason: string) => Promise<void>
+    acknowledgeBlocked: (input: { reason: string; observed?: { at: number; key: string } }) => Promise<void>
     deleteSession: () => Promise<void>
     isPending: boolean
 } {
@@ -179,6 +180,19 @@ export function useSessionActions(
         onSuccess: () => void invalidateSession(),
     })
 
+    const museaiModeMutation = useMutation({
+        mutationFn: async (mode: MuseaiOperatingMode) => {
+            if (!api || !sessionId) {
+                throw new Error('Session unavailable')
+            }
+            if (agentFlavor !== 'museai') {
+                throw new Error('Muse.ai mode is only supported for Muse.ai sessions')
+            }
+            await api.setMuseaiMode(sessionId, mode)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
     const modelMutation = useMutation({
         mutationKey: sessionModelMutationKey(sessionId ?? ''),
         mutationFn: async (model: { provider: string; modelId: string } | string | null) => {
@@ -305,9 +319,11 @@ export function useSessionActions(
     })
 
     const blockedAckMutation = useMutation({
-        mutationFn: async (reason: string) => {
+        mutationFn: async ({ reason, observed }: {
+            reason: string; observed?: { at: number; key: string }
+        }) => {
             if (!api || !sessionId) throw new Error('Session unavailable')
-            await api.acknowledgeSessionBlocked(sessionId, reason)
+            await api.acknowledgeSessionBlocked(sessionId, reason, observed)
         },
         onSuccess: () => void invalidateSession(),
     })
@@ -336,6 +352,7 @@ export function useSessionActions(
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,
         setCopilotAgentMode: copilotAgentModeMutation.mutateAsync,
+        setMuseaiMode: museaiModeMutation.mutateAsync,
         setModel: modelMutation.mutateAsync,
         setModelReasoningEffort: modelReasoningEffortMutation.mutateAsync,
         setEffort: effortMutation.mutateAsync,
@@ -359,6 +376,7 @@ export function useSessionActions(
             // Without this the unblock dialog's confirm never disables, and a
             // double click writes two operator_unblock rows to the ledger.
             || blockedAckMutation.isPending
+            || museaiModeMutation.isPending
             || modelMutation.isPending
             || modelReasoningEffortMutation.isPending
             || effortMutation.isPending

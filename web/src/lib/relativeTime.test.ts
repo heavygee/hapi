@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatAbsoluteDateTime, formatRelativeTime } from './relativeTime'
+import { formatAbsoluteDateTime, formatRelativeTime, formatSessionRowRelativeTime } from './relativeTime'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
 
@@ -73,6 +73,29 @@ describe('formatRelativeTime', () => {
     it('returns null for non-finite values', () => {
         expect(formatRelativeTime(Number.NaN, t)).toBeNull()
         expect(formatRelativeTime(Number.POSITIVE_INFINITY, t)).toBeNull()
+    })
+})
+
+describe('formatSessionRowRelativeTime', () => {
+    const NOW = new Date('2026-07-14T12:00:00Z').getTime()
+    const DAY = 24 * 60 * 60_000
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(NOW))
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('drops the past-tense suffix from session-row ages', () => {
+        expect(formatSessionRowRelativeTime(NOW - 5 * 60_000, keyed)).toBe('session.time.compact.minutes:5')
+        expect(formatSessionRowRelativeTime(NOW - 3 * 60 * 60_000, keyed)).toBe('session.time.compact.hours:3')
+        expect(formatSessionRowRelativeTime(NOW - 4 * DAY, keyed)).toBe('session.time.compact.days:4')
+        expect(formatSessionRowRelativeTime(NOW - 15 * DAY, keyed)).toBe('session.time.compact.weeks:2')
+        expect(formatSessionRowRelativeTime(NOW - 70 * DAY, keyed)).toBe('session.time.compact.months:2')
+        expect(formatSessionRowRelativeTime(NOW - 30_000, t)).toBe('session.time.justNow')
     })
 })
 

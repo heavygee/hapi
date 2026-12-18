@@ -173,7 +173,23 @@ pmp_action_for_lane() {
             if [[ "$fork" -eq 1 ]]; then
                 echo "full green - Meta/operator may merge (fork)"
             else
-                echo "full green - self-merge eligible (low-impact/dogfooded)"
+                # This function classifies SHAPE, not AUTHORITY, and must stop
+                # saying otherwise. Under the operator ruling of 2026-12-17 there
+                # are exactly two authorised paths and this file checks neither: a
+                # Lane B grant (hapi-laneb-authorise — "no grant, no merge"), or
+                # the `dogfooded` label plus an ELAPSED 48h countdown standing in
+                # lieu of it. The self_merge lane is reached by size heuristics
+                # (auto_tests_only / auto_size) that establish neither of those.
+                # It used to emit "self-merge eligible (low-impact/dogfooded)" for
+                # every reason, and a peer read that off a Meta daily chip as
+                # authorisation for tiann/hapi#2971 — a PR 96 minutes old with no
+                # `dogfooded` label and no grant. Green is the precondition, not
+                # the authorisation (#1096: write access is not authority).
+                # Eligibility has a legitimate emitter — the dogfood countdown
+                # renderer, which checks the real window — so this one names the
+                # shape plus the outstanding requirement rather than duplicating a
+                # claim it cannot substantiate.
+                echo "full green - low-impact shape; needs lane-B grant or dogfooded+48h"
             fi
             ;;
         *)

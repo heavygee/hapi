@@ -2,23 +2,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentSelection } from '@/ui/selectAgent'
 import type { CommandContext } from './types'
 
-const { getCliArgsMock, resolveCommandMock, selectAgentMock, ensureLoopbackProxyBypassMock, isBunCompiledMock, ensureRuntimeAssetsMock, runMock } = vi.hoisted(() => ({
-    // The `() => []` default is load-bearing here, and is why the fork's copy of
-    // this test had it. Upstream's runCli.ts has four light static imports and
-    // never pulls configuration.ts at module load, so an undefined-returning
-    // getCliArgs mock is harmless there. This tree keeps the fork's runCli.ts
-    // (303 lines vs upstream's 61: runner handoff, respawn, version identity),
-    // which statically imports @/upgrade/upgradeTarget -> configuration.ts, and
-    // `new Configuration()` runs `getCliArgs().length` at import time. Without a
-    // default this whole suite died during collection — reported as "0 test",
-    // not as a failing assertion.
+const {
+    getCliArgsMock,
+    resolveCommandMock,
+    selectAgentMock,
+    ensureLoopbackProxyBypassMock,
+    isBunCompiledMock,
+    ensureRuntimeAssetsMock,
+    runMock,
+    clearInheritedCursorOriginMock,
+} = vi.hoisted(() => ({
+    // The `() => []` default is load-bearing and is why the fork's copy had it.
+    // Upstream's runCli.ts never pulls configuration.ts at module load, so an
+    // undefined-returning mock is harmless there. This tree keeps the fork's
+    // runCli.ts (303 lines vs upstream's 61: runner handoff, respawn, version
+    // identity), which statically imports @/upgrade/upgradeTarget ->
+    // configuration.ts, and `new Configuration()` runs `getCliArgs().length` at
+    // import time. Without a default the whole suite dies during COLLECTION —
+    // reported as "0 tests", not as a failing assertion.
     getCliArgsMock: vi.fn<() => string[]>(() => []),
     resolveCommandMock: vi.fn(),
     selectAgentMock: vi.fn<() => Promise<AgentSelection>>(),
     ensureLoopbackProxyBypassMock: vi.fn(),
     isBunCompiledMock: vi.fn(() => false),
     ensureRuntimeAssetsMock: vi.fn(async () => {}),
-    runMock: vi.fn<(_: CommandContext) => Promise<void>>(async () => {})
+    runMock: vi.fn<(_: CommandContext) => Promise<void>>(async () => {}),
+    clearInheritedCursorOriginMock: vi.fn(),
 }))
 
 vi.mock('@/utils/cliArgs', () => ({ getCliArgs: getCliArgsMock }))
@@ -28,6 +37,9 @@ vi.mock('@/runtime/assets', () => ({ ensureRuntimeAssets: ensureRuntimeAssetsMoc
 vi.mock('@/projectPath', () => ({ isBunCompiled: isBunCompiledMock }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
+vi.mock('@/agent/cursorOriginEnv', () => ({
+    clearInheritedCursorOrigin: clearInheritedCursorOriginMock,
+}))
 
 import { runCli } from './runCli'
 
@@ -38,7 +50,6 @@ describe('CLI entrypoint', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
-        getCliArgsMock.mockReturnValue([])
         process.exitCode = undefined
         Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
         Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
@@ -66,12 +77,14 @@ describe('CLI entrypoint', () => {
         await runCli()
 
         const output = vi.mocked(console.log).mock.calls.flat().join('\n')
-        expect(output).toContain(arg === '-v' || arg === '--version' ? 'hapi version:' : 'local-first hub + CLI')
+        expect(output).toContain(arg === '-v' || arg === '--version' ? 'hapi version:' : 'hapi - local-first hub + CLI for coding agents')
         expect(output).not.toContain('Claude Code Options')
         expect(resolveCommandMock).not.toHaveBeenCalled()
         expect(selectAgentMock).not.toHaveBeenCalled()
         expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
         expect(runMock).not.toHaveBeenCalled()
+        // Must not load hapiSessionEnv (Configuration mkdir) for help/version.
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
     })
 
     it.each(['claude', 'codex', 'pi'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
@@ -115,6 +128,7 @@ describe('CLI entrypoint', () => {
             order.push('compiled')
             return true
         })
+        clearInheritedCursorOriginMock.mockImplementationOnce(() => { order.push('clear-origin') })
         ensureRuntimeAssetsMock.mockImplementationOnce(async () => {
             expect(process.env.DEV).toBe('false')
             order.push('assets')
@@ -123,15 +137,12 @@ describe('CLI entrypoint', () => {
 
         try {
             await runCli()
-            // 'proxy' first, where upstream has it after 'command'. Load-bearing
-            // here: this tree's runCli runs the durable-delegate handoff
-            // (settleDurableDelegate / waitForDelegatedRunner, both loopback
-            // control-socket calls) BEFORE resolving the command, so the proxy
-            // bypass has to be in place before that — upstream's runCli has no
-            // such path, which is why it can defer it. The assertion's actual
-            // subject, that the command finishes loading before its runtime is
-            // prepared and run, is unchanged.
-            expect(order).toEqual(['proxy', 'command', 'compiled', 'assets', 'run'])
+            // Fork order: 'proxy' precedes 'command' because this tree's runCli runs the
+            // durable-delegate handoff (settleDurableDelegate / waitForDelegatedRunner,
+            // both loopback control-socket calls) BEFORE resolving the command, so the
+            // bypass must already be installed. Verified against runCli.ts: 183 proxy,
+            // 298 command, 306 compiled, 318 clear-origin, 323 assets.
+            expect(order).toEqual(['proxy', 'command', 'compiled', 'clear-origin', 'assets', 'run'])
         } finally {
             if (originalDev === undefined) delete process.env.DEV
             else process.env.DEV = originalDev
@@ -140,7 +151,39 @@ describe('CLI entrypoint', () => {
             isBunCompiledMock.mockReset()
             ensureRuntimeAssetsMock.mockReset()
             runMock.mockReset()
+            clearInheritedCursorOriginMock.mockReset()
         }
+    })
+
+    it('clears inherited Cursor origin for wrapped-session commands', async () => {
+        getCliArgsMock.mockReturnValue(['claude'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).toHaveBeenCalledOnce()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
+    it.each(['mcp', 'display-links'] as const)(
+        'does not clear Cursor origin for %s (stamp consumers inherit it)',
+        async (commandName) => {
+            getCliArgsMock.mockReturnValue([commandName])
+            await runCli()
+            expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
+            expect(runMock).toHaveBeenCalledOnce()
+        },
+    )
+
+    it('preserves Cursor origin for doctor inline-media so the visible chat stays selected', async () => {
+        getCliArgsMock.mockReturnValue(['doctor', 'inline-media'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
+    it('still clears inherited Cursor origin for other doctor commands', async () => {
+        getCliArgsMock.mockReturnValue(['doctor'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).toHaveBeenCalledOnce()
+        expect(runMock).toHaveBeenCalledOnce()
     })
 
     it.each(['unknown', '--yolo', '--resume', 'a prompt'])('rejects %s instead of starting Claude', async (arg) => {

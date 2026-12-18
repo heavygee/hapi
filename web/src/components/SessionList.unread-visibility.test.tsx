@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -124,7 +124,19 @@ describe('SessionList unread visibility', () => {
         ])
 
         expect(screen.queryByRole('button', { name: /Read row/ })).toBeNull()
+        expect(screen.queryByTestId('project-group-unread-dot')).toBeNull()
+        expect(screen.queryByTestId('project-group-attention-dot')).toBeNull()
     })
+
+    // HELD OUT with the rest of the session-group member-list UI. This test
+    // arrived with the #2520 adoption and exercises upstream's leader-row
+    // member list, which this tree does not render: the grouping deferral in
+    // config/soup-base-completeness-allow.txt holds that UI out because
+    // adopting it against the fork-shaped web/src breaks the build (measured,
+    // not assumed). The adoption took the parts grouping needs to COMPILE
+    // (layoutSessionGroups, renderGroupMembers, GroupSummaryLine) but not the
+    // leader-row wiring that passes groupSummary through. Restore this test in
+    // the same change that finishes that wiring and clears the deferral.
 })
 
 describe('SessionList unread visibility setting off', () => {

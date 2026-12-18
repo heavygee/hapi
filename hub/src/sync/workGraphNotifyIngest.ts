@@ -5,15 +5,15 @@ import {
     detectNotifySummaryNearMiss,
     extractAssistantPlainText,
     extractNotifySummary,
-    isBlockedNotifyStatus,
-    normalizeNotifyStatus,
-    pickNotifyNote,
     isLiveStreamSnapshot,
     unwrapRoleWrappedRecordEnvelope,
     type NotifySummary,
-    type SessionNotifySignal,
     type WorkGraphEvent,
-    type WorkGraphEventCreate
+    type WorkGraphEventCreate,
+    isBlockedNotifyStatus,
+    normalizeNotifyStatus,
+    pickNotifyNote,
+    type SessionNotifySignal
 } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../store'
 import { WorkGraphValidationError } from '../store'
@@ -160,16 +160,6 @@ function isInboundUserMessage(content: unknown): boolean {
     return asRecord(content)?.role === 'user'
 }
 
-/**
- * True for a real operator prompt — the thing that answers a blocked agent.
- * Excludes the Claude jsonl transcript echo, which replays the same prompt as
- * a second `role=user` row and would otherwise look like a fresh reply.
- */
-export function isOperatorReplyMessage(content: unknown): boolean {
-    if (!isInboundUserMessage(content)) return false
-    return asRecord(asRecord(content)?.meta)?.isTranscriptEcho !== true
-}
-
 function isCauseCandidate(message: StoredMessage, now: number = Date.now()): boolean {
     if (!isInboundUserMessage(message.content)) return false
     const meta = asRecord(asRecord(message.content)?.meta)
@@ -252,6 +242,20 @@ function loadMessagesForCause(
         if (cursorSeq != null) {
             return store.messages.getMessagesAfterSeq(sessionId, cursorSeq)
         }
+        // Retention may trim the cursor row while the ledger row (and its
+        // numeric causeSeq watermark) survives: resume after causeSeq instead
+        // of degrading to a full session read on every later notify. The
+        // watermark is only trustworthy while every remaining row sits above
+        // it — a history move (mergeSessionHistory) empties the session and
+        // restarts its seq space, leaving stale low watermarks that would
+        // skip freshly appended rows.
+        const trimmedSeq = readCauseSeq(previous?.payloadJson)
+        if (trimmedSeq != null) {
+            const minSeq = store.messages.getMinSeq(sessionId)
+            if (minSeq == null || minSeq > trimmedSeq) {
+                return store.messages.getMessagesAfterSeq(sessionId, trimmedSeq)
+            }
+        }
         return store.messages.getAllMessages(sessionId)
     }
     const afterSeq = readCauseSeq(previous?.payloadJson)
@@ -310,7 +314,9 @@ function consumedInboundIds(
  * Sequential rule: first unconsumed invoked inbound is the cause identity.
  * causeSeq advances past other invoked inbounds before this assistant (one
  * Claude batch can join several same-mode prompts). Uninvoked leftovers wait.
- * No new invoked inbound → sticky copy of the previous event's cause.
+ * No new invoked inbound → sticky copy of the previous event's cause, with the
+ * resume point (causeSeq + causeCursorMessageId) advanced past this assistant
+ * turn when no waiting inbound below it can still mature into a cause.
  */
 function batchCauseCursor(
     messages: StoredMessage[],
@@ -330,10 +336,32 @@ function batchCauseCursor(
     return { causeSeq: maxSeq, causeCursorMessageId: cursorId }
 }
 
+/**
+ * An inbound below the resume watermark that can still mature into a cause
+ * later (queued/not yet invoked, or unmatured scheduled). While any exist, the
+ * resume point must not advance past them or they would never be attributed.
+ * Transcript echoes and already-consumed rows are dead ends.
+ */
+function hasWaitingInbound(
+    messages: StoredMessage[],
+    watermark: number,
+    consumed: Set<string>,
+    now: number = Date.now()
+): boolean {
+    return messages.some((message) => (
+        message.seq < watermark
+        && !consumed.has(message.id)
+        && isInboundUserMessage(message.content)
+        && asRecord(asRecord(message.content)?.meta)?.isTranscriptEcho !== true
+        && (message.invokedAt === null || (message.scheduledAt != null && message.scheduledAt > now))
+    ))
+}
+
 export function resolveWorkAdCause(params: {
     messages: StoredMessage[]
     previousWorkAds: WorkGraphEvent[]
     assistantSeq?: number | null
+    assistantMessageId?: string | null
 }): { cause: WorkAdCause | null; previousEventId: string | null } {
     const previous = params.previousWorkAds.at(-1) ?? null
     const consumed = consumedInboundIds(params.messages, params.previousWorkAds)
@@ -365,6 +393,25 @@ export function resolveWorkAdCause(params: {
     if (previous) {
         const sticky = readCauseFromPayload(previous.payloadJson)
         if (sticky) {
+            // Sticky copy keeps the cause identity but should still advance the
+            // resume point past this assistant turn when nothing below it can
+            // mature into a future cause. Automation-style sessions emit many
+            // notifies with no new invoked inbound; without the advance the
+            // resume point stays frozen at the original inbound and every
+            // notify re-reads and re-parses the whole session tail (zstd +
+            // JSON per row), growing without bound as the session grows.
+            const watermark = params.assistantSeq ?? null
+            const resumeMessageId = params.assistantMessageId ?? null
+            const canAdvance = watermark != null
+                && resumeMessageId != null
+                && watermark > (sticky.causeSeq ?? Number.NEGATIVE_INFINITY)
+                && !hasWaitingInbound(params.messages, watermark, consumed)
+            if (canAdvance) {
+                return {
+                    cause: { ...sticky, causeSeq: watermark, causeCursorMessageId: resumeMessageId },
+                    previousEventId: previous.id
+                }
+            }
             return { cause: sticky, previousEventId: previous.id }
         }
     }
@@ -493,50 +540,6 @@ function warnOnNotifySummaryNearMiss(input: NotifyIngestInput, plainText: string
  * Ledger rows are append-only audit: deleting the related session does not
  * delete work_ad rows (cold review M1).
  */
-/**
- * Parse an agent message down to the compact signal the session list renders
- * (#1717 blocked chrome).
- *
- * Shares the agent-message gating and footer extraction with the work-graph
- * ingest below so both surfaces agree on what counts as a footer — the list
- * must never light up on something the ledger ignored, or vice versa.
- *
- * `note` is only carried for blocked statuses: it exists to give the row
- * tooltip something actionable, and storing it for every `done` footer would
- * grow the /sessions payload for nothing.
- */
-export function extractSessionNotifySignal(
-    content: unknown,
-    ts: number
-): SessionNotifySignal | null {
-    if (!isAgentMessageContent(content)) {
-        return null
-    }
-
-    const agentBody = unwrapRoleWrappedRecordEnvelope(content)
-    const agentContent = agentBody?.role === 'agent' ? agentBody.content : content
-    const plainText = extractAssistantPlainText(agentContent)
-    if (!plainText) {
-        return null
-    }
-
-    const notify = extractNotifySummary(plainText)
-    if (!notify) {
-        return null
-    }
-
-    const status = normalizeNotifyStatus(notify.status)
-    if (!status) {
-        return null
-    }
-
-    return {
-        status,
-        at: ts,
-        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
-    }
-}
-
 export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): NotifyIngestResult {
     if (!isAgentMessageContent(input.content)) {
         return null
@@ -558,11 +561,14 @@ export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): Notify
     // Cause is hub-derived from session messages SQL (no REST 200 cap).
     const previousWorkAds = listPreviousWorkAds(input.store, input.namespace, input.sessionId)
     const messages = loadMessagesForCause(input.store, input.sessionId, previousWorkAds)
-    const assistantSeq = messages.find((message) => message.id === input.messageId)?.seq ?? null
+    // Direct seq lookup: the window above is incremental, so the notify-bearing
+    // assistant row (and its seq) is not guaranteed to be inside it.
+    const assistantSeq = input.store.messages.getSeqById(input.sessionId, input.messageId)
     const { cause, previousEventId } = resolveWorkAdCause({
         messages,
         previousWorkAds,
-        assistantSeq
+        assistantSeq,
+        assistantMessageId: input.messageId
     })
 
     const create = buildWorkAdFromNotify({
@@ -600,39 +606,370 @@ export function ingestNotifySummaryFromMessage(input: NotifyIngestInput): Notify
 }
 
 /**
- * Ledger event for an operator's manual unblock (#1717).
+ * True for an operator prompt the agent has actually been given.
  *
- * Pure so the payload the overseer reasons about is testable without standing
- * up a SyncEngine. Carries the agent's prior claim alongside the operator's
+ * A scheduled message is withheld from the CLI until it matures AND is
+ * invoked, so an overdue-but-uninvoked one has still answered nothing — the
+ * due time alone is not delivery. Ordering uses the invocation time, because
+ * that is when the agent saw it.
+ */
+export function isDeliveredOperatorReply(
+    message: {
+        content: unknown
+        scheduledAt: number | null
+        invokedAt: number | null
+        sweptAt?: number | null
+        agentDelivered?: number | null
+    }
+): boolean {
+    if (!isOperatorReplyMessage(message.content)) return false
+    // The CLI consumed the row synchronously without prompting the agent: a
+    // slash command it handled itself, a rejected or aborted message, a failed
+    // steer. `invoked_at` is stamped regardless, so without the persisted
+    // disposition the transcript paths read it as an answer the agent never
+    // got. NULL is "written before this was recorded" and stays permissive.
+    if (message.agentDelivered === 0) return false
+    // The session-end sweep stamps `invokedAt` to unpin the floating bar, on
+    // rows the runtime never received. Its own documentation calls that
+    // synthetic. Treating it as a delivered reply let a session end answer a
+    // blocker nobody replied to.
+    if (message.sweptAt != null && message.sweptAt === message.invokedAt) return false
+    // Delivery evidence for EVERY queued reply, not just scheduled ones: a
+    // prompt still sitting in the queue with a null `invokedAt` has not
+    // reached the agent either, and treating it as an answer buries a footer
+    // the agent never saw.
+    return message.invokedAt !== null
+}
+
+/**
+ * When the hub received a message, as opposed to when its author wrote it.
+ *
+ * The key a delivery boundary is measured against (#1717). `createdAt` is the
+ * agent runner's own clock, preserved verbatim through transcript replay, so it
+ * cannot be compared with the hub-stamped `invokedAt` of a reply. Hub arrival
+ * can: both sides are then the same clock. A position cannot be used either —
+ * insertion `seq` is allocated as MAX(seq)+1, so cancelling a queued row frees
+ * its number for reuse, and a merge renumbers one side's positions into
+ * something synthetic rather than real.
+ *
+ * Rows written before `received_at` existed fall back to `createdAt`, the only
+ * evidence they carry.
+ */
+export function messageReceivedAt(
+    message: { createdAt: number; receivedAt?: number | null }
+): number {
+    return message.receivedAt ?? message.createdAt
+}
+
+/**
+ * When a delivered reply reached the agent, in the hub's clock (#1717).
+ *
+ * `invoked_at` is hub-stamped only for a reply that went through the hub
+ * QUEUE. A prompt typed straight into a local agent terminal has no local id,
+ * so nothing ever stamped it and `invoked_at` carries the runner's transcript
+ * clock — measuring that against a footer's hub arrival is the cross-clock
+ * comparison this area exists to avoid. For those, the row's own hub arrival
+ * is the right stand-in, because that is when the hub saw the reply.
+ *
+ * `localId == null` alone is not proof a reply was never queued: a session
+ * merge's collision handling clears `local_id` on an older copy while
+ * preserving its genuinely hub-stamped `invoked_at` and `agent_delivered`
+ * (`messages.ts`'s `mergeSessionMessages`) — purely to sever its ack path,
+ * nothing to do with whether the hub ever saw it. `agent_delivered` is only
+ * ever set to `1` by a real queue-ack (`markMessagesInvoked`) or carried
+ * forward from one by a copy, so it survives that clearing and is the
+ * positive signal a never-queued local reply has no way to produce (#1717
+ * cold-review round 36).
+ *
+ * Shared by every path that has to order a reply against a footer — live
+ * ingestion, the transcript derivation, and the session merges — because the
+ * two that had their own copy of this rule disagreed about local replies.
+ */
+export function operatorReplyDeliveredAt(
+    message: {
+        createdAt: number
+        receivedAt?: number | null
+        scheduledAt: number | null
+        invokedAt: number | null
+        agentDelivered?: number | null
+        localId?: string | null
+    }
+): number {
+    const wasConfirmedThroughTheQueue = message.localId != null || message.agentDelivered === 1
+    return wasConfirmedThroughTheQueue
+        ? deliveredOperatorReplyAt(message)
+        : messageReceivedAt(message)
+}
+
+/**
+ * When the agent actually saw a delivered reply.
+ */
+export function deliveredOperatorReplyAt(
+    message: { createdAt: number; scheduledAt: number | null; invokedAt: number | null }
+): number {
+    // Invocation time, always. A reply composed before a footer can be
+    // invoked after it; ordering on `createdAt` would let that reply "answer"
+    // a footer written while it was still queued.
+    return message.invokedAt ?? message.createdAt
+}
+
+/**
+ * Stable identity for a notify footer, independent of which session or
+ * which `createdAt` it happens to carry there (#1717).
+ *
+ * A Codex Desktop duplicate-session merge can hold two separate
+ * PROJECTIONS of the exact same underlying footer — a live Hapi session's
+ * own copy and a Desktop import of the same thread — each stamped with
+ * its own session's clock, so the same event can carry two different
+ * `createdAt` values depending on which session you read it from. Text
+ * plus status plus note is not enough on its own either: a Claude replay
+ * genuinely repeats the same footer a second time, same fields, and that
+ * replay IS meant to compare equal to the original. The native transcript
+ * id breaks the tie where one exists: an imported row carries it as
+ * `localId`, so two distinct turns that happen to report the same status
+ * and note are still two different messages. A live Claude reply has no
+ * local id at all and shares every field with the row it duplicates, so
+ * there the text (plus status, author time, and note) IS the only
+ * identity available.
+ */
+/**
+ * The joins below use a literal NUL byte, not a space, as the field
+ * separator — deliberately: it is the one character guaranteed not to
+ * appear in a status, note, or local id, so no combination of real field
+ * values can collide into the same key a different combination would
+ * also produce. This is intentional design, not corruption — but it
+ * means this file is byte-for-byte binary to a plain `grep`, which skips
+ * it silently and looks identical to "the string isn't here" (#1717
+ * cold-review round 36). Use `grep -a` (or any NUL-tolerant search) on
+ * this file.
+ */
+export function notifySignalIdentity(
+    message: { localId: string | null },
+    signal: { status: string; at: number; note: string | null }
+): string {
+    return message.localId == null
+        ? `text ${signal.status} ${signal.at} ${signal.note ?? ''}`
+        : `msg ${message.localId}`
+}
+
+/**
+ * True for a real operator prompt — the thing that answers a blocked agent.
+ * Excludes the Claude jsonl transcript echo, which replays the same prompt as
+ * a second `role=user` row and would otherwise look like a fresh reply.
+ */
+export function isOperatorReplyMessage(content: unknown): boolean {
+    if (!isInboundUserMessage(content)) return false
+    return asRecord(asRecord(content)?.meta)?.isTranscriptEcho !== true
+}
+
+/**
+ * Parse an agent message down to the compact signal the session list renders
+ * (#1717 blocked chrome).
+ *
+ * Shares the agent-message gating and footer extraction with the work-graph
+ * ingest below so both surfaces agree on what counts as a footer — the list
+ * must never light up on something the ledger ignored, or vice versa.
+ *
+ * `note` is only carried for blocked statuses: it exists to give the row
+ * tooltip something actionable, and storing it for every `done` footer would
+ * grow the /sessions payload for nothing.
+ */
+/**
+ * True for Claude subagent (sidechain) output.
+ *
+ * Checked on the raw record and one envelope level down, because the local
+ * transcript scanner and the remote SDK converter wrap the flags differently.
+ */
+function isSidechainOutput(content: unknown, depth: number = 0): boolean {
+    const record = asRecord(content)
+    if (!record || depth > 4) return false
+    if (record.isSidechain === true) return true
+    if (typeof record.parentToolUseId === 'string' && record.parentToolUseId.length > 0) return true
+    for (const key of ['content', 'data', 'message'] as const) {
+        if (isSidechainOutput(record[key], depth + 1)) return true
+    }
+    return false
+}
+
+export function extractSessionNotifySignal(
+    content: unknown,
+    ts: number
+): SessionNotifySignal | null {
+    if (!isAgentMessageContent(content)) {
+        return null
+    }
+
+    // A subagent's footer describes the subagent, not the session. Both the
+    // local transcript scanner and the remote SDK converter forward sidechain
+    // assistant output, so without this a background subagent's `done` erases
+    // the main agent's unanswered blocker — or its `blocked` flags a parent
+    // that actually finished.
+    if (isSidechainOutput(content)) {
+        return null
+    }
+
+    // A live stream snapshot is a transient cumulative render of a message
+    // still being written, and the hub sweeps it from the transcript once the
+    // message settles. OpenCode emits them, so a snapshot can end on a valid
+    // footer while the settled message goes on to add prose after it and carry
+    // no valid footer at all — and the list kept the status derived from the
+    // snapshot, showing blocked once thinking ended. The work-graph ingest has
+    // skipped these all along; list status has to agree, and for the same
+    // reason: only settled output is the agent's actual self-report.
+    if (isLiveStreamSnapshot(content)) {
+        return null
+    }
+
+    const agentBody = unwrapRoleWrappedRecordEnvelope(content)
+    const agentContent = agentBody?.role === 'agent' ? agentBody.content : content
+    const plainText = extractAssistantPlainText(agentContent)
+    if (!plainText) {
+        return null
+    }
+
+    const notify = extractNotifySummary(plainText)
+    if (!notify) {
+        return null
+    }
+
+    const status = normalizeNotifyStatus(notify.status)
+    if (!status) {
+        return null
+    }
+
+    return {
+        status,
+        at: ts,
+        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
+    }
+}
+
+/**
+ * Who cleared a blocked footer (#1717 / #2888 / #2966).
+ *
+ * One typed discriminator drives source_kind, source_ref, provenance, and
+ * principal — do not add a parallel free-string provenance override. Defaults
+ * to `{ kind: 'web' }` so existing callers are unchanged.
+ *
+ * - `web`: human clicked Mark unblocked (#1717)
+ * - `agent`: the session cleared its own block via CLI/MCP (#2888)
+ * - `hub`: hub auto-resolution when a cited blocker cleared (#2966)
+ */
+export type OperatorUnblockClearedBy =
+    | { kind: 'web' }
+    | { kind: 'agent'; sessionId: string }
+    | { kind: 'hub' }
+
+/**
+ * Provenance strings keyed by clearedBy.kind. A Record (not a switch) so a
+ * fourth kind is a compile error rather than a silent fall-through to web.
+ */
+export const CLEARED_BY_PROVENANCE = {
+    web: 'hapi-web/session-action-menu',
+    agent: 'hapi-cli/ack-blocked',
+    hub: 'hapi-hub/blocker-resolution'
+} as const satisfies Record<OperatorUnblockClearedBy['kind'], string>
+
+/** Stable hub identity for #2966 auto-resolution ledger rows (actor + provenance). */
+export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
+
+/**
+ * Ledger event for an unblock (#1717).
+ *
+ * Pure so the recorded payload is testable without standing
+ * up a SyncEngine. Carries the agent's prior claim alongside the clearer's
  * rationale, so a reader can distinguish "operator disagreed with the agent"
- * from "operator resolved it elsewhere" — the two have very different
- * implications for whether the agent's judgement should be trusted next time.
+ * from "resolved elsewhere" / "hub inferred the blocker gone" — those have
+ * very different implications for whether the agent's judgement should be
+ * trusted next time.
  */
 export function buildOperatorUnblockEvent(input: {
     sessionId: string
     ownerUserId: string | number
     reason: string
+    /** When the clearer decided — hub now, NOT the blocker's own
+     *  timestamp. The session event log sorts by event time, so stamping a
+     *  days-old blocker's time filed today's rationale among last week's
+     *  activity, or outside a recent-events window entirely. */
     acknowledgedAt: number
+    /** The dismissed blocker's own timestamp, kept as a detail rather than as
+     *  the event's position in the log. */
+    observedAt?: number | null
+    /** Identity of the blocker that was dismissed. Recorded even when the
+     *  footer it named has since been replaced, so the event can still be
+     *  matched back to what was actually reviewed. */
+    observedKey?: string | null
     priorNotify: NotifySummary | SessionNotifySignal | null
+    /**
+     * Who cleared the block. Defaults to web. Hub auto-resolution (#2966)
+     * passes `{ kind: 'hub' }`; agent self-clear (#2888) passes
+     * `{ kind: 'agent', sessionId }`.
+     */
+    clearedBy?: OperatorUnblockClearedBy
 }): WorkGraphEventCreate {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
+    const clearedBy = input.clearedBy ?? { kind: 'web' as const }
+    const provenance = CLEARED_BY_PROVENANCE[clearedBy.kind]
+
+    // One discriminator → four ledger fields. Keep them in lockstep.
+    // Hub: principal.kind 'service' (A2A already has it for non-human
+    // non-agent actors). source_ref is the hub actor identity — not the
+    // accountable owner (that is on_behalf_of) and not the resolved
+    // GitHub/session ref that justified the clear (that lives in the
+    // auto-resolved: reason). Stretching 'agent' to cover the hub would
+    // collapse "a session acted" and "a non-human acted" into one token.
+    const attribution = clearedBy.kind === 'agent'
+        ? {
+            source_kind: 'agent' as const,
+            source_ref: clearedBy.sessionId,
+            principal: {
+                kind: 'agent' as const,
+                id: clearedBy.sessionId,
+                on_behalf_of: principalId
+            }
+        }
+        : clearedBy.kind === 'hub'
+            ? {
+                source_kind: 'hub' as const,
+                source_ref: HUB_BLOCKER_RESOLUTION_ID,
+                principal: {
+                    kind: 'service' as const,
+                    id: HUB_BLOCKER_RESOLUTION_ID,
+                    on_behalf_of: principalId
+                }
+            }
+            : {
+                source_kind: 'operator' as const,
+                source_ref: principalId,
+                principal: { kind: 'human' as const, id: principalId }
+            }
+
     return {
-        source_kind: 'operator',
-        source_ref: principalId,
+        source_kind: attribution.source_kind,
+        source_ref: attribution.source_ref,
         sink_kind: 'session',
         sink_ref: input.sessionId,
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance: 'hapi-web/session-action-menu',
+        provenance,
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,
+            // The identity is recorded unconditionally. The prior_* fields go
+            // null when the footer named by the key has already been replaced,
+            // and without the key the event could not be matched back to what
+            // the operator actually dismissed — including for a live request,
+            // which has no footer at all.
+            blocker_key: input.observedKey
+                ? clampJsonUtf8(input.observedKey, WORK_GRAPH_MAX_STRING)
+                : null,
+            observed_at: input.observedAt ?? null,
             prior_status: prior?.status ?? null,
             prior_note: (prior && 'note' in prior ? prior.note : null) ?? null,
             prior_at: (prior && 'at' in prior ? prior.at : null) ?? null
         },
-        principal: { kind: 'human', id: principalId }
+        principal: attribution.principal
     }
 }

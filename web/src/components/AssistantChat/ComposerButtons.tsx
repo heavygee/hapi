@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom'
+import { useAnchoredMenu, type AnchoredMenuPoint } from '@/hooks/useAnchoredMenu'
+import { useLongPress } from '@/hooks/useLongPress'
 import { ComposerPrimitive, useAui } from '@assistant-ui/react'
 import type { ConversationStatus } from '@/realtime/types'
 import { useTranslation } from '@/lib/use-translation'
@@ -5,9 +8,9 @@ import { ScheduleIcon } from '@/components/icons'
 import { AttachmentPicker } from './AttachmentPicker'
 import { ScheduleTimePicker } from './ScheduleTimePicker'
 import type { PendingSchedule } from './ScheduleTimePicker'
-import { useFue } from '@/lib/use-fue'
+import { disableAllFue, useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
-import { Children, isValidElement, useCallback, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
+import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
 import { useComposerToolbarLayout, type ComposerToolbarItemId, type ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
@@ -486,6 +489,8 @@ function ScratchlistToggleButton(props: {
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
                     anchorRef={buttonRef}
+                    onSecondaryAction={disableAllFue}
+                    secondaryActionLabel={t('fue.dontShowAgain')}
                 />
             ) : null}
         </>
@@ -546,6 +551,132 @@ function TerminalButton(props: {
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
                     anchorRef={buttonRef}
+                    onSecondaryAction={disableAllFue}
+                    secondaryActionLabel={t('fue.dontShowAgain')}
+                />
+            ) : null}
+        </>
+    )
+}
+
+/**
+ * PerSessionSettingsButton — just-in-time FUE for the per-session config
+ * gear (model / effort / permission mode / collaboration / fast-mode
+ * overrides — whichever apply to the active agent). A plain gear icon
+ * with no visible label until hover; opening it just flips a local panel
+ * open/closed (no navigation), so this is the same safe click-through
+ * pattern as scratchlist — no unmount-on-click risk to guard against.
+ *
+ * `settingsButtonRef` forwards the DOM node to HappyComposer's outside-click
+ * detection (it checks `settingsButtonRef.current?.contains(target)`), so
+ * the FUE's own anchor ref and the caller's ref both need the same node.
+ */
+function PerSessionSettingsButton(props: {
+    onToggle: () => void
+    disabled: boolean
+    settingsButtonRef?: Ref<HTMLButtonElement>
+}) {
+    const { t } = useTranslation()
+    const fue = useFue('composer-per-session-settings')
+    const buttonRef = useRef<HTMLButtonElement>(null)
+
+    return (
+        <>
+            <button
+                ref={(node: HTMLButtonElement | null) => {
+                    buttonRef.current = node
+                    if (typeof props.settingsButtonRef === 'function') {
+                        props.settingsButtonRef(node)
+                    } else if (props.settingsButtonRef) {
+                        props.settingsButtonRef.current = node
+                    }
+                }}
+                type="button"
+                aria-label={t('composer.settings')}
+                title={t('composer.settings')}
+                className="settings-button relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]"
+                onClick={() => {
+                    fue.engage()
+                    props.onToggle()
+                }}
+                disabled={props.disabled}
+            >
+                <SettingsIcon />
+                {fue.status !== 'acknowledged' ? (
+                    <FueDot
+                        pulsing={fue.status === 'unseen'}
+                        ariaLabel={t('fue.newFeatureDot')}
+                    />
+                ) : null}
+            </button>
+            {fue.status === 'engaging' ? (
+                <FueCallout
+                    title={t('composerSettings.fueTitle')}
+                    body={t('composerSettings.fueBody')}
+                    onDismiss={fue.dismiss}
+                    dismissLabel={t('fue.gotIt')}
+                    closeAriaLabel={t('fue.closeAriaLabel')}
+                    anchorRef={buttonRef}
+                    onSecondaryAction={disableAllFue}
+                    secondaryActionLabel={t('fue.dontShowAgain')}
+                />
+            ) : null}
+        </>
+    )
+}
+
+/**
+ * SwitchToRemoteButton — just-in-time FUE for converting a locally-run
+ * session to web-remote control. `onSwitch` fires a real async mode change
+ * immediately, so the first click only shows the explainer — "Got it" both
+ * acknowledges and performs the switch the operator originally clicked for.
+ */
+function SwitchToRemoteButton(props: {
+    onSwitch: () => void
+    disabled: boolean
+}) {
+    const { t } = useTranslation()
+    const fue = useFue('composer-switch-remote')
+    const buttonRef = useRef<HTMLButtonElement>(null)
+
+    return (
+        <>
+            <button
+                ref={buttonRef}
+                type="button"
+                aria-label={t('composer.switchRemote')}
+                title={t('composer.switchRemote')}
+                disabled={props.disabled}
+                className="relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => {
+                    if (fue.status !== 'acknowledged') {
+                        fue.engage()
+                        return
+                    }
+                    props.onSwitch()
+                }}
+            >
+                <SwitchToRemoteIcon />
+                {fue.status !== 'acknowledged' ? (
+                    <FueDot
+                        pulsing={fue.status === 'unseen'}
+                        ariaLabel={t('fue.newFeatureDot')}
+                    />
+                ) : null}
+            </button>
+            {fue.status === 'engaging' ? (
+                <FueCallout
+                    title={t('composerSwitchRemote.fueTitle')}
+                    body={t('composerSwitchRemote.fueBody')}
+                    onDismiss={() => {
+                        fue.dismiss()
+                        props.onSwitch()
+                    }}
+                    dismissLabel={t('fue.gotIt')}
+                    closeAriaLabel={t('fue.closeAriaLabel')}
+                    anchorRef={buttonRef}
+                    onSecondaryAction={disableAllFue}
+                    secondaryActionLabel={t('fue.dontShowAgain')}
                 />
             ) : null}
         </>
@@ -593,6 +724,8 @@ export function UnifiedButton(props: {
     dictationCanDirectSend?: boolean
     controlsDisabled: boolean
     onSend: (intent?: ComposerSendIntent) => void
+    /** Offer Queue / Steer for this message on right-click or long-press (a turn is running). */
+    sendMenu?: boolean
     onVoiceToggle: () => void
     voiceLabel?: string
     /**
@@ -614,6 +747,14 @@ export function UnifiedButton(props: {
     routesToScratchlist?: boolean
 }) {
     const { t } = useTranslation()
+    // Just-in-time FUE: this is the *same physical button* as send — it
+    // silently morphs into a voice-start control when the composer is
+    // empty and voice is enabled. A first-timer has no way to know a
+    // button they already understand (send) does something completely
+    // different depending on state. onVoiceToggle starts a live call
+    // immediately, so the first appearance-triggered click only shows
+    // the explainer; "Got it" both acknowledges and starts the call.
+    const voiceFue = useFue('composer-voice-start')
 
     const isConnecting = props.voiceStatus === 'connecting'
     const isConnected = props.voiceStatus === 'connected'
@@ -623,6 +764,7 @@ export function UnifiedButton(props: {
     const routesToScratchlist = props.routesToScratchlist ?? false
     const fillHeight = props.fillHeight ?? true
     const iconSize = fillHeight ? 28 : 18
+    const isVoiceStartState = !isVoiceActive && !hasText && !routesToScratchlist && props.voiceEnabled
 
     const handleClick = () => {
         if (isVoiceActive) {
@@ -630,6 +772,10 @@ export function UnifiedButton(props: {
         } else if (hasText) {
             props.onSend('default') // Send message (or scratchlist add — wrapper decides)
         } else if (props.voiceEnabled && !routesToScratchlist) {
+            if (voiceFue.status !== 'acknowledged') {
+                voiceFue.engage()
+                return
+            }
             props.onVoiceToggle() // Start voice (suppressed in scratchlist mode)
         }
     }
@@ -678,20 +824,98 @@ export function UnifiedButton(props: {
             : !hasText && !props.voiceEnabled && !isVoiceActive
     )
 
+    const menuEnabled = Boolean(props.sendMenu) && hasText && !isVoiceActive && !routesToScratchlist && !isDisabled
+    const buttonRef = useRef<HTMLButtonElement | null>(null)
+    const [menuPoint, setMenuPoint] = useState<AnchoredMenuPoint | null>(null)
+    const menuOpen = menuEnabled && menuPoint !== null
+    const closeMenu = useCallback(() => setMenuPoint(null), [])
+    // Forget the anchor once the menu stops applying, or it would reopen by itself.
+    useEffect(() => {
+        if (!menuEnabled) setMenuPoint(null)
+    }, [menuEnabled])
+    const openMenu = useCallback(() => {
+        const rect = buttonRef.current?.getBoundingClientRect()
+        if (rect) setMenuPoint({ x: rect.left + rect.width / 2, y: rect.top })
+    }, [])
+    const { menuRef, menuStyle } = useAnchoredMenu({
+        isOpen: menuOpen,
+        onClose: closeMenu,
+        anchorPoint: menuPoint ?? { x: 0, y: 0 },
+    })
+    const longPress = useLongPress({
+        interaction: 'touch-only-native-click',
+        longPressEnabled: menuEnabled,
+        disabled: isDisabled,
+        onLongPress: openMenu,
+        onClick: handleClick,
+    })
+
     return (
         <>
             <button
+                ref={buttonRef}
                 type="button"
-                onClick={handleClick}
+                onClick={longPress.onClick}
+                onTouchStart={longPress.onTouchStart}
+                onTouchMove={longPress.onTouchMove}
+                onTouchEnd={longPress.onTouchEnd}
+                onTouchCancel={longPress.onTouchCancel}
+                onContextMenu={menuEnabled ? (event) => {
+                    event.preventDefault()
+                    openMenu()
+                } : undefined}
+                onKeyDown={menuEnabled ? (event) => {
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                        event.preventDefault()
+                        openMenu()
+                    }
+                } : undefined}
+                aria-haspopup={menuEnabled ? 'menu' : undefined}
+                aria-expanded={menuEnabled ? menuOpen : undefined}
+                style={menuEnabled ? { WebkitTouchCallout: 'none' } : undefined}
                 disabled={isDisabled}
                 aria-label={ariaLabel}
                 title={ariaLabel}
                 data-testid="composer-unified-button"
                 data-size={fillHeight ? 'fill' : 'compact'}
-                className={`flex ${unifiedButtonSizeClass(fillHeight)} items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+                className={`relative flex ${unifiedButtonSizeClass(fillHeight)} items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
             >
                 {icon}
+                {isVoiceStartState && voiceFue.status !== 'acknowledged' ? (
+                    <FueDot
+                        pulsing={voiceFue.status === 'unseen'}
+                        ariaLabel={t('fue.newFeatureDot')}
+                    />
+                ) : null}
             </button>
+            {menuOpen ? createPortal(
+                <div
+                    ref={menuRef}
+                    role="menu"
+                    aria-label={t('composer.sendOptions')}
+                    className="fixed z-[61] box-border w-max max-w-[calc(100vw-16px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
+                    style={menuStyle}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape') buttonRef.current?.focus()
+                    }}
+                >
+                    {(['steer', 'queue'] as const).map((intent) => (
+                        <button
+                            key={intent}
+                            type="button"
+                            role="menuitem"
+                            className="flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                            onClick={() => {
+                                closeMenu()
+                                props.onSend(intent)
+                            }}
+                        >
+                            {t(`settings.chat.followUpDefault.${intent}`)}
+                        </button>
+                    ))}
+                </div>,
+                document.body,
+            ) : null}
             {isDictation && isConnected && props.dictationCanDirectSend ? (
                 // Explicit send action while dictation is connected: mouse/touch
                 // users must be able to reach the session-bound stopAndSend path
@@ -707,6 +931,21 @@ export function UnifiedButton(props: {
                 >
                     <SendIcon />
                 </button>
+            ) : null}
+            {voiceFue.status === 'engaging' && isVoiceStartState ? (
+                <FueCallout
+                    title={t('composerVoiceStart.fueTitle')}
+                    body={t('composerVoiceStart.fueBody')}
+                    onDismiss={() => {
+                        voiceFue.dismiss()
+                        props.onVoiceToggle()
+                    }}
+                    dismissLabel={t('fue.gotIt')}
+                    closeAriaLabel={t('fue.closeAriaLabel')}
+                    anchorRef={buttonRef}
+                    onSecondaryAction={disableAllFue}
+                    secondaryActionLabel={t('fue.dontShowAgain')}
+                />
             ) : null}
         </>
     )
@@ -781,6 +1020,7 @@ export async function addSelectedAttachments(
 
 export function ComposerButtons(props: {
     canSend: boolean
+    sendMenu?: boolean
     controlsDisabled: boolean
     showSettingsButton: boolean
     settingsButtonRef?: Ref<HTMLButtonElement>
@@ -864,6 +1104,7 @@ export function ComposerButtons(props: {
     const isVoiceConnected = props.voiceStatus === 'connected'
     const [showSchedulePicker, setShowSchedulePicker] = useState(false)
     const scheduleButtonRef = useRef<HTMLButtonElement>(null)
+    const scheduleFue = useFue('composer-schedule-send')
 
     const hasSchedule = props.pendingSchedule != null
     const hasAttachments = props.hasAttachments ?? false
@@ -903,17 +1144,11 @@ export function ComposerButtons(props: {
 
                 <ToolbarItemSlot item="settings">
                 {props.showSettingsButton ? (
-                    <button
-                        ref={props.settingsButtonRef}
-                        type="button"
-                        aria-label={t('composer.settings')}
-                        title={t('composer.settings')}
-                        className="settings-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]"
-                        onClick={props.onSettingsToggle}
+                    <PerSessionSettingsButton
+                        onToggle={props.onSettingsToggle}
                         disabled={props.settingsDisabled ?? props.controlsDisabled}
-                    >
-                        <SettingsIcon />
-                    </button>
+                        settingsButtonRef={props.settingsButtonRef}
+                    />
                 ) : null}
                 </ToolbarItemSlot>
 
@@ -1013,16 +1248,10 @@ export function ComposerButtons(props: {
 
                 <ToolbarItemSlot item="switch">
                 {props.showSwitchButton ? (
-                    <button
-                        type="button"
-                        aria-label={t('composer.switchRemote')}
-                        title={t('composer.switchRemote')}
+                    <SwitchToRemoteButton
+                        onSwitch={props.onSwitch}
                         disabled={props.switchDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
-                        onClick={props.onSwitch}
-                    >
-                        <SwitchToRemoteIcon />
-                    </button>
+                    />
                 ) : null}
                 </ToolbarItemSlot>
 
@@ -1081,17 +1310,27 @@ export function ComposerButtons(props: {
                             onClick={() => {
                                 if (hasSchedule && props.onClearSchedule) {
                                     props.onClearSchedule()
-                                } else {
-                                    setShowSchedulePicker((v) => !v)
+                                    return
                                 }
+                                if (scheduleFue.status !== 'acknowledged') {
+                                    scheduleFue.engage()
+                                    return
+                                }
+                                setShowSchedulePicker((v) => !v)
                             }}
-                            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                                 hasSchedule
                                     ? 'bg-blue-500 text-white hover:bg-blue-600'
                                     : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                             }`}
                         >
                             <ScheduleIcon className="h-[18px] w-[18px]" />
+                            {scheduleFue.status !== 'acknowledged' ? (
+                                <FueDot
+                                    pulsing={scheduleFue.status === 'unseen'}
+                                    ariaLabel={t('fue.newFeatureDot')}
+                                />
+                            ) : null}
                         </button>
                         {showSchedulePicker && (
                             <ScheduleTimePicker
@@ -1104,6 +1343,21 @@ export function ComposerButtons(props: {
                                 pendingSchedule={props.pendingSchedule}
                             />
                         )}
+                        {scheduleFue.status === 'engaging' ? (
+                            <FueCallout
+                                title={t('composerSchedule.fueTitle')}
+                                body={t('composerSchedule.fueBody')}
+                                onDismiss={() => {
+                                    scheduleFue.dismiss()
+                                    setShowSchedulePicker(true)
+                                }}
+                                dismissLabel={t('fue.gotIt')}
+                                closeAriaLabel={t('fue.closeAriaLabel')}
+                                anchorRef={scheduleButtonRef}
+                                onSecondaryAction={disableAllFue}
+                                secondaryActionLabel={t('fue.dontShowAgain')}
+                            />
+                        ) : null}
                     </div>
                 ) : null}
                 </ToolbarItemSlot>
@@ -1138,6 +1392,7 @@ export function ComposerButtons(props: {
                     dictationCanDirectSend={props.dictationCanDirectSend}
                     controlsDisabled={props.controlsDisabled}
                     onSend={props.onSend}
+                    sendMenu={props.sendMenu}
                     onVoiceToggle={props.onVoiceToggle}
                     voiceLabel={props.dictationEnabled ? t('composer.dictate') : undefined}
                     fillHeight={false}

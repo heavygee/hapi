@@ -173,7 +173,8 @@ const RESUME_FLAVORS = {
             await runMuseai({
                 ...baseFields(target),
                 startingMode: 'remote',
-                permissionMode: storedMode(Flavors.museai, mode)
+                permissionMode: storedMode(Flavors.museai, mode),
+                museaiMode: target.museaiMode
             })
         }
     },

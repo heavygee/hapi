@@ -133,6 +133,21 @@ Dated tip releases `hapi-soup-v*` remain immutable archives. The channel is a
 (`--latest=false`) + `gh release upload --clobber`. Never delete-then-recreate
 (async tag GC can orphan drafts → public asset 404s).
 
+**Release notes (fleet-first):** fork GH releases exist for the fleet. On every
+seal, `hapi-fleet` GitHub release body **and** the `NOTES.md` asset must carry
+the official changelog, plus a short seal/poll footer. Pointer-only stubs are
+forbidden. Dated tip release bodies are secondary archives; Layer A / pets
+materialize notes from `…/releases/download/hapi-fleet/NOTES.md`.
+
+**No truncation:** commit lists are complete (UI scrolls). Never emit
+`truncated at N` in NOTES / channel body. Count must match `--no-merges` log
+lines (the old `rev-list` vs `--no-merges` mismatch invented fake truncations).
+
+**Catch-up baseline:** `soup-artifacts/fleet-notes-baseline-tag.txt` records the
+last tip whose notes actually landed on the channel. Next seal ranges
+**baseline → sealed tip** (full git subjects) so a missed NOTES upload is not
+lost forever. Successful channel upsert advances the baseline to the sealed tip.
+
 **Do not** poll `releases/latest` or pin forever on
 `HAPI_UPSTREAM_SEAL_TAG=hapi-soup-v…` (proof-only / break-glass).
 
@@ -185,7 +200,7 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 | Layer | What | Scope |
 |-------|------|-------|
-| **A - discover + hub-local push** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` → **forceAlert `pushFleetUpgrade` on this hub's runners** (#383). Soft #251 keepalive = reconnect backup. | Landed discover (#255); post-materialize push (#383). GH channel (#256) unblocks public/pet claim. |
+| **A - discover + hub-local push** | Hub polls `HAPI_UPSTREAM_SEAL_URL` → digest-compare → materialize tip into local `soup-artifacts/` **only when policy is `auto`** (#358) → **forceAlert `pushFleetUpgrade` on this hub's runners** (#383, only after materialize). Soft #251 keepalive = reconnect backup. | Landed discover (#255); post-materialize push (#383). GH channel (#256) unblocks public/pet claim. |
 | **B - hub process apply** | Swap hub's own binary + patient drain / systemd restart | Follow-on; reuse runner swap primitives. |
 
 **What "I am SoT" means today:** offer URLs are relative `/cli/upgrade/cli-artifact?…` served by this hub; policy targets registered machines. Correct subscriber model: **materialize remote seal locally first**, then this hub remains SoT for *its* runners. Do not leave offer URLs pointed at oos while standalone personal hub runners download through a proxy forever.
@@ -199,55 +214,59 @@ Registry lives in fork tooling (`scripts/tooling/fleet-targets.yaml` +
 
 ## Apply sequence (standalone hub - Layer A)
 
-> **UNRECONCILED (flagged 2026-12-09 by tooling/meta during a soup remat).** This
-> section had a genuine conflict: the soup carried the #358 policy-gated sequence
-> below, while fork main carried a #383 force-push sequence. They are not two
-> versions of one thing — they document different features, so taking either side
-> alone would have silently deleted the other's canon. **Both are kept verbatim
-> below, and their interaction is NOT settled**: #358 says materialize only when
-> policy is `auto`, while #383 force-pushes to active machines as "the same hammer
-> as the soup-kitchen tip lane". Whether #383 deliberately overrides the #358 gate
-> or is expected to respect it is the owner's call, not a merge decision — see
-> [fleet upgrade policy wiring](/sessions/1cb5f09c-e9f8-4aaf-9f3d-5354b8d678fa).
-> Until they reconcile it, treat #358 as the steady-state rule and #383 as an
-> explicit operator-driven override, and do not infer precedence from the ordering
-> of these two blocks.
+Resolved interaction of #358 / #383 / #388: **#383 does not override the
+materialize gate, and alert staging is not seal-adoption apply.** The forceAlert
+push runs from `onResult` only when `result.materialized` **and** hub policy is
+`auto` (and `HAPI_UPSTREAM_SEAL_APPLY` not killed). Under `alert`, Layer A still
+stages the tip so the offer carries notes (#388) and fires external notify, but
+does **not** forceAlert-push runners. `silent` does not materialize.
 
-### Sequence per #358 (policy-gated materialization)
-
-1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/` **only when hub
-   `fleetUpgradePolicy` is `auto`** (heavygee/hapi#358). Digest-new under
-   `alert`/`silent` does **not** materialize.
-2. Point local offer tip pointer → that tip (when materialized).
-3. Existing #247/#251 path: offer moves → **per-machine** effective policy
-   keepalive / push applies runners (`auto` only).
+1. Digest-new tip is discovered. Materialize into local
+   `{HAPI_HOME}/soup-artifacts/<tag>/` when hub policy is `auto` **or** `alert`
+   (#358/#388). Under `silent`, skip materialize. `alert` fires the external
+   notify hook once per tag even after staging (do not condition on
+   `!materialized`).
+2. Point local offer tip pointer → that tip (when materialized) so the offer
+   carries `soupTag` + `releaseNotes` before a human Upgrade under `alert`.
+3. **Then**, only when hub policy is `auto`, forceAlert `pushFleetUpgrade` on
+   this hub's online machines (#383). Same hammer as the kitchen tip lane,
+   scoped to *this* hub. `forceAlert` is per-machine apply after the hub already
+   adopted the tip for apply intent: alert-policy pets on an `auto` hub still
+   take the binary. Soft #251 keepalive remains reconnect backup. Opt out:
+   `HAPI_SKIP_FLEET_PUSH_ON_SEAL_MATERIALIZE=1`.
+4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
 
 ### Materialize vs runner apply (do not conflate)
 
 | Gate | What it controls | Source of truth |
 |------|------------------|-----------------|
 | Layer A `config.apply` | Download/stage tip into local `soup-artifacts` | Hub-default `fleetUpgradePolicy` + env kill-switch (#358) |
-| Keepalive / push | Runner self-upgrade RPC | `getEffectiveFleetUpgradePolicy(machineId)` |
+| Post-materialize push (#383) | Runner self-upgrade after this hub adopted the tip for apply | Fires only if step 1 materialized **and** hub policy is `auto`; `forceAlert: true`. Alert staging (#388) does not push. |
+| Soft keepalive | Reconnect backup | Per-machine effective policy |
 
-### `HAPI_UPSTREAM_SEAL_APPLY` precedence (#358)
+### `HAPI_UPSTREAM_SEAL_APPLY` precedence (#358 + offered-tip alert staging)
+
+> Grafted back during the 2026-12-10 soup merge by tooling/meta. The resolved
+> contract above is the owner's and is authoritative on the #358/#383 ordering —
+> it correctly says the kill switch gates materialize. But the rewrite summarised
+> away the precedence ORDER and the notify-hook env names, and a grep showed they
+> exist nowhere else in the repo (not in `docs/tooling/fleet-upgrade-lanes.md`
+> either). Dropping them would have lost the only written record of the emergency
+> brake's semantics, so this subsection is restored verbatim rather than taking
+> the newer file wholesale.
 
 Deliberate break from the pre-#358 default (`APPLY` unset → always materialize):
 
 1. `HAPI_UPSTREAM_SEAL_APPLY=0|false|off|no` → **never** materialize (ops freeze).
-2. Else hub policy `auto` → materialize.
-3. Else `alert` / `silent` → do not materialize.
-4. `alert` + digest-new → fire pluggable external notify
+2. Else hub policy `auto` → materialize (keepalive may auto-apply runners).
+3. Else hub policy `alert` → materialize so the offer shows offered-tip notes;
+   do **not** auto-apply runners; fire pluggable external notify once per tag
    (`registerFleetUpgradeAlertNotifier` / `HAPI_FLEET_UPGRADE_ALERT_WEBHOOK_URL`).
    Generic JSON POST — Teams Adaptive Cards are a **consumer**, not the hub shape.
+4. Else `silent` → do not materialize.
 
 Unset `HAPI_UPSTREAM_SEAL_APPLY` no longer means apply-on. Settings policy is the
 steady-state control; the env var is the emergency brake only.
-### Sequence per #383 (force-push lane, from fork main)
-
-1. Fetch tip into local `{HAPI_HOME}/soup-artifacts/<tag>/`.
-2. Point local offer tip pointer → that tip.
-3. **ForceAlert `pushFleetUpgrade` on this hub's active machines** (#383) — same hammer as soup-kitchen tip lane, scoped to *this* hub because it just adopted the sealed tip. Soft #251 keepalive remains reconnect backup.
-4. Mid-turn (`thinking`) on a machine still defers that machine's apply.
 
 ## Operator seal action
 

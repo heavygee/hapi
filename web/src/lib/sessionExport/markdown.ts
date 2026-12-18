@@ -1,4 +1,4 @@
-import { safeStringify, isDisplayLinksToolName, redactDisplayLinksToolInput } from '@hapi/protocol'
+import { safeStringify, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { renderEventLabel } from '@/chat/presentation'
 import type { NormalizedAgentContent, NormalizedMessage } from '@/chat/types'
@@ -73,10 +73,39 @@ function truncate(value: string, maxLength: number): string {
 }
 
 function formatToolInput(name: string, input: unknown): string {
-    const safeInput = isDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input
+    const safeInput = shouldRedactDisplayLinksToolInput(name) ? redactDisplayLinksToolInput(input) : input
     if (safeInput == null) return ''
     const text = safeStringify(safeInput).trim()
     return text ? ` — ${truncate(text.replace(/\s+/g, ' '), 160)}` : ''
+}
+
+/** Explicit Markdown link so spaced hrefs stay one destination (autolink stops at space). */
+export function formatDisplayLinkMarkdown(url: { href: string; title?: string }): string {
+    // Fold title newlines to spaces so a blank line cannot split the MD link.
+    const labelRaw = (url.title?.replace(/\s+/g, ' ').trim() || url.href)
+    // Escape Markdown / entity-significant punctuation so the label stays
+    // literal text: [] keep one span, <> block nested autolinks, & blocks
+    // character references (&copy; → ©), and *_` block emphasis/code.
+    const label = labelRaw
+        .replace(/\\/g, '\\\\')
+        .replace(/\[/g, '\\[')
+        .replace(/\]/g, '\\]')
+        .replace(/</g, '\\<')
+        .replace(/>/g, '\\>')
+        .replace(/&/g, '\\&')
+        .replace(/\*/g, '\\*')
+        .replace(/_/g, '\\_')
+        .replace(/`/g, '\\`')
+        .replace(/~/g, '\\~')
+    // Angle-bracket destinations keep raw spaces, existing %escapes, and IPv6
+    // host brackets intact (encodeURI would turn %20→%2520 and [→%5B). Literal
+    // <> are percent-encoded; bare & becomes &amp; so CommonMark entity decode
+    // preserves spellings like /a&amp;b instead of collapsing them to /a&b.
+    const destination = url.href
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '%3C')
+        .replace(/>/g, '%3E')
+    return `[${label}](<${destination}>)`
 }
 
 function formatAgentContentBlock(block: NormalizedAgentContent): string | null {
@@ -95,7 +124,7 @@ function formatAgentContentBlock(block: NormalizedAgentContent): string | null {
         case 'generated-image':
             return `- Generated image: ${block.fileName}`
         case 'display-links': {
-            const links = block.urls.map((url) => `- Link: ${url.title ? `${url.title} (${url.href})` : url.href}`)
+            const links = block.urls.map((url) => `- Link: ${formatDisplayLinkMarkdown(url)}`)
             const texts = (block.texts ?? []).map((text) => `- Exact-copy: ${text.title?.trim() || 'card'} (value omitted)`)
             return [...links, ...texts].join('\n') || null
         }

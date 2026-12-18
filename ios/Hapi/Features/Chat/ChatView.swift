@@ -31,6 +31,31 @@ struct ChatView: View {
     private let session: HubSession
     private let sessionId: String
 
+    private var navigableReplacement: String? {
+        // A review can resume the session while its editor still has unsaved text.
+        if filesOpen || viewerRoute != nil,
+           session.diffReview.isSending(sessionId: sessionId)
+            || session.diffReview.currentSessionId(for: sessionId) != sessionId {
+            return nil
+        }
+        return model.supersededSessionId
+    }
+
+    /// The iPhone Duo outer screen: 678pt tall, so chrome is kept minimal.
+    private var isFoldedOuterScreen: Bool {
+        FoldableDevice.shared.hasHinge && horizontalSizeClass == .compact
+    }
+
+    /// Folded Duo and Mac use the system title: a Mac window's NSToolbar
+    /// drops the custom `.principal` header.
+    private var usesSystemTitle: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        isFoldedOuterScreen
+        #endif
+    }
+
     init(
         session: HubSession,
         sessionId: String,
@@ -182,13 +207,40 @@ struct ChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $filesOpen) {
-            FilesView(session: session, sessionId: sessionId)
+            FilesView(session: session, sessionId: sessionId) { prompt in
+                await model.interactor.sendPromptText(prompt)
+            }
+        }
+        .onChange(of: filesOpen) { _, isOpen in
+            if !isOpen { model.refreshGitDiffStats() }
+        }
+        .sheet(isPresented: $contextDetailsOpen) {
+            if let metrics = model.contextMetrics {
+                ContextWindowDetailSheet(
+                    metrics: metrics,
+                    api: session.api,
+                    preferredMachineId: model.sessionMachineId
+                )
+            }
+        }
+        .sheet(isPresented: $contentSearchOpen) {
+            ChatContentSearchSheet(api: session.api, sessionId: sessionId)
+        }
+        .sheet(isPresented: $todosSheetOpen) {
+            SessionTodosSheet(todos: model.todos)
+        }
+        .sheet(isPresented: $groupMembersSheetOpen) {
+            SessionGroupMembersSheet(members: model.groupMembers) { memberId in
+                onOpenLinkedSession?(memberId)
+            }
         }
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model
             // (HomeView's chat-push precedent).
-            FileViewerView(session: session, route: route)
-                .id(route)
+            FileViewerView(session: session, route: route) { prompt in
+                await model.interactor.sendPromptText(prompt)
+            }
+            .id(route)
         }
         // Chat markdown citations open the real viewer in full mode with the
         // cited line as a hint chip (replaces the root placeholder alert for
@@ -218,8 +270,8 @@ struct ChatView: View {
         .environment(\.chatPresentationState, model.presentationState)
         .environment(\.hapiMarkdownCache, model.markdownCache)
         .environment(\.chatInteractions, model.interactor)
-        .onChange(of: model.supersededSessionId) {
-            if let superseding = model.supersededSessionId {
+        .onChange(of: navigableReplacement) { _, superseding in
+            if let superseding {
                 onNavigateToSession?(superseding)
             }
         }

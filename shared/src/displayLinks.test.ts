@@ -1,16 +1,50 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    assertValidDisplayLinksHubUrl,
     buildDisplayLinksPayload,
+    buildDisplayLinksToolName,
     isDisplayableHttpHref,
     parseDisplayLinksInput,
     parseDisplayLinksToolInput,
-    parseDisplayTextsInput,
     assertBoundDisplayLinksSession,
     redactDisplayLinksToolInput,
     isDisplayLinksToolName,
+    isHapiDisplayLinksToolName,
+    shouldRedactDisplayLinksToolInput,
     safeParseDisplayLinksInput,
-    safeParseDisplayTextsInput,
+    MAX_DISPLAY_LINKS,
+    MAX_DISPLAY_LINK_HREF_LENGTH,
+    MAX_DISPLAY_LINK_TITLE_LENGTH,
+    MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
+    parseDisplayLink,
+    stripDisplayLinkHrefPadding,
+    truncateDisplayLinkTitle,
 } from './displayLinks'
+
+describe('assertValidDisplayLinksHubUrl', () => {
+    it('returns trimmed http(s) bases without trailing slashes', () => {
+        expect(assertValidDisplayLinksHubUrl('  http://127.0.0.1:3006  ', 'hub')).toBe(
+            'http://127.0.0.1:3006',
+        )
+        expect(assertValidDisplayLinksHubUrl('https://hub.example/', 'hub')).toBe(
+            'https://hub.example',
+        )
+        expect(assertValidDisplayLinksHubUrl('http://127.0.0.1:3006///', 'hub')).toBe(
+            'http://127.0.0.1:3006',
+        )
+        expect(assertValidDisplayLinksHubUrl('  https://hub.example/hapi/  ', 'hub')).toBe(
+            'https://hub.example/hapi',
+        )
+    })
+
+    it('rejects blank, unparseable, and non-http(s)', () => {
+        expect(() => assertValidDisplayLinksHubUrl('', 'HAPI_API_URL')).toThrow(/empty\/whitespace/)
+        expect(() => assertValidDisplayLinksHubUrl('   ', 'HAPI_API_URL')).toThrow(/empty\/whitespace/)
+        expect(() => assertValidDisplayLinksHubUrl('not a url', 'hub')).toThrow(/not a valid URL/)
+        expect(() => assertValidDisplayLinksHubUrl('ftp://files.example', 'hub')).toThrow(/must be http\(s\)/)
+        expect(() => assertValidDisplayLinksHubUrl(null, 'hub')).toThrow(/empty\/whitespace/)
+    })
+})
 
 describe('isDisplayableHttpHref', () => {
     it('accepts a landmine URL built by concatenation without rewriting bytes', () => {
@@ -24,6 +58,22 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('http://example.com/path')).toBe(true)
     })
 
+    it('accepts paths with unescaped spaces (web URL parity)', () => {
+        expect(isDisplayableHttpHref('https://example.com/report Q3.pdf')).toBe(true)
+    })
+
+    it('rejects unencoded path brackets (web vs Foundation diverge)', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports/[draft].pdf')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%5Bdraft%5D.pdf')).toBe(true)
+    })
+
+    it('accepts bracketed IPv6 hosts while still rejecting path brackets', () => {
+        expect(isDisplayableHttpHref('http://[2001:db8::1]:3000/report')).toBe(true)
+        expect(isDisplayableHttpHref('http://[::1]/')).toBe(true)
+        expect(isDisplayableHttpHref('http://[2001:db8::1]:3000/reports/[draft].pdf')).toBe(false)
+        expect(isDisplayableHttpHref('http://[not-ipv6]/x')).toBe(false)
+    })
+
     it.each([
         'javascript:alert(1)',
         'data:text/html,xss',
@@ -33,6 +83,11 @@ describe('isDisplayableHttpHref', () => {
         '/relative/path',
         'not a url',
         '',
+        // Same-scheme relatives: WHATWG parses without a host; browsers resolve
+        // under the HAPI origin and 404 instead of opening the intended site.
+        'https:example.com/report',
+        'http:example.com/path',
+        'https:/example.com/report',
     ])('rejects %s', (href) => {
         expect(isDisplayableHttpHref(href)).toBe(false)
     })
@@ -40,6 +95,62 @@ describe('isDisplayableHttpHref', () => {
     it('rejects encoded javascript bypasses', () => {
         expect(isDisplayableHttpHref('javascript%3Aalert(1)')).toBe(false)
         expect(isDisplayableHttpHref('jav%61script:alert(1)')).toBe(false)
+    })
+
+    it('rejects ASCII controls (tab-in-port WHATWG/Android divergence)', () => {
+        expect(isDisplayableHttpHref('https://example.com:8\t0/path')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/a\nb')).toBe(false)
+        // C1 NEL survives JS trim but Foundation whitespacesAndNewlines strips it.
+        expect(isDisplayableHttpHref('https://example.com/path\u0085')).toBe(false)
+    })
+
+    it('rejects empty-authority extra-slash hrefs WHATWG would recover', () => {
+        expect(isDisplayableHttpHref('https:///example.com/report')).toBe(false)
+        expect(isDisplayableHttpHref('http:///example.com')).toBe(false)
+    })
+
+    it('rejects multi-@ authorities that Android cannot host-parse', () => {
+        expect(isDisplayableHttpHref('https://alex@example.net@example.com/report')).toBe(false)
+        // Space inside authority must not truncate the multi-@ check.
+        expect(isDisplayableHttpHref('https://user name@realm@example.com/report')).toBe(false)
+        // Single userinfo @ remains valid.
+        expect(isDisplayableHttpHref('https://user:pass@example.com/report')).toBe(true)
+        // Path spaces still publish (card / export keep original bytes).
+        expect(isDisplayableHttpHref('https://example.com/report Q3.pdf')).toBe(true)
+    })
+
+    it('rejects unpaired UTF-16 surrogates in hrefs', () => {
+        expect(isDisplayableHttpHref('https://example.com/\uD800')).toBe(false)
+    })
+
+    it('rejects raw backslashes that diverge web vs iOS navigation', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports\\q3.pdf')).toBe(false)
+        // Explicitly encoded backslash is intentional and must still publish.
+        expect(isDisplayableHttpHref('https://example.com/reports%5Cq3.pdf')).toBe(true)
+    })
+
+    it('rejects incomplete percent-escapes that Foundation would rewrite', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports/100% done')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/100%')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%2')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%zz')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%5Bdraft%5D.pdf')).toBe(true)
+    })
+
+    it('rejects raw query braces that Foundation would percent-encode', () => {
+        expect(isDisplayableHttpHref('http://example.com/?q={summary}')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=%7Bsummary%7D')).toBe(true)
+        expect(isDisplayableHttpHref('https://example.com/path/{id}')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/path/%7Bid%7D')).toBe(true)
+    })
+
+    it('rejects raw query pipes and other Foundation-encoded delimiters', () => {
+        expect(isDisplayableHttpHref('http://example.com/?fields=title|author')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?fields=title%7Cauthor')).toBe(true)
+        expect(isDisplayableHttpHref('http://example.com/?q=a^b')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=a%5Eb')).toBe(true)
+        expect(isDisplayableHttpHref('http://example.com/?q=<x>')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=%3Cx%3E')).toBe(true)
     })
 })
 
@@ -49,6 +160,20 @@ describe('parseDisplayLinksInput', () => {
         const urls = parseDisplayLinksInput([{ href, title: 'Issue 1516' }])
         expect(urls).toEqual([{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }])
         expect(urls[0]?.href).toBe(href)
+    })
+
+    it('keeps unescaped spaces in stored href bytes', () => {
+        const href = 'https://example.com/report Q3.pdf'
+        expect(parseDisplayLinksInput([{ href, title: 'Q3' }])).toEqual([{ href, title: 'Q3' }])
+    })
+
+    it('keeps a trailing non-breaking space in stored href bytes', () => {
+        const href = 'https://example.com/report\u00A0'
+        expect(stripDisplayLinkHrefPadding(`  ${href}  `)).toBe(href)
+        expect(isDisplayableHttpHref(href)).toBe(true)
+        expect(parseDisplayLinksInput([{ href, title: 'Report' }])).toEqual([{ href, title: 'Report' }])
+        expect(parseDisplayLinksInput([` ${href} `])).toEqual([{ href }])
+        expect(parseDisplayLink({ href: `\t${href}\n` })).toEqual({ href })
     })
 
     it('accepts a bare href string in the urls array', () => {
@@ -88,60 +213,20 @@ describe('safeParseDisplayLinksInput', () => {
     })
 })
 
-describe('parseDisplayTextsInput', () => {
-    it('round-trips a concatenated doubled-letter secret as stored bytes', () => {
-        const value = 'VK' + 'K'
-        const texts = parseDisplayTextsInput([{ value, title: 'gate' }])
-        expect(texts).toEqual([{ value: 'VKK', title: 'gate' }])
-        expect(texts[0]?.value).toBe(value)
-        expect(texts[0]?.value).not.toBe('VK')
-    })
-
-    it('accepts a bare string in the texts array', () => {
-        const value = 'abc' + 'c' + 'def'
-        expect(parseDisplayTextsInput([value])).toEqual([{ value }])
-    })
-
-    it('throws when texts is missing or empty', () => {
-        expect(() => parseDisplayTextsInput(undefined)).toThrow(/texts/)
-        expect(() => parseDisplayTextsInput([])).toThrow(/at least one/)
-    })
-
-    it('throws on empty values instead of storing blanks', () => {
-        expect(() => parseDisplayTextsInput([{ value: '   ' }])).toThrow(/rejected/)
-    })
-})
-
-describe('safeParseDisplayTextsInput', () => {
-    it('drops empty entries instead of throwing (untrusted stored payloads)', () => {
-        const value = 'VK' + 'K'
-        expect(safeParseDisplayTextsInput([
-            { value: '' },
-            { value },
-            { value: '  ' },
-        ])).toEqual([{ value }])
-    })
-})
-
 describe('parseDisplayLinksToolInput', () => {
-    it('accepts texts without urls', () => {
-        const value = 'dead' + 'beef'
-        expect(parseDisplayLinksToolInput({ texts: [{ value, title: 'sha' }] })).toEqual({
-            urls: [],
-            texts: [{ value, title: 'sha' }],
-        })
-    })
-
-    it('accepts urls without texts', () => {
+    it('accepts urls', () => {
         const href = 'https://example.com/a'
         expect(parseDisplayLinksToolInput({ urls: [{ href }] })).toEqual({
             urls: [{ href }],
-            texts: [],
         })
     })
 
-    it('throws when both urls and texts are missing', () => {
-        expect(() => parseDisplayLinksToolInput({})).toThrow(/urls|texts/)
+    it('rejects texts-only input (URL cards only)', () => {
+        expect(() => parseDisplayLinksToolInput({ texts: [{ value: 'x', title: 'sha' }] })).toThrow(/urls/)
+    })
+
+    it('throws when urls are missing', () => {
+        expect(() => parseDisplayLinksToolInput({})).toThrow(/urls/)
     })
 })
 
@@ -154,20 +239,9 @@ describe('buildDisplayLinksPayload', () => {
         })
         expect(payload.type).toBe('display-links')
         expect(payload.urls[0]?.href).toBe(href)
+        expect(payload).not.toHaveProperty('texts')
         expect(JSON.stringify(payload)).toContain('tiann/hapi')
         expect(JSON.stringify(payload)).not.toContain('tian/hapi')
-    })
-
-    it('stores concatenated exact-copy bytes without echoing a mangled sibling', () => {
-        const value = 'VK' + 'K'
-        const payload = buildDisplayLinksPayload({
-            urls: [],
-            texts: [{ value, title: 'gate' }],
-            id: 'text-1',
-        })
-        expect(payload.texts[0]?.value).toBe(value)
-        expect(JSON.stringify(payload)).toContain('VKK')
-        expect(JSON.stringify(payload)).not.toMatch(/"VK"/)
     })
 })
 
@@ -190,23 +264,100 @@ describe('assertBoundDisplayLinksSession', () => {
 })
 
 describe('redactDisplayLinksToolInput', () => {
-    it('replaces exact-copy values and leaves urls intact', () => {
-        const secret = 'SENTINEL_SECRET_VK' + 'K'
-        const href = 'https://example.com/public'
+    it('keeps urls and drops unrelated fields', () => {
+        const href = 'https://example.com/a'
         const redacted = redactDisplayLinksToolInput({
-            urls: [{ href, title: 'Public' }],
-            texts: [{ value: secret, title: 'gate' }],
-            sessionId: 'abc',
-        }) as { texts: Array<{ value: string }>; urls: Array<{ href: string }> }
-        expect(JSON.stringify(redacted)).not.toContain(secret)
-        expect(redacted.texts[0]?.value).toBe('[omitted]')
-        expect(redacted.urls[0]?.href).toBe(href)
+            urls: [{ href }],
+            texts: [{ value: 'secret', title: 'gate' }],
+            sessionId: 'sess',
+            backup: 'nope',
+        }) as { urls: Array<{ href: string }>; sessionId?: string; texts?: unknown; backup?: unknown }
+        expect(redacted.urls).toEqual([{ href }])
+        expect(redacted.sessionId).toBe('sess')
+        expect(redacted).not.toHaveProperty('texts')
+        expect(redacted).not.toHaveProperty('backup')
+    })
+
+    it('fail-closes for primitive and array tool inputs', () => {
+        expect(redactDisplayLinksToolInput('secret')).toBe('[omitted]')
+        expect(redactDisplayLinksToolInput(['secret'])).toBe('[omitted]')
     })
 
     it('recognizes Cursor-prefixed display_links tool names', () => {
         expect(isDisplayLinksToolName('display_links')).toBe(true)
-        expect(isDisplayLinksToolName('Display Links')).toBe(true)
+        expect(isDisplayLinksToolName('hapi_abc_display_links')).toBe(true)
         expect(isDisplayLinksToolName('mcp__hapi__display_links')).toBe(true)
-        expect(isDisplayLinksToolName('Bash')).toBe(false)
+        expect(isDisplayLinksToolName('display_image')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
+        expect(isHapiDisplayLinksToolName('display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('other_server_display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('mcp__hapi__display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_docs_display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_abc_display_links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('display_links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('Display Links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('hapi_docs_display_links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('other_server_display_links')).toBe(false)
+    })
+
+    it('builds a per-session display_links tool name', () => {
+        expect(buildDisplayLinksToolName('2acd2599-525c-4774-825f-09ce7802549d'))
+            .toBe('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')
+    })
+
+    it('sizes the loopback body cap above a max JSON-escaped href batch', () => {
+        // `\uXXXX` escape = 6 ASCII bytes per BMP code unit (Python default JSON).
+        const maxEscapedHref = MAX_DISPLAY_LINKS * MAX_DISPLAY_LINK_HREF_LENGTH * 6
+        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(maxEscapedHref)
+        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(64 * 1024)
     })
 })
+
+describe('truncateDisplayLinkTitle', () => {
+    it('does not split a trailing emoji across the UTF-16 limit', () => {
+        const emoji = '😀' // two UTF-16 units
+        const title = 'a'.repeat(MAX_DISPLAY_LINK_TITLE_LENGTH - 1) + emoji
+        expect(title.length).toBe(MAX_DISPLAY_LINK_TITLE_LENGTH + 1)
+        const truncated = truncateDisplayLinkTitle(title)
+        expect(truncated.length).toBeLessThanOrEqual(MAX_DISPLAY_LINK_TITLE_LENGTH)
+        expect(truncated.endsWith(emoji)).toBe(false)
+        expect(truncated).toBe('a'.repeat(MAX_DISPLAY_LINK_TITLE_LENGTH - 1))
+        // Published card must stay JSON-decodable (no unpaired surrogate).
+        expect(() => JSON.parse(JSON.stringify({ title: truncated }))).not.toThrow()
+        const parsed = parseDisplayLink({ href: 'https://example.com', title })
+        expect(parsed?.title).toBe(truncated)
+    })
+
+    it('omits titles that contain unpaired UTF-16 surrogates', () => {
+        const parsed = parseDisplayLink({
+            href: 'https://example.com',
+            title: 'ok\uD800bad',
+        })
+        expect(parsed).toEqual({ href: 'https://example.com' })
+        expect(parsed).not.toHaveProperty('title')
+    })
+})
+
+import { parseDisplayText, safeParseDisplayTextsInput } from './displayLinks'
+
+// FORK: `texts` (exact-copy cards) and their parsers are not in upstream's re-cut,
+// which dropped the feature. These blocks are carried over from the fork's own
+// suite so the three grafted exports keep their coverage — MAX_DISPLAY_TEXT_LENGTH
+// in particular was referenced by the parsers but missing from the first graft,
+// and only a test run caught it.
+// NOTE: the fork's `parseDisplayTextsInput` (throwing variant) tests were NOT
+// carried over — that export has 0 consumers and was dropped from the keystone.
+// If the texts soup-heal reintroduces a throwing parser, restore both together.
+
+describe('safeParseDisplayTextsInput', () => {
+    it('drops empty entries instead of throwing (untrusted stored payloads)', () => {
+        const value = 'VK' + 'K'
+        expect(safeParseDisplayTextsInput([
+            { value: '' },
+            { value },
+            { value: '  ' },
+        ])).toEqual([{ value }])
+    })
+})
+
