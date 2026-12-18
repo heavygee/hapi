@@ -2,16 +2,6 @@
 @import "katex/dist/katex.min.css";
 @config "../tailwind.config.ts";
 
-/*
- * Appearance is html[data-theme=light|dark|oled] (useTheme). Tailwind's default
- * dark: variant is prefers-color-scheme, which desyncs when the operator picks
- * Light while the OS/browser is dark (Quest) — e.g. dark:text-amber-50 on
- * bg-amber-100 → light-on-light. Bind dark: to our appearance attribute instead.
- * OLED is a dark surface; include it so dark: utilities apply there too.
- * See heavygee/hapi#250.
- */
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, [data-theme=oled], [data-theme=oled] *));
-
 :root {
     --app-bg: var(--tg-theme-bg-color, #ffffff);
     --app-fg: var(--tg-theme-text-color, #111827);
@@ -353,6 +343,29 @@ html:has(.chat-scroll-y) #root {
     touch-action: pan-y;
 }
 
+/* Keep file-preview content aligned to the previous left edge while reserving
+ * the scrollbar slot on the right on both touch and pointer devices. */
+.file-preview-scroll-y {
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+}
+
+/* Older WebViews without scrollbar-gutter still need a stable right slot. */
+@supports not (scrollbar-gutter: stable) {
+    .file-preview-scroll-y {
+        overflow-y: scroll;
+    }
+}
+
+/* Include the reserved scrollbar width in the visible content width so the
+ * outer left and right edge spacing remains equal. */
+.file-preview-scroll-content {
+    position: relative;
+    width: calc(100% + var(--file-preview-scrollbar-compensation, 0px));
+    max-width: calc(var(--content-max-w, 960px) + var(--file-preview-scrollbar-compensation, 0px));
+    left: var(--file-preview-scroll-content-offset, 0px);
+}
+
 /* Keep only the two primary session surfaces visually quiet while idle.
  * Preserve scrollbar width/gutters so hiding the thumb cannot shift content. */
 .scrollbar-auto-hide {
@@ -455,26 +468,74 @@ html:has(.chat-scroll-y) #root {
 }
 
 @media (hover: hover) and (pointer: fine) {
-    .session-list-item:hover,
+    .session-list-row:hover,
     .session-list-new-button:hover {
         background-color: var(--app-subtle-bg);
     }
 }
 
-/* Session-row width budget (#384): the title keeps the first line, and
-   status, path, todos, age, and reference chips share the metadata line. */
+.session-list-row:has(> .session-list-item[aria-current="page"]) {
+    background-color: color-mix(in srgb, var(--app-fg) 16%, var(--app-bg));
+    --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
+}
+
+/* Session-row width budget: title and age on the first line; path, todos,
+   and the pull-request chip on the metadata line. Group summary stays below. */
 .session-list-row {
     container-type: inline-size;
     container-name: session-row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+.session-list-row > .session-row-control {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
 }
 .session-row-title {
     flex-basis: 55%;
+    /* Soft floor so a full stop/import age can stay untruncated; title yields.
+       Avoid container-query units: SessionRowSummary also mounts in the
+       composer mention portal outside .session-list-row. */
+    min-width: 4ch;
 }
 .session-row-refs {
     display: flex;
     flex-direction: row;
     align-items: center;
-    align-self: flex-end;
+}
+.session-list-row > .session-row-refs {
+    /* Pin to the metadata line below the title-line Archive/Unpin hit box
+       (top-1.5 + h-7 ends at 2.125rem). Keep the chip inside the control
+       so it cannot cover the group fold control on grid-row 2. Cap width so
+       a long glyph profile cannot own the whole metadata line. Leave overflow
+       visible so HoverTooltip can paint below the chip; the chip link itself
+       truncates under max-width. */
+    grid-column: 1;
+    grid-row: 1;
+    position: absolute;
+    top: 2.25rem;
+    right: 0.5rem;
+    z-index: 2;
+    margin: 0;
+    max-width: 40%;
+    min-width: 0;
+}
+.session-list-row > .session-row-refs [data-hover-tooltip-anchor],
+.session-list-row > .session-row-refs [data-testid="session-pr-chip"] {
+    min-width: 0;
+    max-width: 100%;
+}
+.session-list-row > [data-testid="session-group-summary"] {
+    grid-column: 1;
+    grid-row: 2;
+    /* Stay under the PR refs stacking context so HoverTooltip (z-30 inside
+       refs) can paint over the fold label; the chip itself stays on the
+       right and does not cover the fold control hit box. */
+    position: relative;
+    z-index: 0;
 }
 .session-row-meta {
     /* Later flat-mode parent chip: 1.75rem (SESSION_ROW_PARENT_AFFORDANCE_REM).
@@ -483,10 +544,10 @@ html:has(.chat-scroll-y) #root {
     --session-row-parent-affordance: 1.75rem;
     min-height: 1.25rem;
     flex-wrap: nowrap;
+    padding-right: var(--session-row-ref-reserve, 0px);
 }
 @container session-row (max-width: 32rem) {
     .session-row-control {
-        flex: 1 1 100%;
         min-width: 0;
         width: 100%;
     }
@@ -496,18 +557,8 @@ html:has(.chat-scroll-y) #root {
     }
     .session-row-title {
         flex: 1 1 auto;
-        min-width: 0;
+        min-width: 4ch;
         max-width: 100%;
-    }
-    .session-list-row > .session-row-refs {
-        position: absolute;
-        right: 0.5rem;
-        bottom: 0.45rem;
-        margin-left: 0;
-        z-index: 1;
-    }
-    .session-row-meta {
-        padding-right: var(--session-row-ref-reserve, 0px);
     }
 }
 
@@ -527,6 +578,7 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-quick-action {
     display: none;
+    z-index: 2;
 }
 .session-list-row:has(:focus-visible) .session-row-quick-action,
 .session-list-row[data-quick-action-pending] .session-row-quick-action {
@@ -540,14 +592,10 @@ html:has(.chat-scroll-y) #root {
 .session-list-row:has(:focus-visible) .session-row-header,
 .session-list-row[data-quick-action-pending] .session-row-header {
     /* Keep the hidden age cluster on the title line. Wrapping it adds a
-       second header line and grows the row when archive actions appear. */
+       second header line and grows the row when archive actions appear.
+       Trailing min-width is the only action-width reserve — do not also
+       pad the title or a pinned row loses nearly all visible title text. */
     flex-wrap: nowrap;
-}
-@container session-row (max-width: 32rem) {
-    .session-list-row:has(:focus-visible) .session-row-title,
-    .session-list-row[data-quick-action-pending] .session-row-title {
-        padding-right: var(--session-row-action-span, 0px);
-    }
 }
 @media (hover: hover) and (pointer: fine) {
     .session-list-row:hover .session-row-quick-action {
@@ -561,11 +609,6 @@ html:has(.chat-scroll-y) #root {
         /* Keep the hidden age cluster on the title line. Wrapping it adds a
            second header line and grows the row when archive actions appear. */
         flex-wrap: nowrap;
-    }
-    @container session-row (max-width: 32rem) {
-        .session-list-row:hover .session-row-title {
-            padding-right: var(--session-row-action-span, 0px);
-        }
     }
 }
 
@@ -595,7 +638,7 @@ html:has(.chat-scroll-y) #root {
  * tooltip is active, let that shell expose it so the tooltip's lower edge is
  * not clipped by the group boundary. */
 .collapsible-panel[data-open] > .collapsible-inner:has([data-hover-tooltip-anchor]:hover),
-.collapsible-panel[data-open] > .collapsible-inner:has(.session-list-item :focus-visible) {
+.collapsible-panel[data-open] > .collapsible-inner:has(.session-list-item:focus-visible) {
     overflow: visible;
 }
 
@@ -623,28 +666,6 @@ html:has(.chat-scroll-y) #root {
     padding-left: 8px;
 }
 
-/*
- * Open-session position mark on the left scrollbar gutter.
- * Visual-only: a tiny hover target for the native title tooltip, not a jump
- * button — the scrollbar beside it stays the click-to-seek surface. Sits in the
- * outer 3px of the 10px rail so it never hides under the thumb (left 3px, 4px
- * wide). Sibling of the scroll container inside the relative session-list
- * shell, so `top` maps onto the visible rail.
- */
-.session-list-open-tick {
-    position: absolute;
-    left: 0;
-    z-index: 10;
-    width: 3px;
-    height: 6px;
-    margin-top: -3px;
-    pointer-events: auto;
-    border-radius: 1px;
-    background: var(--app-link);
-    opacity: 0.9;
-    box-shadow: 0 0 0 1px var(--app-bg);
-}
-
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on
@@ -658,6 +679,13 @@ html:has(.chat-scroll-y) #root {
        is a no-op on desktop where 100vw - 424px exceeds the stored width. */
     div[style*="--sidebar-w"] {
         width: min(var(--sidebar-w), calc(100vw - 424px)) !important;
+    }
+    /* While the session files panel is open beside the chat, also reserve its
+       320px minimum and its 4px handle (424 + 324 = 748), so a wide saved
+       sidebar can't squeeze the panel below its minimum at the 1200px
+       breakpoint. The saved width returns once the panel closes. */
+    body:has([data-session-files-panel]) div[style*="--sidebar-w"] {
+        width: min(var(--sidebar-w), calc(100vw - 748px)) !important;
     }
 }
 
@@ -676,15 +704,6 @@ html:has(.chat-scroll-y) #root {
 
 .sidebar-resize-handle[data-dragging] {
     opacity: 0.6;
-}
-
-/*
- * Keep message layout fully realized while scrolling. `content-visibility: auto`
- * made Chromium replace rough intrinsic heights as older messages entered view,
- * which could change scrollTop and bounce the chat away from the user's target.
- */
-.happy-thread-messages > * {
-    overflow-anchor: none;
 }
 
 .sidebar-show-button {
