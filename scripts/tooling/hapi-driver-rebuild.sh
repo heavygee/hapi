@@ -632,6 +632,32 @@ driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"
 PROMOTED=1
 echo "Driver HEAD: $(git -C "$DRIVER" log -1 --oneline)"
 
+# UNVERIFIED PROMOTE WARNING (2026-12-18). The promote above is already live. The
+# typecheck/suite gates are behind `if [[ "$VERIFY" -eq 1 ]]` further down, and
+# VERIFY defaults to 0 — so `hapi-driver-rebuild --build-web` (the form the
+# production-mutation guard advertises to feature peers) promotes a tip that has
+# NEVER been typechecked, and says nothing about it.
+#
+# Measured cost, 2026-12-18: tip 18f582597 was promoted this way carrying ELEVEN
+# web typecheck errors (showIssueChip, TFunc and formatRelativeTime buckets
+# reverted by a thin tip cut against an older base). For ~2 hours every
+# subsequent `--verify` rebuild failed on those inherited errors, rolled back to
+# that same broken tip, and set a remat hold naming whoever tried — four holds,
+# none caused by the sessions they named. Nothing in the output said the base was
+# unverified, so each diagnosis started from "what did I break".
+#
+# Warn rather than block: blocking would refuse the guard's own sanctioned
+# command, and a loud line is enough to stop the next person treating an
+# unverified tip as a known-good base.
+if [[ "$VERIFY" -ne 1 ]]; then
+    echo "" >&2
+    echo "WARNING: promoted WITHOUT --verify — this tip has not been typechecked and no suites ran." >&2
+    echo "         It is now live. Do NOT treat it as a known-good base for other work." >&2
+    echo "         Verify it with: hapi-driver-rebuild --build-web --verify" >&2
+    echo "         (or at minimum: cd \"$DRIVER\" && bun run --cwd web typecheck)" >&2
+    echo "" >&2
+fi
+
 VERIFY_SCRIPT="$PRIMARY/scripts/tooling/verify-soup-web-dist.mjs"
 
 # After promote: any hard failure restores live tip so dogfood source matches "no change on fail".
