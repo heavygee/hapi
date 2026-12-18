@@ -935,5 +935,53 @@ else
     PASS=$((PASS + 1))
 fi
 
+# ---------------------------------------------------------------------------
+# Prefix tip-match (staleness consumer of the picker). 10-char Reviewed commit
+# vs 40-char head must NOT be stale — exact != was the #389 false stale.
+# ---------------------------------------------------------------------------
+HEAD40="c1d9ccb9a34a7e99fb3115bec3a8adfe0ae22b26"
+REC10="c1d9ccb9a3"
+pec_sha_tip_match "$HEAD40" "$REC10" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: 10-char receipt must match 40-char head" >&2; }
+pec_sha_tip_match "$HEAD40" "$HEAD40" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: full sha must match itself" >&2; }
+pec_sha_tip_match "c1d9ccb" "$HEAD40" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: shorter head prefix must match full reviewed" >&2; }
+pec_sha_tip_match "$HEAD40" "deadbeef01" && { FAIL=$((FAIL + 1)); echo "FAIL: different tip must not match" >&2; } \
+    || PASS=$((PASS + 1))
+pec_sha_tip_match "$HEAD40" "-" && { FAIL=$((FAIL + 1)); echo "FAIL: sentinel dash must never match" >&2; } \
+    || PASS=$((PASS + 1))
+pec_sha_tip_match "$HEAD40" "c1d9cc" && { FAIL=$((FAIL + 1)); echo "FAIL: sub-7 reviewed must be refused" >&2; } \
+    || PASS=$((PASS + 1))
+
+# Sibling of the hazard fixture: picker returns 10-char receipt for matching tip;
+# consumer must treat that as tip-matched (not exact-equality stale).
+PREFIX_FIX=$(jq -nc --arg s "$REC10" '
+  [{
+    user:{login:"chatgpt-codex-connector[bot]"},
+    created_at:"2026-12-18T00:17:01Z",
+    updated_at:"2026-12-18T00:17:01Z",
+    body:("<!-- codex-review-receipt:v1 -->\n**Reviewed commit:** `" + $s + "`\nDidn'\''t find any major issues.")
+  }]')
+PF_OUT="$(pec_codex_fork_verdict_from_comments "$PREFIX_FIX" "$HEAD40")"
+PF_SHA="${PF_OUT%%$'\n'*}"
+eq "prefix fixture returns 10-char sha" "$PF_SHA" "$REC10"
+pec_sha_tip_match "$HEAD40" "$PF_SHA" && PASS=$((PASS + 1)) \
+    || { FAIL=$((FAIL + 1)); echo "FAIL: staleness consumer must accept prefix receipt" >&2; }
+
+# Batch must use pec_sha_tip_match outside [[ ]], not exact != head_oid.
+if grep -q 'pec_sha_tip_match "\$head_oid" "\$bot_commit"' "$BATCH"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch staleness gate must call pec_sha_tip_match" >&2
+fi
+if grep -nE 'bot_commit" != "\$head_oid"|\[\[.*! pec_sha_tip_match' "$BATCH" >/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL: batch still exact-compares bot_commit or nests ! pec_sha_tip_match in [[" >&2
+else
+    PASS=$((PASS + 1))
+fi
+
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

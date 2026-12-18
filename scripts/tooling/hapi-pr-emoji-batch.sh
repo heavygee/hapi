@@ -727,15 +727,15 @@ classify_one() {
     fi
 
     # Staleness gate: a clean verdict for a DIFFERENT commit says nothing about
-    # this tip. The review's own commit_id is authoritative — a green pr-review
-    # CHECK only means the job completed, not that its verdict was clean, and a
-    # verdict on an older head is not evidence about the current one. Operators
-    # can still attest a tip explicitly with the cold-review-clean label, which
-    # short-circuits above as __CLEAN_LABEL__.
+    # this tip. Prefix-aware (pec_sha_tip_match) — fork receipts emit 10-char
+    # Reviewed commit SHAs while headRefOid is 40; exact != falsely stale'd
+    # tip-matched #389 (2026-12-18). Upstream review commit_id is still full
+    # length and matches either way. Operators can still attest with
+    # cold-review-clean (__LABEL__), which short-circuits above.
     if [[ "$bot_clean" -eq 1 && "$bot_has_body" -eq 1 \
           && -n "$head_oid" && -n "$bot_commit" \
-          && "$bot_commit" != "-" && "$bot_commit" != "__LABEL__" \
-          && "$bot_commit" != "$head_oid" ]]; then
+          && "$bot_commit" != "-" && "$bot_commit" != "__LABEL__" ]] \
+       && ! pec_sha_tip_match "$head_oid" "$bot_commit"; then
         bot_clean=0
         bot_stale=1
     fi
@@ -801,6 +801,7 @@ export -f classify_one gh_t fetch_latest_bot_review pec_attestation_is_stale _em
     pec_blocked_upstream_action pec_blocked_upstream_dep_from_body \
     pec_default_sticky_ping pec_checks_inherited_action pec_is_cold_review_stage \
     pec_trim_ws pec_tsv_undash pec_pr_classify_row_parse pec_codex_fork_verdict_from_comments \
+    pec_sha_tip_match \
     pmp_classify pmp_action_for_lane pmp_load_policy \
     dogfood_has_label dogfood_labeled_at dogfood_secs_remaining dogfood_humanize_secs dogfood_status_for_pr \
     pmp_default_policy_json \

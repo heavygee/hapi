@@ -303,6 +303,21 @@ pec_attestation_is_stale() {
     [[ "$head_iso" > "$label_iso" ]]
 }
 
+# pec_sha_tip_match HEAD REVIEWED → 0 when either is a prefix of the other.
+# Codex "Reviewed commit" lines are often 10 hex chars; GraphQL headRefOid is
+# 40. Exact `[[ "$bot_commit" != "$head_oid" ]]` then falsely marks tip-matched
+# receipts stale (heavygee/hapi#389, 2026-12-18). Same both-directions rule as
+# pec_codex_fork_verdict_from_comments tip_match and hapi-pr-status.sh.
+# Sentinels "-" / "__LABEL__" never match. Sub-7-char strings refused (too short
+# to be a git short SHA in this estate's contract).
+pec_sha_tip_match() {
+    local head="${1:-}" reviewed="${2:-}"
+    [[ -n "$head" && -n "$reviewed" ]] || return 1
+    [[ "$reviewed" == "-" || "$reviewed" == "__LABEL__" ]] && return 1
+    [[ ${#head} -ge 7 && ${#reviewed} -ge 7 ]] || return 1
+    [[ "$head" == "$reviewed"* || "$reviewed" == "$head"* ]]
+}
+
 # pec_bot_verdict_rejects <body>
 # Exit 0 when codex-verdict-parse.mjs positively identifies a NON-clean verdict,
 # in any language. Used as a veto, so a wrong answer here can only block a merge,
