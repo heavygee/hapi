@@ -2205,9 +2205,9 @@ layers:
   # Retip after upstream freeze tip 32d8dd032 (grid-pin PR chip): 0ac1b161d on
   # soup HEAD f608c9408 (1 commit / 5 files). Fixes tall rows: soup was still
   # on e8982b42e flex-wrap + container-only absolute. Re-thin after dogfood bump.
-  # Retip after dual-rail dogfood: fba0e7768 on prior tip 0ac1b161d (5 commits /
-  # SessionList shell + locales + typecheck APIs). Outer rail only (#1717);
-  # restore showIssueChip/revealOnHover/TFunc/blockedAge wiped by 0ac1 retip.
+  # Retip after dual-rail dogfood: 7493de127 on prior tip 0ac1b161d (6 commits /
+  # SessionList + locales + typecheck + remat-verify restores). Outer rail
+  # only (#1717); restores dark variant, age buckets, shouldShowSessionRowAge.
   # Tip-unique: data-parent-affordance-rem
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
