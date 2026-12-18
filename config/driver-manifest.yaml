@@ -2205,6 +2205,9 @@ layers:
   # Retip after upstream freeze tip 32d8dd032 (grid-pin PR chip): 0ac1b161d on
   # soup HEAD f608c9408 (1 commit / 5 files). Fixes tall rows: soup was still
   # on e8982b42e flex-wrap + container-only absolute. Re-thin after dogfood bump.
+  # Retip after dual-rail dogfood: 4baf1baa4 on prior tip 0ac1b161d (1 commit /
+  # 1 file). Outer+inner both painted border-l-2; outer Tailwind flex/py-2 also
+  # overrode grid chip-pin CSS. Outer shell keeps #1717 rail only.
   # Tip-unique: data-parent-affordance-rem
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
