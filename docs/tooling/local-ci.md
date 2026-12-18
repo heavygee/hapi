@@ -324,3 +324,28 @@ The real fix is to get the guard onto the tip: it gates an env var upstream
 already documents (`docs/guide/configuration.md`, `cli/README.md`) and already
 sets for its own spawned child at `:278`, so it is an upstream change, not a
 fork shim.
+
+### RESOLVED 2026-12-18: gate 2 now passes on an upstream-based tip
+
+The limitation above was real and is now closed **for tips carrying the guard**.
+`heavygee/hapi#389` (branched from `upstream/main`) added the one-line `skipIf` as
+a separable commit, and with the harness export in place:
+
+```
+bcb86cb85  success (2 statuses)
+c15944ff9  success (2 statuses)   <- current tip, after a comment reword
+runner.integration.test.ts : 24 passed | 2 skipped
+full run                   : 6480 passed | 40 skipped
+"should detect version mismatch and kill old runner" in log : 0 occurrences
+```
+
+Zero occurrences is the mechanism check that matters: the test **did not execute**,
+rather than executing and happening to pass. Harness export plus in-tree guard is
+therefore proven end to end on an upstream-based tip — the claim nobody could make
+while the guard existed only on fork main.
+
+**Still outstanding:** every upstream-based branch needs the guard in-tree until it
+lands upstream, which is what `heavygee/hapi#393` exists for. Until then, treat a
+version-mismatch failure on a stage PR as a missing guard, not a regression — check
+`grep -c 'skipIf(process.env.HAPI_DISABLE_VERSION_HANDOFF' <tip>:cli/src/runner/runner.integration.test.ts`
+before investigating anything else.
