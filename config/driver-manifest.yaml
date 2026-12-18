@@ -2238,7 +2238,17 @@ layers:
   # defaults approvedNewDirectoryCreation to false when the spawn carries
   # existingSessionId or resumeSessionId (resume signals) instead of the old
   # unconditional true in spawnSessionOnce.
-  # Upstream PR: tiann/hapi#2953 (fix/resume-missing-workspace off upstream/main).
+  # Retip after three cold-review rounds on the upstream PR (tiann/hapi#2953)
+  # found real reconciliation bugs the fix made reachable (Pi quarantine,
+  # archived-Codex-fork retry blocked, never-started-session false positive):
+  # d0ff0ba68 on driver HEAD 9f01f10a3 (5 commits / 9 files vs merge-base
+  # f901af963). Graft-merged the museaiMode param this soup layer added to
+  # rpcGateway.spawnSession ahead of approvedNewDirectoryCreation (now the
+  # 21st positional arg here, 20th upstream) — soup-only shift, not an
+  # upstream diff.
+  # Upstream PR: tiann/hapi#2953 (fix/resume-missing-workspace off upstream/main),
+  # still draft pending an operator merge call — operator policy: never hold
+  # on tiann, dogfood-proof substitutes for maintainer review.
   # Worktrees: ~/coding/hapi/worktrees/resume-missing-workspace (upstream PR branch),
   # ~/coding/hapi/worktrees/resume-missing-workspace-soup (this layer).
   - branch: driver/resume-missing-workspace
