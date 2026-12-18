@@ -2202,7 +2202,7 @@ layers:
   # which is in tip 2c7e235c7 (2 commits / 6 files vs merge-base 511c14c9e).
   # Retip after hover height fix: e8982b42e, cut from previously landed fda4f4b9c,
   # which is in tip 14213afcf (1 commit / 2 files vs merge-base fda4f4b9c).
-  # Retip after upstream freeze tip 32d8dd032 (grid-pin PR chip): fcc20bfed on
+  # Retip after upstream freeze tip 32d8dd032 (grid-pin PR chip): 0ac1b161d on
   # soup HEAD f608c9408 (1 commit / 5 files). Fixes tall rows: soup was still
   # on e8982b42e flex-wrap + container-only absolute. Re-thin after dogfood bump.
   # Tip-unique: data-parent-affordance-rem
