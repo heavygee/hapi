@@ -96,11 +96,37 @@ type ParsedDisplayLinksArgs = {
     sessionArg: string | null
     href: string
     title?: string
+    /**
+     * FORK: exact-copy text cards. Upstream's #2741 re-cut dropped `texts`
+     * entirely; this tree keeps them (DisplayText has 5 live consumers, a
+     * renderer, an export path and a ShareTurnDialog privacy guard). They never
+     * travelled through the MCP tool even in the fork — only CLI -> loopback ->
+     * paint — so `parseDisplayLinksToolInput` (upstream's contract) is untouched.
+     */
+    texts?: Array<{ value: string; title?: string }>
 }
 
 export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
     if (args.includes('--help') || args.includes('-h')) {
         return { help: true, sessionArg: null, href: '' }
+    }
+
+    // FORK: `--text <value> [title]` paints an exact-copy card and takes NO href.
+    // Placed before the href-required guards below, which would otherwise reject it.
+    const textIndex = args.findIndex((arg) => arg === '--text')
+    if (textIndex !== -1) {
+        const value = args[textIndex + 1]
+        if (value === undefined || value === '' || value.startsWith('--')) {
+            throw new Error('--text needs a value; usage: hapi display-links [<session>|self] --text <value> [title]')
+        }
+        const textTitle = args[textIndex + 2]
+        const sessionArg = textIndex > 0 ? (args[0] ?? null) : null
+        return {
+            help: false,
+            sessionArg,
+            href: '',
+            texts: textTitle ? [{ value, title: textTitle }] : [{ value }],
+        }
     }
 
     if (args.some((arg) => arg === '--href' || arg.startsWith('--href='))) {
@@ -636,9 +662,14 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
         return
     }
 
-    const toolArgs = parseDisplayLinksToolInput({
-        urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
-    })
+    // FORK: a `--text` invocation carries no href, so upstream's url parser (which
+    // requires at least one) must be skipped rather than fed an empty list.
+    const forkTexts = parsed.texts ?? []
+    const toolArgs = parsed.href
+        ? parseDisplayLinksToolInput({
+            urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
+        })
+        : { urls: [] as ReturnType<typeof parseDisplayLinksToolInput>['urls'] }
 
     assertLocalDisplayLinksTarget(parsed.sessionArg)
     // Normalize once (trim + strip trailing /) and reuse for auth + session GETs.
@@ -683,6 +714,8 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
         localToken,
         {
             urls: toolArgs.urls,
+            // FORK: omit when empty so url-only payloads stay byte-identical to upstream.
+            ...(forkTexts.length > 0 ? { texts: forkTexts } : {}),
             sessionId,
         },
         () => readDisplayLinksToken(sessionId),

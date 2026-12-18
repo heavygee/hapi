@@ -57,6 +57,8 @@ import {
     readDisplayLinksRequestToken,
 } from '@/claude/utils/displayLinksAuth';
 import { DISPLAY_LINKS_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
+// FORK: validates `texts` on the loopback path (see paintDisplayLinks).
+import { safeParseDisplayTextsInput } from '@hapi/protocol';
 import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness"
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef"
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
@@ -186,13 +188,22 @@ function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
  */
 export function paintDisplayLinks(
     client: ApiSessionClient,
-    args: { urls?: unknown; sessionId?: unknown }
+    args: { urls?: unknown; sessionId?: unknown; texts?: unknown }
 ): { urlCount: number } {
     assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
-    const parsed = parseDisplayLinksToolInput(args);
+    // FORK: `texts` (exact-copy cards) arrive only on the CLI -> loopback path,
+    // never through the MCP tool, so upstream's parseDisplayLinksToolInput
+    // contract is left alone and these are validated separately. A --text
+    // invocation carries no href, so the url parser must be skipped entirely
+    // rather than handed an empty list (it requires at least one).
+    const texts = safeParseDisplayTextsInput(args.texts);
+    const parsed = texts.length > 0 && !Array.isArray(args.urls)
+        ? { urls: [] }
+        : parseDisplayLinksToolInput(args);
     client.sendAgentMessage(buildDisplayLinksPayload({
         urls: parsed.urls,
         id: randomUUID(),
+        ...(texts.length > 0 ? { texts } : {}),
     }));
     return { urlCount: parsed.urls.length };
 }
@@ -282,6 +293,10 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
                     const painted = paintDisplayLinks(client, {
                         urls: record.urls,
                         sessionId: record.sessionId,
+                        // FORK: forward exact-copy cards. Upstream forwards urls +
+                        // sessionId only, so without this the CLI's --text payload is
+                        // accepted at the socket and silently dropped at the relay.
+                        texts: record.texts,
                     });
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({

@@ -70,6 +70,9 @@ export type DisplayLinksPayload = {
     type: typeof DISPLAY_LINKS_PAYLOAD_TYPE
     urls: DisplayLink[]
     id: string
+    /** FORK: exact-copy cards. Absent on url-only payloads so the wire stays
+     *  byte-identical to upstream for everything that does not use them. */
+    texts?: DisplayText[]
 }
 
 /**
@@ -351,11 +354,18 @@ export function safeParseDisplayLinksInput(input: unknown): DisplayLink[] {
 export function buildDisplayLinksPayload(args: {
     urls: DisplayLink[]
     id: string
+    /** FORK: omitted when empty — see DisplayLinksPayload.texts. */
+    texts?: DisplayText[]
 }): DisplayLinksPayload {
     return {
         type: DISPLAY_LINKS_PAYLOAD_TYPE,
         urls: args.urls,
         id: args.id,
+        // FORK: spread-omit rather than `texts: args.texts`, so a url-only payload
+        // has no `texts` KEY at all. `texts: undefined` would serialise differently
+        // and diverge every cross-platform golden fixture (same trap the projection
+        // hit: an empty array is truthy, so withOptional alone emitted "texts": []).
+        ...(args.texts && args.texts.length > 0 ? { texts: args.texts } : {}),
     }
 }
 
