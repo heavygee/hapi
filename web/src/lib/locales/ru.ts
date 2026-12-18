@@ -416,6 +416,7 @@ export default {
   'session.time.compact.weeks': '{n} нед',
   'session.time.compact.months': '{n} мес',
   'session.time.compact.almostOneYear': 'почти 1 г',
+  'session.time.compact.imported.justNow': 'только что импортировано из Codex',
   'session.time.compact.imported.minutes': 'импорт из Codex {n} мин',
   'session.time.compact.imported.hours': 'импорт из Codex {n} ч',
   'session.time.compact.imported.days': 'импорт из Codex {n} дн',
