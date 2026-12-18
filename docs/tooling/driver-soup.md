@@ -1164,3 +1164,35 @@ conflict is no longer auto-resolved.
 "The owner will edit fork main" is not sufficient, because a merge cache
 outranks them. Either clear the rr-cache entry when the flag is resolved, or do
 not put a time-limited claim inside a recorded resolution.
+
+## A transient web-build failure holds the whole fleet — check for load before escalating
+
+`hapi-driver-build-web` failing sets a remat escalation hold, which blocks
+**every** agent from remat / promote / build-web until the Meta remat owner clears
+it. So a build that fails for environmental reasons costs the fleet, not just the
+caller.
+
+Seen 2026-12-18T00:15Z: hold set with reason `web build failed`. On inspection the
+remat WIP **and** the driver worktree were both already clean at the live tip, so
+no compose had happened and nothing needed rolling back — the failure was purely
+the build step. Re-running it as the hold owner completed clean: 82 modules
+transformed, 137 precache entries, 184 embedded assets, bundle swapped.
+
+**Before escalating, check whether a full local-CI run is in flight:**
+
+```bash
+pgrep -af 'local-ci'     # NOT 'hapi-local-ci.sh' — the installed binary has no .sh
+uptime                   # load average
+```
+
+At the time of that failure a local-CI e2e+unit run was live (16 processes) and
+load average was **15.85**. Preflight passed on the clean re-run at the *same*
+`swap_used=46%` as an earlier successful build, so memory headroom alone does not
+explain it. **Contention is the obvious suspect and is NOT proven** — recorded as
+an unexplained transient rather than a diagnosed one, because asserting a
+mechanism from a single observation is how most of 2026-12-17's retractions
+happened.
+
+What the caller did right, and what to repeat: **escalate rather than retry.** A
+retry loop against a contended build is how a transient failure becomes a damaged
+bundle. The tip survived because nobody retried.
