@@ -2358,11 +2358,12 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ f5b4ae6d9
-  # (4 commits vs ff11e9496). Verified on the composed tip: hub typecheck clean,
-  # full hub suite 3817 pass / 11 skip / 0 fail across 277 files, and 115 pass on
-  # the layer's own three files — the same count the author measures on their
-  # upstream-based branch, which is the signal their shape landed intact.
+  # UPDATED 2026-12-18: re-thinned onto live soup tip 631215df7 as
+  # driver/2966-blocker-resolution @ 1d0d8ef96 (1 commit / 34 files) from PR tip
+  # 91bb2e302 — SCHEMA 43 created_at index + nfs restart-inheritance gate.
+  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ 9d9446d16
+  # (earlier: f5b4ae6d9). Migration v42→v43 has NOT yet run in production
+  # (live user_version=42); remat + hub restart owes that. Re-thin after dogfood bump.
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
   - branch: driver/2966-blocker-resolution
