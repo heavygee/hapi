@@ -2477,3 +2477,39 @@ layers:
   # - branch: driver/github-credential-settings
   #   sentinel: startGithubCredentialRecheckTimer
   #   sentinel_path: hub/src/config/githubCredential.ts
+
+  # 2026-12-18 tiann/hapi#2978 / PR #2983 — canonicalProjectKey: an optional,
+  # opaque, machine-scoped grouping key recorded on session metadata so two
+  # sessions of the same real project (reached via a symlink vs. not, or a
+  # linked worktree vs. its primary checkout) resolve to the identical
+  # identity instead of splitting across sidebar sections by path-string
+  # spelling. Computed from git's own common-directory identity; deliberately
+  # git-repository-only (absent for plain, non-git directories, discovery
+  # failures, or rows that predate the field). Write-only in this layer —
+  # nothing reads the field yet; sidebar adoption is a separate, later PR.
+  # PR branch (upstream/main-based, for review): fix/session-canonical-project-key.
+  # Cut from the PR's current tip 99c54fe016 (11 rounds of bot review fixes:
+  # symlink/worktree TOCTOU, filesystem-vs-git-probe design settling on
+  # git-repository-only scope, a parity-harness hermeticity fix, an env
+  # allowlist for git subprocess calls now exported and shared across four
+  # test files, two added allowlist keys (GIT_CONFIG_NOSYSTEM,
+  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule for the next
+  # candidate, a bare-repository discovery gap, and a TMPDIR-inside-a-checkout
+  # test fragility swept across both touched test files). Trial-merge onto
+  # the soup tip (66285e279) conflicted on one import line in
+  # cli/src/agent/sessionFactory.ts (soup had already consolidated
+  # getProcessStartMarker into an existing combined import from
+  # @/utils/process; this layer's version still imported it separately) —
+  # resolved by keeping the soup's consolidated import and adding
+  # discoverGitCommonDir to the existing @/utils/worktreeEnv import.
+  # Verified on the merged tip (8668f1bef): cli + hub typecheck clean;
+  # cli targeted suite (worktreeEnv/sessionFactory/isLinkedGitWorktree/
+  # buildCliArgs) 136/136 pass; hub targeted suite (sessionCache
+  # canonicalProjectKey + externalRefs merge, importLocalTranscript) 33/33
+  # pass via `bun run test` (bun:test, not vitest — hub's own runner).
+  # Build-only, no schema/API changes beyond the new optional field.
+  # Worktree: ~/coding/hapi/worktrees/session-canonical-project-key (PR branch),
+  #           ~/coding/hapi/worktrees/session-canonical-project-key-driver (this layer).
+  - branch: driver/session-canonical-project-key
+    sentinel: minimalGitEnv
+    sentinel_path: cli/src/utils/worktreeEnv.ts
