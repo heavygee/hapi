@@ -1165,34 +1165,49 @@ conflict is no longer auto-resolved.
 outranks them. Either clear the rr-cache entry when the flag is resolved, or do
 not put a time-limited claim inside a recorded resolution.
 
-## A transient web-build failure holds the whole fleet — check for load before escalating
+## A web-build failure holds the whole fleet — and re-running it may test a DIFFERENT TREE
 
 `hapi-driver-build-web` failing sets a remat escalation hold, which blocks
 **every** agent from remat / promote / build-web until the Meta remat owner clears
-it. So a build that fails for environmental reasons costs the fleet, not just the
-caller.
+it. So one agent's build failure costs the fleet.
 
-Seen 2026-12-18T00:15Z: hold set with reason `web build failed`. On inspection the
-remat WIP **and** the driver worktree were both already clean at the live tip, so
-no compose had happened and nothing needed rolling back — the failure was purely
-the build step. Re-running it as the hold owner completed clean: 82 modules
-transformed, 137 precache entries, 184 embedded assets, bundle swapped.
+### 2026-12-18T00:15Z — and the diagnosis I got wrong
 
-**Before escalating, check whether a full local-CI run is in flight:**
+Hold set with reason `web build failed`. I re-ran the build as hold owner; it
+completed clean (82 modules, 137 precache entries, 184 embedded assets, bundle
+swapped), so I cleared the hold and recorded the failure as an unexplained
+transient, with concurrent local-CI load (16 processes, load average 15.85) as the
+likely suspect.
+
+**That was wrong.** The caller then disclosed the real cause: their density soup
+**retip dropped `sessionRowRefChips` and `shouldStackIssueAndPr`, which
+`SessionList` still imports.** A genuine missing-export defect, nothing to do with
+load.
+
+**Why my re-run "passed": it built a different tree.** Their broken retip was never
+committed to the live tip, so by the time I looked, both the remat WIP and the
+driver worktree were back at `f608c9408` — where both symbols are exported *and*
+imported, so it builds fine. I even observed that both trees were clean at the live
+tip and read it as *"no compose happened, nothing to roll back"*. The correct
+reading was **"the tree that failed is not here — I am about to measure something
+else."**
+
+### The rule
+
+**Before re-running a failed build to diagnose it, establish that you are running
+against the same input.** Check what the caller actually built, not what the
+worktree currently holds:
 
 ```bash
-pgrep -af 'local-ci'     # NOT 'hapi-local-ci.sh' — the installed binary has no .sh
-uptime                   # load average
+git -C <remat_wt> rev-parse HEAD          # is this the tip that failed?
+git -C <remat_wt> status --porcelain      # was the failing state uncommitted?
 ```
 
-At the time of that failure a local-CI e2e+unit run was live (16 processes) and
-load average was **15.85**. Preflight passed on the clean re-run at the *same*
-`swap_used=46%` as an earlier successful build, so memory headroom alone does not
-explain it. **Contention is the obvious suspect and is NOT proven** — recorded as
-an unexplained transient rather than a diagnosed one, because asserting a
-mechanism from a single observation is how most of 2026-12-17's retractions
-happened.
+A clean worktree at the live tip after a reported failure is **evidence the failing
+state is gone**, not evidence it was transient. Load-average and preflight figures
+are worth recording but cannot distinguish "environment" from "I rebuilt the wrong
+thing".
 
-What the caller did right, and what to repeat: **escalate rather than retry.** A
-retry loop against a contended build is how a transient failure becomes a damaged
-bundle. The tip survived because nobody retried.
+What the caller did right, and what to repeat: **escalate rather than retry**, and
+then **disclose the cause once known** — their follow-up is the only reason this
+entry is accurate instead of a plausible fiction about contention.
