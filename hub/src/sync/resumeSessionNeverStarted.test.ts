@@ -29,9 +29,9 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         }
     }
 
-    /** approvedNewDirectoryCreation is the 20th positional arg to rpcGateway.spawnSession. */
+    /** approvedNewDirectoryCreation is the 21st positional arg to rpcGateway.spawnSession on this soup tip (museaiMode occupies the 20th, ahead of it). */
     function readApprovedNewDirectoryCreation(args: unknown[]): boolean | undefined {
-        return args[19] as boolean | undefined
+        return args[20] as boolean | undefined
     }
 
     let capturedApprovedNewDirectoryCreation: boolean | undefined
