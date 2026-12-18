@@ -2216,6 +2216,9 @@ layers:
   # Retip after upstream freeze tip 32d8dd032 (grid-pin PR chip): 0ac1b161d on
   # soup HEAD f608c9408 (1 commit / 5 files). Fixes tall rows: soup was still
   # on e8982b42e flex-wrap + container-only absolute. Re-thin after dogfood bump.
+  # Retip after dual-rail dogfood: 7493de127 on prior tip 0ac1b161d (6 commits /
+  # SessionList + locales + typecheck + remat-verify restores). Outer rail
+  # only (#1717); restores dark variant, age buckets, shouldShowSessionRowAge.
   # Tip-unique: data-parent-affordance-rem
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
@@ -2263,7 +2266,7 @@ layers:
   # behind this tip and conflicted in 25 files as a fat merge; cherry-picking its
   # 2 commits onto fe0e73666 conflicts in 6, all of them MCP tool-registration
   # lists where both sides append to the same array. Thin tip:
-  # driver/2888-ack-blocked @ b74b71969 (3 commits vs fe0e73666 — the 2 picks plus
+  # driver/2888-ack-blocked @ b74b71969 (4 commits vs fe0e73666 — the 2 picks plus
   # one commit aligning tool-list assertions, which are order-sensitive and come
   # in three shapes: sorted, registration-order, and the mcp__hapi__-prefixed
   # output of toClaudeAllowedHapiMcpTools that the branch deliberately leaves be).
