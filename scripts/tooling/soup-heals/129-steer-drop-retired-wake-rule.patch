@@ -1,0 +1,52 @@
+# 129-steer-drop-retired-wake-rule.patch
+#
+# buildSessionCitationSteerInstruction carried a wake rule the operator retired:
+# "An inactive peer is refused unless you pass wake=true; set it only when the
+# user asked or the handed-off work requires that peer to act."
+#
+# WHY IT MUST GO, in order of weight:
+#
+#   1. It CONTRADICTED the line directly above it. The preceding line
+#      interpolates ${PEER_CONTACT_RULE}, which already carries both halves of
+#      current canon — "If you intend to message a peer, reactivate it first:
+#      archived or inactive is not a skip" and "Do not wake inactive peers for
+#      FYI, status, or done notes". So the steer asserted the new rule and the
+#      retired one two lines apart, and the steer is ALWAYS ON: every session
+#      paid for both, and the contradiction resolved in favour of whichever a
+#      reader hit last.
+#
+#   2. origin/main removed it (#400, 7457d526a). Usage rules now live in the
+#      tool descriptions, not in the always-on steer. Verified: the string
+#      "only when the user asked" has ZERO occurrences in
+#      origin/main:shared/src/sessionCitation.ts, while the new rule appears at
+#      :66 and :113.
+#
+#   3. Rewording it to canon would duplicate PEER_CONTACT_RULE verbatim.
+#
+# The mechanical fact it also stated ("refused unless wake=true") survives in
+# PING_PEER_TOOL_DESCRIPTION, which is where #400 put it.
+#
+# WHY A HEAL AND NOT A LAYER FIX: the sentence is not one layer's doing. It is
+# base content that main has since changed, so it rides in on nearly every layer
+# cut before 7457d526a — a sweep of the manifest found it present (2 occurrences)
+# in at least five layer tips, and those are just the first five. There is no
+# single owner to re-thin. It also cannot ride on rerere: nothing CONFLICTS here.
+# The auto-merge silently keeps soup's copy of a region main deleted from, so the
+# repair is a post-merge edit, which is exactly what a heal is for.
+#
+# RETIRE THIS HEAL when every layer tip in the manifest has been re-cut from a
+# base at or after 7457d526a. Check with:
+#   git grep -c 'only when the user asked' origin/<layer> -- shared/src/sessionCitation.ts
+# Zero across all layers means the heal is a no-op and should be deleted rather
+# than left to rot.
+diff --git a/shared/src/sessionCitation.ts b/shared/src/sessionCitation.ts
+--- a/shared/src/sessionCitation.ts
++++ b/shared/src/sessionCitation.ts
+@@ -291,7 +291,6 @@ export function buildSessionCitationSteerInstruction(tools: SessionCitationSteer
+         `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
+         `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
+         `${PEER_CONTACT_RULE} ` +
+-        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
+         `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
+         `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
+     if (tools.pingTool) {
