@@ -28,7 +28,7 @@ describe('SyncEngine restartMachineRunner', () => {
             const result = await engine.restartMachineRunner('manual-runner', 'default')
             expect(result.type).toBe('error')
             if (result.type === 'error') {
-                expect(result.code).toBe('restart_unsupported')
+                expect(result.code).toBe('restart_unavailable')
             }
             expect(stopRunner).not.toHaveBeenCalled()
         } finally {
