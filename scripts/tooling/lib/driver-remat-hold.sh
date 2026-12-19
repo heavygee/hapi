@@ -277,8 +277,16 @@ driver_remat_hold_set() {
 
     # Best-effort ping (never fail the remat path on ping errors).
     if [[ -n "$HAPI_REMAT_PING_CMD" ]]; then
-        local msg
-        msg="REMAT HOLD: $reason — you own escalation; others blocked. hapi-remat-hold status"
+        local msg set_at
+        # Stamp the notice and tell the reader to re-check. A ping is delivered
+        # when the recipient's runtime next consumes it, which can be long after
+        # the hold is cleared — twice on 2026-12-18 a cleared hold was acted on
+        # from a stale notice: the #2966 owner idled believing a hold existed
+        # while the status file said idle, and the hold owner received its own
+        # notice ~25 minutes after clearing it. An unstamped "others blocked"
+        # reads as present-tense forever.
+        set_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+        msg="REMAT HOLD set ${set_at}: $reason — you own escalation; others blocked. This notice may arrive AFTER the hold is cleared: run 'hapi-remat-hold status' and act only if it still reports a hold."
         # shellcheck disable=SC2086
         if command -v hapi-ping-peer >/dev/null 2>&1 || [[ "$HAPI_REMAT_PING_CMD" == hapi-ping-peer* ]]; then
             eval "$HAPI_REMAT_PING_CMD $(printf '%q' "$msg")" >/dev/null 2>&1 || true
