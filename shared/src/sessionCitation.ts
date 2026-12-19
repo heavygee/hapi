@@ -291,7 +291,6 @@ export function buildSessionCitationSteerInstruction(tools: SessionCitationSteer
         `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
         `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
         `${PEER_CONTACT_RULE} ` +
-        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
         `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
         `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
     if (tools.pingTool) {
