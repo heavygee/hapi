@@ -429,7 +429,16 @@ Verified on `#2967` (GraphQL `timelineItems`, 2026-12-19):
 
 **So a fork commit message citing an upstream PR creates a `ReferencedEvent` on it.** Five of the entries above are fork commits from one session's tooling work.
 
-**Causation is NOT established.** Seven minutes from reference to workflow start is suggestive, and the `CrossReferencedEvent` from `#3003` predates the earlier verdict so it is not the cause — but a reference is clearly not *sufficient*, since several of those produced no resample. Treat it as a cost that may land, not a mechanism.
+**Causation is NOT established, and a controlled check weakened it further.** The `0be1befb9` reference at `16:20:09Z` was followed by **no resample at all** — checked 23 minutes later, against observed lags of 7 minutes to workflow start and 16 to review on the `14:24` reference, with no confounding references in between (the commits after it deliberately cite no PR number):
+
+```
+16:20:09Z  ReferencedEvent 0be1befb9
+16:43Z     newest review still 14:40:16Z · codex-review:pass on continuously since 14:40:19Z
+```
+
+So **a `ReferencedEvent` is not sufficient to trigger a resample.** Two of three correlated (`12:18` → review at `12:36`; `14:24` → review at `14:40`), one did not. The `CrossReferencedEvent` from `#3003` predates the earlier verdict, so it is not the cause either. Something else gates it — a schedule, a debounce, or a condition not visible from the timeline. Treat a reference as a cost that **may** land, not a mechanism.
+
+> Note the near-miss in measuring this: the first check ran **1 minute** after the reference and showed no resample. That is not evidence — it is an input that has not had time to produce the effect, and it reads exactly like a negative result. Size the observation window against the known lag *before* believing an absence.
 
 ### The practice cost, and who pays it
 
