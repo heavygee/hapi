@@ -1,0 +1,690 @@
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
+import { discoverGitCommonDir, minimalGitEnv } from './worktreeEnv';
+
+// Only `statSync` needs to be mockable (for the mount-boundary test below,
+// which fakes device IDs rather than depending on a real separate mount).
+// Defaults to the real implementation for every other call in this file.
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, statSync: vi.fn(actual.statSync) };
+});
+import { statSync as mockableStatSync } from 'node:fs';
+
+describe('discoverGitCommonDir', () => {
+    const temps: string[] = [];
+    const restoreEnv: Array<() => void> = [];
+
+    afterEach(() => {
+        for (const dir of temps.splice(0)) {
+            try {
+                rmSync(dir, { recursive: true, force: true });
+            } catch {
+                // best-effort cleanup
+            }
+        }
+        // Reverse (LIFO), not push order: `setEnv` captures each call's
+        // "original" value at the moment it's called, so when a test's own
+        // `setEnv` call for a key stacks on top of the `beforeEach` default
+        // for that same key, draining in push order runs the *outer*
+        // closure last — restoring to the `beforeEach`'s value instead of
+        // the true pre-suite ambient one, leaking it into the rest of the
+        // worker process. Confirmed by direct repro: with LIFO draining,
+        // ambient GIT_CONFIG_GLOBAL=undefined survives a beforeEach
+        // default plus a test's own override; with push-order draining it
+        // didn't — came back as '/dev/null'.
+        for (const restore of restoreEnv.splice(0).reverse()) restore();
+    });
+
+    // Hermetic by default for the whole test body — both the `git()`
+    // fixture-setup helper below AND every `discoverGitCommonDir()` call a
+    // test makes directly, since the latter builds its own `minimalGitEnv()`
+    // internally and has no per-call way to override it. An earlier version
+    // of this fix only forced GIT_CONFIG_GLOBAL/SYSTEM to /dev/null inside
+    // the `git()` helper, which covered fixture setup but left the actual
+    // assertion exposed to whatever real git config exists on the machine
+    // running the suite — confirmed as a real gap, not hypothetical, by a
+    // bot review catching it on a new bare-repo test that had no fixture
+    // step of its own to hide behind. Controlling it once here, rather than
+    // per git() invocation, means the next git call anyone adds to this
+    // file inherits the same hermeticity instead of needing its own copy.
+    // The handful of tests below that specifically exercise forwarding
+    // (`forwards GIT_CONFIG_GLOBAL/SYSTEM/...`) call `setEnv` themselves
+    // afterward to override this default with their own controlled value.
+    //
+    // Also fences discovery at tmpdir() itself: every fixture in this file
+    // lives one level below it (via tempDir() below), so if TMPDIR points
+    // inside a real git checkout (a developer's own machine setup, not
+    // anything this file controls), a "returns null"/"omits" test's
+    // fixture would otherwise be nested inside that ancestor repository
+    // and resolve its real key instead — the identical TMPDIR-dependent
+    // fragility already fixed once in cli/src/agent/sessionFactory.test.ts,
+    // found here by sweeping this file for the same shape rather than
+    // waiting for it to be reported test by test.
+    beforeEach(() => {
+        setEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+        setEnv('GIT_CONFIG_SYSTEM', '/dev/null');
+        setEnv('GIT_CEILING_DIRECTORIES', tmpdir());
+    });
+
+    function tempDir(prefix: string): string {
+        const dir = mkdtempSync(join(tmpdir(), prefix));
+        temps.push(dir);
+        return dir;
+    }
+
+    // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
+    // would redirect these calls into a real repository instead of the
+    // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
+    // helper for the direct repro that motivated this allowlist — reuses
+    // the same exported `minimalGitEnv()` rather than a hand-rolled subset.
+    // GIT_CONFIG_GLOBAL/SYSTEM come from the beforeEach above, already
+    // forced to /dev/null by the time any test body runs.
+    function git(cwd: string, args: string[]): void {
+        execFileSync('git', args, {
+            cwd,
+            stdio: ['ignore', 'ignore', 'pipe'],
+            env: {
+                ...minimalGitEnv(),
+                GIT_AUTHOR_NAME: 'test',
+                GIT_AUTHOR_EMAIL: 'test@example.com',
+                GIT_COMMITTER_NAME: 'test',
+                GIT_COMMITTER_EMAIL: 'test@example.com'
+            }
+        });
+    }
+
+    function initGitRepo(dir: string): void {
+        git(dir, ['init', '-q']);
+        writeFileSync(join(dir, 'README'), 'x\n');
+        git(dir, ['add', 'README']);
+        git(dir, ['commit', '-q', '-m', 'init']);
+    }
+
+    function setEnv(key: string, value: string): void {
+        const original = process.env[key];
+        process.env[key] = value;
+        restoreEnv.push(() => {
+            if (original === undefined) delete process.env[key];
+            else process.env[key] = original;
+        });
+    }
+
+    it('resolves the primary checkout and a linked worktree of it to the identical key — the actual cross-category case #2978 reported', () => {
+        // The earlier (rejected) design branched on "is this directory a
+        // linked worktree": a linked worktree used git-common-dir as its
+        // basis, while a plain, non-worktree directory fell back to
+        // realpathing itself — one path segment short of the worktree
+        // case's answer. That passed every fixture that compared
+        // worktree-with-worktree or plain-with-plain, and never caught that
+        // it left a *primary checkout* and a *linked worktree of the same
+        // repo* with two different keys — which is exactly the shape of
+        // the originally reported bug (one session with no worktree
+        // metadata, one a linked worktree). This test deliberately spans
+        // that boundary rather than sampling within one side of it.
+        const repoRoot = tempDir('hapi-worktreeEnv-cross-repo-');
+        initGitRepo(repoRoot);
+        const worktreeDir = join(tempDir('hapi-worktreeEnv-cross-wt-'), 'feat');
+        git(repoRoot, ['worktree', 'add', '-b', 'feat', worktreeDir]);
+
+        const primaryKey = discoverGitCommonDir(repoRoot);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
+
+        expect(primaryKey).not.toBeNull();
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it('resolves the primary checkout and a linked worktree to the identical key when the git directory is relocated', () => {
+        // git init --separate-git-dir moves the .git contents elsewhere.
+        // git-common-dir is unaffected by the relocation — querying it from
+        // the primary checkout or from a linked worktree returns the same
+        // value either way, which is the property this whole mechanism
+        // relies on instead of trying to locate or infer a working directory.
+        const gitDataDir = tempDir('hapi-worktreeEnv-separate-gitdata-');
+        const checkoutDir = tempDir('hapi-worktreeEnv-separate-checkout-');
+        const relocatedGitDir = join(gitDataDir, 'repo.git');
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDir}`]);
+        writeFileSync(join(checkoutDir, 'README'), 'x\n');
+        git(checkoutDir, ['add', 'README']);
+        git(checkoutDir, ['commit', '-q', '-m', 'init']);
+        const worktreeDir = join(tempDir('hapi-worktreeEnv-separate-wt-'), 'feat');
+        git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir]);
+
+        const primaryKey = discoverGitCommonDir(checkoutDir);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
+
+        expect(primaryKey).not.toBeNull();
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).toBe(realpathSync(relocatedGitDir));
+    });
+
+    it('does not misidentify a relocated git directory literally named .git as the checkout itself', () => {
+        // Git infers a primary worktree's location from its git directory
+        // in some tooling by stripping a trailing ".git" suffix — a
+        // heuristic that misfires when the *relocated* git directory
+        // happens to be named literally ".git" (storage/app/.git), making
+        // "storage/app" look like a plausible checkout even though it has
+        // no relationship to the real one. This mechanism never performs
+        // that inference at all (no git worktree list, no suffix-stripping)
+        // — it only ever trusts git-common-dir verbatim — so there is
+        // nothing here to misidentify.
+        const storageDir = tempDir('hapi-worktreeEnv-dotgitname-storage-');
+        const checkoutDir = tempDir('hapi-worktreeEnv-dotgitname-checkout-');
+        const relocatedGitDir = join(storageDir, '.git');
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDir}`]);
+        writeFileSync(join(checkoutDir, 'README'), 'x\n');
+        git(checkoutDir, ['add', 'README']);
+        git(checkoutDir, ['commit', '-q', '-m', 'init']);
+        const worktreeDir = join(tempDir('hapi-worktreeEnv-dotgitname-wt-'), 'feat');
+        git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir]);
+
+        const primaryKey = discoverGitCommonDir(checkoutDir);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
+
+        expect(primaryKey).toBe(realpathSync(relocatedGitDir));
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).not.toBe(realpathSync(storageDir));
+    });
+
+    // A directory name ending in a space is valid on POSIX, but native
+    // Windows path APIs silently strip trailing spaces (and dots) from
+    // path components for legacy DOS compatibility unless the caller
+    // opts in to the \\?\ extended-length prefix — which mkdirSync/git
+    // here don't. On native Windows this fixture's premise (two distinct
+    // real directories, "repo.git " and "repo.git") doesn't hold: both
+    // collapse to the same path, so skip rather than assert on a platform
+    // where the setup itself can't express the case being tested.
+    it.skipIf(process.platform === 'win32')('preserves a trailing space in a relocated git directory name', () => {
+        // A directory name ending in a space is valid on POSIX. Blanket
+        // `.trim()`-ing git subprocess output (rather than stripping only
+        // the trailing record terminator) would silently truncate it —
+        // and the truncated prefix can be a real, existing, unrelated
+        // directory, a silent wrong match rather than a parse failure.
+        const gitDataDir = tempDir('hapi-worktreeEnv-trailingspace-gitdata-');
+        const checkoutDir = tempDir('hapi-worktreeEnv-trailingspace-checkout-');
+        const relocatedGitDirWithSpace = join(gitDataDir, 'repo.git ');
+        const truncatedPrefix = join(gitDataDir, 'repo.git');
+        mkdirSync(truncatedPrefix, { recursive: true });
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDirWithSpace}`]);
+        writeFileSync(join(checkoutDir, 'README'), 'x\n');
+        git(checkoutDir, ['add', 'README']);
+        git(checkoutDir, ['commit', '-q', '-m', 'init']);
+
+        const key = discoverGitCommonDir(checkoutDir);
+
+        expect(key).toBe(realpathSync(relocatedGitDirWithSpace));
+        expect(key).not.toBe(realpathSync(truncatedPrefix));
+    });
+
+    it.skipIf(process.platform === 'win32')('preserves a trailing carriage return in git-common-dir output', () => {
+        // A directory name ending in a literal carriage return is valid on
+        // POSIX, and git's plumbing commands always terminate their own
+        // output with a bare LF on every platform — never CRLF —
+        // specifically so scripts can parse it predictably. So a `\r`
+        // immediately before that final `\n` can only be a real character
+        // from the path itself; consuming an optional leading `\r` as if it
+        // might be git's own line ending (rather than stripping just the
+        // bare `\n`) would truncate the path into a different, real,
+        // existing, unrelated directory — the same risk the trailing-space
+        // test above covers, one character class over.
+        //
+        // Not constructed via `--separate-git-dir`: tried that first, and
+        // found git's own `.git` pointer-file reader strips a trailing `\r`
+        // from the *value* it reads back (treating it as a CRLF artifact of
+        // the pointer file's own line ending), so that specific mechanism
+        // can never actually deliver a `\r`-terminated path to rev-parse's
+        // stdout in the first place — confirmed by direct repro before
+        // writing this test. A fake `git` on PATH exercises the actual
+        // claim (this code's own output-handling for a byte sequence git's
+        // stdout could emit) without depending on which git subcommand, if
+        // any, can really produce it end-to-end today.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const gitDataDir = tempDir('hapi-worktreeEnv-trailingcr-gitdata-');
+        const realDirWithCr = join(gitDataDir, 'repo.git\r');
+        const truncatedPrefix = join(gitDataDir, 'repo.git');
+        mkdirSync(realDirWithCr, { recursive: true });
+        mkdirSync(truncatedPrefix, { recursive: true });
+
+        const checkoutDir = tempDir('hapi-worktreeEnv-trailingcr-checkout-');
+        initGitRepo(checkoutDir);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-trailingcr-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
+            `    printf '%s\\r\\n' "${truncatedPrefix}"`,
+            '    exit 0',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        const key = discoverGitCommonDir(checkoutDir);
+
+        expect(key).toBe(realpathSync(realDirWithCr));
+        expect(key).not.toBe(realpathSync(truncatedPrefix));
+    });
+
+    it('does not collide two unrelated repos whose relocated git directories share a parent', () => {
+        const sharedGitDataDir = tempDir('hapi-worktreeEnv-shared-gitdata-');
+        const repoA = tempDir('hapi-worktreeEnv-repoA-');
+        const repoB = tempDir('hapi-worktreeEnv-repoB-');
+        git(repoA, ['init', '-q', `--separate-git-dir=${join(sharedGitDataDir, 'a.git')}`]);
+        writeFileSync(join(repoA, 'README'), 'a\n');
+        git(repoA, ['add', 'README']);
+        git(repoA, ['commit', '-q', '-m', 'init']);
+        git(repoB, ['init', '-q', `--separate-git-dir=${join(sharedGitDataDir, 'b.git')}`]);
+        writeFileSync(join(repoB, 'README'), 'b\n');
+        git(repoB, ['add', 'README']);
+        git(repoB, ['commit', '-q', '-m', 'init']);
+
+        const keyA = discoverGitCommonDir(repoA);
+        const keyB = discoverGitCommonDir(repoB);
+
+        expect(keyA).not.toBeNull();
+        expect(keyB).not.toBeNull();
+        expect(keyA).not.toBe(keyB);
+    });
+
+    it('ignores inherited GIT_DIR/GIT_WORK_TREE pointing at an unrelated repo that physically contains the target', () => {
+        // The target repo sits inside the unrelated repo's own directory
+        // tree. Without stripping the inherited env, git would treat the
+        // target as living inside the env-pinned unrelated repo instead of
+        // discovering its own, separate identity from `dir` alone.
+        const unrelatedRepo = tempDir('hapi-worktreeEnv-unrelated-');
+        initGitRepo(unrelatedRepo);
+        const targetRepo = join(unrelatedRepo, 'nested', 'target');
+        mkdirSync(targetRepo, { recursive: true });
+        initGitRepo(targetRepo);
+
+        setEnv('GIT_DIR', join(unrelatedRepo, '.git'));
+        setEnv('GIT_WORK_TREE', unrelatedRepo);
+
+        const key = discoverGitCommonDir(targetRepo);
+
+        expect(key).toBe(realpathSync(join(targetRepo, '.git')));
+        expect(key).not.toBe(realpathSync(join(unrelatedRepo, '.git')));
+    });
+
+    it('returns null for a plain, non-git directory', () => {
+        // Unlike every other test in this file, this one's correctness
+        // depends on a fact the beforeEach's GIT_CEILING_DIRECTORIES fence
+        // can't supply: that no real .git exists anywhere above this
+        // fixture. The fence stops the *git subprocess* from crossing a
+        // boundary, but this function's own filesystem pre-scan
+        // (hasGitEntryAtOrAbove) walks the real directory tree directly
+        // with lstatSync, independent of any git env var — if TMPDIR
+        // genuinely points inside a git checkout, the pre-scan would still
+        // find that real ancestor .git and this test would assert the
+        // wrong thing (undefined, not null) for a directory that, in that
+        // specific environment, really is inside a repository. Mocks the
+        // fixture's own device ID to differ from its parent's — the same
+        // "separate filesystem" boundary the mount-boundary test below
+        // simulates — so the walk stops right after checking `dir` itself,
+        // never reaching whatever may or may not exist above it on disk.
+        const dir = tempDir('hapi-worktreeEnv-nongit-');
+
+        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
+        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        const resolvedDir = realpathSync(dir);
+        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
+            const real = realStatSync(path, ...rest);
+            if (String(path) !== resolvedDir) return real;
+            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: -1 });
+        });
+
+        try {
+            expect(discoverGitCommonDir(dir)).toBeNull();
+        } finally {
+            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
+        }
+    });
+
+    it('resolves a bare repository — no .git entry anywhere, but the directory is itself the repository', () => {
+        // A bare repo (`git init --bare`) has no working tree and no `.git`
+        // entry at all: HEAD, objects, and refs sit directly inside it.
+        // Confirmed directly: `git rev-parse --git-common-dir` run from
+        // inside one returns `.`, and real git recognizes this without
+        // GIT_DIR ever being set — a `.git`-entry-only filesystem check
+        // would otherwise treat this the same as a plain, non-git folder.
+        const bareDir = tempDir('hapi-worktreeEnv-bare-');
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+
+        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
+    });
+
+    it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
+        // git computes a *relative* --git-common-dir result (e.g. "../.git")
+        // against its own getcwd(), which the kernel resolves through
+        // symlinks before git ever sees it. Resolving that relative result
+        // back against the symlinked path string instead of its realpath is
+        // purely textual and cancels out the symlink's own path segment
+        // instead of a segment of whatever it points at — landing on a
+        // sibling of the symlink rather than the real repo's .git. A
+        // symlink straight at a repo's own root never exercises this: the
+        // common-dir result there is ".git" with zero ".." hops, so the
+        // bug only shows up one level down, which is why this symlinks to a
+        // *subdirectory* rather than the repo root itself.
+        const realRepo = tempDir('hapi-worktreeEnv-symlink-real-');
+        initGitRepo(realRepo);
+        const realSub = join(realRepo, 'sub');
+        mkdirSync(realSub);
+        const elsewhere = tempDir('hapi-worktreeEnv-symlink-elsewhere-');
+        const linkedSub = join(elsewhere, 'link-to-sub');
+        symlinkSync(realSub, linkedSub);
+
+        const key = discoverGitCommonDir(linkedSub);
+
+        expect(key).toBe(realpathSync(join(realRepo, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('returns undefined — a .git entry was found but git itself failed — logging the raw message without branching on it', () => {
+        // Earlier rounds classified *why* a probe failed by matching git's
+        // stderr text, trying to distinguish "genuinely not a repo"
+        // (fall back) from "ambiguous" (omit). Deleted for being an
+        // unbounded, version/locale-dependent enumeration, then an
+        // intermediate version collapsed the whole distinction to a
+        // uniform fallback — which missed that a transient failure here
+        // can disagree with a sibling session of the identical directory
+        // that succeeds. The split is restored, but answered by a plain
+        // filesystem check (hasGitEntryAtOrAbove) instead of stderr text:
+        // this directory genuinely has a `.git` entry (a real repo), so a
+        // failure here is ambiguous and must omit, not fall back — logged
+        // so a systematic failure stays discoverable without classifying
+        // its content. This simulates a dubious-ownership-style failure
+        // on the probe itself.
+        const repoRoot = tempDir('hapi-worktreeEnv-probefail-repo-');
+        initGitRepo(repoRoot);
+
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const fakeGitDir = tempDir('hapi-worktreeEnv-probefail-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
+            '    echo "fatal: detected dubious ownership in repository" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        const debugSpy = vi.spyOn(logger, 'debug');
+        try {
+            expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+            const logged = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
+            // The log message carries the resolved (realpath'd) directory
+            // the probe actually ran in, not the raw tempDir() string — on
+            // a symlinked temp root (e.g. macOS's /var/folders) those
+            // differ, and asserting the unresolved string would fail there
+            // despite the code being correct.
+            expect(logged).toContain(realpathSync(repoRoot));
+            expect(logged).toContain('dubious ownership');
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it.skipIf(process.platform === 'win32')('returns undefined for a worktree whose administrative git directory is unavailable', () => {
+        // A linked worktree's `.git` pointer (a *file*, not a directory —
+        // confirmed present at the worktree's own root even after this)
+        // names an administrative directory under the primary checkout's
+        // `.git/worktrees/<name>`. If that administrative directory is
+        // itself gone (deleted, pruned, a race), hasGitEntryAtOrAbove
+        // still finds the pointer file and defers to git, which then
+        // fails — landing correctly in the "found, but git failed" branch
+        // (undefined, omit), not the "no .git entry" branch (null,
+        // fallback). Kept as a real-construction regression check.
+        const repoRoot = tempDir('hapi-worktreeEnv-missingworktree-repo-');
+        initGitRepo(repoRoot);
+        const worktreeContainer = tempDir('hapi-worktreeEnv-missingworktree-wt-');
+        const worktreeDir = join(worktreeContainer, 'feat');
+        git(repoRoot, ['worktree', 'add', '-q', '-b', 'feat', worktreeDir]);
+        const worktreeName = basename(worktreeDir);
+        rmSync(join(repoRoot, '.git', 'worktrees', worktreeName), { recursive: true, force: true });
+
+        expect(discoverGitCommonDir(worktreeDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards XDG_CONFIG_HOME to the git subprocess, so a trust entry stored there is still honored', () => {
+        // git reads its global config from $XDG_CONFIG_HOME/git/config when
+        // that variable is set — a user who trusts a shared repository via
+        // a `safe.directory` entry stored only at that location would have
+        // the trust silently hidden from this probe if the variable were
+        // stripped, surfacing as a dubious-ownership failure for a
+        // directory the user already explicitly trusted. Rather than
+        // reproducing real dubious ownership (needs a UID mismatch, not
+        // constructible here), this directly tests the actual mechanism of
+        // the fix: whether the env object this code builds for the git
+        // subprocess actually carries XDG_CONFIG_HOME through. A fake
+        // `git` on PATH checks its own received environment for the
+        // variable and fails closed if it's missing — proving pass-through
+        // by the same means other tests in this file prove env isolation.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-xdg-repo-');
+        initGitRepo(repoRoot);
+        const expectedXdgConfigHome = tempDir('hapi-worktreeEnv-xdg-config-home-');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-xdg-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$XDG_CONFIG_HOME" != "${expectedXdgConfigHome}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (XDG_CONFIG_HOME not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('XDG_CONFIG_HOME', expectedXdgConfigHome);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_GLOBAL to the git subprocess, so a trust entry stored there is still honored', () => {
+        // Same mechanism as the XDG_CONFIG_HOME test above, for the other
+        // way to relocate git's global config: GIT_CONFIG_GLOBAL names a
+        // path to use instead of ~/.gitconfig. Verified by direct repro
+        // (`git config --get safe.directory` finds an entry stored only at
+        // a custom GIT_CONFIG_GLOBAL path when the variable is set, finds
+        // nothing when it's stripped) before adding it to the allowlist.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigglobal-repo-');
+        initGitRepo(repoRoot);
+        const expectedGitConfigGlobal = join(tempDir('hapi-worktreeEnv-gitconfigglobal-home-'), 'custom-gitconfig');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigglobal-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_GLOBAL" != "${expectedGitConfigGlobal}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_GLOBAL not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_GLOBAL', expectedGitConfigGlobal);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_SYSTEM to the git subprocess, so a trust entry stored there is still honored', () => {
+        // Same mechanism as the two tests above, for the system-wide case:
+        // GIT_CONFIG_SYSTEM names a path to use instead of /etc/gitconfig —
+        // the location a shared machine's administrator, not its user,
+        // would store a safe.directory entry at. Verified by direct repro
+        // (`git config --get safe.directory` finds an entry stored only at
+        // a custom GIT_CONFIG_SYSTEM path when the variable is set, finds
+        // nothing when it's stripped) before adding it to the allowlist.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigsystem-repo-');
+        initGitRepo(repoRoot);
+        const expectedGitConfigSystem = join(tempDir('hapi-worktreeEnv-gitconfigsystem-etc-'), 'custom-gitconfig');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigsystem-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_SYSTEM" != "${expectedGitConfigSystem}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_SYSTEM not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_SYSTEM', expectedGitConfigSystem);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_NOSYSTEM to the git subprocess, so an operator\'s opt-out of system config is honored, not silently reversed', () => {
+        // The opposite direction from the GIT_CONFIG_SYSTEM test above:
+        // GIT_CONFIG_NOSYSTEM is an operator- or CI-runner-set opt-out that
+        // suppresses system config entirely (hardening against an
+        // untrusted system-level config), not a relocation. Dropping it
+        // would make this probe silently re-enable exactly what the
+        // operator's own git was told to skip. Verified by direct repro:
+        // `git config --get safe.directory` finds a GIT_CONFIG_SYSTEM
+        // entry when GIT_CONFIG_NOSYSTEM is unset, finds nothing once
+        // GIT_CONFIG_NOSYSTEM is set, regardless of GIT_CONFIG_SYSTEM.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-nosystem-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-nosystem-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$GIT_CONFIG_NOSYSTEM" != "1" ]; then',
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_NOSYSTEM not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_NOSYSTEM', '1');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CEILING_DIRECTORIES to the git subprocess, so an operator\'s discovery fence is honored, not walked past', () => {
+        // Unlike the config-location variables above, GIT_CEILING_DIRECTORIES
+        // doesn't change which config git reads — it fences git's own
+        // upward walk at a directory boundary the operator explicitly set.
+        // Dropping it would let this probe walk straight past a boundary
+        // the operator's own git refuses to cross, surfacing an ancestor
+        // repository's identity as the key for a directory where the
+        // operator's git would say "not a git repository". Verified by
+        // direct repro: the same `git rev-parse --git-common-dir` that
+        // walks up and finds a repo with no ceiling set fails outright once
+        // GIT_CEILING_DIRECTORIES names an intermediate directory.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-ceiling-repo-');
+        initGitRepo(repoRoot);
+        const expectedCeiling = tempDir('hapi-worktreeEnv-ceiling-fence-');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-ceiling-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CEILING_DIRECTORIES" != "${expectedCeiling}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CEILING_DIRECTORIES not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CEILING_DIRECTORIES', expectedCeiling);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than falls back, when a .git entry is a symlink whose target is currently missing', () => {
+        // existsSync follows symlinks, so a `.git` symlink pointing at a
+        // temporarily unavailable target (a drive not mounted right now,
+        // a momentary race) would read as "nothing here" — the same
+        // shape as the ambiguous, possibly-transient failures this
+        // mechanism omits for everywhere else. A different invocation,
+        // once the target is reachable, would resolve the true
+        // git-common-dir key — leaving two sessions of the identical
+        // checkout with two disagreeing keys if this one instead fell
+        // back to realpath(directory). lstatSync (which doesn't follow
+        // the symlink) detects the entry regardless of whether its
+        // target currently resolves, so this correctly lands in the
+        // "found, but git itself fails" branch instead of "not found".
+        const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
+        symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
+
+        expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('treats a directory on a separate filesystem as not-a-repo rather than deferring to an unrelated ancestor repo across the mount boundary', () => {
+        // git's own discovery stops walking at a filesystem (mount)
+        // boundary unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set — this
+        // walk must stop at the identical boundary (detected the same
+        // way git does: comparing stat().dev between a directory and its
+        // parent), or it can find an unrelated repository's `.git` across
+        // a mount point `dir` has no actual relationship to, misreading
+        // "not applicable to dir, stably" as "ambiguous" and losing the
+        // symlink-collapse benefit for no reason. Mocks the device IDs
+        // rather than depending on a real separate mount (e.g. /dev/shm),
+        // which isn't guaranteed to exist in every environment this runs
+        // in.
+        const outerRepo = tempDir('hapi-worktreeEnv-boundary-outer-');
+        initGitRepo(outerRepo);
+        const innerDir = join(outerRepo, 'inner-mount');
+        mkdirSync(innerDir);
+
+        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
+        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        // Keyed on the resolved (realpath'd) paths, not the raw tempDir()
+        // strings: discovery calls statSync on its own physical/resolved
+        // directory, and on a symlinked temp root (e.g. macOS's
+        // /var/folders -> /private/var/folders) that never matches the
+        // unresolved key, so neither lookup hits the mock and the walk
+        // silently falls through to the real filesystem instead of the
+        // mocked boundary.
+        const devByPath = new Map([
+            [realpathSync(innerDir), 999],
+            [realpathSync(outerRepo), 1]
+        ]);
+        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
+            const real = realStatSync(path, ...rest);
+            const fakeDev = devByPath.get(String(path));
+            return fakeDev === undefined ? real : Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: fakeDev });
+        });
+
+        try {
+            expect(discoverGitCommonDir(innerDir)).toBeNull();
+        } finally {
+            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
+        }
+    });
+});
