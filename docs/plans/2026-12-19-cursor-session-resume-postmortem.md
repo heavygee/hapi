@@ -118,12 +118,33 @@ Checked against that bar, the named restorations are genuine reloads: `40da5da5`
 meta.json rewritten, no new dir), `d755080b`, `f29e70bc`, `e32cb14f`, `c6a436e3`. The ~900 bulk links
 make sessions *startable*; only those five are confirmed to have reloaded their thread.
 
-**The trigger on `prometheus-automation` is unidentified.** `session/load` succeeded there on
-2026-12-13 and 2026-12-14, and every attempt from 00:42 on 2026-12-19 failed — including attempts
-that predate anything I did that day. Ruled out: the residency migration (proxmox-only; this host has
-no overflow drive and no symlinks), the cursor-agent version (2026.11.22, installed 2026-11-28, which
-predates the successes), and my own auth change (the 00:42 failures came first). Something changed on
-that host between 12-14 and 12-19 and I have not found it.
+**There was no regression window on `prometheus-automation` — I invented one with a broken
+classifier.** I had claimed `session/load` succeeded there on 12-13/12-14 and failed from 12-19.
+Both "successes" were artefacts: the 12-13 log *is* cursor and it **timed out**
+(`session/load' timed out after 120000ms`), which my `grep -c "session/load failed"` predicate did
+not match; the 12-14 log is a **claude** session whose "session/load" hits are my own grep command
+text echoed into its transcript.
+
+Re-run with a correct predicate (`session/load failed` **or** `session/load' timed out` **or**
+`Failed to resume Cursor ACP session`) over every log containing `"cursor","--resume"`:
+
+```
+  1323 ok
+    34 fail      (12 of them mine, today)
+```
+
+So cursor resume works on that host routinely — ~97.5% — and has since July. There is no host-wide
+fault and nothing changed between 12-14 and 12-19. A **small minority of individual sessions** fail
+to load, scattered across July–October and today; `40da5da5` (hapi-inline, 23,561 messages) was one.
+Linking its store into the project path fixed it, verified by a clean before/after 15 minutes apart
+on the same session.
+
+**What is actually unknown** is therefore much narrower than the earlier draft claimed: why those
+specific ~22 historical sessions fail to resolve centrally when 1,323 others resolve fine. Not a
+regression, not a date, not a host — a per-session property I have not identified.
+
+`proxmox` is different only in that resume had never been attempted there at all (3 logs ever, all
+from 12-18), so it had no baseline and every first attempt hit old centrally-stored sessions.
 
 ---
 
