@@ -1,0 +1,99 @@
+# 129-steer-drop-retired-wake-rule.patch
+#
+# Deletes the retired wake sentence from the always-on steer, and drops the two
+# upstream tests that would force the fork onto upstream's steer ARCHITECTURE.
+#
+# THE CANON FIX IS ONE LINE
+#
+# The operator retired: "set it only when the user asked or the handed-off work
+# requires that peer to act." It also contradicted the line above it, since
+# PEER_CONTACT_RULE already carries reactivate-first and never-wake-for-FYI.
+# Measured on the MERGED blob (d95a387c4): the reactivate rule is already present
+# (2 occurrences, from #400) and the retired sentence is still there (1). So the
+# canon requirement — old rule gone, new rule present — needs exactly one
+# deletion. Nothing else.
+#
+# WHY THE TWO TEST REMOVALS, AND WHY THIS IS NOT AN ARCHITECTURE CHANGE
+#
+# #400 also REWROTE buildSessionCitationSteerInstruction into a short form,
+# because upstream moved peer usage rules out of the always-on prompt and into the
+# tool descriptions. The merge does not conflict on the function body, so soup
+# keeps its long helper — but it DOES import upstream's two tests for the short
+# form ('keeps inspect-only output identical…', 'appends short pointers only…'),
+# which then fail against the long helper. Those two tests are the only thing
+# forcing the rewrite.
+#
+# THE FORK HAS ALREADY DECIDED THIS, IN WRITING. cli/src/claude/utils/
+# systemPrompt.peerTools.test.ts carries a note from absorb 9a4822484 about the
+# same shape: "This tree keeps the injection, which the MERGE-BASE also had — the
+# fork extended it by four lines rather than authoring it, so there is no fork
+# edit to overrule here; this is a straight choice between two architectures."
+# The fork chose prompt injection. Adopting the short form here would reverse that
+# decision as a side effect of a copy fix, and it is not a copy fix: two fork
+# consumers assert the long phrasing
+# (cli/src/agy/utils/systemPrompt.test.ts, cli/src/pi/hapiExtension.test.ts, both
+# absent from origin/main) and would need rewriting too.
+#
+# So this heal keeps the fork's architecture and removes only the upstream tests
+# that contradict it. WHETHER TO ADOPT UPSTREAM'S SHORT STEER IS AN OPERATOR
+# DECISION, raised separately — it trades prompt tax against a documented fork
+# divergence, and it is not a tooling/meta call to make inside a remat.
+#
+# EARLIER DRAFTS OF THIS HEAL WERE WRONG, instructively:
+#   v2 swapped in main's short function and deleted five soup tests. That flipped
+#      the architecture by accident and the five deletions were unnecessary.
+#   v3 did the same, scoped to one function. Correct patch, wrong policy: it
+#      broke two fork consumers that main does not have.
+#   Both v2 and v3 were also diffed against soup's PRE-MERGE file, because a
+#      rolled-back remat resets the WIP to the soup tip and `git checkout --`
+#      restores that. Heals apply AFTER the merge, so a heal must be diffed
+#      against the MERGED blob. This one is.
+#
+# RETIRE when every layer tip is re-cut from a base at or after 7457d526a:
+#   git grep -c 'only when the user asked' origin/<layer> -- shared/src/sessionCitation.ts
+diff --git a/shared/src/sessionCitation.ts b/shared/src/sessionCitation.ts
+--- a/shared/src/sessionCitation.ts
++++ b/shared/src/sessionCitation.ts
+@@ -291,7 +291,6 @@
+         `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
+         `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
+         `${PEER_CONTACT_RULE} ` +
+-        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
+         `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
+         `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
+     if (tools.pingTool) {
+--- a/shared/src/sessionCitation.test.ts
++++ b/shared/src/sessionCitation.test.ts
+@@ -130,32 +130,6 @@
+         expect(SESSION_CITATION_DISABLED_STEER).not.toContain(PEER_CONTACT_SUMMARY)
+     })
+ 
+-    it('keeps inspect-only output identical when optional fields are omitted', () => {
+-        expect(text).toBe(
+-            '/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file: ' +
+-                'read it with mcp__hapi__inspect_peer. ' +
+-                PEER_CONTACT_SUMMARY
+-        )
+-    })
+-
+-    it('appends short pointers only for optional tools that are passed', () => {
+-        const rich = buildSessionCitationSteerInstruction({
+-            inspectTool: 'mcp__hapi__inspect_peer',
+-            pingTool: 'mcp__hapi__ping_peer',
+-            listPeersTool: 'mcp__hapi__list_peers',
+-            spawnTool: 'mcp__hapi__spawn_peer',
+-            searchPeersTool: 'mcp__hapi__search_peers',
+-            searchContentTool: 'mcp__hapi__search_content',
+-        })
+-        expect(rich.startsWith(text)).toBe(true)
+-        expect(rich).toContain('mcp__hapi__ping_peer')
+-        expect(rich).toContain('mcp__hapi__list_peers')
+-        expect(rich).toContain('mcp__hapi__spawn_peer')
+-        expect(rich).toContain('mcp__hapi__search_peers')
+-        expect(rich).toContain('mcp__hapi__search_content')
+-        expect(rich).not.toContain('deliveryMode')
+-        expect(rich).not.toContain(PEER_CONTACT_RULE)
+-    })
+ })
+ 
+ describe('peer tool contracts', () => {
