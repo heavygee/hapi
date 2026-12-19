@@ -188,14 +188,30 @@ query(\$cursor: String!) {
   }
 }")
     fi
+    # COUNT comes from jq, NOT from counting the display lines. Until 2026-12-19
+    # it was incremented once per line read, which made a merge-blocking gate's
+    # headline number a function of comment FORMATTING: `jq -r` emits the body
+    # with its embedded newlines, and `.[0:90]` can slice 90 characters that
+    # contain a `\n`, so one thread became several lines. On tiann/hapi#2967
+    # that turned 11 unresolved threads into "22" — 33 emitted lines, 11 of them
+    # blank and dropped by the `-n` guard below, 22 counted. It read as a
+    # doubling, which sent two seats looking for a duplicated fetch; it is not a
+    # pagination bug and the pagination is correct.
+    # It also did not fire on an empty set (0 lines -> 0), so the tool looked
+    # right whenever there was nothing to get wrong.
+    COUNT=$((COUNT + $(echo "$PAGE_JSON" | jq '
+      [.data.repository.pullRequest.reviewThreads.nodes[]
+       | select(.isResolved == false)] | length')))
+    # Snippets are for display only. gsub flattens the body FIRST so one thread
+    # is always exactly one line, then slices — otherwise the 90-char budget is
+    # spent on a line break and the remainder prints as an orphan line.
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         THREAD_SNIPS+=("$line")
-        COUNT=$((COUNT + 1))
     done < <(echo "$PAGE_JSON" | jq -r '
       .data.repository.pullRequest.reviewThreads.nodes[]
       | select(.isResolved == false)
-      | "· [" + .id + "]  " + (.comments.nodes[0].body // "" | .[0:90])
+      | "· [" + .id + "]  " + ((.comments.nodes[0].body // "") | gsub("[\r\n]+"; " ") | .[0:90])
     ')
     has_next=$(echo "$PAGE_JSON" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
     cursor=$(echo "$PAGE_JSON" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // empty')
