@@ -261,6 +261,49 @@ quarantine:
     # "Test timed out in 5000ms" is generic by nature — it is vitest's default
     # timeout text and would match any slow test — so the call site is doing
     # the real bounding work here.
+    #
+    # SUSPECTED INERT (2026-12-19, tooling/meta) — NOT REWRITTEN, SEE BELOW.
+    # Probing a real timeout on windowsProcessTree.pwsh.test.ts with vitest
+    # 4.1.12 showed that `failureMessages` — the only thing from-vitest-json
+    # feeds to the matcher — contains "Error: STACK_TRACE_ERROR" plus a stack
+    # and NOT the "Test timed out in …" text. Only the console reporter prints
+    # that. If linkPr's timeout behaves the same way, this clause can never
+    # match, a mismatch BLOCKS, and this row has been reporting itself `active`
+    # while excusing nothing.
+    # Left as-is on purpose: the fix is one word (`STACK_TRACE_ERROR`), but
+    # changing a signature without reproducing THIS test's failure would be
+    # swapping an unverified clause for another unverified clause. The row
+    # expires 2026-12-19 regardless. Whoever renews it must re-probe first.
     signature: 'Test timed out in 5000ms && linkPr.test.ts:56:'
     added: "2026-12-05"
     expires: "2026-12-19"
+  - id: "cli:windowsProcessTreeCimCommand under real pwsh (#1911 B1) emits OK:root alone when the mocked tree has no children"
+    owner: "heavygee"
+    issue: 396
+    # Evidence per the bar above, both runs OBSERVED on the same unchanged tree
+    # (test file, cli/vitest.config.ts and the real subject cli/src/utils/process.ts
+    # are byte-identical at 631215df7 and b26227b7b — blob 1476bba75):
+    #   full suite 00:04:30Z, 474 files in parallel workers -> timed out at 5000ms
+    #                                                          after 7820ms, load 13.98
+    #   isolation  00:16:15Z, same tree, load ~11           -> 4 passed, 6.09s total
+    # This is contention, not a race: the test spawns real /usr/bin/pwsh and .NET
+    # startup has no margin inside 5s when 474 files are competing for CPU. In
+    # isolation each case costs ~1.5s.
+    # QUARANTINE IS THE STOPGAP, NOT THE FIX. One timeout rolled back a tip that
+    # typechecked clean, passed its sentinels and passed 7318 other tests. #396
+    # proposes an explicit per-test timeout, which is the real remedy — a
+    # load-dependent failure is exactly the kind quarantine hides rather than
+    # expresses, so this row carries a short expiry deliberately.
+    # SIGNATURE MUST NOT USE "Test timed out in 5000ms" — VERIFIED 2026-12-19.
+    # The console reporter prints that text, but vitest 4.1.12's JSON reporter
+    # does NOT put it in failureMessages, and from-vitest-json matches against
+    # exactly those. Probed twice on this very test with a real runner:
+    #   --testTimeout=1    -> "Error: STACK_TRACE_ERROR" + stack (collect phase)
+    #   --testTimeout=250  -> "Error: STACK_TRACE_ERROR" + stack (test body)
+    # In both, `includes('Test timed out')` is FALSE and the call-site frame is
+    # TRUE. A signature clause naming the timeout text can therefore never
+    # match, and a signature MISMATCH BLOCKS — so such a row validates, reports
+    # as `active`, and still fails the gate. See the note by the linkPr row.
+    signature: 'STACK_TRACE_ERROR && windowsProcessTree.pwsh.test.ts:84:'
+    added: "2026-12-19"
+    expires: "2026-12-26"
