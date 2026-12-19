@@ -2509,52 +2509,80 @@ layers:
   # failures, or rows that predate the field). Write-only in this layer —
   # nothing reads the field yet; sidebar adoption is a separate, later PR.
   # PR branch (upstream/main-based, for review): fix/session-canonical-project-key.
-  # PR HEAD this thin was cut from: 8b8334804 (14 rounds of bot review fixes
-  # since the design settled: symlink/worktree TOCTOU, filesystem-vs-git-probe
-  # scope settling on git-repository-only, a parity-harness hermeticity fix,
-  # an env allowlist for git subprocess calls exported and shared across four
-  # test files, two added allowlist keys (GIT_CONFIG_NOSYSTEM,
-  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule, a bare-repository
-  # discovery gap, and a TMPDIR-inside-a-checkout fragility swept across both
-  # the unit test fixtures and the parity harness itself).
+  # PR HEAD the FIRST thin (8fcefd635) was cut from: 8b8334804 (14 rounds of
+  # bot review fixes since the design settled: symlink/worktree TOCTOU,
+  # filesystem-vs-git-probe scope settling on git-repository-only, a
+  # parity-harness hermeticity fix, an env allowlist for git subprocess
+  # calls exported and shared across four test files, two added allowlist
+  # keys (GIT_CONFIG_NOSYSTEM, GIT_CEILING_DIRECTORIES) with a corrected
+  # in-tree rule, a bare-repository discovery gap, and a TMPDIR-inside-a-
+  # checkout fragility swept across both the unit test fixtures and the
+  # parity harness itself).
   # FIRST ATTEMPT (8668f1bef, superseded): merged the PR branch onto soup
   # directly — tip-forward refused it as a fat tip (39 commits, 1 merge, vs.
-  # a 15-file net change). Re-cut per tooling/meta's correction below.
-  # THIS THIN (8fcefd635): the PR's net diff (33 files incl. corpus) applied
-  # as one commit onto soup tip 631215df7 — no PR-branch lineage carried.
-  # One real conflict, resolved by hand: cli/src/agent/sessionFactory.ts's
-  # import of @/utils/worktreeEnv (soup had already consolidated
-  # getProcessStartMarker into an existing @/utils/process import; kept
-  # that, added discoverGitCommonDir to the worktreeEnv import). Every other
-  # touched file applied via a real three-way merge per file (base = this
-  # PR's own merge-base with upstream/main, 133b4f53a) so soup's own
-  # independent drift in those files — e.g. plain-turn's golden already
-  # differed in its allowedTools list from an unrelated layer — is
-  # preserved, not reverted; files identical to that base were taken as-is.
-  # Verified on 8fcefd635: cli + hub typecheck clean; cli targeted suite
-  # (worktreeEnv/sessionFactory/isLinkedGitWorktree/buildCliArgs) 136/136;
-  # hub targeted suite (sessionCache canonicalProjectKey + externalRefs
-  # merge, importLocalTranscript) 33/33 via `bun run test` (bun:test, not
-  # vitest — hub's own runner). The full parity integration suite timed out
-  # widely on this box at verification time (/proc/loadavg 18.79 on 8
-  # cores) — consistent with this PR's own already-documented harness
-  # non-determinism under load, not re-verified clean here; flagged rather
-  # than asserted.
+  # a 15-file net change). Re-cut as 8fcefd635 per tooling/meta's correction.
+  #
+  # RE-CUT (ec30ee780), this entry's current state: PR HEAD advanced to
+  # dcae0c69c across ten more commits past 8b8334804 — dangling-.git-
+  # symlink omission, missing-HEAD ceiling fence, bare-repo structural+
+  # semantic detection (added across two rounds, then REMOVED again this
+  # same PR after an Approach-stage bot review concluded it guarded no
+  # wrong-key escape of its own, only a capability), delimiter-ceiling
+  # validation, commondir-redirect fixes for the directory and (briefly)
+  # bare paths, and a doc-comment correction for a misattributed escape
+  # guard. `git diff --name-only 8b8334804 dcae0c69c` — the complete set
+  # of files the PR's own commits since the first cut actually touch, not
+  # just the expected set — is exactly two: cli/src/utils/worktreeEnv.ts
+  # and its test file. Checked each for independent soup drift since the
+  # first cut before touching either (`git rev-parse <old-cut>:<path>` vs
+  # `git rev-parse <driver-tip>:<path>`): both were byte-identical to the
+  # old PR head, so this re-cut is a direct content swap to the new PR
+  # head for those two files, not a three-way merge — nothing else in
+  # soup had touched them in the meantime.
+  #
+  # SENTINEL CORRECTED, not just updated: this entry's sentinel was
+  # `export function minimalGitEnv` — a function this PR's commits never
+  # touch, at any point. It was NEVER a currency check; it would pass
+  # identically on 8b8334804 and dcae0c69c (verified: count 1 in both).
+  # Two separate people indepedently assumed the sentinel tracked this
+  # round's most recently *deleted* function (`bareRepoCandidateIsValid`)
+  # without reading this file's actual `sentinel:` line first — a wrong
+  # assumption on both sides, caught only by reading the manifest instead
+  # of inferring its content from the PR's own recent history. New
+  # sentinel: `function withDiscoveryCeiling` (module-private — NOT
+  # `export function withDiscoveryCeiling`; an earlier verification pass
+  # this same round got a false-positive count of 1 for the exported form
+  # from the other branch of an OR'd grep pattern, not from the pattern it
+  # looked like it matched). Verified against the literal string directly
+  # in the worktree, then against both SHAs: 0 occurrences in 8b8334804,
+  # exactly 1 (the declaration) in dcae0c69c. A substring of a later
+  # `export`ed form (robust if the function is exported later) and
+  # fail-closed under rename (the compose hard-fails rather than passing
+  # against a stale cut) — the same properties `sentinel_path` is for.
+  #
   # Build-only, no schema/API changes beyond the new optional field.
   # Worktree: ~/coding/hapi/worktrees/session-canonical-project-key (PR branch),
-  #           ~/coding/hapi/worktrees/session-canonical-project-key-driver (this layer).
+  #           ~/coding/hapi/worktrees/session-canonical-project-key-rethin (this layer, re-cut).
   #
-  # Composed does not mean served. On 2026-12-18 this layer composed cleanly
-  # (all layers, sentinel included) during a rebuild that then exited 1
-  # before the live driver HEAD swung over — a peer read the mid-rebuild
-  # working tree (grep hit, candidate HEAD) as a completed, serving state
-  # and reported it as landed; it wasn't, and a working-tree grep is exactly
-  # the check a concurrent build mutates out from under you. If the
-  # `dogfooded` 48h countdown is ever invoked for tiann/hapi#2983, the
-  # check is ancestry against the ACTUAL serving tip, not the compose log,
-  # not a layer count, not a working-tree grep:
+  # Composed does not mean served. On 2026-12-18 the FIRST thin (8fcefd635)
+  # composed cleanly (all layers, sentinel included) during a rebuild that
+  # then exited 1 before the live driver HEAD swung over — a peer read the
+  # mid-rebuild working tree (grep hit, candidate HEAD) as a completed,
+  # serving state and reported it as landed; it wasn't, and a working-tree
+  # grep is exactly the check a concurrent build mutates out from under
+  # you. That thin ALSO went on to serve the fleet (7 machines, via
+  # fleet-push-safe-idle) eight PR commits stale — composed-and-serving is
+  # not the same fact as serving-this-cut, and nothing compared the
+  # layer's cut-from SHA against the PR's current head before that push.
+  # If the `dogfooded` 48h countdown is ever invoked for tiann/hapi#2983,
+  # the check is: ancestry against the ACTUAL serving tip (not the compose
+  # log, not a layer count, not a working-tree grep), with no rebuild in
+  # flight, AND the serving tree actually contains the current sentinel —
+  # read from ~/coding/hapi/driver itself, not from git:
   #   git merge-base --is-ancestor <this-layer's-tip-sha> \
-  #     "$(git -C ~/coding/hapi/driver rev-parse HEAD)"
+  #     "$(git -C ~/coding/hapi/driver rev-parse HEAD)" \
+  #     && grep -q 'function withDiscoveryCeiling' \
+  #       ~/coding/hapi/driver/cli/src/utils/worktreeEnv.ts
   - branch: driver/session-canonical-project-key
-    sentinel: export function minimalGitEnv
+    sentinel: function withDiscoveryCeiling
     sentinel_path: cli/src/utils/worktreeEnv.ts
