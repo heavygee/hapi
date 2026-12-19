@@ -2378,12 +2378,17 @@ layers:
   # Graft gates on 4dff1db95:
   #   MetadataSchema.*@hapi/protocol/schemas → 1
   #   private inactivityTimer → 1
+  # Sentinel is blockerResolutionHint, NOT BLOCKER_RESOLUTION_MAX_PER_TICK:
+  # the latter is already on soup via the stale auto-ack ancestor 9d9446d16,
+  # so a fat-tip skip (41 files > max 40) would compose green while soup
+  # kept serving pre-pivot auto-clear. Hint is 0 on 3aca7c1b6 and present
+  # only on this thin — a skip becomes a visible miss.
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
   - branch: driver/2966-blocker-resolution
-    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
-    sentinel_path: hub/src/sync/blockerResolution.ts
+    sentinel: blockerResolutionHint
+    sentinel_path: hub/src/sync/sessionCache.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
