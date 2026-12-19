@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
@@ -273,6 +273,42 @@ describe('discoverGitCommonDir', () => {
         expect(key).not.toBe(realpathSync(truncatedPrefix));
     });
 
+    it.skipIf(process.platform === 'win32')('omits the key, rather than trusting a lossily-decoded path, when git-common-dir output contains a byte that is not valid UTF-8', () => {
+        // POSIX filenames can legally contain any byte except NUL and `/`,
+        // including bytes that are not valid UTF-8 on their own (0xFF is
+        // never valid in any position of a UTF-8 sequence). `Buffer#toString`
+        // (which `execFileSync`'s own `encoding: 'utf8'` option used
+        // internally) silently replaces such bytes with U+FFFD rather than
+        // failing — confirmed by direct repro before writing this test.
+        // A relocated git-common-dir path containing such a byte would,
+        // decoded that way, describe a *different* string than the real
+        // directory — risking a present, wrong key if some unrelated
+        // directory happens to exist at the replacement-character spelling,
+        // not the safe omission this mechanism otherwise prefers. A fake
+        // `git` on PATH exercises the real claim (this code's own output
+        // handling for a byte sequence git's stdout could legitimately
+        // contain), the same technique as the trailing-CR test above.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const checkoutDir = tempDir('hapi-worktreeEnv-invalidutf8-checkout-');
+        initGitRepo(checkoutDir);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-invalidutf8-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
+            '    printf "/tmp/hapi-worktreeEnv-invalidutf8-\\377-repo.git\\n"',
+            '    exit 0',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
     it('does not collide two unrelated repos whose relocated git directories share a parent', () => {
         const sharedGitDataDir = tempDir('hapi-worktreeEnv-shared-gitdata-');
         const repoA = tempDir('hapi-worktreeEnv-repoA-');
@@ -348,23 +384,247 @@ describe('discoverGitCommonDir', () => {
         }
     });
 
-    it('omits the key for a bare repository — no .git entry anywhere, and bare-repository detection is deliberately out of scope', () => {
+    it('omits the key for a standalone bare repository — recognized directly via looksLikeBareRepository, not by walking past it', () => {
         // A bare repo (`git init --bare`) has no working tree and no `.git`
         // entry at all: HEAD, objects, and refs sit directly inside it.
-        // An earlier version of this mechanism detected this shape
-        // explicitly (its own structural pre-scan plus a second
-        // git-based semantic validation step). Removed on review: that
-        // detection guarded no wrong-key escape of its own — unlike the
-        // ceiling mechanism and the `commondir`-redirect validation,
-        // which each guard a separately repro'd case where discovery
-        // resolves *confidently to the wrong repository* — so its
-        // absence costs a capability, not correctness. A bare-repo
-        // session directory now takes the same safe, truthful omission
-        // path as any other unresolved directory.
+        // `hasGitEntryAtOrAbove` recognizes `objects`+`refs` at `resolvedDir`
+        // itself (see `looksLikeBareRepository`'s own doc comment for why
+        // `HEAD` isn't required) and reports 'found' right there — no
+        // climbing past `bareDir` needed, so unlike an earlier version of
+        // this test, no device-ID mock is needed either to keep the result
+        // independent of whatever TMPDIR's own ancestry happens to be: this
+        // check fires before any climbing, regardless of what (if anything)
+        // sits above `bareDir`.
+        //
+        // `resolvedIsBareRepository` is what actually produces the
+        // omission here, for consistency with the nested case below: both
+        // are the SAME bare repository shape, and both now take the same
+        // path to the same `undefined` outcome, rather than this one
+        // reaching `null` via "not found" and the other reaching
+        // `undefined` via "found but discarded" — the inconsistency an
+        // earlier version of this mechanism had.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
-        expect(discoverGitCommonDir(bareDir)).toBeNull();
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
+    });
+
+    it('omits the key for a bare repository nested inside a real checkout, the same as the identical standalone bare repository above', () => {
+        // The inconsistency `resolvedIsBareRepository` guards against: this
+        // is the SAME bare-repository shape as the standalone test above,
+        // just with a real enclosing checkout present too. `looksLikeBareRepository`
+        // recognizes `bareDir` itself via its own `objects`/`refs`,
+        // regardless of what sits above it, so `hasGitEntryAtOrAbove` never
+        // even needs to climb to the enclosing `.git` here — the two tests
+        // reach the identical `{state: 'found', at: bareDir}` the identical
+        // way. Before `resolvedIsBareRepository` existed, the probe would
+        // have resolved and trusted `bareDir`'s own real, present identity
+        // (git recognizes it as a bare repository before any fence ever
+        // matters) — this test exists to confirm that's no longer what
+        // happens, now that both reach the same omission for the same
+        // reason rather than one reaching it by "not found" and the other
+        // by discarding a real answer.
+        //
+        // `undefined`, not `null`: a `.git`-shaped candidate WAS found
+        // (via `looksLikeBareRepository`, not a literal `.git` entry) and
+        // git DID resolve successfully. This is a deliberate discard of a
+        // real answer for consistency, not "no identity found" — the
+        // `undefined`/anomaly category this file's own doc comment
+        // describes, even though the caller omits the key identically
+        // either way.
+        const outerRepo = tempDir('hapi-worktreeEnv-nestedbare-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'nested-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when a broken bare repository — missing HEAD — is nested inside a real checkout', () => {
+        // The escape this guards against, confirmed by direct repro against
+        // real git before writing this test: with `HEAD` deleted, a bare
+        // repository no longer looks valid to git's own recognition
+        // (`git rev-parse --is-bare-repository`, run from inside it,
+        // answers `false` — correctly, for the ENCLOSING checkout it
+        // nonfatally falls through to, not a lie about the bare repo
+        // itself). `resolvedIsBareRepository` can't catch this: it's
+        // asking a true question about the wrong subject, the same shape
+        // as the escape the dangling-`.git`-symlink and missing-HEAD
+        // `.git`-directory cases already needed a FENCE for, not a
+        // post-hoc classification. `looksLikeBareRepository` closes it the
+        // same way those do: recognized at `bareDir` itself via
+        // `objects`/`refs` alone (deliberately not `HEAD` — see that
+        // function's own doc comment for why requiring it would make this
+        // exact test's case invisible to the check), so the ceiling lands
+        // at `bareDir`'s own parent and git's fenced probe fails cleanly
+        // rather than climbing past it to the enclosing repository.
+        //
+        // Without `looksLikeBareRepository`, this returns the enclosing
+        // checkout's real `.git` common dir — a present, wrong key for a
+        // directory that in a healthy state would have (and, repaired,
+        // will again have) its own identity.
+        const outerRepo = tempDir('hapi-worktreeEnv-brokenbare-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when the session directory is a subdirectory of a broken bare repository, not its root', () => {
+        // The sibling case the test above can't exercise: `looksLikeBareRepository`
+        // is checked at every directory the climb loop was already going
+        // to visit, not only the first — this is what exercises that,
+        // rather than only the single-level case. A session directory
+        // inside a bare repository's OWN subdirectory (`objects`, `refs`,
+        // `hooks` — an odd but reachable session root) has no
+        // `objects`/`refs` of its OWN, so `looksLikeBareRepository` does
+        // not fire for it directly; without this check running again on
+        // every directory the climb visits (not just the first), the walk
+        // would pass straight through the broken bare repo's own root —
+        // which a one-shot, resolvedDir-only check would have missed
+        // entirely — and keep climbing to find the ENCLOSING checkout's
+        // `.git`, landing on the identical present-wrong-key escape one
+        // level further out. Confirmed by direct repro before writing this
+        // test.
+        const outerRepo = tempDir('hapi-worktreeEnv-brokenbare-subdir-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+
+        expect(discoverGitCommonDir(join(bareDir, 'objects'))).toBeUndefined();
+    });
+
+    it('still resolves an ordinary checkout whose root happens to carry a full set of bare-repository-shaped markers of its own, rather than misclassifying it as bare', () => {
+        // The false-positive risk `looksLikeBareRepository` trades for,
+        // flipped the other direction from every other test in this
+        // file: `objects`, `refs`, AND `config` all present at a project
+        // root that also has its own genuine `.git`. Resolves correctly
+        // regardless of which check `hasGitEntryAtOrAbove`'s loop runs
+        // first at this level — confirmed by direct repro, reversing that
+        // order and rerunning this exact test, that it still passes:
+        // `resolvedIsBareRepository`'s own post-hoc `git` query (run
+        // downstream, from `resolvedDir` itself) rescues a same-level
+        // false positive either way, since git's classification of
+        // `resolvedDir` only cares whether IT genuinely has a working
+        // `.git`, not which marker set made the walk stop there. Kept as
+        // a regression test anyway for the outcome itself, not as proof
+        // of the ordering (see hasGitEntryAtOrAbove's own doc comment for
+        // why that ordering is kept regardless).
+        const repoRoot = tempDir('hapi-worktreeEnv-fakebaremarkers-');
+        initGitRepo(repoRoot);
+        mkdirSync(join(repoRoot, 'objects'));
+        mkdirSync(join(repoRoot, 'refs'));
+        writeFileSync(join(repoRoot, 'config'), 'not actually a git config\n');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it('documents, rather than silently permits, the residual: an INTERMEDIATE ancestor coincidentally carrying all three bare-repository markers still omits a resolvable enclosing key', () => {
+        // Not a regression test for a fix — a documented boundary, same
+        // shape as the HEAD+config residual test above. The test two
+        // above this one (checkout ROOT with all three markers) is
+        // rescued by `resolvedIsBareRepository`'s downstream git query,
+        // because that directory also has its own genuine `.git`. This
+        // one has none: a directory with `objects`/`refs`/`config` but
+        // no `.git` of its own, nested inside a real checkout. There is
+        // no git query downstream that can rescue this one — the ceiling
+        // is already wrong before any subprocess runs, exactly like the
+        // two-marker version this was raised against before `config` was
+        // added, just requiring a three-way coincidence instead of a
+        // two-way one now. Accepted per `looksLikeBareRepository`'s own
+        // doc comment ("two directory names AND a file... is not [a
+        // plausible accidental collision]"): existence-only checks can
+        // reduce this collision's probability, never eliminate it,
+        // without reading file content and re-validating it against
+        // git's own parsing (exactly the "second git-based semantic
+        // validation step" this file's history already rejected as
+        // disproportionate). Confirmed by direct repro before writing
+        // this test.
+        const outerRepo = tempDir('hapi-worktreeEnv-fakebare-threemarker-outer-');
+        initGitRepo(outerRepo);
+        const fakeBareAncestor = join(outerRepo, 'fakebare');
+        mkdirSync(fakeBareAncestor);
+        mkdirSync(join(fakeBareAncestor, 'objects'));
+        mkdirSync(join(fakeBareAncestor, 'refs'));
+        writeFileSync(join(fakeBareAncestor, 'config'), 'not actually a git config\n');
+        const sessionDir = join(fakeBareAncestor, 'deep', 'session');
+        mkdirSync(sessionDir, { recursive: true });
+
+        // The message, not just the surrounding comment, carries the
+        // intent: a red run here is read in CI output long before anyone
+        // opens this file.
+        expect(
+            discoverGitCommonDir(sessionDir),
+            'This boundary was accepted deliberately (see looksLikeBareRepository\'s own doc comment) -- existence-only markers cannot distinguish a three-way accidental collision from a real bare repository without reading file content. If you have actually closed it (e.g. by validating config content against git\'s own parsing), update this test\'s expectation rather than reverting whatever change made it fail.'
+        ).toBeUndefined();
+    });
+
+    it('still resolves a healthy nested checkout whose INTERMEDIATE ancestor merely happens to contain top-level objects/ and refs/ directories, rather than wrongly omitting a present key', () => {
+        // The real false-positive cost of checking `looksLikeBareRepository`
+        // at every level the climb visits (see hasGitEntryAtOrAbove's doc
+        // comment), not just `resolvedDir` itself: a false positive at an
+        // INTERMEDIATE ancestor isn't equivalent to "no `.git` entry found"
+        // the way a false positive at `resolvedDir` alone would be --
+        // confirmed by direct repro before this `config` requirement was
+        // added, where an ancestor with only `objects`/`refs` (no
+        // `config`) got the walk fenced right there, and the correctly-
+        // resolving enclosing repository one level up was wrongly omitted
+        // instead. Requiring `config` too (see `looksLikeBareRepository`'s
+        // own doc comment) closes it: this ancestor has none, so the walk
+        // correctly climbs past it and resolves the real, enclosing
+        // repository's identity.
+        const outerRepo = tempDir('hapi-worktreeEnv-fakebare-ancestor-outer-');
+        initGitRepo(outerRepo);
+        const fakeBareAncestor = join(outerRepo, 'fakebare');
+        mkdirSync(fakeBareAncestor);
+        mkdirSync(join(fakeBareAncestor, 'objects'));
+        mkdirSync(join(fakeBareAncestor, 'refs'));
+        const sessionDir = join(fakeBareAncestor, 'deep', 'session');
+        mkdirSync(sessionDir, { recursive: true });
+
+        expect(discoverGitCommonDir(sessionDir)).toBe(realpathSync(join(outerRepo, '.git')));
+    });
+
+    it('documents, rather than silently permits, the residual: a bare repository missing BOTH HEAD and config still leaks the enclosing checkout\'s key', () => {
+        // Not a regression test for a fix — a documented boundary, so a
+        // future change to this file either preserves it knowingly or
+        // forces this test to be revisited, rather than silently
+        // widening or narrowing it. `looksLikeBareRepository`'s own doc
+        // comment names this as the accepted residual: `config` survives
+        // `HEAD` alone being missing or corrupted (see the broken-bare-
+        // repository tests above), but git's own `core.bare` recognition
+        // lives in `config` too, so a candidate missing BOTH isn't
+        // recognized by git itself either — confirmed by direct repro —
+        // and this check, which exists only to recognize what git itself
+        // would, has nothing left to recognize here. The result is the
+        // SAME present-wrong-key escape the rest of this mechanism exists
+        // to close, just reached through a narrower door: deliberate
+        // deletion or corruption of `config` specifically, not an
+        // ordinary interruption (a genuine kill-9-interrupted clone
+        // leaves `config` intact — see the other broken-bare-repository
+        // tests).
+        const outerRepo = tempDir('hapi-worktreeEnv-residual-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'doubly-broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '-q', '--bare', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+        rmSync(join(bareDir, 'config'));
+
+        // The message, not just the surrounding comment, carries the
+        // intent: a red run here is read in CI output long before anyone
+        // opens this file, and the usual instinct for a red test is to
+        // "fix" it back toward the leak this documents.
+        expect(
+            discoverGitCommonDir(bareDir),
+            'This boundary was accepted deliberately (see looksLikeBareRepository\'s own doc comment) -- if you have actually closed it, update this test\'s expectation rather than reverting whatever change made it fail.'
+        ).toBe(realpathSync(join(outerRepo, '.git')));
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
@@ -501,6 +761,45 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it.skipIf(process.platform === 'win32')('passes an empty XDG_CONFIG_HOME through unchanged, rather than anchoring it to a real directory', () => {
+        // Anchoring a relative value against this process's own
+        // invocation directory is correct for a genuinely relative
+        // path, but git gives an EMPTY XDG_CONFIG_HOME a specific
+        // meaning of its own — "use the default, $HOME/.config" —
+        // which anchoring to a real, non-empty directory would destroy:
+        // git would then look in that directory instead of applying
+        // its own default, the same "present but wrong" shape this
+        // whole mechanism exists to avoid elsewhere. Confirmed by
+        // direct repro before fixing: an empty XDG_CONFIG_HOME, left
+        // untouched, correctly fell through to $HOME/.config and found
+        // a planted config there; anchored to a real directory instead,
+        // that same lookup failed. The fake git here checks for the
+        // EMPTY string specifically, which it would never see if an
+        // empty value got resolved against a non-empty invocation
+        // directory first.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-xdg-empty-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-xdg-empty-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ -n "$XDG_CONFIG_HOME" ]; then',
+            '    echo "fatal: empty XDG_CONFIG_HOME was anchored to a non-empty value ($XDG_CONFIG_HOME)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('XDG_CONFIG_HOME', '');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
     it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_GLOBAL to the git subprocess, so a trust entry stored there is still honored', () => {
         // Same mechanism as the XDG_CONFIG_HOME test above, for the other
         // way to relocate git's global config: GIT_CONFIG_GLOBAL names a
@@ -528,6 +827,54 @@ describe('discoverGitCommonDir', () => {
 
         setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
         setEnv('GIT_CONFIG_GLOBAL', expectedGitConfigGlobal);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('anchors a relative GIT_CONFIG_GLOBAL against this process\'s own invocation directory, not the probe\'s target directory', () => {
+        // A relative GIT_CONFIG_GLOBAL, forwarded verbatim, resolves
+        // against whatever directory the git subprocess is actually
+        // invoked in — the probe's target `dir`, which for a
+        // Codex-attached thread is externally influenced. Confirmed by
+        // direct repro before fixing: a relative GIT_CONFIG_GLOBAL read
+        // a planted config file from the target directory instead of
+        // the operator's real one. Fixed by anchoring any relative value
+        // against this process's own invocation directory
+        // (getInvokedCwd()) before forwarding it, the same fix shape
+        // as #2983's own PATH stripping — resolve against the directory
+        // the operator actually invoked this process from, not
+        // wherever the probe happens to be scoped to.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigglobal-relative-repo-');
+        initGitRepo(repoRoot);
+
+        // Controlled explicitly, not left to default to this test
+        // process's own `process.cwd()` (the cli/ package root): an
+        // ambient HAPI_INVOKED_CWD, if the environment running this
+        // suite happens to have one set, would otherwise silently shift
+        // what getInvokedCwd() returns out from under the computed
+        // expectation below.
+        const invokedCwd = tempDir('hapi-worktreeEnv-gitconfigglobal-invokedcwd-');
+        setEnv('HAPI_INVOKED_CWD', invokedCwd);
+
+        const relativeGitConfigGlobal = 'relative-custom-gitconfig';
+        const expectedAnchoredPath = resolve(invokedCwd, relativeGitConfigGlobal);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigglobal-relative-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_GLOBAL" != "${expectedAnchoredPath}" ]; then`,
+            `    echo "fatal: GIT_CONFIG_GLOBAL was not anchored (got: $GIT_CONFIG_GLOBAL, expected: ${expectedAnchoredPath})" >&2`,
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_GLOBAL', relativeGitConfigGlobal);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
@@ -638,6 +985,183 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it.skipIf(process.platform === 'win32')('bounds the git probe with a timeout, so an unresponsive checkout can\'t hang the probe forever', () => {
+        // This probe runs synchronously during Codex attach, against a
+        // thread's own checkout directory, before the hub session even
+        // exists — a directory this process doesn't control the
+        // filesystem health of. Without a bound, a `.git` directory (or
+        // its commondir-redirected target) on an unresponsive mount
+        // could hang `execFileSync` indefinitely, stalling the entire
+        // synchronous attach flow, not just this one probe. A fake
+        // `git` that never exits stands in for that unresponsive
+        // filesystem — the real failure mode isn't a git bug, it's the
+        // underlying I/O never completing, which looks identical to the
+        // probe either way (git hangs because the kernel call it's
+        // blocked in hangs). Asserts the probe actually gives up well
+        // before the fake script's own (much longer) sleep would have
+        // returned, proving the bound is real rather than coincidental.
+        const repoRoot = tempDir('hapi-worktreeEnv-timeout-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-timeout-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'sleep 30',
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        const start = Date.now();
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        const elapsedMs = Date.now() - start;
+        expect(elapsedMs).toBeLessThan(15_000);
+    }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('strips an empty or relative PATH entry before spawning git, so a file literally named "git" in the target directory can\'t run instead', () => {
+        // execFileSync resolves a bare command name against PATH — and,
+        // since Node chdirs to `cwd` before resolving it, against the
+        // TARGET directory a probe was invoked on, not this process's own
+        // invocation directory. An empty PATH entry (POSIX treats a
+        // leading, trailing, or doubled `:` as one, per execvp(3)) or a
+        // relative one (`.`, `bin`) resolves against that target
+        // directory. Every probe in this file accepts an externally-
+        // influenced target — a Codex-attached thread's own directory is
+        // a real one. Confirmed by direct repro before fixing: an
+        // unmodified PATH with a leading empty entry let a file literally
+        // named `git`, placed in the target directory, run instead of the
+        // real executable, with a plain
+        // `execFileSync('git', ..., { cwd, env: { PATH: '' } })` — no
+        // symlink or PATH-ordering trick needed.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // A leading empty entry means "current directory" first in the
+        // search order — the planted executable would be found before
+        // the real one if this empty entry survived into the subprocess
+        // env unmodified.
+        setEnv('PATH', `:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+        expect(existsSync(plantedMarker)).toBe(false);
+    });
+
+    it.skipIf(process.platform === 'win32')('fails the probe, rather than forwarding an empty PATH, when every entry is non-absolute', () => {
+        // `PATH: ''` is NOT equivalent to omitting the key entirely: an
+        // empty string is still a *present* PATH value, and Node/the OS
+        // still treat it as containing exactly the one risk the test
+        // above exists to catch (an empty entry resolves against `cwd`)
+        // — so filtering every non-absolute entry out and then
+        // forwarding the resulting empty string would silently reopen
+        // the identical hole. Confirmed by direct repro before fixing:
+        // a planted `git` in the target directory ran under
+        // `env: { PATH: '' }` exactly as it did with an unfiltered PATH
+        // consisting of one empty entry.
+        //
+        // Omitting the key itself (rather than emptying it) means
+        // `resolveGitExecutable` has no absolute candidate to find —
+        // there's no further fallback to an OS-level default search
+        // path the way a bare `'git'` string passed straight to
+        // `execFileSync` would have had, since resolution now happens
+        // entirely in JS before any subprocess is spawned at all. The
+        // probe fails and the key is omitted, same as any other
+        // unresolved directory — a tighter, not a weaker, outcome than
+        // the "stops resolving via the operator's own PATH" accepted
+        // cost this mechanism already chose for this degenerate case.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-allrelative-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // Every entry here is non-absolute — the filtered PATH has
+        // nothing left at all, not just fewer entries than before.
+        setEnv('PATH', '.');
+
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        expect(existsSync(plantedMarker)).toBe(false);
+    });
+
+    it.skipIf(process.platform === 'win32')('never consults the ambient, unfiltered PATH when the sanitized one has nothing absolute left', () => {
+        // Cold review found a real gap in the test above: it only proves
+        // the probe fails when the *resolved* PATH candidate string
+        // happens not to exist relative to wherever this test process's
+        // own `process.cwd()` is — an environmental coincidence, not a
+        // structural guarantee. The actual bug: `minimalGitEnv()` OMITS
+        // `PATH` (not `''`) when every entry is filtered out, and
+        // `resolveExecutable`'s own `options.pathValue ?? process.env.PATH`
+        // treats `undefined` as "not supplied," falling through to this
+        // process's AMBIENT, unfiltered PATH — which, in exactly this
+        // scenario, can itself be non-absolute-only, producing a
+        // *relative* resolved "executable" instead of `null`.
+        //
+        // A single `.` PATH entry is the shape that matters: `node:path`'s
+        // `join('.', 'git')` collapses to the bare string `'git'` (no
+        // separator), so the broken fallback's "resolved" result degrades
+        // back into a bare name instead of staying a path `execFileSync`
+        // would treat literally. `chdir` into `repoRoot` itself — the
+        // probe's own `dir` — so `resolveExecutable`'s own existence
+        // check (relative to this process's real `process.cwd()` at
+        // call time) and the probe's target directory are the same
+        // place, making the planted file in `repoRoot` something that
+        // specific check can actually find. Confirmed directly before
+        // fixing, red/green, not merely reasoned through: the assertion
+        // that fails without the fix is `toBeUndefined()`, not the
+        // planted-marker check — the broken fallback's resolved value
+        // (now a bare `'git'` again) still omits `PATH` from the actual
+        // `execFileSync` env, so the subprocess falls through to the
+        // OS's own default search and finds the REAL git rather than the
+        // planted one — succeeding with a present key where the probe
+        // should have failed closed. That's a different observable
+        // symptom than "the planted script ran," but the same underlying
+        // defect: `resolveGitExecutable` returning something other than
+        // `null` when it should have failed, because the ambient PATH it
+        // silently fell back to was exactly the broken one that produced
+        // `undefined` in the first place.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-ambient-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // Ambient PATH has exactly one entry, and it's relative — the
+        // identical shape `minimalGitEnv()` filters down to "nothing
+        // left," then omits the key entirely.
+        setEnv('PATH', '.');
+
+        const originalCwd = process.cwd();
+        process.chdir(repoRoot);
+        try {
+            expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        } finally {
+            process.chdir(originalCwd);
+        }
+        expect(existsSync(plantedMarker)).toBe(false);
+    });
+
     it.skipIf(process.platform === 'win32')('omits, rather than falls back, when a .git entry is a symlink whose target is currently missing', () => {
         // existsSync follows symlinks, so a `.git` symlink pointing at a
         // temporarily unavailable target (a drive not mounted right now,
@@ -649,9 +1173,11 @@ describe('discoverGitCommonDir', () => {
         // checkout with two disagreeing keys if this one instead fell
         // back to realpath(directory). lstatSync (which doesn't follow
         // the symlink) detects the entry regardless of whether its
-        // target currently resolves; the walk then checks the symlink's
-        // own reachability directly and lands on "indeterminate" (omit)
-        // without ever needing to ask git at all.
+        // target currently resolves; with nothing above this directory,
+        // git's own probe simply fails here directly (no enclosing
+        // repository to nonfatal-walk into), landing on "undefined"
+        // (omit) without this mechanism needing to follow the symlink
+        // itself first.
         const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
         symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
 
@@ -666,12 +1192,18 @@ describe('discoverGitCommonDir', () => {
         // run from inside a nested checkout with a dangling .git symlink
         // does NOT fail — git's own setup code treats the failed stat as
         // nonfatal and keeps walking upward, succeeding with the
-        // *enclosing* repository's common dir instead. Without the
-        // reachability check added alongside this test, this directory
-        // would get a present, wrong key (the outer repo's) instead of
-        // omitting — exactly the "two disagreeing keys for one directory"
-        // shape this whole mechanism exists to avoid, just reached via a
-        // dangling symlink instead of a git-init transition.
+        // *enclosing* repository's common dir instead. This is now caught
+        // by the SAME mechanism that catches the missing-HEAD case below
+        // (withDiscoveryCeiling fencing git's own subprocess at the
+        // directory the filesystem walk found), not by a dedicated
+        // reachability pre-check — a dedicated `statSync`-following check
+        // used to live here and was removed once direct repro confirmed
+        // the ceiling closes this escape too (see hasGitEntryAtOrAbove's
+        // doc comment). Without either, this directory would get a
+        // present, wrong key (the outer repo's) instead of omitting —
+        // exactly the "two disagreeing keys for one directory" shape this
+        // whole mechanism exists to avoid, just reached via a dangling
+        // symlink instead of a git-init transition.
         const outerRepo = tempDir('hapi-worktreeEnv-nesteddangle-outer-');
         initGitRepo(outerRepo);
         const nestedDir = join(outerRepo, 'nested');
