@@ -2583,6 +2583,18 @@ layers:
   #     "$(git -C ~/coding/hapi/driver rev-parse HEAD)" \
   #     && grep -q 'function withDiscoveryCeiling' \
   #       ~/coding/hapi/driver/cli/src/utils/worktreeEnv.ts
+  #
+  # Not re-cut again for a2d6f2d92 (one commit past dcae0c69c, the SHA
+  # this thin was actually cut from): `git diff dcae0c69c..a2d6f2d92`
+  # touches exactly one file, cli/src/utils/worktreeEnv.test.ts, +30/-1,
+  # test-only. A soup layer doesn't serve tests — the delta is immaterial
+  # to anything the fleet executes, so this thin serves behaviorally
+  # identical code to a2d6f2d92 despite being cut one commit behind it.
+  # Re-cutting for a test-only commit would be exactly the mechanical
+  # churn a staleness-by-commit-count check would wrongly flag as a false
+  # positive: the real predicate was never "is the thin behind", it's "is
+  # the delta material to what serves" — not something any automated
+  # comparison can answer, since materiality isn't in the commit graph.
   - branch: driver/session-canonical-project-key
     sentinel: function withDiscoveryCeiling
     sentinel_path: cli/src/utils/worktreeEnv.ts
