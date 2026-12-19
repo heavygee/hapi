@@ -397,7 +397,30 @@ Measured on `tiann/hapi#2967` (2026-12-19):
 
 **A 6m25s window with no pass label on a passing PR**, and the resample drifted the finding count (9 Minor → 10 Minor) on byte-identical code.
 
-**The trigger appears to be a `referenced` event** — a cross-reference from another issue or PR, not a push and not a body edit. So mentioning a PR elsewhere can cost it a review round. Causation here is inference: the reference is 9 minutes before the unlabel and is the only external event in the window, but the bot's own mode string says *context changes* rather than *new commits*, which is consistent.
+**The trigger appears to be a `ReferencedEvent` — a COMMIT whose message names the PR**, not a push to it and not a body edit.
+
+> REST's timeline calls two different things `referenced`. GraphQL separates them: **`ReferencedEvent`** is a *commit* naming the issue/PR; **`CrossReferencedEvent`** is an *issue or PR* linking it. Reading the shared REST label and assuming the second is the same text-vs-target error as counting a symbol in prose — an API event name that covers two causes.
+
+Verified on `#2967` (GraphQL `timelineItems`, 2026-12-19):
+
+```
+00:50:29Z  ReferencedEvent       25bc4b33c
+01:28:54Z  ReferencedEvent       fe9663f37
+12:18:50Z  ReferencedEvent       45c8c027f
+13:34:56Z  CrossReferencedEvent  #3003
+14:24:17Z  ReferencedEvent       247fb7253   <- preceded the 14:40 resample
+16:20:09Z  ReferencedEvent       0be1befb9
+```
+
+**So a fork commit message citing an upstream PR creates a `ReferencedEvent` on it.** Five of the entries above are fork commits from one session's tooling work.
+
+**Causation is NOT established.** Seven minutes from reference to workflow start is suggestive, and the `CrossReferencedEvent` from `#3003` predates the earlier verdict so it is not the cause — but a reference is clearly not *sufficient*, since several of those produced no resample. Treat it as a cost that may land, not a mechanism.
+
+### The practice cost, and who pays it
+
+Citing the PR where a defect was found is good provenance — it is how someone later finds *why* a tool changed. But the cost lands on a **different seat**: a resample makes the owning seat reply to and resolve display-only threads, and on `#2967` the count drifted 9 Minor → 10 Minor on byte-identical code.
+
+**Cheaper habit with the same provenance: cite the ISSUE rather than the PR.** `heavygee/hapi#395` records the same finding without poking a PR under active review. Reserve the PR citation for when the PR genuinely is the record a reader needs.
 
 ### What this does and does not affect
 
