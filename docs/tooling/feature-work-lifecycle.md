@@ -438,6 +438,36 @@ Peer stack and soup are **both** required for normal feature work. They solve di
 
 ---
 
+## A test that looks like a guard and isn't
+
+> **Revert the fix and confirm THIS assertion reddens, for the stated reason.**
+
+Three variants of the same failure surfaced in a single day (2026-12-19), all in work by the same seat, and **every one survived because nobody ran the revert arm**. Position is what a reviewer checks; data is what decides.
+
+| # | shape | how it presented |
+|---|---|---|
+| 1 | **A boundary fixture whose last element is filtered anyway** | `pr-merge-policy.test.sh:44` tested the 10-product-file cap and ended its list with `a.test.ts`. The defect dropped the *last* path — which `pmp_is_test_path` discards regardless. A test aimed exactly at the boundary could not see the bug at the boundary. |
+| 2 | **A red/green run against data that cannot trigger the defect** | Comparing an old and new `jq` expression returned `old 0 / new 0`. Both were correct: all 11 affected threads were on page 2 and the probe ran against page 1. `0/0` does not read as *untested* — it reads as *equivalent*, which is the most dangerous shape a green result can take. |
+| 3 | **Two assertions where only one discriminates** | The chip fix asserted "the two actions must differ" and "the no-threads one must not read as open work". The first passes even with the fix reverted, because the open-threads branch carries its own extra part. **The pair implies coverage that one of them does not provide** — worse than a single honest assertion. |
+
+### The check that catches all three
+
+Running the suite proves nothing about a *new* assertion. Revert the change, run again, and confirm **that specific assertion** fails **with the message you expect**:
+
+```bash
+cp lib/thing.sh /tmp/thing.bak          # never `git stash` — the stack is shared
+#   ... revert the one line ...
+bash lib/thing.test.sh                  # expect THIS case to fail, and read the text
+cp /tmp/thing.bak lib/thing.sh
+bash lib/thing.test.sh                  # expect green again
+```
+
+On variant 1 that turned 23 passing tests into 27. On variant 3 it showed only one of two new assertions was load-bearing, which then got stated in the commit message rather than left for a reader to assume.
+
+### Related: say which assertions are load-bearing
+
+A count of assertions is not a measure of coverage. When some cases are positive controls or cheap invariants rather than guards, **say so where the next person will read it** — the commit message or the test comment. Otherwise the number itself becomes the false signal.
+
 ## Proof tiers (images and video)
 
 **Estate default (all repos on this machine):** 
