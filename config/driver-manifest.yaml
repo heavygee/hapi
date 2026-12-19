@@ -2377,13 +2377,29 @@ layers:
   # Graft gates on fe9663f37:
   #   MetadataSchema.*@hapi/protocol/schemas → 1
   #   frozenTargets / bulkDismissSnapshot present (bulk-dismiss freeze)
-  # Sentinel is blockerResolutionHint — unique to the advisory cut (0 on a tip
-  # without this layer). ORDER MATTERS: AFTER driver/2888-ack-blocked.
+  # SENTINEL IS CUT-SPECIFIC ON PURPOSE (2026-12-19, tooling/meta). Both earlier
+  # choices proved less than they appeared to:
+  #   BLOCKER_RESOLUTION_MAX_PER_TICK — also supplied by the SUPERSEDED auto-ack
+  #     cut (9d9446d16, an ancestor of the soup), so it passed whether or not the
+  #     advisory cut composed at all.
+  #   blockerResolutionHint — 18 at 9f578ecdb and 27 at 03b20fb2a, i.e. present in
+  #     BOTH cuts of the advisory version. It proves the FEATURE, not the CUT. The
+  #     soup spent a full remat (415f5d8c8) serving advisory WITHOUT the
+  #     bulk-dismiss freeze while this sentinel reported ok.
+  # filterStillHintedTargets is 0 at 9f578ecdb and 3 at 03b20fb2a, so it is the
+  # symbol that distinguishes the cut carrying the freeze. Path checked: it lives
+  # in web/src/components/SessionList.tsx (2) and BulkDismissResolvedDialog.tsx
+  # (1) — NOT in hub/src, where an earlier guess put it.
+  # THIS DECAYS BY DESIGN: it discriminates only until #2967 advances again.
+  # Re-pick from the newest commit on each re-thin. See heavygee/hapi#394 (a
+  # recorded cut-from SHA is the mechanism that does not need re-deriving) and
+  # #395 mode 4.
+  # ORDER MATTERS: AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
   - branch: driver/2966-blocker-resolution
-    sentinel: blockerResolutionHint
-    sentinel_path: hub/src/sync/sessionCache.ts
+    sentinel: filterStillHintedTargets
+    sentinel_path: web/src/components/SessionList.tsx
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
