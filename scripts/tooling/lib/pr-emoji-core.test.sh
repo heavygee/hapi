@@ -187,6 +187,31 @@ eq "checks green + bot_clean + bot_major → ⚠️ not ✅" "$(emoji_of "$r")" 
 [[ "$(action_of "$r")" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
     || { echo "FAIL: green+major action should mention [Major] (got: $(action_of "$r"))" >&2; FAIL=$((FAIL + 1)); }
 
+# A [Major] with NO open threads is a different state from one with open threads,
+# and the chip has to say which. On tiann/hapi#2983 all 94 threads were resolved
+# with stated reasons, CI was 9/9 and merge CLEAN, yet the action read "address
+# bot [Major] findings" — the same glyph and the same sentence a PR with live
+# Majors gets, which is what an operator prices a promote from.
+# Asserts the PROPERTY (the two states differ, and the no-threads one does not
+# read as open work) rather than the literal wording, so a reword cannot quietly
+# collapse them back together.
+r="$(pec_decide_emoji 1 0 0 1 0 1 0 1 1 1 0 0)"
+eq "major + 0 open threads → still ⚠️" "$(emoji_of "$r")" "⚠️"
+_a_nothreads="$(action_of "$r")"
+r="$(pec_decide_emoji 1 0 0 1 0 1 2 1 1 1 0 0)"
+eq "major + 2 open threads → ⚠️" "$(emoji_of "$r")" "⚠️"
+_a_threads="$(action_of "$r")"
+[[ "$_a_nothreads" != "$_a_threads" ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: major action must differ between 0 open threads and 2 (both: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+[[ "$_a_nothreads" != *"address bot [Major] findings"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: with 0 open threads the action must not read as open work (got: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+[[ "$_a_threads" == *"address bot [Major] findings"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: with open threads the action should still say address (got: $_a_threads)" >&2; FAIL=$((FAIL + 1)); }
+# It must NOT claim the findings were dispositioned: threads_n==0 also covers a
+# [Major] that never had an inline thread, where nothing was answered at all.
+[[ "$_a_nothreads" != *"dispositioned"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: action must not assert a disposition it cannot verify (got: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+
 # Open threads block green even when CI/bot look clean.
 r="$(pec_decide_emoji 1 0 0 1 0 1 2 1 0 0 0 0)"
 eq "checks green + 2 threads → ⚠️" "$(emoji_of "$r")" "⚠️"
@@ -981,6 +1006,44 @@ if grep -nE 'bot_commit" != "\$head_oid"|\[\[.*! pec_sha_tip_match' "$BATCH" >/d
     echo "FAIL: batch still exact-compares bot_commit or nests ! pec_sha_tip_match in [[" >&2
 else
     PASS=$((PASS + 1))
+fi
+
+# ---- pec_bot_verdict_clean: FAIL-CLOSED is the property that matters ----------
+# The parser itself is covered by codex-verdict-parse.test.mjs. What is tested
+# here is this wrapper's own contract, which differs from pec_bot_verdict_rejects
+# on purpose: `rejects` returns 1 for BOTH "pass" and "unparsed" (deliberately —
+# a shared helper that vetoed every unknown format would make gate 4 unpassable),
+# so `! pec_bot_verdict_rejects` would score an unreadable body as CLEAN. That is
+# fail-OPEN on the input you know least about, and it is why this is a separate
+# function rather than a negation.
+if command -v node >/dev/null 2>&1; then
+    pec_bot_verdict_clean "" \
+        && { echo "FAIL: empty body must not be clean" >&2; FAIL=$((FAIL + 1)); } \
+        || PASS=$((PASS + 1))
+    pec_bot_verdict_clean "not a verdict at all, just prose" \
+        && { echo "FAIL: unparseable body must not be clean (fail-closed)" >&2; FAIL=$((FAIL + 1)); } \
+        || PASS=$((PASS + 1))
+
+    # A real zh rejection, from the parser's own fixtures. parseOk=true and
+    # clean=false here, so this exercises the REJECT branch rather than the
+    # parse-failure branch — a distinction worth keeping, because a control that
+    # merely fails to parse proves only that unreadable input is refused.
+    # It also pins the language axis the CLEAN_REGEX alternations cannot reach:
+    # an English-phrase regex scores zero on this body whatever it says.
+    _zh_reject=$'**⚠️ 需要调整**\n\n评审模式: 新提交后的复评\n\n**需求合理性 — 通过**\n\n编排方需要一种受支持的方式来停止已完成的对等会话。\n\n**依据**\n\n- Issue #2020 记录了手动流程。\n\n**实现方向 — 需要调整**\n\n复用归档端点符合需求，但静默终端回退仍允许在未确认退出的情况下归档。\n\n**依据**\n\n- Hub 在 syncEngine.ts:4090 将任何探测错误转为回退。\n\n**建议**\n\n- 对已记录 hostPid 的终端会话要求确定的退出证据。\n\n**代码实现 — 未评审**\n\n代码评审在实现方向阶段停止。\n\n**验证情况**\n\n未运行测试（自动评审禁止执行 PR 代码）。\n\n<!-- hapi-pr-review:v2:dfef68b40fff -->\n*HAPI Bot*'
+    pec_bot_verdict_clean "$_zh_reject" \
+        && { echo "FAIL: zh rejection must not be clean" >&2; FAIL=$((FAIL + 1)); } \
+        || PASS=$((PASS + 1))
+
+    # An en pass carrying deferred Minors IS clean — nine accepted Minors do not
+    # unpass a verdict the reviewer passed. This is the case that had
+    # hapi-pr-status reporting a Ready PR as NOT clean.
+    _en_pass=$'**✅ All stages passed** (2 Minor)\n\nReview mode: follow-up after new commits\n\n**Requirement — Pass**\n\nAgents need a supported way to recover an older peer session id.\n\n**Evidence**\n\n- Issue #2010 documents the manual workflow.\n\n**Approach — Pass**\n\nReusing the search endpoint fits the requirement.\n\n**Evidence**\n\n- The CLI registers the command at registry.ts:46\n\n**Code — Reviewed**\n\nReviewed the full merge-base diff.\n\n- [Minor] Advertise the MCP query limit — `cli/src/pi/hapiExtension.ts:282`\n- [Minor] Sanitize the no-match query — `cli/src/commands/searchPeers.ts:133`\n\n**Testing**\n\nNot run (automation; PR code execution is prohibited).\n\n<!-- hapi-pr-review:v2:6b3c1918eabc -->\n*HAPI Bot*'
+    pec_bot_verdict_clean "$_en_pass" \
+        && PASS=$((PASS + 1)) \
+        || { echo "FAIL: en pass with deferred Minors should be clean" >&2; FAIL=$((FAIL + 1)); }
+else
+    echo "SKIP: pec_bot_verdict_clean cases (node unavailable)" >&2
 fi
 
 echo "pr-emoji-core.test.sh: $PASS passed, $FAIL failed"

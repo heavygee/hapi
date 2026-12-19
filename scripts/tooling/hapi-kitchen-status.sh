@@ -163,6 +163,45 @@ if [[ -f "$rule_path" ]] && ! grep -q 'Operator-facing session identity' "$rule_
     rule_chopped=1
 fi
 
+# Hourly hub-DB backup freshness. Keyed on the AGE OF THE NEWEST DUMP, not on the
+# unit's Result: a unit that refused correctly and a unit that ran are both
+# "working as designed", and only one of them produced a backup. Result also
+# resets when the unit is restarted, while a missing dump stays missing.
+#
+# Why this is here at all: on 2026-12-19 the backup refused every hour for ~18
+# hours — correctly, at its own 25G free-space floor — while this command
+# reported `kitchen: green`. Nobody noticed until a systemd unit list was read
+# for an unrelated reason. A guard that declines silently is indistinguishable
+# from one that runs, so the absence has to surface somewhere a seat already
+# looks, and this one-liner is the thing every seat reads first.
+#
+# NOT wired to the exit code, deliberately. A stale backup is real dirt but it
+# does not block a remat, and making every seat's kitchen check exit non-zero for
+# it would get the check worked around — same reasoning as `rule-chop` above.
+backup_dir="${HAPI_BACKUP_DIR:-/work/hapi-guest-backups}"
+backup_stale=0
+backup_note="?"
+if [[ -d "$backup_dir" ]]; then
+    # `find`, not `ls` with globs. This script runs under `set -euo pipefail`, and
+    # a glob matching nothing makes ls exit 2, which pipefail turns into a whole-
+    # script abort — so `ls -t dir/*.db dir/*.db.gz` kills hapi-kitchen-status on
+    # any backup dir holding only one of the two kinds, e.g. a fresh install with
+    # no .gz yet. Caught by a positive control on a temp dir, not by the live dir
+    # where both globs happen to match. find exits 0 when nothing matches.
+    newest_dump="$(find "$backup_dir" -maxdepth 1 -type f \
+        \( -name 'hapi-guest-*.db' -o -name 'hapi-guest-*.db.gz' \) \
+        -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)"
+    if [[ -n "$newest_dump" && -f "$newest_dump" ]]; then
+        backup_age_h=$(( ( $(date +%s) - $(stat -c %Y "$newest_dump") ) / 3600 ))
+        backup_note="${backup_age_h}h"
+        # Timer is hourly; 3h tolerates a couple of misses without crying wolf.
+        [[ "$backup_age_h" -ge 3 ]] && backup_stale=1
+    else
+        backup_note="none"
+        backup_stale=1
+    fi
+fi
+
 exit_code=0
 if [[ "$hold_active" -eq 1 ]]; then
     exit_code=76
@@ -177,8 +216,9 @@ status_word=green
 [[ "$mirror_wrong_branch" -eq 1 && "$status_word" == dirty ]] && status_word=dirty+wrong-branch
 [[ "$driver_busy" -eq 1 && "$status_word" == green ]] && status_word=busy
 [[ "$rule_chopped" -eq 1 ]] && status_word="${status_word}+rule-chop"
+[[ "$backup_stale" -eq 1 ]] && status_word="${status_word}+stale-backup"
 
-oneliner="kitchen: ${status_word} | driver ${driver_head} (${driver_layers} layers) | mirror ${mirror_note} | branch ${mirror_branch} | fork +${fork_ahead}/-${fork_behind} | WORKING=${working} | remat-hold=$([[ $hold_active -eq 0 ]] && echo off || echo "$hold_reason") | lease ${lease_note}"
+oneliner="kitchen: ${status_word} | driver ${driver_head} (${driver_layers} layers) | mirror ${mirror_note} | branch ${mirror_branch} | fork +${fork_ahead}/-${fork_behind} | WORKING=${working} | remat-hold=$([[ $hold_active -eq 0 ]] && echo off || echo "$hold_reason") | lease ${lease_note} | backup ${backup_note}"
 
 case "$MODE" in
 json)
@@ -202,8 +242,10 @@ json)
         --arg lease "$lease_note" \
         --argjson driverBusy "$driver_busy" \
         --argjson ruleChopped "$rule_chopped" \
+        --argjson backupStale "$backup_stale" \
+        --arg backupAge "$backup_note" \
         --arg oneliner "$oneliner" \
-        '{status: $status, driverHead: $driverHead, driverLayers: $driverLayers, mirror: $mirror, mirrorBranch: $mirrorBranch, mirrorDirty: ($mirrorDirty == 1), mirrorWrongBranch: ($mirrorWrongBranch == 1), forkAhead: $forkAhead, forkBehind: $forkBehind, working: $working, holdActive: ($holdActive == 1), holdReason: $holdReason, lease: $lease, driverBusy: ($driverBusy == 1), ruleChopped: ($ruleChopped == 1), oneliner: $oneliner}'
+        '{status: $status, driverHead: $driverHead, driverLayers: $driverLayers, mirror: $mirror, mirrorBranch: $mirrorBranch, mirrorDirty: ($mirrorDirty == 1), mirrorWrongBranch: ($mirrorWrongBranch == 1), forkAhead: $forkAhead, forkBehind: $forkBehind, working: $working, holdActive: ($holdActive == 1), holdReason: $holdReason, lease: $lease, driverBusy: ($driverBusy == 1), ruleChopped: ($ruleChopped == 1), backupStale: ($backupStale == 1), backupAge: $backupAge, oneliner: $oneliner}'
     ;;
 quiet)
     echo "$oneliner"
@@ -214,6 +256,7 @@ human)
     echo "Detail: hapi-driver-status | hapi-remat-hold status | git -C $PRIMARY status -sb"
     [[ "$mirror_wrong_branch" -eq 1 ]] && echo "WARN: primary not on main (branch=${mirror_branch}) — park feature work in a worktree, checkout main on ~/coding/hapi"
     [[ "$rule_chopped" -eq 1 ]] && echo "WARN: hapi-session.mdc missing identity section (overlay chop?) — git checkout -- .cursor/rules/hapi-session.mdc"
+    [[ "$backup_stale" -eq 1 ]] && echo "WARN: newest hub-DB dump is ${backup_note} old (hourly timer) — check 'systemctl status hapi-guest-db-backup.service'; a correct refusal at the free-space floor looks identical to success from here"
     ;;
 esac
 

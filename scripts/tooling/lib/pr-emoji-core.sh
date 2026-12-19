@@ -342,6 +342,41 @@ pec_sha_tip_match() {
 # every PR not-clean and make gate 4 unpassable. A gate that never passes gets
 # worked around, which is worse than one that is strict. The demonstrated hole is
 # closed either way, because zh verdicts ARE parsed.
+# pec_bot_verdict_clean BODY → 0 when the structured parser says this verdict
+# both PARSED and is CLEAN. Exit 1 on reject, on an unparseable body, or when
+# node / the parser is unavailable.
+#
+# NOT the negation of pec_bot_verdict_rejects. That helper returns 1 for BOTH
+# "pass" and "unparsed" — deliberately, per the note above — so
+# `! pec_bot_verdict_rejects` would score a body the parser could not read as
+# clean, i.e. fail OPEN on exactly the input you know least about. Gating on
+# parseOk is what keeps this one fail-CLOSED. The two helpers therefore lean the
+# same way (toward "not clean") from opposite directions, which is the point.
+#
+# Prefer this over grepping a body for English clean-phrases: those alternations
+# are ASCII/English-only, so a zh verdict scores zero against them regardless of
+# what it actually says.
+pec_bot_verdict_clean() {
+    local body="$1" lib_dir parser out
+    [[ -n "$body" ]] || return 1
+    lib_dir="${BASH_SOURCE[0]%/*}"
+    parser="$lib_dir/codex-verdict-parse.mjs"
+    [[ -f "$parser" ]] || return 1
+    command -v node >/dev/null 2>&1 || return 1
+    out="$(printf '%s' "$body" | HAPI_VERDICT_PARSER="$parser" node --input-type=module -e '
+        import { pathToFileURL } from "node:url";
+        const { parseCodexVerdict } = await import(pathToFileURL(process.env.HAPI_VERDICT_PARSER).href);
+        let b = "";
+        process.stdin.setEncoding("utf8");
+        for await (const c of process.stdin) b += c;
+        const r = parseCodexVerdict(b);
+        if (!r || !r.parseOk) { console.log("unparsed"); }
+        else if (r.verdict === "pass" && r.clean === true) { console.log("clean"); }
+        else { console.log("notclean"); }
+    ' 2>/dev/null)" || return 1
+    [[ "$out" == "clean" ]]
+}
+
 pec_bot_verdict_rejects() {
     local body="$1" lib_dir parser out
     [[ -n "$body" ]] || return 1
@@ -747,9 +782,32 @@ pec_decide_emoji() {
     fi
     [[ "$threads_n" -gt 0 ]] 2>/dev/null && parts+=("resolve ${threads_n} open thread(s)")
     [[ "$threads_n" -lt 0 ]] 2>/dev/null && parts+=("thread count unavailable (retry)")
+
+    # "address bot [Major] findings" reads as OPEN WORK, and it fired whether or
+    # not any thread was still open. On tiann/hapi#2983 every one of 94 threads
+    # was resolved with a stated reason — two documented residuals with boundary
+    # tests, one fixed and cited — CI 9/9, mergeable CLEAN, and the same verdict
+    # recorded "Requirement — Pass". The chip still said "address bot [Major]
+    # findings", which is the same glyph and the same sentence a PR with live
+    # Majors gets. An operator pricing a promote across three PRs reads that
+    # first, and the difference between the two states is the whole decision.
+    #
+    # DELIBERATELY NOT CLAIMING "dispositioned". threads_n == 0 means "no
+    # actionable unresolved threads", which is NOT the same as "every finding was
+    # answered": a [Major] can sit in a review summary with no inline thread at
+    # all, in which case nothing was dispositioned and zero is the honest count.
+    # So this reports the two measured facts side by side and leaves the
+    # inference to the reader, rather than asserting a disposition the chip
+    # cannot verify. Same discipline as the tip-attribution gap filed alongside
+    # it: a record presented as current state needs its provenance attached.
+    local _major_part="address bot [Major] findings"
+    if [[ "$threads_n" == "0" ]]; then
+        _major_part="bot [Major] in verdict, no open threads — re-review this tip or attest"
+    fi
+
     if [[ "$bot_clean" == "0" ]]; then
         if [[ "$bot_major_actionable" == "1" ]]; then
-            parts+=("address bot [Major] findings")
+            parts+=("$_major_part")
         elif [[ "$checks_pending" == "1" && "$threads_n" == "0" && "$review_changes" != "1" ]]; then
             : # receiving — skip sticky body-grep bot nag until pr-review finishes
         elif [[ "$bot_stale" == "1" ]]; then
@@ -766,7 +824,7 @@ pec_decide_emoji() {
     elif [[ "$bot_major_actionable" == "1" ]]; then
         # bot_clean lied (e.g. Questions "- None." matched a global clean regex)
         # while [Major] findings remain — still surface the Major.
-        parts+=("address bot [Major] findings")
+        parts+=("$_major_part")
     fi
 
     local emoji action

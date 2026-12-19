@@ -100,5 +100,31 @@ eq "is_product path" "$(pmp_is_test_path 'web/src/foo.ts' && echo yes || echo no
 eq "is_lockfile path" "$(pmp_is_lockfile_path 'bun.lock' && echo yes || echo no)" "yes"
 eq "is_not_lockfile path" "$(pmp_is_lockfile_path 'shared/package.json' && echo yes || echo no)" "no"
 
+# ---- the LAST path must not be dropped (boundary, product-terminated) --------
+# pmp_product_files fed its loop with `printf '%s'` (no trailing newline), so
+# `read` left the final path unterminated, returned non-zero, and the loop body
+# never ran for it. Always exactly one path, always the last, so every internal
+# consumer looked correct.
+#
+# THE EXISTING 10-FILE BOUNDARY TEST ABOVE DID NOT CATCH THIS. Its fixture ends
+# with `a.test.ts`, so the dropped path was a test path that pmp_is_test_path
+# filters anyway. The fixture that discriminates is one whose LAST element is a
+# PRODUCT path — which is the `rows == limit` shape: the single input that
+# distinguishes the behaviours is the one nobody writes a fixture for.
+eq "3 product paths, input NOT newline-terminated" \
+    "$(pmp_product_files $'a/one.ts\nb/two.ts\nc/three.ts' | grep -c .)" "3"
+eq "3 product paths, input newline-terminated (no phantom entry)" \
+    "$(pmp_product_files $'a/one.ts\nb/two.ts\nc/three.ts\n' | grep -c .)" "3"
+
+# Lane boundary with product-terminated input. The first WRONG LANE is at cap+2,
+# not cap+1: 9 counted as 8 still passes via the max+1 fringe, but 10 counted as
+# 9 reads as within-fringe and hands self_merge to a PR that must go maintainer.
+_nine=$'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\ng.ts\nh.ts\ni.ts'
+eq "9 product (fringe, product-terminated) → auto_size" \
+    "$(pmp_classify "$POL" 1 "$_nine" 10 0 "" 10 0)" $'self_merge\tauto_size'
+_ten=$'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\ng.ts\nh.ts\ni.ts\nj.ts'
+eq "10 product (product-terminated) → too_many_files:10>8" \
+    "$(pmp_classify "$POL" 1 "$_ten" 10 0 "" 10 0)" $'maintainer\ttoo_many_files:10>8'
+
 echo "pr-merge-policy.test.sh: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]] || exit 1

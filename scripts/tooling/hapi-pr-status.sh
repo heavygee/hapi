@@ -32,6 +32,11 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # shellcheck source=lib/require-gh-version.sh
 source "$SCRIPT_DIR/lib/require-gh-version.sh"
 require_gh_version
+# pec_bot_verdict_clean — structured verdict parse, preferred over the English
+# CLEAN_REGEX alternations below. The lib is pure functions (no network, no gh),
+# sources with no output, and is already shared by the chip and the batch sweep.
+# shellcheck source=lib/pr-emoji-core.sh
+source "$SCRIPT_DIR/lib/pr-emoji-core.sh"
 
 PR="${1:-}"
 if [[ -z "$PR" ]]; then
@@ -188,14 +193,30 @@ query(\$cursor: String!) {
   }
 }")
     fi
+    # COUNT comes from jq, NOT from counting the display lines. Until 2026-12-19
+    # it was incremented once per line read, which made a merge-blocking gate's
+    # headline number a function of comment FORMATTING: `jq -r` emits the body
+    # with its embedded newlines, and `.[0:90]` can slice 90 characters that
+    # contain a `\n`, so one thread became several lines. On tiann/hapi#2967
+    # that turned 11 unresolved threads into "22" — 33 emitted lines, 11 of them
+    # blank and dropped by the `-n` guard below, 22 counted. It read as a
+    # doubling, which sent two seats looking for a duplicated fetch; it is not a
+    # pagination bug and the pagination is correct.
+    # It also did not fire on an empty set (0 lines -> 0), so the tool looked
+    # right whenever there was nothing to get wrong.
+    COUNT=$((COUNT + $(echo "$PAGE_JSON" | jq '
+      [.data.repository.pullRequest.reviewThreads.nodes[]
+       | select(.isResolved == false)] | length')))
+    # Snippets are for display only. gsub flattens the body FIRST so one thread
+    # is always exactly one line, then slices — otherwise the 90-char budget is
+    # spent on a line break and the remainder prints as an orphan line.
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         THREAD_SNIPS+=("$line")
-        COUNT=$((COUNT + 1))
     done < <(echo "$PAGE_JSON" | jq -r '
       .data.repository.pullRequest.reviewThreads.nodes[]
       | select(.isResolved == false)
-      | "· [" + .id + "]  " + (.comments.nodes[0].body // "" | .[0:90])
+      | "· [" + .id + "]  " + ((.comments.nodes[0].body // "") | gsub("[\r\n]+"; " ") | .[0:90])
     ')
     has_next=$(echo "$PAGE_JSON" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
     cursor=$(echo "$PAGE_JSON" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // empty')
@@ -464,10 +485,40 @@ else
         # separate lines, so flatten before matching (otherwise false dirty).
         # Some tip-bot payloads also embed literal backslash-n sequences
         # (not real newlines) — flatten those too (#1108 2026-08-04).
-        if printf '%s' "$BODY" | sed 's/\\n/ /g' | tr '\n' ' ' | grep -qE "$CLEAN_REGEX"; then
+        # Ask the STRUCTURED parser first. The regex below keys on findings-count
+        # phrases, so a verdict whose own headline is "✅ All stages passed" was
+        # reported FINDINGS PRESENT — and the PR ❌ — because it carried deferred
+        # Minors. On tiann/hapi#2967 the parser says parseOk=true, clean=true,
+        # verdict="pass", blockingFindings=[], severityCounts={Minor:9,Nit:1},
+        # requirement/approach=pass, stageOfFailure=null. Nine accepted Minors do
+        # not unpass a verdict the reviewer passed, and the tool was stricter than
+        # the bot it reports on, on the PR an operator reads for promote decisions.
+        #
+        # pec_bot_verdict_clean is fail-CLOSED (requires parseOk), so an
+        # unreadable body falls through to the regex rather than scoring clean —
+        # this is additive, not a replacement. The regex stays as the fallback for
+        # payload shapes the parser does not yet know.
+        #
+        # Also note what the regex cannot do at all: it is an English-phrase
+        # alternation, so a zh verdict scores zero against it regardless of what
+        # it says. Verified against the parser's own zh fixtures.
+        if pec_bot_verdict_clean "$BODY"; then
+            echo "     → PASS (structured verdict: parsed, clean — deferred Minor/Nit findings do not unpass it)"
+        elif printf '%s' "$BODY" | sed 's/\\n/ /g' | tr '\n' ' ' | grep -qE "$CLEAN_REGEX"; then
             echo "     → PASS"
         else
-            echo "     → FINDINGS PRESENT (apply 'cold-review-clean' label to override after addressing)"
+            # This branch is the UPSTREAM path (github-actions[bot] formal reviews).
+            # `cold-review-clean` is a FORK-PR mechanism by definition — per
+            # docs/tooling/pr-review-loop.md it is "the operator's explicit signal
+            # that the fork-side bot pass is satisfactory" — so suggesting it on a
+            # tiann/hapi PR is advice that cannot work. Worse than confusing: the
+            # label CAN be applied upstream (#2968 carries one), so the suggestion
+            # looks plausible and a seat will chase a label that does nothing.
+            if [[ "$REPO" == "tiann/hapi" ]]; then
+                echo "     → FINDINGS PRESENT (address them, then wait for a tip-matched review — 'cold-review-clean' is a fork-PR mechanism and does not apply here)"
+            else
+                echo "     → FINDINGS PRESENT (apply 'cold-review-clean' label to override after addressing)"
+            fi
             BOT_OK=false
             PASS=1
         fi

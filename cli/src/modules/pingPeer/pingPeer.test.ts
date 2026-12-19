@@ -553,6 +553,61 @@ describe('pingPeer', () => {
         })).rejects.toMatchObject({ code, message: expect.stringMatching(pattern) })
     })
 
+    it('sends after a resume timeout when the session is already active', async () => {
+        const sessionId = 'deadbeef-2222-2222-2222-222222222222'
+        let resumeCalls = 0
+        let active = false
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith(`/api/sessions/${sessionId}/resume`)) {
+                    resumeCalls += 1
+                    active = true
+                    throw new Error('timeout of 30000ms exceeded')
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    expect(active).toBe(true)
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: false, metadata: { name: 'Archived' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active, metadata: { name: 'Archived' } } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await pingPeer({
+            sessionIdPrefix: 'deadbeef',
+            message: 'nudge',
+            deliveryMode: 'queue',
+            wake: true,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            waitActiveSecs: 10,
+            http: http as never,
+            now: () => nowMs,
+            sleep: async (ms) => {
+                sleepCalls.push(ms)
+                nowMs += ms
+            }
+        })
+
+        expect(result.resumed).toBe(true)
+        expect(resumeCalls).toBe(1)
+    })
+
     it.each([
         ['list snapshot inactive', false],
         ['stale active list snapshot', true]

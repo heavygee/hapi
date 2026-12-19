@@ -55,7 +55,8 @@ ${chalk.bold('Notes:')}
   Resolves by id prefix (8 chars OK). Same hub token/namespace as this CLI.
   Message only peers tied to your task; never broadcast to the --list output.
   Inactive targets are refused (exit 5) unless --wake, which resumes them via
-  POST /api/sessions/:id/resume first. Wake only when the peer must act, not for FYI.
+  POST /api/sessions/:id/resume first. If you intend to talk to the peer, pass --wake.
+  Archived or inactive is not a skip. Do not wake for FYI, status, or done notes.
   Delivery defaults to auto: steer an active turn when its target supports steering
   and is ready; otherwise queue. If steering cannot be confirmed after acceptance,
   auto keeps the same accepted message without resending; acceptance is not consumption.

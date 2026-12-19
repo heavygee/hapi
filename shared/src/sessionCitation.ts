@@ -82,12 +82,14 @@ export const PEER_CONTACT_RULE =
     'Never broadcast to a list of peers - not for status updates, and not to announce exclusive work (simulator, device, port, branch, release). ' +
     'For any other peer, call inspect_peer first to see its machine, cwd, and recent work, and message it only when that work actually conflicts with or depends on yours ' +
     '(e.g. same machine and resource, same checkout). ' +
+    'If you intend to message a peer, reactivate it first: archived or inactive is not a skip. ' +
     'Do not wake inactive peers for FYI, status, or done notes.'
 
 /** Zod `.describe` for ping_peer `wake`. */
 export const PEER_WAKE_PARAM_DESCRIPTION =
     'Resume the target if it is inactive. Default false: an inactive target is refused and no message is sent. ' +
-    'Set true only when the user asked you to wake that peer or the work you hand off requires it to act; never for FYI, status, or done notes.'
+    'Set true whenever you intend to talk to that peer. Archived or inactive is not a skip and does not need a separate operator wake request. ' +
+    'Never wake for FYI, status, or done notes. If resume times out, inspect and retry until the session is active and the message is accepted.'
 
 /** Zod `.describe` for ping_peer / spawn_peer `waitForReply`. */
 export const PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION =
@@ -127,7 +129,7 @@ export const PEER_DELIVERY_MODE_DESCRIPTION =
 /** MCP `ping_peer` tool description (same citation forms as inspect_peer). */
 export const PING_PEER_TOOL_DESCRIPTION =
     'Send a message to another HAPI session (peer handoff / nudge). Resolves by hub session id prefix or durable metadata.agentSessionId, then POSTs on the same hub/namespace. ' +
-    'Inactive targets are refused unless wake=true. ' +
+    'If you intend to message a peer, wake=true and reactivate it first. Archived or inactive is not a skip. Inactive targets are refused unless wake=true. ' +
     'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. ' +
