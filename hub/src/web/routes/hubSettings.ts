@@ -29,7 +29,8 @@ function serializeHubSettings(settings: Settings): HubSettingsResponse {
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
         agentTitlePolicy: agentTitlePolicyFromSettings(settings),
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
+        blockedSectionEnabled: settings.blockedSectionEnabled === true
     }
 }
 
@@ -69,7 +70,8 @@ export function createHubSettingsRoutes(
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
             parsed.data.followUpDefault,
-            parsed.data.agentTitlePolicy
+            parsed.data.agentTitlePolicy,
+            parsed.data.blockedSectionEnabled
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -120,6 +122,9 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.agentTitlePolicy !== undefined) {
                 settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
+            }
+            if (parsed.data.blockedSectionEnabled !== undefined) {
+                settings.blockedSectionEnabled = parsed.data.blockedSectionEnabled
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
     Outlet,
     createRootRoute,
@@ -162,6 +162,22 @@ function SessionsPage() {
     const { sessions, isLoading, error, refetch } = useSessions(api)
     const [initializedHub, setInitializedHub] = useState<string | null>(null)
     const { machines } = useMachines(api, true)
+    // Opt-in Blocked index (tiann/hapi#2730 amendment) — default off. Read
+    // here, not inside SessionList itself: SessionList's own tests render it
+    // with `api={null}` throughout (no API needed for those cases), and a
+    // query owned by SessionList would silently disable the whole feature
+    // under every one of them. A plain prop keeps that decoupled.
+    const hubSettingsQuery = useQuery({
+        queryKey: queryKeys.hubSettings,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getHubSettings()
+        },
+        enabled: Boolean(api),
+        staleTime: 30_000,
+        retry: false,
+    })
+    const blockedSectionEnabled = hubSettingsQuery.data?.blockedSectionEnabled === true
     const handleRefresh = useCallback(() => {
         return (async () => {
             try {
@@ -320,6 +336,7 @@ function SessionsPage() {
                     <SessionList
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
+                        blockedSectionEnabled={blockedSectionEnabled}
                         selectedSessionId={selectedSessionId}
                         onSelect={handleSelectSession}
                         onNewSession={() => navigate({
