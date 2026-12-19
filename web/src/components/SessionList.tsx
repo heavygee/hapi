@@ -191,6 +191,7 @@ import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import {
     BulkDismissResolvedDialog,
+    filterStillHintedTargets,
     toResolvedHintTargets,
     type ResolvedHintTarget
 } from '@/components/BulkDismissResolvedDialog'
@@ -3588,6 +3589,7 @@ export function SessionList(props: {
     // React would unmount the row — and the half-written reason with it.
     const [unblockTarget, setUnblockTarget] = useState<UnblockDialogTarget | null>(null)
     const [bulkDismissResolvedOpen, setBulkDismissResolvedOpen] = useState(false)
+    const [bulkDismissSnapshot, setBulkDismissSnapshot] = useState<ResolvedHintTarget[] | null>(null)
     const [bulkDismissPending, setBulkDismissPending] = useState(false)
     const requestUnblockDialog = useCallback((target: UnblockDialogTarget) => {
         setUnblockTarget(target)
@@ -4360,8 +4362,11 @@ export function SessionList(props: {
         if (!api) throw new Error('API unavailable')
         setBulkDismissPending(true)
         try {
+            // Skip entries whose hint/blocker changed after the snapshot —
+            // new arrivals wait for the next Review (#2967).
+            const stillValid = filterStillHintedTargets(targets, blockedSessions)
             const reason = t('sessions.resolvedHint.reason')
-            for (const target of targets) {
+            for (const target of stillValid) {
                 await api.acknowledgeSessionBlocked(target.session.id, reason, {
                     at: target.observedAt,
                     key: target.observedKey
@@ -4371,7 +4376,7 @@ export function SessionList(props: {
         } finally {
             setBulkDismissPending(false)
         }
-    }, [api, props, t])
+    }, [api, blockedSessions, props, t])
 
     // Rows for the pinned Blocked section. Globally pinned rows keep their own
     // section (the operator put them there on purpose) and still carry the
@@ -6303,7 +6308,7 @@ export function SessionList(props: {
                             </span>
                         </div>
                         <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
-                                {resolvedHintCount > 0 ? (
+                                {githubPrAwarenessEnabled && resolvedHintCount > 0 ? (
                                     <div
                                         data-testid="blocked-resolved-hint-banner"
                                         className="ml-3 mr-1 mt-1 flex flex-wrap items-center gap-2 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] px-2 py-1.5 text-xs text-[var(--app-badge-warning-text)]"
@@ -6319,6 +6324,7 @@ export function SessionList(props: {
                                             className="shrink-0 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-bg)] px-2 py-1 font-semibold hover:opacity-90"
                                             onClick={(event) => {
                                                 event.stopPropagation()
+                                                setBulkDismissSnapshot(resolvedHintTargets)
                                                 setBulkDismissResolvedOpen(true)
                                             }}
                                         >
@@ -6394,12 +6400,15 @@ export function SessionList(props: {
                     onClose={closeUnblockDialog}
                 />
             ) : null}
-            {bulkDismissResolvedOpen && resolvedHintTargets.length > 0 ? (
+            {bulkDismissResolvedOpen && bulkDismissSnapshot && bulkDismissSnapshot.length > 0 ? (
                 <BulkDismissResolvedDialog
                     isOpen
-                    targets={resolvedHintTargets}
+                    targets={bulkDismissSnapshot}
                     isPending={bulkDismissPending}
-                    onClose={() => setBulkDismissResolvedOpen(false)}
+                    onClose={() => {
+                        setBulkDismissResolvedOpen(false)
+                        setBulkDismissSnapshot(null)
+                    }}
                     onConfirm={confirmBulkDismissResolved}
                     returnFocusTo={() => document.querySelector<HTMLElement>(
                         '[data-testid="blocked-resolved-hint-review"]'
