@@ -380,6 +380,35 @@ variant of the same objection. Eleven rounds of `#2740` were exactly that.
 
 ---
 
+## `codex-review:pass` is eventually consistent — read the verdict, not the label
+
+**The authoritative source is the tip-matched verdict. The label is a snapshot and has a recurring false-negative window.** The connector removes `codex-review:pass` when a resample starts and restores it when the resample finishes, so a passing PR carries no pass label for the duration — with no code change anywhere.
+
+Measured on `tiann/hapi#2967` (2026-12-19):
+
+```
+13:44:19Z  review posted    "✅ All stages passed" (9 Minor, 1 Nit)   mode: follow-up after new commits
+13:44:22Z  labeled          codex-review:pass
+14:24:17Z  referenced       (PR cross-referenced from elsewhere)
+14:33:54Z  unlabeled        codex-review:pass        <- label OFF
+14:40:16Z  review posted    "✅ All stages passed" (10 Minor)         mode: follow-up after CONTEXT CHANGES
+14:40:19Z  labeled          codex-review:pass        <- label back ON
+```
+
+**A 6m25s window with no pass label on a passing PR**, and the resample drifted the finding count (9 Minor → 10 Minor) on byte-identical code.
+
+**The trigger appears to be a `referenced` event** — a cross-reference from another issue or PR, not a push and not a body edit. So mentioning a PR elsewhere can cost it a review round. Causation here is inference: the reference is 9 minutes before the unlabel and is the only external event in the window, but the bot's own mode string says *context changes* rather than *new commits*, which is consistent.
+
+### What this does and does not affect
+
+Swept every label read in `scripts/` (2026-12-19). **No tooling keys on `codex-review:*`** — the only match in the tree is a comment in `pr-emoji-core.sh`. The label reads that do exist target `cold-review-clean` and `dogfooded`, neither of which the connector removes, and `hapi-pr-status` reads the verdict text rather than the label.
+
+So the window does **not** currently produce a wrong automated verdict. It misleads a **person or agent reading labels by eye**, which is the common case during a promote decision. If anything new keys on `codex-review:*`, it inherits this defect — check the verdict instead.
+
+### Keep this separate from the findings-vs-clean defect
+
+`hapi-pr-status` separately reported *findings present* as *not clean*, so a verdict whose own headline was "✅ All stages passed" rendered the PR ❌ (fixed 2026-12-19, `247fb7253`). **These are two independent defects and fixing one does not touch the other** — one is a label-consistency window, the other was a predicate choice. Filing them as a single "review status is unreliable" item loses both.
+
 ## What `cold-review-clean` means (and what it doesn't)
 
 The `cold-review-clean` label on a fork PR is the operator's explicit signal that the **fork-side bot pass is satisfactory** - either the bot found nothing actionable, or the operator explicitly accepts/defers what it did find. `hapi-pr-create` requires this signal (or `--skip-fork-stage`) before opening the upstream PR.
