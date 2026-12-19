@@ -1921,9 +1921,19 @@ _print_queue() {
             local -a Q_CODEX_DEBT=()
             while IFS= read -r line; do
                 [[ -n "$line" ]] && Q_CODEX_DEBT+=("$line")
+            # gsub before slicing: a title carrying an embedded newline would split
+            # one PR across several lines of this list, so `.prs[:12]` could print
+            # more than 12 rows. Display-only here — the headline total comes from a
+            # separate jq on `.totals` — but it is the same shape that made
+            # hapi-pr-status report 22 unresolved threads for 11 (fixed 2026-12-19),
+            # where the count WAS derived from the lines. Sibling sweep of every
+            # `done < <(… jq …)` found this as the only other free-text interpolation;
+            # the rest are safe by construction (`jq -c` escapes newlines inside
+            # compact JSON, `@tsv` escapes \n \t \r \\, and the remainder emit
+            # numbers or labels that cannot wrap).
             done < <(printf '%s' "$_debt_json" | jq -r '
                 .prs[:12][]
-                | "#\(.number)  codex=\(.codexUnresolved)  \(.title[0:56])  \(.url)"
+                | "#\(.number)  codex=\(.codexUnresolved)  \(((.title // "") | gsub("[\r\n]+"; " "))[0:56])  \(.url)"
               ' 2>/dev/null)
             local _tot
             _tot="$(printf '%s' "$_debt_json" | jq -r '"\(.totals.withCodexDebt) PRs / \(.totals.codexThreads) threads"' 2>/dev/null || echo '?')"
