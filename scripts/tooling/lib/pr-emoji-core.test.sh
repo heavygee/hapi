@@ -187,6 +187,31 @@ eq "checks green + bot_clean + bot_major → ⚠️ not ✅" "$(emoji_of "$r")" 
 [[ "$(action_of "$r")" == *"[Major]"* ]] && PASS=$((PASS + 1)) \
     || { echo "FAIL: green+major action should mention [Major] (got: $(action_of "$r"))" >&2; FAIL=$((FAIL + 1)); }
 
+# A [Major] with NO open threads is a different state from one with open threads,
+# and the chip has to say which. On tiann/hapi#2983 all 94 threads were resolved
+# with stated reasons, CI was 9/9 and merge CLEAN, yet the action read "address
+# bot [Major] findings" — the same glyph and the same sentence a PR with live
+# Majors gets, which is what an operator prices a promote from.
+# Asserts the PROPERTY (the two states differ, and the no-threads one does not
+# read as open work) rather than the literal wording, so a reword cannot quietly
+# collapse them back together.
+r="$(pec_decide_emoji 1 0 0 1 0 1 0 1 1 1 0 0)"
+eq "major + 0 open threads → still ⚠️" "$(emoji_of "$r")" "⚠️"
+_a_nothreads="$(action_of "$r")"
+r="$(pec_decide_emoji 1 0 0 1 0 1 2 1 1 1 0 0)"
+eq "major + 2 open threads → ⚠️" "$(emoji_of "$r")" "⚠️"
+_a_threads="$(action_of "$r")"
+[[ "$_a_nothreads" != "$_a_threads" ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: major action must differ between 0 open threads and 2 (both: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+[[ "$_a_nothreads" != *"address bot [Major] findings"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: with 0 open threads the action must not read as open work (got: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+[[ "$_a_threads" == *"address bot [Major] findings"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: with open threads the action should still say address (got: $_a_threads)" >&2; FAIL=$((FAIL + 1)); }
+# It must NOT claim the findings were dispositioned: threads_n==0 also covers a
+# [Major] that never had an inline thread, where nothing was answered at all.
+[[ "$_a_nothreads" != *"dispositioned"* ]] && PASS=$((PASS + 1)) \
+    || { echo "FAIL: action must not assert a disposition it cannot verify (got: $_a_nothreads)" >&2; FAIL=$((FAIL + 1)); }
+
 # Open threads block green even when CI/bot look clean.
 r="$(pec_decide_emoji 1 0 0 1 0 1 2 1 0 0 0 0)"
 eq "checks green + 2 threads → ⚠️" "$(emoji_of "$r")" "⚠️"

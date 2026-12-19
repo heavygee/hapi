@@ -747,9 +747,32 @@ pec_decide_emoji() {
     fi
     [[ "$threads_n" -gt 0 ]] 2>/dev/null && parts+=("resolve ${threads_n} open thread(s)")
     [[ "$threads_n" -lt 0 ]] 2>/dev/null && parts+=("thread count unavailable (retry)")
+
+    # "address bot [Major] findings" reads as OPEN WORK, and it fired whether or
+    # not any thread was still open. On tiann/hapi#2983 every one of 94 threads
+    # was resolved with a stated reason — two documented residuals with boundary
+    # tests, one fixed and cited — CI 9/9, mergeable CLEAN, and the same verdict
+    # recorded "Requirement — Pass". The chip still said "address bot [Major]
+    # findings", which is the same glyph and the same sentence a PR with live
+    # Majors gets. An operator pricing a promote across three PRs reads that
+    # first, and the difference between the two states is the whole decision.
+    #
+    # DELIBERATELY NOT CLAIMING "dispositioned". threads_n == 0 means "no
+    # actionable unresolved threads", which is NOT the same as "every finding was
+    # answered": a [Major] can sit in a review summary with no inline thread at
+    # all, in which case nothing was dispositioned and zero is the honest count.
+    # So this reports the two measured facts side by side and leaves the
+    # inference to the reader, rather than asserting a disposition the chip
+    # cannot verify. Same discipline as the tip-attribution gap filed alongside
+    # it: a record presented as current state needs its provenance attached.
+    local _major_part="address bot [Major] findings"
+    if [[ "$threads_n" == "0" ]]; then
+        _major_part="bot [Major] in verdict, no open threads — re-review this tip or attest"
+    fi
+
     if [[ "$bot_clean" == "0" ]]; then
         if [[ "$bot_major_actionable" == "1" ]]; then
-            parts+=("address bot [Major] findings")
+            parts+=("$_major_part")
         elif [[ "$checks_pending" == "1" && "$threads_n" == "0" && "$review_changes" != "1" ]]; then
             : # receiving — skip sticky body-grep bot nag until pr-review finishes
         elif [[ "$bot_stale" == "1" ]]; then
@@ -766,7 +789,7 @@ pec_decide_emoji() {
     elif [[ "$bot_major_actionable" == "1" ]]; then
         # bot_clean lied (e.g. Questions "- None." matched a global clean regex)
         # while [Major] findings remain — still surface the Major.
-        parts+=("address bot [Major] findings")
+        parts+=("$_major_part")
     fi
 
     local emoji action
