@@ -98,6 +98,46 @@ directory contains.
 Compounding it: hourly dumps are published **uncompressed** at ~4.9G, while the
 same data gzips to ~2.6G. `KEEP_HOURLY=3` alone is therefore ~15G of the 20G cap.
 
+### Correction: the foreign producer is not the only cause (measured 01:50Z)
+
+The diagnosis above blames the unmanaged `hapi-homelab-pull-*` files for making
+the 20G cap unreachable. That is true but incomplete, and the incomplete half
+matters because it means fixing ownership alone would not fix this.
+
+Measured after one successful run plus the 01:15 timer:
+
+```
+hapi-guest-20261211201501.db.gz   2535M
+hapi-guest-20261218081500.db.gz   2685M
+hapi-guest-20261218091500.db.gz   2686M
+hapi-guest-20261218101501.db      4919M
+hapi-guest-20261219004351.db      4980M
+hapi-guest-20261219011500.db      4982M   <- hapi-guest-latest.db
+                          total  22787M  = 22.8G
+```
+
+**The files the prune *does* manage already exceed its own 20G cap**, with no
+foreign file counted. `KEEP_HOURLY=3 + KEEP_DAILY=3 + KEEP_WEEKLY=2` retains up
+to **8** dumps; at ~4.9G uncompressed that is 20–40G against a 20G cap. The
+retention policy and `MAX_DIR_GB` are mutually inconsistent by construction.
+
+So option **(c)** — gzip at publish time — is not merely "the smallest change";
+it is **necessary**. At ~2.6G compressed, 8 retained dumps come to ~21G, which
+is still at the cap, so the keep-counts need lowering too. Options (a) and (b)
+reassign ownership of ~12.5G and leave this intact.
+
+### "Fixed" lasted exactly one cycle
+
+The backup was verified working at 00:43Z (`Result=success`, `ExecMainStatus=0`,
+fresh dump published). The 01:15Z timer then ran too, and the two new dumps
+consumed ~9.9G, putting `/work` at **20G free against the 25G floor** — so the
+next hourly refuses again. Compressing the two non-latest dumps buys it back.
+
+**Each manual rescue buys roughly two hours.** Recording that explicitly because
+"backup fixed, verified by running it" was true when written and false 32
+minutes later, and a reader who sees only the first sentence will believe the
+hourly is healthy.
+
 ### Done tonight
 
 `gzip -1` on the three older `hapi-guest-*.db` (keeping the `-latest` symlink
