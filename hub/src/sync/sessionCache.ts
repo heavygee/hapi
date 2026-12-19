@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField, type SessionBlockerResolutionHint } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MAX_EXTERNAL_REFS, MetadataSchema, SessionPatchSchema, TeamStateSchema, reconcileExternalRefs, toValidExternalRefs, trimExternalRefsToCap, upsertExternalRef } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, MuseaiOperatingMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
@@ -449,6 +449,11 @@ export class SessionCache {
      */
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
+        /**
+     * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
+     * a restart re-sweeps. Never an acknowledgement.
+     */
+    private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -641,6 +646,7 @@ export class SessionCache {
             const cached = this.sessions.get(sessionId)
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
+            this.blockerResolutionHints.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
@@ -749,6 +755,8 @@ export class SessionCache {
                     keys: stored.blockedAckKeys
                 }
                 : null,
+            // Transient advisory — survive refreshSession, never persist.
+            blockerResolutionHint: this.blockerResolutionHints.get(sessionId) ?? null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -849,6 +857,8 @@ export class SessionCache {
         }
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
             this.applyLastNotifyToCache(session, signal)
+            // Footer write — drop any prior resolution advisory for this session.
+            this.clearBlockerResolutionHint(sessionId, { emit: false })
         }
     }
 
@@ -927,6 +937,8 @@ export class SessionCache {
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
+        // Operator ack disposes the advisory (#2966).
+        this.clearBlockerResolutionHint(sessionId, { emit: false })
         // Read the revision BACK from the row rather than inventing one from
         // hub-now. SQLite versions the write using the blocker's observed
         // timestamp; broadcasting a now-based revision made a later refresh
@@ -935,6 +947,41 @@ export class SessionCache {
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return ack
+    }
+
+    /**
+     * Publish a list-adjacent advisory that the cited blocker appears resolved.
+     * Does NOT acknowledge — the session stays blocked until the operator
+     * dismisses via the existing blocked-ack path (#2966).
+     */
+    setBlockerResolutionHint(
+        sessionId: string,
+        hint: SessionBlockerResolutionHint
+    ): SessionBlockerResolutionHint | null {
+        const session = this.sessions.get(sessionId)
+        if (!session) return null
+        this.blockerResolutionHints.set(sessionId, hint)
+        session.blockerResolutionHint = hint
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        return hint
+    }
+
+    /**
+     * Drop a published advisory. Used when the footer changes, the session
+     * leaves blocked, or the operator acknowledges.
+     */
+    clearBlockerResolutionHint(
+        sessionId: string,
+        options?: { emit?: boolean }
+    ): void {
+        const had = this.blockerResolutionHints.delete(sessionId)
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (session.blockerResolutionHint == null && !had) return
+        session.blockerResolutionHint = null
+        if (options?.emit !== false) {
+            this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        }
     }
 
     /**
@@ -1032,6 +1079,9 @@ export class SessionCache {
         signal: { status: string; at: number; note: string | null } | null
     ): void {
         session.lastNotify = signal
+        if (!signal) {
+            this.clearBlockerResolutionHint(session.id, { emit: false })
+        }
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.

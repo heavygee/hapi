@@ -12,6 +12,7 @@ import {
     type WorkGraphEventCreate,
     isBlockedNotifyStatus,
     normalizeNotifyStatus,
+    clampNotifyNote,
     pickNotifyNote,
     type SessionNotifySignal
 } from '@hapi/protocol'
@@ -837,11 +838,94 @@ export function extractSessionNotifySignal(
         return null
     }
 
+    const blocked = isBlockedNotifyStatus(status)
     return {
         status,
         at: ts,
-        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
+        note: blocked ? pickNotifyNote(notify) : null
     }
+}
+
+/**
+ * True when a transcript footer could have produced the stored display note.
+ *
+ * Accepts the current joined pickNotifyNote form and the legacy action-first /
+ * summary-only forms (pre-upgrade notes stored only `action` even when
+ * `summary` existed). Matching a legacy single-field note recovers both
+ * original fields — that is not ambiguity.
+ */
+function footerMatchesStoredDisplayNote(
+    footer: NotifySummary,
+    expectedNote: string
+): boolean {
+    const picked = pickNotifyNote(footer)
+    if (picked != null && picked.trim() === expectedNote) return true
+    const action = clampNotifyNote(footer.action)
+    if (action != null && action.trim() === expectedNote) return true
+    const summary = clampNotifyNote(footer.summary)
+    if (summary != null && summary.trim() === expectedNote) return true
+    return false
+}
+
+/**
+ * Find the transcript message that produced the session's current notify
+ * footer and return its original {@link NotifySummary} fields (#2966 Approach).
+ *
+ * Matching is status + authorship `at` first. When the stored display note is
+ * available, it narrows the source after a Codex Desktop merge can append a
+ * second footer that shares status+at with the retained unresolved one.
+ * When multiple matches still disagree on original fields, return null
+ * (fail closed) rather than guessing. A legacy action-only note that matches
+ * exactly one footer's action is not ambiguity — recover that row's fields.
+ */
+export function findMatchingNotifySummaryInMessages(
+    messages: ReadonlyArray<{ id?: string; content: unknown; createdAt: number }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
+): NotifySummary | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    const matches: NotifySummary[] = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (!message) continue
+        if (
+            options?.excludeMessageIds
+            && message.id
+            && options.excludeMessageIds.has(message.id)
+        ) continue
+        if (message.createdAt !== notify.at) continue
+        // Reuse the same eligibility gates as list chrome / ledger ingest.
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        matches.push(footer)
+    }
+    if (matches.length === 0) return null
+
+    let candidates = matches
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    if (expectedNote.length > 0) {
+        const noteMatched = matches.filter((footer) =>
+            footerMatchesStoredDisplayNote(footer, expectedNote)
+        )
+        // Stored note available but no transcript row reproduces it → ambiguous.
+        if (noteMatched.length === 0) return null
+        candidates = noteMatched
+    }
+
+    const fingerprints = new Set(
+        candidates.map((footer) => `${footer.action ?? ''}\0${footer.summary ?? ''}`)
+    )
+    if (fingerprints.size > 1) return null
+    return candidates[0] ?? null
 }
 
 /**
