@@ -20,8 +20,12 @@
 # tool descriptions. The merge does not conflict on the function body, so soup
 # keeps its long helper — but it DOES import upstream's two tests for the short
 # form ('keeps inspect-only output identical…', 'appends short pointers only…'),
-# which then fail against the long helper. Those two tests are the only thing
-# forcing the rewrite.
+# which then fail against the long helper. FOUR of upstream's five tests for this
+# helper assert the short form and are removed here; the fifth ('keeps the
+# not-a-file guard when peer tools are disabled') is architecture-neutral, passes
+# against the long helper, and stays. Dropping 4-of-5 upstream tests for one
+# function is a loud signal on purpose: it is the size of the divergence, and it
+# is why the architecture question below is the operator's and not mine.
 #
 # THE FORK HAS ALREADY DECIDED THIS, IN WRITING. cli/src/claude/utils/
 # systemPrompt.peerTools.test.ts carries a note from absorb 9a4822484 about the
@@ -64,7 +68,28 @@ diff --git a/shared/src/sessionCitation.ts b/shared/src/sessionCitation.ts
      if (tools.pingTool) {
 --- a/shared/src/sessionCitation.test.ts
 +++ b/shared/src/sessionCitation.test.ts
-@@ -130,32 +130,6 @@
+@@ -109,53 +109,12 @@
+ describe('buildSessionCitationSteerInstruction', () => {
+     const text = buildSessionCitationSteerInstruction({ inspectTool: 'mcp__hapi__inspect_peer' })
+ 
+-    it('explains citations, names the inspect tool, and limits who may be messaged', () => {
+-        expect(text).toContain('/sessions/<id>')
+-        expect(text).toContain('not a file')
+-        expect(text).toContain('mcp__hapi__inspect_peer')
+-        expect(text).toContain(PEER_CONTACT_SUMMARY)
+-    })
+-
+-    it('leaves usage rules to the tool descriptions', () => {
+-        expect(text.length).toBeLessThanOrEqual(300)
+-        expect(SESSION_CITATION_DISABLED_STEER.length).toBeLessThanOrEqual(300)
+-        expect(text).not.toContain(PEER_CONTACT_RULE)
+-        expect(text).not.toContain('deliveryMode')
+-        expect(text).not.toContain('wake')
+-    })
+-
+     it('keeps the not-a-file guard when peer tools are disabled', () => {
+         expect(SESSION_CITATION_DISABLED_STEER).toContain('not a file')
+         expect(SESSION_CITATION_DISABLED_STEER).toContain('are disabled on this machine')
          expect(SESSION_CITATION_DISABLED_STEER).not.toContain(PEER_CONTACT_SUMMARY)
      })
  
