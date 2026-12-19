@@ -2369,16 +2369,32 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ f5b4ae6d9
-  # (4 commits vs ff11e9496). Verified on the composed tip: hub typecheck clean,
-  # full hub suite 3817 pass / 11 skip / 0 fail across 277 files, and 115 pass on
-  # the layer's own three files — the same count the author measures on their
-  # upstream-based branch, which is the signal their shape landed intact.
+  # UPDATED 2026-12-18: re-thinned onto live soup tip 631215df7 as
+  # driver/2966-blocker-resolution @ 1d0d8ef96 (1 commit / 34 files) from PR tip
+  # 91bb2e302 — SCHEMA 43 created_at index + nfs restart-inheritance gate.
+  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ 9d9446d16
+  # (earlier: f5b4ae6d9). Re-thin after dogfood bump.
+  # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose+hub
+  # restart stamps live /var/lib/hapi/hapi.db. If this layer is later dropped and
+  # the hub returns to SCHEMA_VERSION 42, the store refuses a newer DB unless
+  # unstamped. Rollback (documented at hub/src/store/index.ts migrateFromV42ToV43):
+  #   DROP INDEX IF EXISTS idx_messages_session_created_at; PRAGMA user_version = 42;
+  # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
-  - branch: driver/2966-blocker-resolution
-    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
-    sentinel_path: hub/src/sync/blockerResolution.ts
+
+  # HELD OUT 2026-12-18T23:47Z by tooling/meta — re-thin at 1d0d8ef96 (23:25:49Z)
+  # DROPPED the `private inactivityTimer: NodeJS.Timeout | null = null` declaration
+  # from hub/src/sync/syncEngine.ts while keeping all 7 usages, so composing it
+  # fails typecheck (TS2339 x2 at :687-688) and rolls the whole tip back — taking
+  # innocent layers with it. main has the declaration at :370; the layer's first
+  # reference is :646 with nothing above it.
+  # UNCOMMENT once the declaration is restored on the layer tip. Verify with:
+  #   git show origin/driver/2966-blocker-resolution:hub/src/sync/syncEngine.ts \
+  #     | grep -c 'private inactivityTimer'      # want 1
+  #- branch: driver/2966-blocker-resolution
+  #  sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
+  #  sentinel_path: hub/src/sync/blockerResolution.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
@@ -2488,28 +2504,52 @@ layers:
   # failures, or rows that predate the field). Write-only in this layer —
   # nothing reads the field yet; sidebar adoption is a separate, later PR.
   # PR branch (upstream/main-based, for review): fix/session-canonical-project-key.
-  # Cut from the PR's current tip 99c54fe016 (11 rounds of bot review fixes:
-  # symlink/worktree TOCTOU, filesystem-vs-git-probe design settling on
-  # git-repository-only scope, a parity-harness hermeticity fix, an env
-  # allowlist for git subprocess calls now exported and shared across four
+  # PR HEAD this thin was cut from: 8b8334804 (14 rounds of bot review fixes
+  # since the design settled: symlink/worktree TOCTOU, filesystem-vs-git-probe
+  # scope settling on git-repository-only, a parity-harness hermeticity fix,
+  # an env allowlist for git subprocess calls exported and shared across four
   # test files, two added allowlist keys (GIT_CONFIG_NOSYSTEM,
-  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule for the next
-  # candidate, a bare-repository discovery gap, and a TMPDIR-inside-a-checkout
-  # test fragility swept across both touched test files). Trial-merge onto
-  # the soup tip (66285e279) conflicted on one import line in
-  # cli/src/agent/sessionFactory.ts (soup had already consolidated
-  # getProcessStartMarker into an existing combined import from
-  # @/utils/process; this layer's version still imported it separately) —
-  # resolved by keeping the soup's consolidated import and adding
-  # discoverGitCommonDir to the existing @/utils/worktreeEnv import.
-  # Verified on the merged tip (8668f1bef): cli + hub typecheck clean;
-  # cli targeted suite (worktreeEnv/sessionFactory/isLinkedGitWorktree/
-  # buildCliArgs) 136/136 pass; hub targeted suite (sessionCache
-  # canonicalProjectKey + externalRefs merge, importLocalTranscript) 33/33
-  # pass via `bun run test` (bun:test, not vitest — hub's own runner).
+  # GIT_CEILING_DIRECTORIES) with a corrected in-tree rule, a bare-repository
+  # discovery gap, and a TMPDIR-inside-a-checkout fragility swept across both
+  # the unit test fixtures and the parity harness itself).
+  # FIRST ATTEMPT (8668f1bef, superseded): merged the PR branch onto soup
+  # directly — tip-forward refused it as a fat tip (39 commits, 1 merge, vs.
+  # a 15-file net change). Re-cut per tooling/meta's correction below.
+  # THIS THIN (8fcefd635): the PR's net diff (33 files incl. corpus) applied
+  # as one commit onto soup tip 631215df7 — no PR-branch lineage carried.
+  # One real conflict, resolved by hand: cli/src/agent/sessionFactory.ts's
+  # import of @/utils/worktreeEnv (soup had already consolidated
+  # getProcessStartMarker into an existing @/utils/process import; kept
+  # that, added discoverGitCommonDir to the worktreeEnv import). Every other
+  # touched file applied via a real three-way merge per file (base = this
+  # PR's own merge-base with upstream/main, 133b4f53a) so soup's own
+  # independent drift in those files — e.g. plain-turn's golden already
+  # differed in its allowedTools list from an unrelated layer — is
+  # preserved, not reverted; files identical to that base were taken as-is.
+  # Verified on 8fcefd635: cli + hub typecheck clean; cli targeted suite
+  # (worktreeEnv/sessionFactory/isLinkedGitWorktree/buildCliArgs) 136/136;
+  # hub targeted suite (sessionCache canonicalProjectKey + externalRefs
+  # merge, importLocalTranscript) 33/33 via `bun run test` (bun:test, not
+  # vitest — hub's own runner). The full parity integration suite timed out
+  # widely on this box at verification time (/proc/loadavg 18.79 on 8
+  # cores) — consistent with this PR's own already-documented harness
+  # non-determinism under load, not re-verified clean here; flagged rather
+  # than asserted.
   # Build-only, no schema/API changes beyond the new optional field.
   # Worktree: ~/coding/hapi/worktrees/session-canonical-project-key (PR branch),
   #           ~/coding/hapi/worktrees/session-canonical-project-key-driver (this layer).
+  #
+  # Composed does not mean served. On 2026-12-18 this layer composed cleanly
+  # (all layers, sentinel included) during a rebuild that then exited 1
+  # before the live driver HEAD swung over — a peer read the mid-rebuild
+  # working tree (grep hit, candidate HEAD) as a completed, serving state
+  # and reported it as landed; it wasn't, and a working-tree grep is exactly
+  # the check a concurrent build mutates out from under you. If the
+  # `dogfooded` 48h countdown is ever invoked for tiann/hapi#2983, the
+  # check is ancestry against the ACTUAL serving tip, not the compose log,
+  # not a layer count, not a working-tree grep:
+  #   git merge-base --is-ancestor <this-layer's-tip-sha> \
+  #     "$(git -C ~/coding/hapi/driver rev-parse HEAD)"
   - branch: driver/session-canonical-project-key
-    sentinel: minimalGitEnv
+    sentinel: export function minimalGitEnv
     sentinel_path: cli/src/utils/worktreeEnv.ts
