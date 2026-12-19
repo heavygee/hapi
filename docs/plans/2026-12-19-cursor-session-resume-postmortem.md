@@ -104,6 +104,27 @@ That is a genuine HAPI bug.
 **Still unexplained:** *why* cursor-agent uses project-local storage for some sessions and central for
 others. The links work regardless, but this is a workaround over a behaviour never pinned down.
 
+**Verifying a real reload (added 2026-12-19, after the fact).** A hub response of
+`{"type":"success"}` does **not** mean the conversation came back — cursor falls back to a fresh
+thread when the id does not resolve, and the hub still reports success. `4b0aee4a`, which I cited as
+proof that key-only auth worked, has `session/load failed` in its log: it started fresh. The honest
+test is the child log plus the store:
+
+- failure leaves explicit `session/load attempt N failed` / `session/load failed` lines;
+- a real reload logs no `session/load` line at all, leaves `cursorSessionId` unchanged, grows the
+  existing `store.db`, rewrites its `meta.json` at resume time, and creates **no** new thread dir.
+
+Checked against that bar, the named restorations are genuine reloads: `40da5da5` (531→551 MB,
+meta.json rewritten, no new dir), `d755080b`, `f29e70bc`, `e32cb14f`, `c6a436e3`. The ~900 bulk links
+make sessions *startable*; only those five are confirmed to have reloaded their thread.
+
+**The trigger on `prometheus-automation` is unidentified.** `session/load` succeeded there on
+2026-12-13 and 2026-12-14, and every attempt from 00:42 on 2026-12-19 failed — including attempts
+that predate anything I did that day. Ruled out: the residency migration (proxmox-only; this host has
+no overflow drive and no symlinks), the cursor-agent version (2026.11.22, installed 2026-11-28, which
+predates the successes), and my own auth change (the 00:42 failures came first). Something changed on
+that host between 12-14 and 12-19 and I have not found it.
+
 ---
 
 ## How I failed, and what it cost
