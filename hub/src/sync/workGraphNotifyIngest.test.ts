@@ -9,6 +9,7 @@ import {
     buildOperatorUnblockEvent,
     buildWorkAdFromNotify,
     extractSessionNotifySignal,
+    findMatchingNotifySummaryInMessages,
     ingestNotifySummaryFromMessage,
     isDeliveredOperatorReply,
     isOperatorReplyMessage,
@@ -1255,12 +1256,114 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
 
     const ts = 1_700_000_000_000
 
-    it('lowercases the status and carries the action as the operator note', () => {
+    it('lowercases the status and keeps action+summary in the operator note', () => {
         const signal = extractSessionNotifySignal(
             assistantOutput('Stuck.\nAGENT_NOTIFY_SUMMARY {"version":1,"status":"BLOCKED","action":"need prod creds","summary":"cannot deploy"}'),
             ts
         )
-        expect(signal).toEqual({ status: 'blocked', at: ts, note: 'need prod creds' })
+        // Both fields can carry distinct wait conditions for blocker-resolution
+        // (#2966) — dropping summary hid approvals behind a single-cite action.
+        expect(signal).toEqual({
+            status: 'blocked',
+            at: ts,
+            note: 'need prod creds\ncannot deploy',
+        })
+    })
+
+    it('findMatchingNotifySummaryInMessages recovers original action+summary by status+at', () => {
+        const footer = assistantOutput(
+            'Stuck.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42',
+                summary: 'Rollout also requires production approval'
+            })
+        )
+        const matched = findMatchingNotifySummaryInMessages(
+            [
+                { content: footer, createdAt: ts - 1 },
+                { content: footer, createdAt: ts }
+            ],
+            { status: 'blocked', at: ts }
+        )
+        expect(matched).toMatchObject({
+            action: 'Waiting on acme/app#42',
+            summary: 'Rollout also requires production approval'
+        })
+        expect(findMatchingNotifySummaryInMessages(
+            [{ content: footer, createdAt: ts }],
+            { status: 'blocked', at: ts + 1 }
+        )).toBeNull()
+    })
+
+    it('findMatchingNotifySummaryInMessages fails closed when same-at footers disagree', () => {
+        const retained = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#41',
+                summary: 'Still open'
+            })
+        )
+        const appended = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#99',
+                summary: 'Already closed elsewhere'
+            })
+        )
+        // No display note → ambiguous originals must not pick the appended row.
+        expect(findMatchingNotifySummaryInMessages(
+            [
+                { content: retained, createdAt: ts },
+                { content: appended, createdAt: ts }
+            ],
+            { status: 'blocked', at: ts }
+        )).toBeNull()
+
+        // Stored note narrows to the retained unresolved footer.
+        expect(findMatchingNotifySummaryInMessages(
+            [
+                { content: retained, createdAt: ts },
+                { content: appended, createdAt: ts }
+            ],
+            {
+                status: 'blocked',
+                at: ts,
+                note: 'Waiting on acme/app#41\nStill open'
+            }
+        )).toMatchObject({
+            action: 'Waiting on acme/app#41',
+            summary: 'Still open'
+        })
+    })
+
+    it('findMatchingNotifySummaryInMessages admits legacy action-only display notes', () => {
+        // Pre-upgrade pickNotifyNote stored action alone even when summary existed.
+        const footer = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42',
+                summary: 'PR must be merged.'
+            })
+        )
+        expect(findMatchingNotifySummaryInMessages(
+            [{ content: footer, createdAt: ts }],
+            {
+                status: 'blocked',
+                at: ts,
+                note: 'Waiting on acme/app#42'
+            }
+        )).toMatchObject({
+            action: 'Waiting on acme/app#42',
+            summary: 'PR must be merged.'
+        })
     })
 
     it('falls back to summary when the footer carries no action', () => {
@@ -1268,7 +1371,11 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"stalled","summary":"waiting on review"}'),
             ts
         )
-        expect(signal).toEqual({ status: 'stalled', at: ts, note: 'waiting on review' })
+        expect(signal).toEqual({
+            status: 'stalled',
+            at: ts,
+            note: 'waiting on review',
+        })
     })
 
     it('keeps non-blocking statuses but stores no note for them', () => {
