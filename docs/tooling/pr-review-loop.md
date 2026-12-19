@@ -380,6 +380,21 @@ variant of the same objection. Eleven rounds of `#2740` were exactly that.
 
 ---
 
+## Counts are for description; verdicts are for decisions
+
+> **Any gate keyed on a finding COUNT is non-deterministic across resamples. Key on the reviewer's stated verdict instead.**
+
+A resample of `tiann/hapi#2967` moved the finding count **9 Minor → 10 Minor on byte-identical code**. No commit, no edit — the reviewer simply looked again. So a predicate of the form "findings > 0 ⇒ not clean" can flip between two reads of the same tree, which is the definition of a gate you cannot trust.
+
+This is why `**✅ All stages passed** (9 Minor)` is a pass and `**⚠️ Needs changes** (1 Major)` is not, *regardless of either number*. The verdict is the reviewer's judgement; the counts describe what they saw while forming it.
+
+Two consequences already realised:
+
+- `hapi-pr-status` gate 3 keyed on findings-count and reported a Ready PR as ❌ — fixed 2026-12-19 (`247fb7253`) by asking the structured parser for `verdict`/`clean` instead. That fix was made because the predicate was wrong on its own terms, and is **incidentally immune** to the drift above.
+- The PR chip carried findings without saying what happened to them — see `heavygee/hapi#398`.
+
+Generalisation credited to the PR watcher.
+
 ## `codex-review:pass` is eventually consistent — read the verdict, not the label
 
 **The authoritative source is the tip-matched verdict. The label is a snapshot and has a recurring false-negative window.** The connector removes `codex-review:pass` when a resample starts and restores it when the resample finishes, so a passing PR carries no pass label for the duration — with no code change anywhere.
