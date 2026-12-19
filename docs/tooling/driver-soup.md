@@ -1308,6 +1308,60 @@ subject-identical by construction. Comparing tips by commit message concludes
 they are the same tree; only the SHA and `merge-base --is-ancestor` distinguish
 them. Found by the PR watcher, who nearly mis-ranked them on it.
 
+**Three in one night, not two.** The next rebuild promoted `b26227b7b` — same
+subject again. So `631215df7`, `227f40890` and `b26227b7b` are three distinct
+trees over ~2.5 hours carrying one message. `73-web-tests-soup-align.patch` is
+simply the last heal applied in each run, so it names every tip it touches. **Any
+log line, status file, or chip quoting a soup tip by subject is ambiguous across
+the whole evening**, not just between an unlucky pair.
+
+### `git rev-parse <ref>:<path>` echoes its argument when the path is missing
+
+Chasing whether composition had touched a failing test, this loop reported
+`DIFFERS`:
+
+```bash
+a=$(git rev-parse 631215df7:$f 2>/dev/null)
+b=$(git rev-parse b26227b7b:$f 2>/dev/null)
+[ "$a" = "$b" ] && echo IDENTICAL || echo "DIFFERS ${a:0:8} vs ${b:0:8}"
+```
+
+The path **did not exist in either tip**. `git rev-parse` printed the literal
+argument to stdout (`631215df7:cli/src/...`) and the `fatal:` to stderr, which
+`2>/dev/null` discarded. Two different literal strings compare unequal, so
+*absent from both* was reported as *differs between them* — and it even printed
+plausible 8-char prefixes, because both strings start with their own ref.
+
+**One predicate standing in for two facts again:** `$a != $b` cannot tell
+"different content" from "both lookups failed". The fix is to require success,
+not just difference:
+
+```bash
+a=$(git rev-parse --verify -q "631215df7:$f") || { echo "ABSENT at live"; continue; }
+b=$(git rev-parse --verify -q "b26227b7b:$f") || { echo "ABSENT at composed"; continue; }
+```
+
+This nearly sent the wrong answer out: *"the file under test differs between the
+tips"* was about to become *"composition changed the code under test"*, when the
+real subject was a different file entirely (`cli/src/utils/process.ts`, imported
+as `./process`) and was byte-identical at `1476bba75`. **Confirm the path exists
+before comparing it**, and confirm you are comparing the file the test actually
+imports rather than the file its name suggests.
+
+### A load-induced timeout rolls back a clean tip
+
+`b26227b7b` typechecked clean, passed its sentinel check, and passed 7318 tests.
+It was rolled back by **one** failure: `windowsProcessTree.pwsh.test.ts` timing
+out at vitest's 5000ms default after 7820ms, on a box at load 13.98. The test
+spawns **real `/usr/bin/pwsh`**, whose .NET startup has no margin inside 5s on a
+busy host.
+
+Filed as `heavygee/hapi#396` with an explicit-timeout fix rather than a
+quarantine entry — it is not a race, it is a deterministic function of machine
+load, which quarantine would hide rather than express. Note the self-inflicted
+part: a `gzip` reclaiming backup space was contributing to that load average, so
+**don't run disk-heavy housekeeping during a `--verify` remat.**
+
 **Corollary for "did it land":** a compose log saying `Driver HEAD: <sha>` is a
 record of the step, not its outcome. Verify with
 `git -C <driver> rev-parse HEAD` plus
