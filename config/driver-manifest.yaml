@@ -2358,32 +2358,27 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # UPDATED 2026-12-19: re-thinned onto live soup tip 3aca7c1b6 as
-  # driver/2966-blocker-resolution @ 4dff1db95 (1 commit / 41 files).
-  # PR HEAD this thin was cut from: 9f578ecdb (advisory pivot + identity carve;
-  # nfs/sourceKey/rewind live on sibling PR #2999, not this layer).
-  # PREVIOUS THIN for history: 1d0d8ef96 (held out — graft dropped
-  # inactivityTimer and duplicated MetadataSchema). Earlier: 9d9446d16.
-  # NOTE: commenting out the latest thin did NOT remove the feature from soup —
-  # 9d9446d16 (auto-ack cut) remained an ancestor of 3aca7c1b6. This thin
-  # replaces that stale cut with the advisory tip.
+  # UPDATED 2026-12-19 (re-cut): driver/2966-blocker-resolution @ fe9663f37
+  # (1 commit / 9 files) onto live soup tip 415f5d8c8.
+  # PR HEAD this thin was cut from: 03b20fb2a (Majors: hint clear before
+  # footer publish, reopen clears stale hints, frozen bulk-dismiss targets).
+  # PREVIOUS THIN 4dff1db95 was cut from 9f578ecdb onto 3aca7c1b6 and composed
+  # into 415f5d8c8 — one commit stale vs PR HEAD (missing the bulk-dismiss
+  # freeze). Re-cut so dogfood matches the PR tip; cut-from SHA is the proof
+  # a version-unique sentinel cannot provide (#394).
+  # Earlier history: 1d0d8ef96 (held out), 9d9446d16 (auto-ack ancestor).
   # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose of
-  # THIS layer is what stamps the live DB; a hub restart of the current 42 tip
-  # does not. Advisory probe recovery still calls getMessagesByCreatedAt, so
-  # v43 stays on #2967 even after the identity carve. Rollback:
+  # THIS layer is what stamps the live DB. Advisory probe recovery still calls
+  # getMessagesByCreatedAt, so v43 stays on #2967 even after the identity carve.
+  # Rollback:
   #   DROP INDEX IF EXISTS idx_messages_session_created_at; PRAGMA user_version = 42;
   # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
-  # Fat-tip gate: 41 files vs merge-base (max 40). Tip-forward will SKIP unless
-  # Meta sets HAPI_REMAT_ABSORB_FAT=1 for this absorb. 1 non-merge commit.
-  # Graft gates on 4dff1db95:
+  # Fat-tip: 9 files vs merge-base (under max 40). 1 non-merge commit.
+  # Graft gates on fe9663f37:
   #   MetadataSchema.*@hapi/protocol/schemas → 1
-  #   private inactivityTimer → 1
-  # Sentinel is blockerResolutionHint, NOT BLOCKER_RESOLUTION_MAX_PER_TICK:
-  # the latter is already on soup via the stale auto-ack ancestor 9d9446d16,
-  # so a fat-tip skip (41 files > max 40) would compose green while soup
-  # kept serving pre-pivot auto-clear. Hint is 0 on 3aca7c1b6 and present
-  # only on this thin — a skip becomes a visible miss.
-  # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
+  #   frozenTargets / bulkDismissSnapshot present (bulk-dismiss freeze)
+  # Sentinel is blockerResolutionHint — unique to the advisory cut (0 on a tip
+  # without this layer). ORDER MATTERS: AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
   - branch: driver/2966-blocker-resolution
