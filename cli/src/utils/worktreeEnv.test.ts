@@ -348,17 +348,23 @@ describe('discoverGitCommonDir', () => {
         }
     });
 
-    it('resolves a bare repository — no .git entry anywhere, but the directory is itself the repository', () => {
+    it('omits the key for a bare repository — no .git entry anywhere, and bare-repository detection is deliberately out of scope', () => {
         // A bare repo (`git init --bare`) has no working tree and no `.git`
         // entry at all: HEAD, objects, and refs sit directly inside it.
-        // Confirmed directly: `git rev-parse --git-common-dir` run from
-        // inside one returns `.`, and real git recognizes this without
-        // GIT_DIR ever being set — a `.git`-entry-only filesystem check
-        // would otherwise treat this the same as a plain, non-git folder.
+        // An earlier version of this mechanism detected this shape
+        // explicitly (its own structural pre-scan plus a second
+        // git-based semantic validation step). Removed on review: that
+        // detection guarded no wrong-key escape of its own — unlike the
+        // ceiling mechanism and the `commondir`-redirect validation,
+        // which each guard a separately repro'd case where discovery
+        // resolves *confidently to the wrong repository* — so its
+        // absence costs a capability, not correctness. A bare-repo
+        // session directory now takes the same safe, truthful omission
+        // path as any other unresolved directory.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
-        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
+        expect(discoverGitCommonDir(bareDir)).toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
@@ -611,10 +617,16 @@ describe('discoverGitCommonDir', () => {
         const fakeGitPath = join(fakeGitDir, 'git');
         writeFileSync(fakeGitPath, [
             '#!/bin/sh',
-            `if [ "$GIT_CEILING_DIRECTORIES" != "${expectedCeiling}" ]; then`,
+            // Contains, not equals: discoverGitCommonDir now appends its
+            // own discovery-candidate-derived ceiling (see
+            // withDiscoveryCeiling) to whatever the operator already set,
+            // rather than replacing it — so the operator's own value
+            // survives as one entry in a colon-separated list, not the
+            // whole value.
+            `case ":$GIT_CEILING_DIRECTORIES:" in *":${expectedCeiling}:"*) ;; *)`,
             '    echo "fatal: simulated dubious ownership (GIT_CEILING_DIRECTORIES not forwarded)" >&2',
             '    exit 128',
-            'fi',
+            ';; esac',
             `exec "${realGitPath}" "$@"`,
             ''
         ].join('\n'));
@@ -637,12 +649,159 @@ describe('discoverGitCommonDir', () => {
         // checkout with two disagreeing keys if this one instead fell
         // back to realpath(directory). lstatSync (which doesn't follow
         // the symlink) detects the entry regardless of whether its
-        // target currently resolves, so this correctly lands in the
-        // "found, but git itself fails" branch instead of "not found".
+        // target currently resolves; the walk then checks the symlink's
+        // own reachability directly and lands on "indeterminate" (omit)
+        // without ever needing to ask git at all.
         const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
         symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
 
         expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than inheriting the enclosing repository\'s key, when a nested checkout\'s own .git symlink is dangling', () => {
+        // The case the standalone test above can't exercise: a directory
+        // nested inside another, real repository, whose own .git symlink
+        // is currently dangling. Confirmed by direct repro against real
+        // git before trusting it here: `git rev-parse --git-common-dir`
+        // run from inside a nested checkout with a dangling .git symlink
+        // does NOT fail — git's own setup code treats the failed stat as
+        // nonfatal and keeps walking upward, succeeding with the
+        // *enclosing* repository's common dir instead. Without the
+        // reachability check added alongside this test, this directory
+        // would get a present, wrong key (the outer repo's) instead of
+        // omitting — exactly the "two disagreeing keys for one directory"
+        // shape this whole mechanism exists to avoid, just reached via a
+        // dangling symlink instead of a git-init transition.
+        const outerRepo = tempDir('hapi-worktreeEnv-nesteddangle-outer-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        symlinkSync(join(nestedDir, 'nonexistent-gitdir-target'), join(nestedDir, '.git'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when a nested checkout\'s own .git directory is missing HEAD', () => {
+        // A different way a `.git` entry can exist and still be invalid in
+        // a way git's own discovery doesn't treat as fatal: a real .git
+        // *directory* (not a symlink — the dangling-symlink test above
+        // can't exercise this) that's missing HEAD, e.g. after a partial
+        // restore. Confirmed by direct repro against real git before
+        // trusting it: deleting a nested checkout's own .git/HEAD and
+        // running `git rev-parse --git-common-dir` from inside it does NOT
+        // fail — it succeeds with the ENCLOSING repository's common dir.
+        // The filesystem pre-scan alone can't catch this (the .git entry
+        // genuinely exists as a directory), so this is specifically
+        // exercising withDiscoveryCeiling fencing the git subprocess at
+        // the directory the pre-scan found, not the symlink-specific check
+        // above.
+        const outerRepo = tempDir('hapi-worktreeEnv-nestedincomplete-outer-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        git(nestedDir, ['init', '-q']);
+        rmSync(join(nestedDir, '.git', 'HEAD'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than trusting an unvalidated result, when a broken nested checkout sits under a colon-bearing parent', () => {
+        // A colon is a valid POSIX filename character. If the outer
+        // checkout's own directory name contains one, the ceiling this
+        // mechanism would otherwise set (that directory's path) can't be
+        // represented as a single GIT_CEILING_DIRECTORIES entry at all —
+        // git splits the env var on the identical delimiter, so a plain
+        // ceiling attempt silently stops constraining anything. Rather
+        // than omit unconditionally (see the two tests below for why that
+        // would be an overreaction), the fallback here validates the
+        // unfenced result against what the nested checkout's own entry
+        // would resolve to if valid — and since its .git directory is
+        // missing HEAD, it doesn't match, so this correctly omits rather
+        // than trusting the outer repo's identity that git fell through
+        // to. Confirmed by direct repro before trusting it: with a
+        // colon-bearing outer directory, git's unfenced walk from the
+        // nested checkout resolves the outer repo's identity, which the
+        // validation here correctly recognizes as not belonging to the
+        // nested directory.
+        const outerRepo = tempDir('hapi-worktreeEnv-coloncheckout-outer:name-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        git(nestedDir, ['init', '-q']);
+        rmSync(join(nestedDir, '.git', 'HEAD'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('still resolves a healthy checkout under a colon-bearing parent, rather than omitting a present key for no reason', () => {
+        // The overreaction the validation fallback exists to avoid: an
+        // unconditional omission whenever the ceiling can't be
+        // represented would lose a perfectly good key for every checkout
+        // that happens to live under a colon-bearing directory, not just
+        // the broken ones the ceiling exists to protect against. The
+        // colon must be in the checkout's own *parent* — that's what
+        // becomes the (unrepresentable) ceiling value — not the checkout
+        // directory itself, which is where gitEntry.at lands and plays no
+        // part in the delimiter check. The checkout's own .git is
+        // entirely valid, so the unfenced probe's result matches what's
+        // expected and is trusted directly.
+        const colonParent = tempDir('hapi-worktreeEnv-coloncheckout-healthy-parent:name-');
+        const repoRoot = join(colonParent, 'repo');
+        mkdirSync(repoRoot);
+        initGitRepo(repoRoot);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('still resolves a linked worktree under a colon-bearing primary checkout, rather than omitting a present key for no reason', () => {
+        // The `.git` entry here is a *file* (a worktree pointer), not a
+        // directory candidate — this shape was never at risk from
+        // the escape the ceiling guards against (an invalid worktree
+        // pointer fails loudly on its own), so the fallback trusts its
+        // unfenced result directly rather than attempting the
+        // directory validation that wouldn't apply to it anyway.
+        // gitEntry.at for a worktree session is the *worktree* directory
+        // itself (where its own .git file lives), not the primary
+        // checkout — so the colon has to sit in the worktree's own
+        // parent for the ceiling computation to land on it.
+        const repoRoot = tempDir('hapi-worktreeEnv-coloncheckout-primary-');
+        initGitRepo(repoRoot);
+        const colonWorktreeContainer = tempDir('hapi-worktreeEnv-coloncheckout-wtcontainer:name-');
+        const worktreeDir = join(colonWorktreeContainer, 'feat');
+        git(repoRoot, ['worktree', 'add', '-b', 'feat', worktreeDir]);
+
+        expect(discoverGitCommonDir(worktreeDir)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('still resolves a checkout whose own .git directory redirects to a separate common directory, under a colon-bearing parent', () => {
+        // A `.git` *directory* (unlike the worktree-pointer *file* shape
+        // covered above) can carry its own `commondir` file redirecting
+        // the shared object store elsewhere — not only the
+        // `.git/worktrees/<name>/commondir` shape a linked worktree uses
+        // internally, but one sitting directly at a checkout's top-level
+        // `.git`. When that happens, `--git-common-dir`'s CORRECT
+        // answer is the redirected location, not `gitEntry.at/.git` —
+        // confirmed by direct repro before trusting it. Comparing
+        // `--git-common-dir`'s result directly against `gitEntry.at/.git`
+        // (an earlier version of this fallback) would reject this exactly
+        // as if git had escaped upward, losing a present, valid key for
+        // no reason — the same overreaction the two healthy-checkout
+        // tests above guard against, but for this entry kind
+        // specifically. The validation fix uses a *separate* probe,
+        // `--absolute-git-dir`, to confirm no escape happened, then
+        // trusts `--git-common-dir`'s (possibly redirected) answer rather
+        // than the validation target itself.
+        const colonParent = tempDir('hapi-worktreeEnv-commondir-redirect-parent:name-');
+        const sharedStore = join(colonParent, 'shared-store');
+        mkdirSync(sharedStore);
+        git(sharedStore, ['init', '-q', '--bare']);
+        const checkoutRoot = join(colonParent, 'checkout');
+        const dotGit = join(checkoutRoot, '.git');
+        mkdirSync(dotGit, { recursive: true });
+        writeFileSync(join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(join(dotGit, 'commondir'), `${sharedStore}\n`);
+
+        expect(discoverGitCommonDir(checkoutRoot)).toBe(realpathSync(sharedStore));
     });
 
     it.skipIf(process.platform === 'win32')('treats a directory on a separate filesystem as not-a-repo rather than deferring to an unrelated ancestor repo across the mount boundary', () => {
