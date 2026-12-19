@@ -342,6 +342,41 @@ pec_sha_tip_match() {
 # every PR not-clean and make gate 4 unpassable. A gate that never passes gets
 # worked around, which is worse than one that is strict. The demonstrated hole is
 # closed either way, because zh verdicts ARE parsed.
+# pec_bot_verdict_clean BODY → 0 when the structured parser says this verdict
+# both PARSED and is CLEAN. Exit 1 on reject, on an unparseable body, or when
+# node / the parser is unavailable.
+#
+# NOT the negation of pec_bot_verdict_rejects. That helper returns 1 for BOTH
+# "pass" and "unparsed" — deliberately, per the note above — so
+# `! pec_bot_verdict_rejects` would score a body the parser could not read as
+# clean, i.e. fail OPEN on exactly the input you know least about. Gating on
+# parseOk is what keeps this one fail-CLOSED. The two helpers therefore lean the
+# same way (toward "not clean") from opposite directions, which is the point.
+#
+# Prefer this over grepping a body for English clean-phrases: those alternations
+# are ASCII/English-only, so a zh verdict scores zero against them regardless of
+# what it actually says.
+pec_bot_verdict_clean() {
+    local body="$1" lib_dir parser out
+    [[ -n "$body" ]] || return 1
+    lib_dir="${BASH_SOURCE[0]%/*}"
+    parser="$lib_dir/codex-verdict-parse.mjs"
+    [[ -f "$parser" ]] || return 1
+    command -v node >/dev/null 2>&1 || return 1
+    out="$(printf '%s' "$body" | HAPI_VERDICT_PARSER="$parser" node --input-type=module -e '
+        import { pathToFileURL } from "node:url";
+        const { parseCodexVerdict } = await import(pathToFileURL(process.env.HAPI_VERDICT_PARSER).href);
+        let b = "";
+        process.stdin.setEncoding("utf8");
+        for await (const c of process.stdin) b += c;
+        const r = parseCodexVerdict(b);
+        if (!r || !r.parseOk) { console.log("unparsed"); }
+        else if (r.verdict === "pass" && r.clean === true) { console.log("clean"); }
+        else { console.log("notclean"); }
+    ' 2>/dev/null)" || return 1
+    [[ "$out" == "clean" ]]
+}
+
 pec_bot_verdict_rejects() {
     local body="$1" lib_dir parser out
     [[ -n "$body" ]] || return 1
