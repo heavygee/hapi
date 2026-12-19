@@ -1,0 +1,197 @@
+# 129-steer-short-form-and-retired-wake-rule.patch
+#
+# Replaces soup's long buildSessionCitationSteerInstruction with the short form
+# from origin/main (#400, 7457d526a), and drops the five soup-era tests that
+# assert the long form.
+#
+# WHAT WAS WRONG
+#
+# The always-on steer carried a wake rule the operator retired: "set it only when
+# the user asked or the handed-off work requires that peer to act." It also
+# contradicted the line directly above it, which interpolates PEER_CONTACT_RULE —
+# already carrying both halves of current canon (reactivate-first; never wake for
+# FYI/status/done). Every session paid for both sentences, and the contradiction
+# resolved in favour of whichever one a reader hit last.
+#
+# WHY THE FIRST VERSION OF THIS HEAL WAS WRONG
+#
+# It deleted that one sentence. The real change in #400 is a REWRITE: main
+# replaced the whole helper with a one-line steer plus short tool pointers,
+# because usage rules now live in the tool descriptions rather than in the
+# always-on prompt. Deleting the sentence left soup running the retired design
+# minus one line, and main's own tests — which the merge brought in — then failed
+# against soup's implementation. The tell was the assertion
+# `expect(rich).not.toContain('deliveryMode')`: main asserts the steer does NOT
+# carry delivery-mode guidance, soup's steer did.
+#
+# Verified: 'When the user cites another HAPI session as' has 0 occurrences in
+# origin/main:shared/src/sessionCitation.ts and 1 in soup 8084bcdb3.
+#
+# WHY THE TEST REMOVALS ARE NOT "DELETING TESTS TO GO GREEN"
+#
+# All five encode the retired long-steer design, and main deleted the same five
+# when it rewrote the function. Checked by diffing it-names against
+# origin/main:shared/src/sessionCitation.test.ts. Main's own two tests for this
+# function (inspect-only output, short pointers) PASS against main's
+# implementation — which is the evidence that implementation and tests agree.
+# Coverage moved rather than vanished: the `peer tool contracts` describe asserts
+# the tool descriptions now carry PEER_CONTACT_RULE, the citation forms, and the
+# Grep/Glob/Read warning.
+#
+# WHAT IS DELIBERATELY NOT TAKEN FROM MAIN
+#
+# Not main's whole file. Soup exports two things main lacks —
+# ARCHIVE_PEER_TOOL_DESCRIPTION and extractSessionCitationLabel — so a wholesale
+# take would delete live fork features. Only the one function is replaced.
+# Separately, PING_PEER_TOOL_DESCRIPTION keeps soup's 'durable
+# metadata.agentSessionId' resolution clause grafted onto main's reactivate rule;
+# that graft is carried by rerere, not by this heal.
+#
+# WHY A HEAL AND NOT A LAYER FIX
+#
+# This is base content main has since changed, so it rides in on nearly every
+# layer cut before 7457d526a — a manifest sweep found the retired sentence in at
+# least five layer tips. There is no single owner to re-thin. It also cannot ride
+# on rerere: nothing CONFLICTS in the function body. The auto-merge silently keeps
+# soup's copy of a region main rewrote, so the repair must be post-merge.
+#
+# VERIFIED BEFORE COMMIT: shared 990 pass / 0 fail, typecheck:shared exit 0.
+#
+# RETIRE THIS HEAL when every layer tip is re-cut from a base at or after
+# 7457d526a. Check with:
+#   git grep -c 'only when the user asked' origin/<layer> -- shared/src/sessionCitation.ts
+diff --git a/shared/src/sessionCitation.test.ts b/shared/src/sessionCitation.test.ts
+index 7b8e154c1..056ac4a3c 100644
+--- a/shared/src/sessionCitation.test.ts
++++ b/shared/src/sessionCitation.test.ts
+@@ -119,77 +119,6 @@ describe('extractSessionCitationLabel', () => {
+ 
+ describe('buildSessionCitationSteerInstruction', () => {
+ 
+-    it('guides collaboration toward auto and preserves explicit modes and retry safety', () => {
+-        const text = buildSessionCitationSteerInstruction({ inspectTool: 'inspect_peer', pingTool: 'ping_peer' })
+-        expect(text).toContain(PEER_DELIVERY_MODE_DESCRIPTION)
+-        // Upstream moved this guidance to the steer instruction above and added
+-        // guards (cli startHappyServer/happyMcpStdioBridge) asserting the tool
+-        // description does NOT repeat it — every session pays for both. Documented
+-        // in ONE place; this asserts the no-duplication half.
+-        expect(PING_PEER_TOOL_DESCRIPTION).not.toContain(PEER_DELIVERY_MODE_DESCRIPTION)
+-        expect(text).toContain('auto (default)')
+-        expect(text).toContain('active turn when the target supports steering and is ready')
+-        expect(text).toContain('auto retains the same single accepted message without resending')
+-        expect(text).not.toContain('Auto currently queues for other agent flavors')
+-        expect(text).toContain('Prefer auto for routine collaboration when queueing is an acceptable fallback')
+-        expect(text).toContain('queue: explicitly defer non-urgent updates')
+-        expect(text).toContain('steer: use for important, time-sensitive findings the peer needs to know now')
+-        expect(text).toContain('not after finishing its current turn')
+-        expect(text).toContain('State why the finding matters now and what the peer should adjust')
+-        expect(text).toContain('Steer requires insertion')
+-        expect(text).toContain('does not abort the current turn or guarantee an immediate response')
+-        expect(text).toContain('do not resend automatically')
+-        expect(text).toContain('hapi ping-peer <id> <message> --delivery-mode auto')
+-    })
+-    it('mentions both citation forms and forbids local FS search', () => {
+-        const text = buildSessionCitationSteerInstruction({
+-            inspectTool: 'mcp__hapi__inspect_peer',
+-            pingTool: 'mcp__hapi__ping_peer',
+-            listPeersTool: 'mcp__hapi__list_peers',
+-        })
+-        expect(text).toContain('[title](/sessions/<id>)')
+-        expect(text).toContain('See session')
+-        expect(text).toContain('/sessions/<id>')
+-        expect(text).toContain('mcp__hapi__inspect_peer')
+-        expect(text).toContain('mcp__hapi__ping_peer')
+-        expect(text).toContain('mcp__hapi__list_peers')
+-        expect(text.toLowerCase()).toMatch(/not.*(grep|glob|filesystem|local file)/i)
+-    })
+-
+-    it('teaches spawn_peer for new peers with work and forbids stuffing remit into machine spawn', () => {
+-        const text = buildSessionCitationSteerInstruction({
+-            inspectTool: 'mcp__hapi__inspect_peer',
+-            pingTool: 'mcp__hapi__ping_peer',
+-            listPeersTool: 'mcp__hapi__list_peers',
+-            spawnTool: 'mcp__hapi__spawn_peer',
+-        })
+-        expect(text).toContain('mcp__hapi__spawn_peer')
+-        expect(text).toMatch(/spawn-peer|spawn_peer/)
+-        expect(text.toLowerCase()).toMatch(/400|reject/)
+-        expect(text.toLowerCase()).not.toMatch(/strip/)
+-    })
+-
+-    it('mentions search_peers when provided', () => {
+-        const text = buildSessionCitationSteerInstruction({
+-            inspectTool: 'mcp__hapi__inspect_peer',
+-            pingTool: 'mcp__hapi__ping_peer',
+-            listPeersTool: 'mcp__hapi__list_peers',
+-            searchPeersTool: 'mcp__hapi__search_peers',
+-        })
+-        expect(text).toContain('mcp__hapi__search_peers')
+-        expect(text).toContain('hapi search-peers')
+-    })
+-
+-    it('mentions search_content when searchContentTool is set', () => {
+-        const text = buildSessionCitationSteerInstruction({
+-            inspectTool: 'mcp__hapi__inspect_peer',
+-            pingTool: 'mcp__hapi__ping_peer',
+-            searchContentTool: 'mcp__hapi__search_content',
+-        })
+-        expect(text).toContain('mcp__hapi__search_content')
+-        expect(text).toContain('hapi search-content')
+-        expect(text).toMatch(/transcript/i)
+-    })
+ })
+ 
+ describe('SPAWN_PEER_TOOL_DESCRIPTION', () => {
+diff --git a/shared/src/sessionCitation.ts b/shared/src/sessionCitation.ts
+index 713c2bbb9..4f38e54a0 100644
+--- a/shared/src/sessionCitation.ts
++++ b/shared/src/sessionCitation.ts
+@@ -282,43 +282,21 @@ export const SESSION_CITATION_DISABLED_STEER =
+  * list MCP tools by name only). Usage rules belong in the tool descriptions.
+  */
+ export function buildSessionCitationSteerInstruction(tools: SessionCitationSteerTools): string {
+-    let text =
+-        `When the user cites another HAPI session as [title](/sessions/<id>), ` +
+-        `Copy-reference prose See session "…" (/sessions/<id>) for context, ` +
+-        `or a bare /sessions/<id>, extract that <id>. ` +
+-        `/sessions/<id> is a HAPI hub path, not a local filesystem path - do not Grep, Glob, or Read it as a file. ` +
+-        `Call "${tools.inspectTool}" with sessionIdPrefix=<id> to read metadata and recent messages; ` +
+-        `${PEER_CONTACT_RULE} ` +
+-        `An inactive peer is refused unless you pass wake=true; set it only when the user asked or the handed-off work requires that peer to act. ` +
+-        `Select deliveryMode: ${PEER_DELIVERY_MODE_DESCRIPTION} ` +
+-        `Prefer these over JWT+curl. Shell fallbacks: hapi inspect-peer <id> / hapi ping-peer <id> <message> --delivery-mode auto [--wake].`
++    let text = `${SESSION_CITATION_STEER}: read it with ${tools.inspectTool}. ${PEER_CONTACT_SUMMARY}`
+     if (tools.pingTool) {
+         text += ` Call "${tools.pingTool}" with sessionIdPrefix=<id> and a message to nudge or hand off.`
+     }
+     if (tools.listPeersTool) {
+-        text +=
+-            ` To find a specific peer without a citation, call "${tools.listPeersTool}" ` +
+-            `(active sessions on the same hub/namespace; works from runner-spawned sessions) - it is a directory, not a recipient list. ` +
+-            `Shell fallback: hapi ping-peer --list.`
++        text += ` To find a peer without a citation, call "${tools.listPeersTool}".`
+     }
+     if (tools.searchPeersTool) {
+-        text +=
+-            ` To find quiet or aged-out sessions by keyword (name/path/agentSessionId), call "${tools.searchPeersTool}" ` +
+-            `(not bounded by list_peers recency). Shell fallback: hapi search-peers <query>.`
++        text += ` To find quiet sessions by keyword, call "${tools.searchPeersTool}".`
+     }
+     if (tools.searchContentTool) {
+-        text +=
+-            ` To search transcript / tool-output text across sessions (not just name/path), call "${tools.searchContentTool}" ` +
+-            `with query=…. Prefer that over grepping ~/.claude/projects. ` +
+-            `Shell fallback: hapi search-content <query> via PATH (~/.local/bin/hapi).`
++        text += ` To search transcript text across sessions, call "${tools.searchContentTool}".`
+     }
+     if (tools.spawnTool) {
+-        text +=
+-            ` To spawn a new peer with work attached, call "${tools.spawnTool}" ` +
+-            `with directory and a required message (the remit). ` +
+-            `Do not POST /api/machines/.../spawn with a message/prompt/text field - ` +
+-            `the hub rejects it (HTTP 400). Use spawn_peer instead. ` +
+-            `Shell fallback: hapi spawn-peer --dir PATH --name TITLE --message-file -.`
++        text += ` To spawn a peer with a remit, call "${tools.spawnTool}".`
+     }
+     return text
+ }
