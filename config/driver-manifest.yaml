@@ -2358,32 +2358,32 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # UPDATED 2026-12-18: re-thinned onto live soup tip 631215df7 as
-  # driver/2966-blocker-resolution @ 1d0d8ef96 (1 commit / 34 files) from PR tip
-  # 91bb2e302 — SCHEMA 43 created_at index + nfs restart-inheritance gate.
-  # PREVIOUS THIN for history: driver/2966-blocker-resolution @ 9d9446d16
-  # (earlier: f5b4ae6d9). Re-thin after dogfood bump.
-  # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose+hub
-  # restart stamps live /var/lib/hapi/hapi.db. If this layer is later dropped and
-  # the hub returns to SCHEMA_VERSION 42, the store refuses a newer DB unless
-  # unstamped. Rollback (documented at hub/src/store/index.ts migrateFromV42ToV43):
+  # UPDATED 2026-12-19: re-thinned onto live soup tip 3aca7c1b6 as
+  # driver/2966-blocker-resolution @ 4dff1db95 (1 commit / 41 files).
+  # PR HEAD this thin was cut from: 9f578ecdb (advisory pivot + identity carve;
+  # nfs/sourceKey/rewind live on sibling PR #2999, not this layer).
+  # PREVIOUS THIN for history: 1d0d8ef96 (held out — graft dropped
+  # inactivityTimer and duplicated MetadataSchema). Earlier: 9d9446d16.
+  # NOTE: commenting out the latest thin did NOT remove the feature from soup —
+  # 9d9446d16 (auto-ack cut) remained an ancestor of 3aca7c1b6. This thin
+  # replaces that stale cut with the advisory tip.
+  # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose of
+  # THIS layer is what stamps the live DB; a hub restart of the current 42 tip
+  # does not. Advisory probe recovery still calls getMessagesByCreatedAt, so
+  # v43 stays on #2967 even after the identity carve. Rollback:
   #   DROP INDEX IF EXISTS idx_messages_session_created_at; PRAGMA user_version = 42;
   # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
+  # Fat-tip gate: 41 files vs merge-base (max 40). Tip-forward will SKIP unless
+  # Meta sets HAPI_REMAT_ABSORB_FAT=1 for this absorb. 1 non-merge commit.
+  # Graft gates on 4dff1db95:
+  #   MetadataSchema.*@hapi/protocol/schemas → 1
+  #   private inactivityTimer → 1
   # ORDER MATTERS: composes AFTER driver/2888-ack-blocked.
-  # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch).
-
-  # HELD OUT 2026-12-18T23:47Z by tooling/meta — re-thin at 1d0d8ef96 (23:25:49Z)
-  # DROPPED the `private inactivityTimer: NodeJS.Timeout | null = null` declaration
-  # from hub/src/sync/syncEngine.ts while keeping all 7 usages, so composing it
-  # fails typecheck (TS2339 x2 at :687-688) and rolls the whole tip back — taking
-  # innocent layers with it. main has the declaration at :370; the layer's first
-  # reference is :646 with nothing above it.
-  # UNCOMMENT once the declaration is restored on the layer tip. Verify with:
-  #   git show origin/driver/2966-blocker-resolution:hub/src/sync/syncEngine.ts \
-  #     | grep -c 'private inactivityTimer'      # want 1
-  #- branch: driver/2966-blocker-resolution
-  #  sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
-  #  sentinel_path: hub/src/sync/blockerResolution.ts
+  # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
+  #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
+  - branch: driver/2966-blocker-resolution
+    sentinel: BLOCKER_RESOLUTION_MAX_PER_TICK
+    sentinel_path: hub/src/sync/blockerResolution.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
