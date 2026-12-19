@@ -159,6 +159,7 @@ export type PeerSessionListEntry = PingPeerSessionSummary & {
 const DEFAULT_WAIT_ACTIVE_SECS = 60
 const POLL_ACTIVE_MS = 2_000
 const POLL_PI_READY_MS = 1_000
+const RESUME_TIMEOUT_MS = 90_000
 
 function defaultSleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms))
@@ -347,13 +348,13 @@ async function resumeSession(
     sessionId: string,
     http: AxiosInstance
 ): Promise<void> {
-    // Transport errors (e.g. the 30s timeout) carry no phase; name it and say nothing was sent.
+    // Transport errors (e.g. a resume timeout) carry no phase; name it and say nothing was sent.
     const response = await http.post(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/resume`,
         {},
         {
             headers: authHeaders(jwt),
-            timeout: 30_000,
+            timeout: RESUME_TIMEOUT_MS,
             validateStatus: () => true
         }
     ).catch((error: unknown) => {
@@ -371,6 +372,43 @@ async function resumeSession(
                 ? response.data.code
                 : `HTTP ${response.status}`
     throw new PingPeerError('resume_failed', `resume failed: ${detail}; no message sent`)
+}
+
+async function resumeUntilActiveOrThrow(
+    apiUrl: string,
+    jwt: string,
+    sessionId: string,
+    http: AxiosInstance,
+    onProgress?: (message: string) => void
+): Promise<void> {
+    try {
+        await resumeSession(apiUrl, jwt, sessionId, http)
+        return
+    } catch (error) {
+        if (!(error instanceof PingPeerError) || error.code !== 'resume_failed') {
+            throw error
+        }
+        const afterTimeout = await getSession(apiUrl, jwt, sessionId, http)
+        if (afterTimeout.active) {
+            onProgress?.('resume request failed, but session is already active')
+            return
+        }
+        onProgress?.('resume request failed; retrying resume...')
+        try {
+            await resumeSession(apiUrl, jwt, sessionId, http)
+            return
+        } catch (retryError) {
+            if (!(retryError instanceof PingPeerError) || retryError.code !== 'resume_failed') {
+                throw retryError
+            }
+            const afterRetry = await getSession(apiUrl, jwt, sessionId, http)
+            if (afterRetry.active) {
+                onProgress?.('resume retry failed, but session is already active')
+                return
+            }
+            throw retryError
+        }
+    }
 }
 
 async function waitUntilActive(
@@ -762,12 +800,13 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
             throw new PingPeerError(
                 'inactive',
                 `target ${matched.id} is inactive; no message sent. `
-                + 'Do not wake peers for FYI, status, or done notes. '
-                + 'Pass wake=true (CLI: --wake) only when the user asked or the handed-off work requires this peer to act.'
+                + 'If you intend to talk to this peer, pass wake=true (CLI: --wake) and reactivate it first. '
+                + 'Archived or inactive is not a skip. '
+                + 'Do not wake peers for FYI, status, or done notes.'
             )
         }
         onProgress?.(progressMessage)
-        await resumeSession(apiUrl, jwt, matched.id, http)
+        await resumeUntilActiveOrThrow(apiUrl, jwt, matched.id, http, onProgress)
         resumed = true
         await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
         onProgress?.('session active')
