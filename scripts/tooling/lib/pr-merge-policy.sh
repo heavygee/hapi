@@ -79,7 +79,21 @@ pmp_product_files() {
             continue
         fi
         printf '%s\n' "$line"
-    done < <(printf '%s' "$files")
+    # `printf '%s'` (no \n) leaves the LAST path unterminated, so `read` returns
+    # non-zero and the loop body never runs for it — the final path was silently
+    # dropped. Always exactly one, always the last, so every internal consumer
+    # looked right and only a boundary case changed an outcome.
+    #
+    # It shifts the effective file cap by one, and the first WRONG LANE is at
+    # cap+2, not cap+1: 9 product files counted as 8 would have passed anyway via
+    # the max+1 fringe below, but 10 counted as 9 reads as within-fringe and
+    # returns self_merge where the truth is too_many_files:10>8 → maintainer.
+    #
+    # The existing 10-file boundary test did not catch it because its fixture ends
+    # with `a.test.ts` — the dropped last path was a test path, which
+    # pmp_is_test_path filters regardless. A fixture whose last element is a
+    # PRODUCT path is the one that discriminates.
+    done < <(printf '%s\n' "$files")
 }
 
 # pmp_classify POLICY_JSON PR_NUMBER FILES_NL ADDITIONS DELETIONS LABELS_CSV
