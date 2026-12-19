@@ -2595,6 +2595,27 @@ layers:
   # positive: the real predicate was never "is the thin behind", it's "is
   # the delta material to what serves" — not something any automated
   # comparison can answer, since materiality isn't in the commit graph.
+  #
+  # Re-cut again on 2026-12-19 (layer tip 8ffe56cd9, cut from PR head
+  # 954275c58, onto soup/driver tip 063619286 — confirmed via
+  # `git diff ec30ee780..063619286 -- cli/src/utils/worktreeEnv.ts
+  # cli/src/utils/worktreeEnv.test.ts` returning empty, so this is again
+  # a direct content swap, not a three-way merge). Material this time:
+  # eleven PR commits since dcae0c69c, including two Major security
+  # fixes (PATH-hijack hardening closed across three rounds, a
+  # previously-absent subprocess timeout) and a wrong-key escape for a
+  # broken bare repository nested under a real checkout — none of this
+  # is test-only or cosmetic. `function withDiscoveryCeiling` (the
+  # previous sentinel) no longer discriminates stale-from-current, since
+  # it already existed in the prior cut's content; new sentinel is
+  # `function looksLikeBareRepository`, confirmed absent (0 occurrences)
+  # in the pre-swap driver content and present exactly once in the PR
+  # head's content before swapping. Tip not yet verified served from the
+  # live driver worktree as of this edit — that verification, and any
+  # dogfood-countdown decision, happens at rebuild time, not here (see
+  # the `dogfooded` 48h-countdown note above: ancestry against the
+  # ACTUAL serving tip, with no rebuild in flight, and the sentinel
+  # actually present in the serving tree).
   - branch: driver/session-canonical-project-key
-    sentinel: function withDiscoveryCeiling
+    sentinel: function looksLikeBareRepository
     sentinel_path: cli/src/utils/worktreeEnv.ts
