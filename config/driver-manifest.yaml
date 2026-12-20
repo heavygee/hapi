@@ -2386,9 +2386,15 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # UPDATED 2026-12-20 (re-cut): driver/2966-blocker-resolution @ 0e6687587
-  # (1 commit / 21 files) onto live soup tip f4d6face7 (last --verify green).
-  # PR HEAD this thin was cut from: 55b25e0f6 — DISPLAY-ONLY hint. The bulk
+  # SUPERSEDED, kept for the trail: an earlier re-cut was 0e6687587 (1 commit /
+  # 21 files) onto f4d6face7, from PR HEAD 55b25e0f6. That cut never composed —
+  # it was held out while the 384 bridge landed, then re-thinned on top of it.
+  # CURRENT: driver/2966-blocker-resolution @ cd76bcdec (1 commit / 22 files)
+  # onto soup tip 78b87c5e7, from PR HEAD e7a34159d. Origin resolves cd76bcdec;
+  # verify with `git rev-parse --short origin/driver/2966-blocker-resolution`
+  # rather than trusting this line — two stale SHAs survived an earlier rewrite
+  # of this very comment tonight.
+  # DISPLAY-ONLY hint. The bulk
   # dismiss actuator (BulkDismissResolvedDialog) is REMOVED; the hint is the row
   # chip + Blocked-section count, and only the manual per-session unblock writes.
   # Cut = incremental PR delta 03b20fb2a..55b25e0f6 (linear, same upstream
@@ -2406,9 +2412,15 @@ layers:
   #   ALTER TABLE sessions DROP COLUMN last_notify_message_id; PRAGMA user_version = 43;
   # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
   # Fat-tip: 1 non-merge commit / 21 files vs f4d6face7 (under max 40).
-  # Graft gates on 0e6687587: typecheck hub/web/cli green; hub src/store+sync+
-  #   web/routes 3105 pass; web SessionList*/SessionRowSummary*/locales 520 pass.
-  #   filterStillHintedTargets / BulkDismissResolvedDialog → 0 in web/src
+  # Graft gates on cd76bcdec (the CURRENT cut): typecheck hub/web/cli/shared
+  #   green; hub 3986 pass / 11 skip / 0 fail; shared 990 pass; web SessionList*
+  #   460/460. renderGroupMembers 9 on both the live tip and this cut, so the
+  #   384 bridge restore is preserved rather than reverted.
+  #   filterStillHintedTargets 3 -> 0; BulkDismissResolvedDialog deleted (both
+  #   paths are in config/soup-base-completeness-allow.txt, so the
+  #   pair-vanished gate does not re-trip).
+  #   Earlier figures on 0e6687587 (3105 hub / 520 web) belonged to the cut that
+  #   never composed — do not read them as this layer's evidence.
   #   (absence proves the actuator is gone after compose).
   # SENTINEL IS CUT-SPECIFIC ON PURPOSE (2026-12-19, tooling/meta). History:
   #   BLOCKER_RESOLUTION_MAX_PER_TICK passed via the superseded auto-ack cut;
