@@ -8,6 +8,7 @@ import {
     SESSION_ROW_TITLE_MIN_SHARE,
     sessionRowRefChips,
     sessionRowTimeReferent,
+    sessionRowTimeTitle,
     sessionRowVisibleAge,
     shouldShowSessionRowAge,
     shouldStackIssueAndPr,
@@ -24,15 +25,16 @@ describe('sessionRowDensity width budget', () => {
         expect(css).not.toMatch(/\.session-row-header\s*\{[^}]*flex-wrap:\s*wrap/)
     })
 
-    it('lets the title take the first line on sidebar and Quest widths', () => {
+    it('keeps the title on the first line', () => {
         const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
         expect(css).toContain('container-name: session-row')
         expect(css).toContain('@container session-row (max-width: 32rem)')
         expect(css).toContain('flex-basis: 55%')
-        expect(css).toMatch(/@container session-row \(max-width: 32rem\)[\s\S]*\.session-row-title/)
+        expect(css).toMatch(/\.session-row-title\s*\{[^}]*min-width:\s*4ch/)
+        expect(SESSION_ROW_TITLE_MIN_REM).toBe(12)
     })
 
-    it('reserves restored grouping indent and a future flat-mode parent affordance', () => {
+    it('reserves grouping indent and a future flat-mode parent affordance', () => {
         expect(SESSION_ROW_MEMBER_INDENT_REM).toBe(2.125)
         expect(SESSION_ROW_PARENT_AFFORDANCE_REM).toBeGreaterThan(0)
     })
@@ -51,17 +53,25 @@ describe('sessionRowDensity width budget', () => {
         expect(sessionRowRefChips(false, false)).toBeUndefined()
     })
 
-    it('keeps reference chips on the metadata line instead of a new row', () => {
+    it('places the pull-request chip on the metadata line, above a group summary', () => {
         const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
         expect(css).toContain('.session-row-meta')
         expect(css).toContain('--session-row-parent-affordance: 1.75rem')
         expect(css).not.toContain('var(--session-row-parent-affordance')
         expect(css).toContain('.session-row-refs')
-        expect(css).toMatch(/\.session-row-refs[\s\S]*flex-direction:\s*row/)
-        // Grid-pin contract (freeze tip): refs sit on the metadata line via
-        // top:2.25rem, not the old @container absolute-only-under-32rem rule.
+        expect(css).toMatch(/\.session-list-row\s*\{[^}]*display:\s*grid/)
+        expect(css).toMatch(/\.session-row-refs[\s\S]*grid-row:\s*1/)
         expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*top:\s*2\.25rem/)
-        expect(css).toContain('display: grid')
+        const refsBlock = css.match(/\.session-list-row\s*>\s*\.session-row-refs\s*\{[^}]*\}/)?.[0] ?? ''
+        expect(refsBlock).toContain('top: 2.25rem')
+        expect(refsBlock).toMatch(/z-index:\s*2/)
+        expect(refsBlock).toMatch(/max-width:\s*40%/)
+        expect(refsBlock).not.toContain('overflow: hidden')
+        expect(refsBlock).not.toContain('max-height:')
+        expect(css).toMatch(/\.session-row-quick-action[\s\S]*z-index:\s*2/)
+        expect(css).toMatch(/session-group-summary[\s\S]*grid-row:\s*2/)
+        expect(css).toMatch(/session-group-summary[\s\S]*z-index:\s*0/)
+        expect(css).not.toMatch(/\.session-list-row:hover \.session-row-title\s*\{[^}]*padding-right:\s*var\(--session-row-action-span/)
         expect(css).toContain('--session-row-ref-reserve')
     })
 })
@@ -80,12 +90,47 @@ describe('sessionRowDensity relative time', () => {
             imported: false,
             showStoppedTime: true,
             active: false,
+            activeAt: 1_000,
+            updatedAt: 900,
         })).toBe('stoppedAt')
         expect(sessionRowTimeReferent({
             imported: false,
             showStoppedTime: true,
             active: true,
+            activeAt: 1_000,
+            updatedAt: 1_100,
         })).toBe('lastActivity')
+    })
+
+    it('uses last activity when a post-stop update is later than the stop', () => {
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            activeAt: 1_000,
+            updatedAt: 2_000,
+        })).toBe('lastActivity')
+    })
+
+    it('uses bare age when activeAt is still the creation seed (never connected)', () => {
+        const createdAt = 5_000
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            createdAt,
+            activeAt: createdAt,
+            updatedAt: createdAt,
+        })).toBe('lastActivity')
+        // Real stop after a connect: activeAt moved past createdAt.
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            createdAt,
+            activeAt: createdAt + 60_000,
+            updatedAt: createdAt + 60_000,
+        })).toBe('stoppedAt')
     })
 
     it('names Codex import age while the import marker is set', () => {
@@ -98,58 +143,64 @@ describe('sessionRowDensity relative time', () => {
 
     it('keeps last-activity ages bare and names stop and import ages in the visible text', () => {
         const t = (key: string, params?: Record<string, string | number>) => {
-            if (key === 'session.time.visible.stopped') return `stopped ${params?.time}`
-            if (key === 'session.time.visible.imported') return `imported ${params?.time}`
-            if (key === 'session.time.visible.blocked') return `blocked ${params?.time}`
+            if (key === 'session.time.visible.stopped') return `stop ${params?.time}`
+            if (key === 'session.time.visible.imported') return `import ${params?.time}`
             return key
         }
         expect(sessionRowVisibleAge({
             referent: 'lastActivity',
             relativeLabel: '23h',
             importAgeAlreadyNamed: false,
-            blockedAge: null,
             t,
         })).toBe('23h')
         expect(sessionRowVisibleAge({
             referent: 'stoppedAt',
             relativeLabel: '23h',
             importAgeAlreadyNamed: false,
-            blockedAge: null,
             t,
-        })).toBe('stopped 23h')
+        })).toBe('stop 23h')
+        expect(sessionRowVisibleAge({
+            referent: 'stoppedAt',
+            relativeLabel: '12/04',
+            importAgeAlreadyNamed: false,
+            t,
+        })).toBe('stop 12/04')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: 'imported from Codex 3h',
+            relativeLabel: 'import 3h',
             importAgeAlreadyNamed: true,
-            blockedAge: null,
             t,
-        })).toBe('imported from Codex 3h')
+        })).toBe('import 3h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: '2w',
             importAgeAlreadyNamed: false,
-            blockedAge: null,
             t,
-        })).toBe('imported 2w')
-    })
-
-    it('keeps blocked-since off the visible age', () => {
-        const t = (key: string, params?: Record<string, string | number>) => {
-            if (key === 'session.time.visible.blocked') return `blocked ${params?.time}`
-            return key
-        }
+        })).toBe('import 2w')
         expect(sessionRowVisibleAge({
-            referent: 'lastActivity',
-            relativeLabel: '12m',
+            referent: 'importedFromCodex',
+            relativeLabel: '11/01',
             importAgeAlreadyNamed: false,
-            blockedAge: '11m',
             t,
-        })).toBe('12m')
+        })).toBe('import 11/01')
     })
 
-    it('hides the age while a turn is running unless the row is unread', () => {
-        expect(shouldShowSessionRowAge({ thinking: true, unread: false })).toBe(false)
+    it('keeps the age visible while a turn is running', () => {
+        expect(shouldShowSessionRowAge({ thinking: true, unread: false })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: true, unread: true })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: false, unread: false })).toBe(true)
     })
+
+    it('appends blocked-since to the age tooltip when the blocker started earlier', () => {
+        const t = (key: string, params?: Record<string, string | number>) => {
+            if (key === 'session.time.referent.lastActivity') return `Last activity ${params?.time}`
+            if (key === 'session.time.referent.blockedSince') return `Blocked since ${params?.time}`
+            return key
+        }
+        expect(sessionRowTimeTitle('lastActivity', 'Dec 1, 2026, 10:00 AM', t, 'Dec 1, 2026, 9:00 AM'))
+            .toBe('Last activity Dec 1, 2026, 10:00 AM · Blocked since Dec 1, 2026, 9:00 AM')
+        expect(sessionRowTimeTitle('lastActivity', 'Dec 1, 2026, 10:00 AM', t, null))
+            .toBe('Last activity Dec 1, 2026, 10:00 AM')
+    })
+
 })

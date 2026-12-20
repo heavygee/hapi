@@ -11,6 +11,13 @@
 # left e2e/peer/*.spec.ts on mirror main — blocked rematerialize for every agent.
 #
 # Bypass (operator TTY only): HAPI_OPERATOR_MIRROR_HYGIENE_OVERRIDE=1
+#
+# FIXING THIS FILE DOES NOT FIX IT FOR EXISTING SESSIONS. Hooks execute the
+# copy in the session's OWN worktree checkout, not the mirror's live file. A
+# peer spawned before your commit keeps hitting the old behaviour until it
+# re-syncs its checkout — which looks exactly like "the fix didn't work".
+# Observed 2026-12-20: the sibling-worktree fix landed in the mirror and the
+# #401 fix peer still saw denials until it pulled the change into its own tree.
 
 set -uo pipefail
 
@@ -74,6 +81,15 @@ _abs_norm() {
 _under_worktree() {
     case "$1" in
         "$HAPI_ROOT"/worktrees/*) return 0 ;;
+        # Sibling layout: hapi-worktrees/<id> beside the mirror, not inside it.
+        # hapi-worktree-create produces this shape and 34 live worktrees use it
+        # on prometheus-automation, so matching only the nested spelling denied
+        # `bun install` unconditionally to every peer spawned into one. Found by
+        # the #401 fix peer, which had to copy node_modules in to work at all.
+        # Both spellings, same reason the nested case needs HAPI_ROOT_REAL: the
+        # mirror is reached as ~/coding/hapi and as /work/coding/hapi.
+        "$HAPI_ROOT"-worktrees/*) return 0 ;;
+        "$HAPI_ROOT_REAL"-worktrees/*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -207,8 +223,11 @@ fi
 if [ "$_pkg_install" = "1" ]; then
     _allow_install=0
 
-    # Explicit cd / pushd into a worktree before install → allow
-    if printf '%s' "$CMD" | grep -qE "(cd|pushd)[[:space:]]+[\"']?(${HAPI_ROOT_ALT})/worktrees/"; then
+    # Explicit cd / pushd into a worktree before install → allow.
+    # [-/] covers both layouts: <root>/worktrees/<id> and <root>-worktrees/<id>.
+    # Only the nested spelling was matched, so every peer in a sibling worktree
+    # was denied install outright (#401 fix peer hit this).
+    if printf '%s' "$CMD" | grep -qE "(cd|pushd)[[:space:]]+[\"']?(${HAPI_ROOT_ALT})[-/]worktrees/"; then
         _allow_install=1
     fi
 
@@ -220,7 +239,7 @@ if [ "$_pkg_install" = "1" ]; then
     # Explicit cd to mirror root (or bare HAPI_ROOT) → deny (even if somehow also worktree — root wins)
     if printf '%s' "$CMD" | grep -qE "(cd|pushd)[[:space:]]+[\"']?(${HAPI_ROOT_ALT})([\"'[:space:]|&;]|$)"; then
         # Exception: cd to worktrees already allowed above; re-check not worktree-only
-        if ! printf '%s' "$CMD" | grep -qE "(cd|pushd)[[:space:]]+[\"']?(${HAPI_ROOT_ALT})/worktrees/"; then
+        if ! printf '%s' "$CMD" | grep -qE "(cd|pushd)[[:space:]]+[\"']?(${HAPI_ROOT_ALT})[-/]worktrees/"; then
             _allow_install=0
             _deny "$(cat <<EOF
 Mirror bun/npm install BLOCKED (soup hygiene).

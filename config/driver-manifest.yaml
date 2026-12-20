@@ -554,6 +554,17 @@ layers:
   # Session Log / SessionList soup callers of `@/lib/relative-time`.
   # Worktree: ~/coding/hapi/worktrees/relative-time-year @ feat/relative-time-upto-year
   # Topmost for cheap rollback. Drop when upstream PR merges.
+  # ORPHANED (verified 2026-12-20). No live owner session; the worktree above is
+  # GONE; and the stated exit condition — "drop when upstream PR merges" — is
+  # blocked, because tiann/hapi#1043 is CLOSED not_planned (admin stale-closure)
+  # and a reopen request from 12-17 has had no reply. Per docs/operator/AGENTS.md
+  # we do not wait on tiann; that is an operator escalation, not a blocker to
+  # absorb. The work itself is SAFE: feat/relative-time-upto-year is pushed
+  # (origin + local both 2518ff6a5) and composed into the live tip, so nothing is
+  # at risk from the missing worktree.
+  # Overlaps driver/relative-time-absolute-tooltips (tiann/hapi#1792) on the same
+  # formatting path — a PR naming only one of them will collide with the other.
+  # Needs ONE owner across both layers.
   - branch: feat/relative-time-upto-year
 
   # DROPPED 2026-07-27: fix/cursor-create-plan-outcome-envelope MERGED as tiann/hapi#1097
@@ -908,12 +919,12 @@ layers:
   # Tip: f0803e996
   - branch: driver/claude-mcp-spawn-model-effort
 
-  # heavygee/hapi#120 / heavygee/hapi-inline v0.25.0 — vendor hapi-inline operator dock (fork-local, not tiann).
-  # Tip: 54828f58c (driver/hapi-inline-revendor-0250) — pin v0.25.0 STT state legend.
-  # Replaces driver/hapi-inline-revendor-0231 / operator-dock v0.23.1. Keeps #576/#575/#567/#570/#557/#558.
-  # Worktree: ~/coding/hapi/worktrees/hapi-inline-revendor-0250
-  # Hub+web → remat needs --build-web + hapi-restart-hub (embedded web assets). Do not copy worktree dist into driver dist.
-  - branch: driver/hapi-inline-revendor-0250
+  # heavygee/hapi#120 / heavygee/hapi-inline v0.26.0 — vendor hapi-inline operator dock (fork-local, not tiann).
+  # Tip: 8cc869cbc (driver/hapi-inline-revendor-0260) — pin v0.26.0; consumer-verify now checks /hapi/config build.
+  # Replaces driver/hapi-inline-revendor-0250 / operator-dock v0.25.0. Keeps #576/#575/#567/#570/#557/#558.
+  # Worktree: ~/coding/hapi/worktrees/hapi-inline-revendor-0260
+  # Hub+web → remat needs --build-web; rebuild does its own patient drain/restart. Do not copy worktree dist into driver dist.
+  - branch: driver/hapi-inline-revendor-0260
 
   # heavygee/hapi#121 — operator-hold chip pulse (🛑 needs_operator / babysit.hold).
   # Soup UI on awareness ancestry (schema enum + SessionPrChip FueDot). Classifier
@@ -2223,9 +2234,32 @@ layers:
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
   # Worktree: ~/coding/hapi/worktrees/session-row-density
-  - branch: driver/384-session-row-density
-    sentinel: data-parent-affordance-rem
-    sentinel_path: web/src/components/SessionRowSummary.tsx
+  # REPOINTED 2026-12-20 to the bridge branch. tiann/hapi#2891 merged upstream
+  # (7bedef80b) and the fork-main sync brought it in, so the old layer and main
+  # both authored web/src/lib/sessionRowDensity.ts — CONFLICT (add/add) plus 14
+  # content conflicts. The owner resolved the tip-forward merge by hand and
+  # published it as driver/384-bridge-2891 @ 60419ac2d (new branch rather than a
+  # non-ff force-push of the old one — tooling/meta's call).
+  # Consumed as a normal LAYER, not hand-promoted: 60419ac2d is a descendant of
+  # live tip f4d6face7, 21 files / 5 non-merge commits (under the 40/20 gate), and
+  # git merge-tree --write-tree against current origin/main exits 0.
+  # SENTINEL CHANGED to chipPrefix. The old data-parent-affordance-rem is 1 on BOTH
+  # the live tip and the bridge, so it could not fail — the layer was already
+  # composed. chipPrefix is 0 in the live tip and present in SessionPrChip.tsx, so
+  # a silent non-landing becomes a sentinel miss. Deliberately NOT leaderRow /
+  # memberMeta / metaTrail: those are test-only identifiers and the checker
+  # discounts those. See heavygee/hapi#395.
+  # The bridge also carries two defects present in NEITHER parent, found by the
+  # owner: the 12-11 #1717 adopt merge (ae74ac3e9) kept getGroupRowProps /
+  # renderGroupMembers at 1 of upstream's 4 call sites, so grouped members under a
+  # time bucket, directory group or Pinned vanished from the list; and a zh-CN
+  # auto-merge produced a duplicate referent/visible key block.
+  # Residual kept on the fork: the two chip-stack exports, single outer rail,
+  # issue/PR ref stack. justNow and shouldShowSessionRowAge are NOT residual —
+  # upstream ships both. heavygee/hapi#384 stays open until the upstream PRs land.
+  - branch: driver/384-bridge-2891
+    sentinel: chipPrefix
+    sentinel_path: web/src/components/SessionPrChip.tsx
 
   # 2026-12-11 heavygee/hapi#355+#356 — menu icon size + unblock confirm contrast.
   # Thin tip on origin/main 3bf08a8f0: driver/fleet-blocked-triage @ c9fbfaae0
@@ -2369,48 +2403,60 @@ layers:
   # teardown flake (upstream #2970 / PR #2971), which is why the guard exists.
   # Private-repo/auth support is deliberately NOT here — it became #2969, now
   # queued separately as driver/github-credential-settings.
-  # UPDATED 2026-12-19 (re-cut): driver/2966-blocker-resolution @ fe9663f37
-  # (1 commit / 9 files) onto live soup tip 415f5d8c8.
-  # PR HEAD this thin was cut from: 03b20fb2a (Majors: hint clear before
-  # footer publish, reopen clears stale hints, frozen bulk-dismiss targets).
-  # PREVIOUS THIN 4dff1db95 was cut from 9f578ecdb onto 3aca7c1b6 and composed
-  # into 415f5d8c8 — one commit stale vs PR HEAD (missing the bulk-dismiss
-  # freeze). Re-cut so dogfood matches the PR tip; cut-from SHA is the proof
-  # a version-unique sentinel cannot provide (#394).
-  # Earlier history: 1d0d8ef96 (held out), 9d9446d16 (auto-ack ancestor).
-  # SCHEMA 42→43 (additive index idx_messages_session_created_at). Compose of
-  # THIS layer is what stamps the live DB. Advisory probe recovery still calls
-  # getMessagesByCreatedAt, so v43 stays on #2967 even after the identity carve.
-  # Rollback:
-  #   DROP INDEX IF EXISTS idx_messages_session_created_at; PRAGMA user_version = 42;
+  # UPDATED 2026-12-20 (re-cut): driver/2966-blocker-resolution @ 0e6687587
+  # (1 commit / 21 files) onto live soup tip f4d6face7 (last --verify green).
+  # PR HEAD this thin was cut from: 55b25e0f6 — DISPLAY-ONLY hint. The bulk
+  # dismiss actuator (BulkDismissResolvedDialog) is REMOVED; the hint is the row
+  # chip + Blocked-section count, and only the manual per-session unblock writes.
+  # Cut = incremental PR delta 03b20fb2a..55b25e0f6 (linear, same upstream
+  # merge-base 4e171e54c), so no stale-base revert of shared files.
+  # Heals: sessionCache keeps onExternalRefsWritten beside
+  # isGithubPrAwarenessEnabled; blocked-ack route keeps #2888 parsed.data.source
+  # (PR's literal 'web' dropped; engine defaults to web); resolvedHintCount reads
+  # soup's own blockedSessions (PR's duplicate declaration dropped).
+  # PREVIOUS THIN fe9663f37 (cut from 03b20fb2a, bulk dismiss) composed into soup
+  # 415f5d8c8 onward. Earlier: 4dff1db95, 1d0d8ef96 (held out), 9d9446d16 (auto-ack).
+  # SCHEMA 43→44 (additive column sessions.last_notify_message_id). v43 index
+  # idx_messages_session_created_at stays (probe recovery still uses it).
+  # Compose + hub restart of THIS layer stamps the live DB.
+  # Rollback (SQLite >= 3.35):
+  #   ALTER TABLE sessions DROP COLUMN last_notify_message_id; PRAGMA user_version = 43;
   # Escape hatch: HAPI_STORE_ALLOW_NEWER_SCHEMA=1 (hub still boots; prefer the SQL).
-  # Fat-tip: 9 files vs merge-base (under max 40). 1 non-merge commit.
-  # Graft gates on fe9663f37:
-  #   MetadataSchema.*@hapi/protocol/schemas → 1
-  #   frozenTargets / bulkDismissSnapshot present (bulk-dismiss freeze)
-  # SENTINEL IS CUT-SPECIFIC ON PURPOSE (2026-12-19, tooling/meta). Both earlier
-  # choices proved less than they appeared to:
-  #   BLOCKER_RESOLUTION_MAX_PER_TICK — also supplied by the SUPERSEDED auto-ack
-  #     cut (9d9446d16, an ancestor of the soup), so it passed whether or not the
-  #     advisory cut composed at all.
-  #   blockerResolutionHint — 18 at 9f578ecdb and 27 at 03b20fb2a, i.e. present in
-  #     BOTH cuts of the advisory version. It proves the FEATURE, not the CUT. The
-  #     soup spent a full remat (415f5d8c8) serving advisory WITHOUT the
-  #     bulk-dismiss freeze while this sentinel reported ok.
-  # filterStillHintedTargets is 0 at 9f578ecdb and 3 at 03b20fb2a, so it is the
-  # symbol that distinguishes the cut carrying the freeze. Path checked: it lives
-  # in web/src/components/SessionList.tsx (2) and BulkDismissResolvedDialog.tsx
-  # (1) — NOT in hub/src, where an earlier guess put it.
-  # THIS DECAYS BY DESIGN: it discriminates only until #2967 advances again.
-  # Re-pick from the newest commit on each re-thin. See heavygee/hapi#394 (a
-  # recorded cut-from SHA is the mechanism that does not need re-deriving) and
-  # #395 mode 4.
+  # Fat-tip: 1 non-merge commit / 21 files vs f4d6face7 (under max 40).
+  # Graft gates on 0e6687587: typecheck hub/web/cli green; hub src/store+sync+
+  #   web/routes 3105 pass; web SessionList*/SessionRowSummary*/locales 520 pass.
+  #   filterStillHintedTargets / BulkDismissResolvedDialog → 0 in web/src
+  #   (absence proves the actuator is gone after compose).
+  # SENTINEL IS CUT-SPECIFIC ON PURPOSE (2026-12-19, tooling/meta). History:
+  #   BLOCKER_RESOLUTION_MAX_PER_TICK passed via the superseded auto-ack cut;
+  #   blockerResolutionHint proves the feature, not the cut; filterStillHintedTargets
+  #   marked the bulk-dismiss-freeze cut and is now DELETED by this cut.
+  # migrateFromV43ToV44 is 0 on f4d6face7 and 2 on this cut (hub/src/store/index.ts).
+  # THIS DECAYS BY DESIGN: re-pick from the newest commit on each re-thin. See
+  # heavygee/hapi#394 (recorded cut-from SHA) and #395 mode 4.
   # ORDER MATTERS: AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
-  - branch: driver/2966-blocker-resolution
-    sentinel: filterStillHintedTargets
-    sentinel_path: web/src/components/SessionList.tsx
+  # HELD OUT 2026-12-20T03:1xZ by tooling/meta — COLLIDES WITH THE 384 BRIDGE.
+  # Both layers edit web/src/components/SessionList.tsx. This cut (0e6687587,
+  # 01:34:35Z) predates the bridge (60419ac2d, 02:03:59Z) and composes AFTER it
+  # (manifest line 2249 vs 2429), so merging it REVERTED the bridge's group-folding
+  # restore: renderGroupMembers is 7 on the bridge and 4 in the composed tip,
+  # matching this layer. The bridge's own test then failed —
+  # SessionList.row-density.test.tsx "keeps the group summary under the leader"
+  # could not find data-testid=session-group-summary.
+  # REORDERING IS NOT THE FIX. Putting the bridge last makes the bridge revert
+  # THIS layer's SessionList changes instead, and its sentinel (migrateFromV43ToV44,
+  # in hub/src/store/index.ts) would still pass — a silent half-landing, which is
+  # worse than a loud exclusion.
+  # OWNER ACTION: /sessions/4b0aee4a — re-thin onto the post-bridge tip. Cheap for
+  # you (21 files / 1 commit last time) and it is the only resolution that keeps
+  # both layers whole. Re-add this line with the new tip.
+  # Not composed yet, so holding out genuinely excludes it — unlike a layer already
+  # in the live tip, where commenting the line removes nothing.
+  #- branch: driver/2966-blocker-resolution
+  #  sentinel: migrateFromV43ToV44
+  #  sentinel_path: hub/src/store/index.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.

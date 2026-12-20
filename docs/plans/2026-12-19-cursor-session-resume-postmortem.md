@@ -143,6 +143,22 @@ on the same session.
 specific ~22 historical sessions fail to resolve centrally when 1,323 others resolve fine. Not a
 regression, not a date, not a host — a per-session property I have not identified.
 
+**Do not conflate this with the workspace-trust defect (added 2026-12-20).** The night after this
+was written, `heavygee/hapi#401` established that cursor ≥ 2026.12.14 refuses untrusted workspaces
+and surfaces it as the *same* `session/load -> "not found"` string. It is tempting to read that as
+the explanation for everything above. **It is not**, and the dates rule it out:
+
+- `prometheus-automation` ran cursor **2026.11.22** for the whole period described here — below the
+  2026-12-14 cutoff, so the trust check was never armed. The failures on this host were not trust.
+- `proxmox` has run **2026.12.15** since 2026-12-16, but its `approvalMode` is `unrestricted`, which
+  **bypasses the trust check entirely**. Its failures were not trust either — they were the
+  store-location split, which is why linking the stores fixed them.
+
+So Fault C (store location) and the trust defect are **two separate faults that produce a
+byte-identical error message**. The fix for one does nothing for the other. Anyone diagnosing a
+`Session "<id>" not found` must establish which they are looking at before reaching for a remedy —
+check the cursor build and `approvalMode` first, because those decide whether trust is even in play.
+
 `proxmox` is different only in that resume had never been attempted there at all (3 logs ever, all
 from 12-18), so it had no baseline and every first attempt hit old centrally-stored sessions.
 

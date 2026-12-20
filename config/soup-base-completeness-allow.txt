@@ -136,3 +136,13 @@ web/src/lib/chatShortcuts.ts
 web/src/lib/sessionGroups.test.ts
 web/src/lib/sessionGroups.ts
 web/src/routes/settings/shortcuts.tsx
+
+# 2026-12-20 — driver/2966-blocker-resolution, the #2967 DISPLAY-ONLY re-thin.
+# Deliberate layer deletion, not a graft casualty. The bulk-dismiss ACTUATOR was
+# removed from the PR upstream; the soup's live tip still carried it only because
+# an older auto-ack cut of the same feature added it. Verified: the layer deletes
+# both paths (git diff --name-status reports D), and both are absent from
+# origin/main as well — they exist nowhere but the live tip.
+# Re-add these paths to the soup only if the PR restores the actuator.
+web/src/components/BulkDismissResolvedDialog.tsx
+web/src/components/BulkDismissResolvedDialog.test.tsx
