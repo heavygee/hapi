@@ -2212,9 +2212,32 @@ layers:
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
   # Worktree: ~/coding/hapi/worktrees/session-row-density
-  - branch: driver/384-session-row-density
-    sentinel: data-parent-affordance-rem
-    sentinel_path: web/src/components/SessionRowSummary.tsx
+  # REPOINTED 2026-12-20 to the bridge branch. tiann/hapi#2891 merged upstream
+  # (7bedef80b) and the fork-main sync brought it in, so the old layer and main
+  # both authored web/src/lib/sessionRowDensity.ts — CONFLICT (add/add) plus 14
+  # content conflicts. The owner resolved the tip-forward merge by hand and
+  # published it as driver/384-bridge-2891 @ 60419ac2d (new branch rather than a
+  # non-ff force-push of the old one — tooling/meta's call).
+  # Consumed as a normal LAYER, not hand-promoted: 60419ac2d is a descendant of
+  # live tip f4d6face7, 21 files / 5 non-merge commits (under the 40/20 gate), and
+  # git merge-tree --write-tree against current origin/main exits 0.
+  # SENTINEL CHANGED to chipPrefix. The old data-parent-affordance-rem is 1 on BOTH
+  # the live tip and the bridge, so it could not fail — the layer was already
+  # composed. chipPrefix is 0 in the live tip and present in SessionPrChip.tsx, so
+  # a silent non-landing becomes a sentinel miss. Deliberately NOT leaderRow /
+  # memberMeta / metaTrail: those are test-only identifiers and the checker
+  # discounts those. See heavygee/hapi#395.
+  # The bridge also carries two defects present in NEITHER parent, found by the
+  # owner: the 12-11 #1717 adopt merge (ae74ac3e9) kept getGroupRowProps /
+  # renderGroupMembers at 1 of upstream's 4 call sites, so grouped members under a
+  # time bucket, directory group or Pinned vanished from the list; and a zh-CN
+  # auto-merge produced a duplicate referent/visible key block.
+  # Residual kept on the fork: the two chip-stack exports, single outer rail,
+  # issue/PR ref stack. justNow and shouldShowSessionRowAge are NOT residual —
+  # upstream ships both. heavygee/hapi#384 stays open until the upstream PRs land.
+  - branch: driver/384-bridge-2891
+    sentinel: chipPrefix
+    sentinel_path: web/src/components/SessionPrChip.tsx
 
   # 2026-12-11 heavygee/hapi#355+#356 — menu icon size + unblock confirm contrast.
   # Thin tip on origin/main 3bf08a8f0: driver/fleet-blocked-triage @ c9fbfaae0
