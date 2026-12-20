@@ -2212,9 +2212,31 @@ layers:
   # Hover marker: session-row-header flex-wrap nowrap when archive actions appear.
   # Grid marker: .session-list-row { display: grid } + refs top: 2.25rem
   # Worktree: ~/coding/hapi/worktrees/session-row-density
-  - branch: driver/384-session-row-density
-    sentinel: data-parent-affordance-rem
-    sentinel_path: web/src/components/SessionRowSummary.tsx
+  # HELD OUT 2026-12-20T01:4xZ by tooling/meta — UPSTREAM NOW SHIPS THIS.
+  # tiann/hapi#2891 merged as 7bedef80b and the fork-main sync brought it in, so
+  # this layer and origin/main both create web/src/lib/sessionRowDensity.ts —
+  # git reports CONFLICT (add/add), plus content conflicts across 14 files
+  # (relativeTime, the four locale files, SessionList, SessionRowSummary,
+  # SessionPrChip and their tests). Not a thin-tip defect: both sides authored
+  # the feature independently.
+  # THE RESIDUAL IS REAL AND MUST NOT BE LOST. Upstream's version lacks two
+  # exports this fork needs:
+  #   shouldStackIssueAndPr   384 layer=1  origin/main=0  (web/src/lib/sessionRowDensity.ts)
+  #   sessionRowRefChips      384 layer=1  origin/main=0
+  # plus the dual-rail drop (soup's #1717 outer rail makes TWO rails where
+  # upstream paints one), the justNow locale keys and the dark-variant restore.
+  # Retiring the layer outright would delete those; taking upstream's file
+  # wholesale would delete the two exports.
+  # OWNER ACTION: /sessions/76eb96ba — reduce to the residual glue (upstream's
+  # file as the base, re-add the fork-only exports), then re-add this line.
+  # Held out rather than resolved here because 14 files of semantic dedup needs
+  # the person who knows which half is the residual, and a wrong graft creates
+  # defects absent from BOTH parents.
+  # Verify the dedup is still owed with:
+  #   git grep -c shouldStackIssueAndPr origin/main -- web/src/lib/sessionRowDensity.ts   # 0 = still owed
+  #- branch: driver/384-session-row-density
+  #  sentinel: data-parent-affordance-rem
+  #  sentinel_path: web/src/components/SessionRowSummary.tsx
 
   # 2026-12-11 heavygee/hapi#355+#356 — menu icon size + unblock confirm contrast.
   # Thin tip on origin/main 3bf08a8f0: driver/fleet-blocked-triage @ c9fbfaae0
