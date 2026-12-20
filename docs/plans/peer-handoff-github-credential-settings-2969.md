@@ -3,7 +3,7 @@
 **Upstream PR:** https://github.com/tiann/hapi/pull/2973
 **Fork PR (dogfood proof):** https://github.com/heavygee/hapi/pull/392
 **Branches:** `feat/github-credential-settings` (upstream-based, the real PR) / `driver/github-credential-settings` (soup layer, same content merged through)
-**Status as of this handoff:** review closed DELIBERATELY at round 23, not on a clean board — see "Exit decision" below before anything else. The merge-path blocker (operator fleet seal) remains separately open and is the only thing a future round could not have cleared anyway.
+**Status as of this handoff:** **MERGED** on upstream (`d618dfdec4`, by @tiann) shortly after the exit decision below was recorded — the "no merge path at current size" analysis that justified halting was about what an AGENT/fork-automated path could do (lane B / dogfooded), not what the repo owner can do directly on their own repo; tiann merging it himself was always a path the halt decision didn't foreclose and didn't need to. The "Exit decision" section below is kept as-written (not rewritten) because it was the correct call with the information available at the time, and the reasoning in it (severity-converged/volume-flat, diminishing returns) remains valid independent of how the PR actually landed. Fork cleanup (soup layer, worktrees, branches, dogfood-proof PR #392) done the same day as the merge.
 
 ---
 
