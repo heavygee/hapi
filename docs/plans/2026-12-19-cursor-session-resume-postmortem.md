@@ -104,6 +104,48 @@ That is a genuine HAPI bug.
 **Still unexplained:** *why* cursor-agent uses project-local storage for some sessions and central for
 others. The links work regardless, but this is a workaround over a behaviour never pinned down.
 
+**Verifying a real reload (added 2026-12-19, after the fact).** A hub response of
+`{"type":"success"}` does **not** mean the conversation came back — cursor falls back to a fresh
+thread when the id does not resolve, and the hub still reports success. `4b0aee4a`, which I cited as
+proof that key-only auth worked, has `session/load failed` in its log: it started fresh. The honest
+test is the child log plus the store:
+
+- failure leaves explicit `session/load attempt N failed` / `session/load failed` lines;
+- a real reload logs no `session/load` line at all, leaves `cursorSessionId` unchanged, grows the
+  existing `store.db`, rewrites its `meta.json` at resume time, and creates **no** new thread dir.
+
+Checked against that bar, the named restorations are genuine reloads: `40da5da5` (531→551 MB,
+meta.json rewritten, no new dir), `d755080b`, `f29e70bc`, `e32cb14f`, `c6a436e3`. The ~900 bulk links
+make sessions *startable*; only those five are confirmed to have reloaded their thread.
+
+**There was no regression window on `prometheus-automation` — I invented one with a broken
+classifier.** I had claimed `session/load` succeeded there on 12-13/12-14 and failed from 12-19.
+Both "successes" were artefacts: the 12-13 log *is* cursor and it **timed out**
+(`session/load' timed out after 120000ms`), which my `grep -c "session/load failed"` predicate did
+not match; the 12-14 log is a **claude** session whose "session/load" hits are my own grep command
+text echoed into its transcript.
+
+Re-run with a correct predicate (`session/load failed` **or** `session/load' timed out` **or**
+`Failed to resume Cursor ACP session`) over every log containing `"cursor","--resume"`:
+
+```
+  1323 ok
+    34 fail      (12 of them mine, today)
+```
+
+So cursor resume works on that host routinely — ~97.5% — and has since July. There is no host-wide
+fault and nothing changed between 12-14 and 12-19. A **small minority of individual sessions** fail
+to load, scattered across July–October and today; `40da5da5` (hapi-inline, 23,561 messages) was one.
+Linking its store into the project path fixed it, verified by a clean before/after 15 minutes apart
+on the same session.
+
+**What is actually unknown** is therefore much narrower than the earlier draft claimed: why those
+specific ~22 historical sessions fail to resolve centrally when 1,323 others resolve fine. Not a
+regression, not a date, not a host — a per-session property I have not identified.
+
+`proxmox` is different only in that resume had never been attempted there at all (3 logs ever, all
+from 12-18), so it had no baseline and every first attempt hit old centrally-stored sessions.
+
 ---
 
 ## How I failed, and what it cost
