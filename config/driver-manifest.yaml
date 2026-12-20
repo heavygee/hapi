@@ -908,12 +908,12 @@ layers:
   # Tip: f0803e996
   - branch: driver/claude-mcp-spawn-model-effort
 
-  # heavygee/hapi#120 / heavygee/hapi-inline#576 — vendor hapi-inline operator dock (fork-local, not tiann).
-  # Tip: 6eb224ffa (driver/hapi-inline-revendor-0231) — pin v0.23.1 replies title after change_title (#576/#575).
-  # Replaces driver/hapi-inline-revendor-0224 / operator-dock v0.22.4. Keeps #567/#570/#557/#558/#535/#534.
-  # Worktree: ~/coding/hapi/worktrees/hapi-inline-revendor-0231
-  # Hub+web → remat needs --build-web + hapi-restart-hub (embedded web assets).
-  - branch: driver/hapi-inline-revendor-0231
+  # heavygee/hapi#120 / heavygee/hapi-inline v0.25.0 — vendor hapi-inline operator dock (fork-local, not tiann).
+  # Tip: 54828f58c (driver/hapi-inline-revendor-0250) — pin v0.25.0 STT state legend.
+  # Replaces driver/hapi-inline-revendor-0231 / operator-dock v0.23.1. Keeps #576/#575/#567/#570/#557/#558.
+  # Worktree: ~/coding/hapi/worktrees/hapi-inline-revendor-0250
+  # Hub+web → remat needs --build-web + hapi-restart-hub (embedded web assets). Do not copy worktree dist into driver dist.
+  - branch: driver/hapi-inline-revendor-0250
 
   # heavygee/hapi#121 — operator-hold chip pulse (🛑 needs_operator / babysit.hold).
   # Soup UI on awareness ancestry (schema enum + SessionPrChip FueDot). Classifier
