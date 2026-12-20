@@ -2426,7 +2426,6 @@ layers:
   # ORDER MATTERS: AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
-  # HELD OUT 2026-12-20T03:1xZ by tooling/meta — COLLIDES WITH THE 384 BRIDGE.
   # Re-thinned 2026-12-20 onto the post-bridge tip. cut-from PR HEAD e7a34159d,
   # cut onto soup 78b87c5e7 (--verify green, contains the 384 bridge 60419ac2d).
   # 22 files / 1 commit vs 78b87c5e7 — merge-base IS the live tip, so no override.
