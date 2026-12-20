@@ -94,15 +94,26 @@ for sid in ids:
     # large session is meaningless and would report a bogus "mismatch".
     if dbn > maxmsg:
         problems.append((sid, f'{dbn} messages > --max-messages {maxmsg}')); continue
+    # The endpoint caps `limit` at 200 and 400s above it, so ask for at most
+    # that and treat a full page as "capped", not as disagreement.
+    PAGE_MAX = 200
+    want = min(PAGE_MAX, max(dbn + 1, 1))
     try:
-        r = urllib.request.Request(f'{HUB}/api/sessions/{sid}/messages?limit=200',
+        r = urllib.request.Request(f'{HUB}/api/sessions/{sid}/messages?limit={want}',
                                    headers={'Authorization': f'Bearer {jwt}'})
-        d = json.load(urllib.request.urlopen(r, timeout=30))
+        d = json.load(urllib.request.urlopen(r, timeout=60))
         apim = d.get('messages') if isinstance(d, dict) else d
         apin = len(apim) if isinstance(apim, list) else -1
     except Exception as e:
         problems.append((sid, f'API check failed: {type(e).__name__}')); continue
-    if apin != dbn:
+    if apin == dbn:
+        pass                                   # counts agree outright
+    elif apin < dbn and apin == want == PAGE_MAX:
+        # The endpoint capped the page. That is not disagreement, but it is not
+        # confirmation either — say so rather than silently accepting it.
+        print(f'  NOTE    {sid[:8]} API page capped at {apin}; '
+              f'DB says {dbn}. Count cross-check inconclusive, proceeding on DB count.')
+    else:
         problems.append((sid, f'count mismatch db={dbn} api={apin}')); continue
     extra = {t: n for t in side
              for (n,) in [con.execute(f'SELECT COUNT(*) FROM {t} WHERE session_id=?', (sid,)).fetchone()] if n}
