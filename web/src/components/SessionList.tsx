@@ -3265,7 +3265,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         ) : null}
                     </div>
                 ) : null}
-            </div>
                 {groupSummary ? (
                     <GroupSummaryLine
                         leaderId={s.id}
@@ -3273,7 +3272,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         onToggle={onToggleGroup}
                     />
                 ) : null}
-
+            </div>
 
             <SessionActionMenu
                 isOpen={menuOpen}
@@ -4715,9 +4714,9 @@ export function SessionList(props: {
                                         {t(bucket.labelKey)} ({sessions.length})
                                     </div>
                                     {sessions.map((s) => (
+                                        <Fragment key={s.id}>
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
-                                            key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
                                             showPath={false}
@@ -4739,7 +4738,10 @@ export function SessionList(props: {
                                             getBoardMatchForIssue={props.getBoardMatchForIssue}
                                             onOpenBoardItem={props.onOpenBoardItem}
                                             showStoppedTime={stoppedTimeShown}
+                                            {...getGroupRowProps(s)}
                                         />
+                                        {renderGroupMembers(s)}
+                                        </Fragment>
                                     ))}
                                 </div>
                             )
@@ -4873,6 +4875,8 @@ export function SessionList(props: {
             getBoardMatchForIssue={props.getBoardMatchForIssue}
             onOpenBoardItem={props.onOpenBoardItem}
             showStoppedTime={stoppedTimeShown}
+            // Labels are passed for nested members only; members never lead here.
+            {...(labels ? {} : getGroupRowProps(s))}
         />
     )
 
@@ -4991,6 +4995,7 @@ export function SessionList(props: {
                             ) : null}
                             <div className="pb-0.5">
                                 {renderGroupSessionItem(s)}
+                                {renderGroupMembers(s)}
                             </div>
                         </CollapsiblePanel>
                     ))}
@@ -6260,8 +6265,8 @@ export function SessionList(props: {
                         <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {globalPinnedSessions.map((s) => (
+                                        <Fragment key={s.id}>
                                         <SessionItem
-                                            key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
                                             onRequestDelete={setDeleteTarget}
@@ -6281,7 +6286,10 @@ export function SessionList(props: {
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             getBoardMatchForIssue={props.getBoardMatchForIssue}
                                             onOpenBoardItem={props.onOpenBoardItem}
+                                            {...getGroupRowProps(s)}
                                         />
+                                        {renderGroupMembers(s)}
+                                        </Fragment>
                                     ))}
                                 </div>
                         </CollapsiblePanel>
