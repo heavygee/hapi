@@ -2426,9 +2426,26 @@ layers:
   # ORDER MATTERS: AFTER driver/2888-ack-blocked.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-notifier (PR branch),
   #           ~/coding/hapi/worktrees/blocker-resolution-rethin (this layer).
-  - branch: driver/2966-blocker-resolution
-    sentinel: migrateFromV43ToV44
-    sentinel_path: hub/src/store/index.ts
+  # HELD OUT 2026-12-20T03:1xZ by tooling/meta — COLLIDES WITH THE 384 BRIDGE.
+  # Both layers edit web/src/components/SessionList.tsx. This cut (0e6687587,
+  # 01:34:35Z) predates the bridge (60419ac2d, 02:03:59Z) and composes AFTER it
+  # (manifest line 2249 vs 2429), so merging it REVERTED the bridge's group-folding
+  # restore: renderGroupMembers is 7 on the bridge and 4 in the composed tip,
+  # matching this layer. The bridge's own test then failed —
+  # SessionList.row-density.test.tsx "keeps the group summary under the leader"
+  # could not find data-testid=session-group-summary.
+  # REORDERING IS NOT THE FIX. Putting the bridge last makes the bridge revert
+  # THIS layer's SessionList changes instead, and its sentinel (migrateFromV43ToV44,
+  # in hub/src/store/index.ts) would still pass — a silent half-landing, which is
+  # worse than a loud exclusion.
+  # OWNER ACTION: /sessions/4b0aee4a — re-thin onto the post-bridge tip. Cheap for
+  # you (21 files / 1 commit last time) and it is the only resolution that keeps
+  # both layers whole. Re-add this line with the new tip.
+  # Not composed yet, so holding out genuinely excludes it — unlike a layer already
+  # in the live tip, where commenting the line removes nothing.
+  #- branch: driver/2966-blocker-resolution
+  #  sentinel: migrateFromV43ToV44
+  #  sentinel_path: hub/src/store/index.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
