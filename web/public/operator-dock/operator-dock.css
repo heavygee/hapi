@@ -224,6 +224,13 @@
   border: 1px solid rgba(220, 38, 38, 0.45);
 }
 
+/* #597: unmistakable "not actually listening" chrome — denied / no-transcription states
+   must not share the default chip look, which reads as an ordinary in-progress capture. */
+.opdock-label--warn {
+  background: #7c2d12;
+  border-color: rgba(234, 88, 12, 0.65);
+}
+
 .opdock-toast {
   position: fixed;
   left: 50%;

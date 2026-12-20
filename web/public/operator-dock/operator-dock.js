@@ -1813,6 +1813,51 @@
     return !!(cfg && cfg.sttUrl) && isQuestBrowser();
   }
 
+  /**
+   * #597 — stable, documented STT state legend. Wording may be tightened; the
+   * glyph-to-meaning mapping must stay stable across every host (web, Compose,
+   * legacy WebView reference) — see docs/CONSUMER_CONTRACT.md "Native live STT
+   * label contract" for the canonical copy of this table. Do not invent new
+   * chrome language per host; reuse these strings (or setRecordStatus with them).
+   *
+   * Speech is two independent engines, not a single on/off switch:
+   *   1. live recognizer — Web Speech (browser) or Android SpeechRecognizer
+   *   2. whisper backup  — published sttUrl
+   * `sttUrl: null` is whisper **hard-off only** — it does NOT mean the mic is
+   * dead; the live recognizer may still work. Never claim "text after Send"
+   * unless a whisper backup actually exists.
+   *
+   *   🎙️ live   — live recognizer is actually running: words may appear as you speak
+   *   ⏺ batch   — no live recognizer, but a whisper backup exists: text appears after you tap Send
+   *   🔇 none   — neither engine works right now: no transcription available, type instead
+   *   🚫 denied — mic permission denied (separate hard fail from the above)
+   */
+  var STT_LABEL = {
+    live: '🎙️ Listening — speak now, tap mic to send',
+    batch: '⏺ Recording — text appears after you tap Send',
+    none: '🔇 No transcription available — type instead',
+    denied: '🚫 Microphone permission denied',
+  };
+
+  /**
+   * #580 — pure chrome mode for transparent full-screen WebView hosts.
+   * `full` = keep WebView interactive; `bubble` = collapsed replies only;
+   * `idle` = no interactive dock chrome. Exported as HapiInline.chromeMode.
+   */
+  function chromeMode(root) {
+    var doc = root || (typeof document !== 'undefined' ? document : null);
+    if (!doc || typeof doc.querySelector !== 'function') return 'idle';
+    if (doc.querySelector('.opdock-overlay, .opdock-sheet, .opdock--cluster-open')) {
+      return 'full';
+    }
+    var replies = doc.querySelector('.opdock-replies');
+    if (!replies) return 'idle';
+    if (replies.classList && replies.classList.contains('opdock-replies--min')) {
+      return 'bubble';
+    }
+    return 'full';
+  }
+
   /** Pure status for overlay/FAB — exported for unit tests as HapiInline._voiceStatus. */
   function voiceStatus(opts) {
     // Native Android SpeechRecognizer works on LAN HTTP; browser Web Speech / MediaRecorder need HTTPS.
@@ -2386,8 +2431,9 @@
     r.onerror = function (ev) {
       var code = (ev && ev.error) || '';
       if (code === 'aborted' || code === 'no-speech') return;
+      var denied = code === 'not-allowed';
       var msg = '';
-      if (code === 'not-allowed') msg = 'Microphone permission denied';
+      if (denied) msg = STT_LABEL.denied;
       else if (code === 'audio-capture') msg = 'No microphone found';
       else if (code === 'network' || code === 'service-not-allowed') msg = 'Speech service unavailable';
       else if (code) msg = 'Speech error (' + code + ')';
@@ -2399,12 +2445,14 @@
         return;
       }
       toast(msg, 'err');
-      if (overlay) setListenBadge('warn', '⚠️ ' + msg + ' — type below, then Send');
+      if (overlay) setListenBadge('warn', (denied ? msg : '⚠️ ' + msg) + ' — type below, then Send');
       else if (recording) {
         recording = false;
         recognizing = false;
-        hideRecordLabel();
         setBtnState('idle');
+        // #597: a toast alone is easy to miss — persist the reason into the
+        // chip instead of silently hiding it (was hideRecordLabel()).
+        showRecordLabel(msg, true);
       }
     };
     return r;
@@ -2463,24 +2511,6 @@
             var retryUrl = requestTarget(path);
             return fetch(retryUrl, { method: 'POST', headers: retryHeaders, body: JSON.stringify(body), cache: 'no-store' })
               .then(function (retryRes) { return noteComposedResponse('POST', retryUrl, retryRes); });
-          });
-        });
-    });
-  }
-  /** #566: browser-hub post-spawn rename (hub machine spawn ignores `name`). */
-  function hapiPatch(path, credential, body) {
-    return authHeaders(credential, false).then(function (headers) {
-      headers['Content-Type'] = 'application/json';
-      var url = requestTarget(path);
-      return fetch(url, { method: 'PATCH', headers: headers, body: JSON.stringify(body), cache: 'no-store' })
-        .then(function (res) {
-          noteComposedResponse('PATCH', url, res);
-          if (cfg.mode !== MODE_BROWSER_HUB || res.status !== 401 || looksLikeJwt(credential)) return res;
-          return authHeaders(credential, true).then(function (retryHeaders) {
-            retryHeaders['Content-Type'] = 'application/json';
-            var retryUrl = requestTarget(path);
-            return fetch(retryUrl, { method: 'PATCH', headers: retryHeaders, body: JSON.stringify(body), cache: 'no-store' })
-              .then(function (retryRes) { return noteComposedResponse('PATCH', retryUrl, retryRes); });
           });
         });
     });
@@ -3770,7 +3800,8 @@
     refreshChromeAffordances();
   }
 
-  function showRecordLabel(text) {
+  /** #597: pass warn=true for a state the operator must not mistake for "it's working" (e.g. denied). */
+  function showRecordLabel(text, warn) {
     if (!dock) return;
     if (!recordLabel) {
       recordLabel = $('div', 'opdock-label');
@@ -3785,10 +3816,14 @@
     // made hold-to-talk look dead even when STT was running.
     recordLabel.style.display = 'block';
     recordLabel.textContent = labelText;
+    recordLabel.classList.toggle('opdock-label--warn', !!warn);
     notifyNativeMicUi(st, recording ? labelText : '');
   }
   function hideRecordLabel() {
-    if (recordLabel) recordLabel.style.display = 'none';
+    if (recordLabel) {
+      recordLabel.style.display = 'none';
+      recordLabel.classList.remove('opdock-label--warn');
+    }
     var st = 'idle';
     if (dock) {
       if (dock.classList.contains('opdock--busy')) st = 'sending';
@@ -3797,11 +3832,20 @@
     }
     notifyNativeMicUi(st, '');
   }
+  /**
+   * #597: no interim/final words yet — be honest about whether this capture can ever
+   * show live words. `cfg.sttUrl` is the whisper *backup* only — its absence does not
+   * mean speech is "off"; it means there is no backup if the live recognizer (checked
+   * above via `recognizing`) is not running. Never say "text after Send" without one.
+   */
   function refreshRecordLabel() {
     if (!recording) return;
     var bits = liveTranscript || '';
     if (liveInterim) bits = (bits ? bits + ' ' : '') + liveInterim;
-    showRecordLabel(bits ? ('🎙️ ' + bits) : 'Listening… tap mic to send · H to cancel');
+    if (bits) { showRecordLabel('🎙️ ' + bits); return; }
+    if (recognizing) { showRecordLabel(STT_LABEL.live); return; }
+    var hasWhisperBackup = !!(cfg && cfg.sttUrl);
+    showRecordLabel(hasWhisperBackup ? STT_LABEL.batch : STT_LABEL.none, !hasWhisperBackup);
   }
 
   function stopWebRecognition() {
@@ -3984,9 +4028,9 @@
           if (!webOk && mediaOk) {
             if (!cfg.sttUrl) {
               toast('Web Speech unavailable — this host has no whisper fallback. Talk will not transcribe.', 'err');
-              showRecordLabel('🎙️ Listening (no server STT)…');
+              showRecordLabel(STT_LABEL.none, true);
             } else {
-              showRecordLabel('🎙️ Listening (server STT on stop)…');
+              showRecordLabel(STT_LABEL.batch);
             }
           }
           else refreshRecordLabel();
@@ -4142,6 +4186,10 @@
       var cap = voiceCapability();
       if (!cap.usable) {
         toast(cap.text + ' Use markup and type instead.', 'err');
+        // #597: neither engine (live recognizer or whisper backup) works right now —
+        // a toast alone is missable, so persist it into the chip too, same as denial.
+        // This is NOT "speech off"; sttUrl:null only disables the whisper backup.
+        showRecordLabel(STT_LABEL.none, true);
         if (!overlay) beginMarkup(providedShot || null);
         return 'blocked';
       }
@@ -4266,10 +4314,13 @@
   /**
    * #343: label-only status while recording (listening hints, "no live words — text after Send").
    * Does not write liveTranscript — hosts must not use setTranscript for UX chrome.
+   * #597: hosts should reuse the STT_LABEL wording above (live/batch/none/denied) rather than
+   * inventing their own chrome; pass warn=true (e.g. for STT_LABEL.denied/none) so the chip
+   * renders the "this is not working" look instead of the default in-progress one.
    */
-  function setRecordStatus(text) {
+  function setRecordStatus(text, warn) {
     if (!recording) return;
-    showRecordLabel(text || 'Listening… tap mic to send · H to cancel');
+    showRecordLabel(text || 'Listening… tap mic to send · H to cancel', warn);
   }
 
   /**
@@ -4420,19 +4471,21 @@
     var meta = s && s.metadata && typeof s.metadata === 'object' ? s.metadata : null;
     var id = s && s.id ? String(s.id) : '';
     if (!id) return null;
-    // #497: parity with HAPI getSessionTitle / operatorSessionDisplayTitle.
+    // #497 / #591: parity with HAPI getSessionTitle / operatorSessionDisplayTitle —
+    // name -> summary -> promptTitle -> path.
     var nameRaw = meta && typeof meta.name === 'string' ? meta.name.trim() : '';
     var summary = '';
     if (meta && meta.summary && typeof meta.summary === 'object' && typeof meta.summary.text === 'string') {
       summary = meta.summary.text.trim();
     }
+    var promptTitle = meta && typeof meta.promptTitle === 'string' ? meta.promptTitle.trim() : '';
     var pathRaw = meta && typeof meta.path === 'string' ? meta.path.trim() : '';
     var pathSeg = '';
     if (pathRaw) {
       var parts = pathRaw.split('/').filter(Boolean);
       if (parts.length) pathSeg = parts[parts.length - 1];
     }
-    var cascaded = nameRaw || summary || pathSeg;
+    var cascaded = nameRaw || summary || promptTitle || pathSeg;
     var rawName = cascaded || (s && s.name ? String(s.name).trim() : '') || id.slice(0, 8);
     return {
       id: id,
@@ -4660,18 +4713,18 @@
       return Promise.reject(err);
     });
   }
-  function spawnProjectSession(secret, name) {
+  // #591: never PATCH / POST a durable `metadata.name` from a provisional spawn slug — that
+  // stamps an intentional name that blocks hub `promptTitle` / automatic `titleSuggestion` /
+  // `summary`. Leave spawn `name` unset; hub does its own first-paint stamping.
+  function spawnProjectSession(secret) {
     syncEffectiveHubOrigin();
     if (!composedBaseReady()) {
       return Promise.reject(new Error(composedBaseNotReadyMessage()));
     }
-    var spawnName = name != null ? String(name).trim() : '';
     if (cfg.mode === MODE_BROWSER_HUB) {
       if (!canSpawnPerSend()) return Promise.reject(new Error(spawnUnavailableReason() || 'spawn not configured'));
       var configuredMid = resolveEffectiveMachineId();
       var hubBody = spawnHubBody();
-      // #566: hub POST /api/machines/:id/spawn ignores `name` — rename via PATCH after spawn
-      // (same pattern as proxy + hapi spawn-peer). Do not set hubBody.name.
       return resolveSpawnMachineAgainstHub(secret, configuredMid).then(function (resolved) {
         if (resolved.healedFrom) {
           toast(
@@ -4688,15 +4741,10 @@
       }).then(function (out) {
         var id = out && out.type === 'success' ? out.sessionId : (out && out.id);
         if (!id) return Promise.reject(new Error('spawn returned no session'));
-        if (!spawnName) return id;
-        // Best-effort provisional title; spawn still succeeds if rename fails.
-        return hapiPatch('/api/sessions/' + encodeURIComponent(id), secret, { name: spawnName })
-          .then(function () { return id; })
-          .catch(function () { return id; });
+        return id;
       });
     }
-    var body = spawnName ? { name: spawnName } : {};
-    return hapiPost('/operator/sessions', secret, body)
+    return hapiPost('/operator/sessions', secret, {})
       .then(function (res) {
         if (!res.ok) return rejectSpawnHttp(res, hostMachineId() || '');
         return readJsonResponse(res);
@@ -4717,9 +4765,9 @@
       }
       // #419: spinner while spawn POST runs — zero feedback was the dogfood failure mode.
       setBtnState('sending');
-      // #566: always send a short provisional name (never full STT rant, never omit).
+      // #591: local toast label only — never sent to the hub as a durable rename (#566 retired).
       var suggestedName = provisionalSpawnSessionName(utterance, { appId: cfg && cfg.appId });
-      return spawnProjectSession(secret, suggestedName).then(function (id) {
+      return spawnProjectSession(secret).then(function (id) {
         return resolveSessionLabel(secret, id).then(function (label) {
           var shown = repliesSessionLabelFallback({
             lastOutbound: label || suggestedName || lastOutboundSessionLabel,
@@ -5379,7 +5427,7 @@
     return entries.slice(0, 16);
   }
   /* BEGIN GENERATED bundled-changelog */
-  var BUNDLED_CHANGELOG_FALLBACK = "## [0.23.1](https://github.com/heavygee/hapi-inline/compare/v0.23.0...v0.23.1) (2026-11-18)\n\n\n### Bug Fixes\n\n* **dock:** stop sticky 8-char hub id in replies chrome ([#576](https://github.com/heavygee/hapi-inline/issues/576)) ([dad1f3a](https://github.com/heavygee/hapi-inline/commit/dad1f3a279381e4951981f44cfc30de84cd6be13)), closes [#575](https://github.com/heavygee/hapi-inline/issues/575)\n\n## [0.23.0](https://github.com/heavygee/hapi-inline/compare/v0.22.4...v0.23.0) (2026-11-09)\n\n\n### Features\n\n* provisional short title on opmic spawn-per-send ([#567](https://github.com/heavygee/hapi-inline/issues/567)) ([6e041fe](https://github.com/heavygee/hapi-inline/commit/6e041fe2716862c994dc486d3bf370af04710d38)), closes [#566](https://github.com/heavygee/hapi-inline/issues/566)\n\n\n### Bug Fixes\n\n* **dock:** Android mic pendingShot uses PixelCopy, refuses near-black ([#570](https://github.com/heavygee/hapi-inline/issues/570)) ([900f994](https://github.com/heavygee/hapi-inline/commit/900f9944cc2f9acafeed4804ac073644703719ee)), closes [#569](https://github.com/heavygee/hapi-inline/issues/569)\n\n## [0.22.4](https://github.com/heavygee/hapi-inline/compare/v0.22.3...v0.22.4) (2026-10-27)\n\n\n### Bug Fixes\n\n* **dock:** fail closed on deleted pin session ([#558](https://github.com/heavygee/hapi-inline/issues/558)) ([e7abbf9](https://github.com/heavygee/hapi-inline/commit/e7abbf973abad004ac36335fb430f059ecae1990)), closes [#557](https://github.com/heavygee/hapi-inline/issues/557)\n\n\n### Documentation\n\n* remove mic-FAB exception; host shapes by technology ([#553](https://github.com/heavygee/hapi-inline/issues/553)) ([f913726](https://github.com/heavygee/hapi-inline/commit/f913726605bee5309416bb94e8bbdbba3ca761c2))\n\n## [0.22.3](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.2...v0.22.3) (2026-10-17)\n\n\n### Bug Fixes\n\n* **dock:** clear Send busy before native dismiss ([#531](https://github.com/Heavygee-Projects/hapi-inline/issues/531)) ([76999cb](https://github.com/Heavygee-Projects/hapi-inline/commit/76999cb92db99f67400eb06cff583a567c6f2def))\n* **dock:** fail closed on stale spawn machineId ([#535](https://github.com/Heavygee-Projects/hapi-inline/issues/535)) ([0f5a5cf](https://github.com/Heavygee-Projects/hapi-inline/commit/0f5a5cfcdd00fcb75114b8f3102b075bd28691ab))\n* **dock:** spinner on Send/mic until replies open ([#528](https://github.com/Heavygee-Projects/hapi-inline/issues/528)) ([985ee42](https://github.com/Heavygee-Projects/hapi-inline/commit/985ee429d1742cd408312fa2a401cdc9eca02ad6)), closes [#527](https://github.com/Heavygee-Projects/hapi-inline/issues/527)\n* **dock:** sweep orphan opdock-send--busy on clear ([#533](https://github.com/Heavygee-Projects/hapi-inline/issues/533)) ([886f453](https://github.com/Heavygee-Projects/hapi-inline/commit/886f45320084ffccd826a747fa56862a7968beb9))\n\n## [0.22.2](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.1...v0.22.2) (2026-10-14)\n\n\n### Bug Fixes\n\n* **dock:** clear CodeQL xss-through-dom on location.assign ([#514](https://github.com/Heavygee-Projects/hapi-inline/issues/514)) ([#516](https://github.com/Heavygee-Projects/hapi-inline/issues/516)) ([7eeae37](https://github.com/Heavygee-Projects/hapi-inline/commit/7eeae37c818f7a4d37c6e29ddbb2ed31e487d1c3))\n\n## [0.22.1](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.0...v0.22.1) (2026-10-14)\n\n\n### Bug Fixes\n\n* consumer-verify main guard through symlinks ([#507](https://github.com/Heavygee-Projects/hapi-inline/issues/507)) ([5ea33f7](https://github.com/Heavygee-Projects/hapi-inline/commit/5ea33f7c1a25fa350eb05a2385f8d7494c6dfce0)), closes [#506](https://github.com/Heavygee-Projects/hapi-inline/issues/506)\n* **dock:** harden Open in HAPI location.assign for CodeQL XSS ([#508](https://github.com/Heavygee-Projects/hapi-inline/issues/508)) ([1392e22](https://github.com/Heavygee-Projects/hapi-inline/commit/1392e223cc12ff249dee7bc7b025f4e0bce1f41f)), closes [#503](https://github.com/Heavygee-Projects/hapi-inline/issues/503)\n\n## [0.22.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.21.0...v0.22.0) (2026-10-14)\n\n\n### Features\n\n* **dock:** Open in HAPI control on replies header ([#499](https://github.com/Heavygee-Projects/hapi-inline/issues/499)) ([6ef8b10](https://github.com/Heavygee-Projects/hapi-inline/commit/6ef8b10e8738a0812cce865acc3832cdba1becdb))\n\n\n### Bug Fixes\n\n* **dock:** refresh replies title; never strand on New session ([#500](https://github.com/Heavygee-Projects/hapi-inline/issues/500)) ([6471f84](https://github.com/Heavygee-Projects/hapi-inline/commit/6471f84c33cf569c2eef0c13d68d8d68102f46e6))\n\n## [0.21.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.2...v0.21.0) (2026-10-13)\n\n\n### Features\n\n* **dock:** search filter on Project Sessions picker ([#493](https://github.com/Heavygee-Projects/hapi-inline/issues/493)) ([29c1654](https://github.com/Heavygee-Projects/hapi-inline/commit/29c1654d4139f5b25b53e8f25208a13197fcfb4f)), closes [#492](https://github.com/Heavygee-Projects/hapi-inline/issues/492)\n\n## [0.20.2](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.1...v0.20.2) (2026-10-12)\n\n\n### Bug Fixes\n\n* **android:** remint Compose hub JWT before exp and on STT 401 ([#489](https://github.com/Heavygee-Projects/hapi-inline/issues/489)) ([24741f0](https://github.com/Heavygee-Projects/hapi-inline/commit/24741f0985946b1e17bcae749b8764f9b75c6190)), closes [#488](https://github.com/Heavygee-Projects/hapi-inline/issues/488)\n\n\n### Documentation\n\n* remat tiers R/B/O and batch flush (--due) ([#485](https://github.com/Heavygee-Projects/hapi-inline/issues/485)) ([48669a4](https://github.com/Heavygee-Projects/hapi-inline/commit/48669a48f5c1ef894377e21316fd8af800722294))\n\n## [0.20.1](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.0...v0.20.1) (2026-10-12)\n\n\n### Bug Fixes\n\n* **dock:** route markup through AndroidOperator.requestMarkupCapture ([#474](https://github.com/Heavygee-Projects/hapi-inline/issues/474)) ([2c8e191](https://github.com/Heavygee-Projects/hapi-inline/commit/2c8e19172cf339fe317297cbd6830b1f447f6c60)), closes [#473](https://github.com/Heavygee-Projects/hapi-inline/issues/473)\n\n## [0.20.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.6...v0.20.0) (2026-10-12)\n\n\n### Features\n\n* **dock:** mic on replies interrupt composer ([#466](https://github.com/Heavygee-Projects/hapi-inline/issues/466)) ([#467](https://github.com/Heavygee-Projects/hapi-inline/issues/467)) ([5f42620](https://github.com/Heavygee-Projects/hapi-inline/commit/5f42620305d961d2787fb69eb267fa816c292ca3))\n\n## [0.19.6](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.5...v0.19.6) (2026-10-12)\n\n\n### Documentation\n\n* hubJwtProvider / getHubJwt must be hub JWT ([#460](https://github.com/Heavygee-Projects/hapi-inline/issues/460)) ([#461](https://github.com/Heavygee-Projects/hapi-inline/issues/461)) ([2e3d17c](https://github.com/Heavygee-Projects/hapi-inline/commit/2e3d17cfe4eabce680203c1ee096a3499f75ab08))\n\n## [0.19.5](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.4...v0.19.5) (2026-10-12)\n\n\n### Bug Fixes\n\n* **compose:** derive browser-hub STT when sttUrl is null ([#453](https://github.com/Heavygee-Projects/hapi-inline/issues/453)) ([7d51a9c](https://github.com/Heavygee-Projects/hapi-inline/commit/7d51a9c2e6a18e180ce7dcbca7a0c4112973422a))\n\n\n### Documentation\n\n* dock-spawned sessions are workers, not nested routers ([#443](https://github.com/Heavygee-Projects/hapi-inline/issues/443)) ([6337c9e](https://github.com/Heavygee-Projects/hapi-inline/commit/6337c9e0a1d54ae67a3ea122b16b007bc5f677b5)), closes [#442](https://github.com/Heavygee-Projects/hapi-inline/issues/442)\n\n## [0.19.4](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.3...v0.19.4) (2026-10-10)\n\n\n### Bug Fixes\n\n* **dock:** freeze host scroll before markup capture ([#439](https://github.com/Heavygee-Projects/hapi-inline/issues/439)) ([1dffa4d](https://github.com/Heavygee-Projects/hapi-inline/commit/1dffa4dd11a4da95990ea8064edd31feac450cb0)), closes [#437](https://github.com/Heavygee-Projects/hapi-inline/issues/437)\n\n## [0.19.3](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.2...v0.19.3) (2026-10-10)\n\n\n### Bug Fixes\n\n* **dock:** align markup capture to visible viewport ([#432](https://github.com/Heavygee-Projects/hapi-inline/issues/432)) ([bf92ad0](https://github.com/Heavygee-Projects/hapi-inline/commit/bf92ad0202b6f6231b237120806e5af5e3f5708f)), closes [#430](https://github.com/Heavygee-Projects/hapi-inline/issues/430)\n\n## [0.19.2](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.1...v0.19.2) (2026-10-10)\n\n\n### Bug Fixes\n\n* **dock:** keep relative /hapi through requestTarget sync ([#421](https://github.com/Heavygee-Projects/hapi-inline/issues/421)) ([200b9bc](https://github.com/Heavygee-Projects/hapi-inline/commit/200b9bcd02e634f57638ab92010813fc8cb6f561))\n";
+  var BUNDLED_CHANGELOG_FALLBACK = "## [0.25.0](https://github.com/heavygee/hapi-inline/compare/v0.24.0...v0.25.0) (2026-12-20)\n\n\n### Features\n\n* **dock:** unmistakable live-STT state affordance + RecognitionService queries ([#598](https://github.com/heavygee/hapi-inline/issues/598)) ([295f833](https://github.com/heavygee/hapi-inline/commit/295f8336e0ce2a8e29c90578b52446f321069683))\n\n\n### Bug Fixes\n\n* **dock:** stop durable provisional name from blocking hub title pipe ([#592](https://github.com/heavygee/hapi-inline/issues/592)) ([44c88dc](https://github.com/heavygee/hapi-inline/commit/44c88dc44bcc948f0607d2c50950ecb7aa1bb792)), closes [#591](https://github.com/heavygee/hapi-inline/issues/591)\n\n\n### Continuous Integration\n\n* **android:** Maven mirror and persistent Gradle cache ([#585](https://github.com/heavygee/hapi-inline/issues/585)) ([#587](https://github.com/heavygee/hapi-inline/issues/587)) ([782a640](https://github.com/heavygee/hapi-inline/commit/782a640ce4756f773d643b7bbedd1c334e10ef69))\n\n## [0.24.0](https://github.com/heavygee/hapi-inline/compare/v0.23.1...v0.24.0) (2026-11-28)\n\n\n### Features\n\n* **dock:** chromeMode for overlay replies--min hit routing ([#581](https://github.com/heavygee/hapi-inline/issues/581)) ([1d04919](https://github.com/heavygee/hapi-inline/commit/1d049195597b0601a956b0810152ae6caccb8e8f)), closes [#580](https://github.com/heavygee/hapi-inline/issues/580)\n\n## [0.23.1](https://github.com/heavygee/hapi-inline/compare/v0.23.0...v0.23.1) (2026-11-18)\n\n\n### Bug Fixes\n\n* **dock:** stop sticky 8-char hub id in replies chrome ([#576](https://github.com/heavygee/hapi-inline/issues/576)) ([dad1f3a](https://github.com/heavygee/hapi-inline/commit/dad1f3a279381e4951981f44cfc30de84cd6be13)), closes [#575](https://github.com/heavygee/hapi-inline/issues/575)\n\n## [0.23.0](https://github.com/heavygee/hapi-inline/compare/v0.22.4...v0.23.0) (2026-11-09)\n\n\n### Features\n\n* provisional short title on opmic spawn-per-send ([#567](https://github.com/heavygee/hapi-inline/issues/567)) ([6e041fe](https://github.com/heavygee/hapi-inline/commit/6e041fe2716862c994dc486d3bf370af04710d38)), closes [#566](https://github.com/heavygee/hapi-inline/issues/566)\n\n\n### Bug Fixes\n\n* **dock:** Android mic pendingShot uses PixelCopy, refuses near-black ([#570](https://github.com/heavygee/hapi-inline/issues/570)) ([900f994](https://github.com/heavygee/hapi-inline/commit/900f9944cc2f9acafeed4804ac073644703719ee)), closes [#569](https://github.com/heavygee/hapi-inline/issues/569)\n\n## [0.22.4](https://github.com/heavygee/hapi-inline/compare/v0.22.3...v0.22.4) (2026-10-27)\n\n\n### Bug Fixes\n\n* **dock:** fail closed on deleted pin session ([#558](https://github.com/heavygee/hapi-inline/issues/558)) ([e7abbf9](https://github.com/heavygee/hapi-inline/commit/e7abbf973abad004ac36335fb430f059ecae1990)), closes [#557](https://github.com/heavygee/hapi-inline/issues/557)\n\n\n### Documentation\n\n* remove mic-FAB exception; host shapes by technology ([#553](https://github.com/heavygee/hapi-inline/issues/553)) ([f913726](https://github.com/heavygee/hapi-inline/commit/f913726605bee5309416bb94e8bbdbba3ca761c2))\n\n## [0.22.3](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.2...v0.22.3) (2026-10-17)\n\n\n### Bug Fixes\n\n* **dock:** clear Send busy before native dismiss ([#531](https://github.com/Heavygee-Projects/hapi-inline/issues/531)) ([76999cb](https://github.com/Heavygee-Projects/hapi-inline/commit/76999cb92db99f67400eb06cff583a567c6f2def))\n* **dock:** fail closed on stale spawn machineId ([#535](https://github.com/Heavygee-Projects/hapi-inline/issues/535)) ([0f5a5cf](https://github.com/Heavygee-Projects/hapi-inline/commit/0f5a5cfcdd00fcb75114b8f3102b075bd28691ab))\n* **dock:** spinner on Send/mic until replies open ([#528](https://github.com/Heavygee-Projects/hapi-inline/issues/528)) ([985ee42](https://github.com/Heavygee-Projects/hapi-inline/commit/985ee429d1742cd408312fa2a401cdc9eca02ad6)), closes [#527](https://github.com/Heavygee-Projects/hapi-inline/issues/527)\n* **dock:** sweep orphan opdock-send--busy on clear ([#533](https://github.com/Heavygee-Projects/hapi-inline/issues/533)) ([886f453](https://github.com/Heavygee-Projects/hapi-inline/commit/886f45320084ffccd826a747fa56862a7968beb9))\n\n## [0.22.2](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.1...v0.22.2) (2026-10-14)\n\n\n### Bug Fixes\n\n* **dock:** clear CodeQL xss-through-dom on location.assign ([#514](https://github.com/Heavygee-Projects/hapi-inline/issues/514)) ([#516](https://github.com/Heavygee-Projects/hapi-inline/issues/516)) ([7eeae37](https://github.com/Heavygee-Projects/hapi-inline/commit/7eeae37c818f7a4d37c6e29ddbb2ed31e487d1c3))\n\n## [0.22.1](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.22.0...v0.22.1) (2026-10-14)\n\n\n### Bug Fixes\n\n* consumer-verify main guard through symlinks ([#507](https://github.com/Heavygee-Projects/hapi-inline/issues/507)) ([5ea33f7](https://github.com/Heavygee-Projects/hapi-inline/commit/5ea33f7c1a25fa350eb05a2385f8d7494c6dfce0)), closes [#506](https://github.com/Heavygee-Projects/hapi-inline/issues/506)\n* **dock:** harden Open in HAPI location.assign for CodeQL XSS ([#508](https://github.com/Heavygee-Projects/hapi-inline/issues/508)) ([1392e22](https://github.com/Heavygee-Projects/hapi-inline/commit/1392e223cc12ff249dee7bc7b025f4e0bce1f41f)), closes [#503](https://github.com/Heavygee-Projects/hapi-inline/issues/503)\n\n## [0.22.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.21.0...v0.22.0) (2026-10-14)\n\n\n### Features\n\n* **dock:** Open in HAPI control on replies header ([#499](https://github.com/Heavygee-Projects/hapi-inline/issues/499)) ([6ef8b10](https://github.com/Heavygee-Projects/hapi-inline/commit/6ef8b10e8738a0812cce865acc3832cdba1becdb))\n\n\n### Bug Fixes\n\n* **dock:** refresh replies title; never strand on New session ([#500](https://github.com/Heavygee-Projects/hapi-inline/issues/500)) ([6471f84](https://github.com/Heavygee-Projects/hapi-inline/commit/6471f84c33cf569c2eef0c13d68d8d68102f46e6))\n\n## [0.21.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.2...v0.21.0) (2026-10-13)\n\n\n### Features\n\n* **dock:** search filter on Project Sessions picker ([#493](https://github.com/Heavygee-Projects/hapi-inline/issues/493)) ([29c1654](https://github.com/Heavygee-Projects/hapi-inline/commit/29c1654d4139f5b25b53e8f25208a13197fcfb4f)), closes [#492](https://github.com/Heavygee-Projects/hapi-inline/issues/492)\n\n## [0.20.2](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.1...v0.20.2) (2026-10-12)\n\n\n### Bug Fixes\n\n* **android:** remint Compose hub JWT before exp and on STT 401 ([#489](https://github.com/Heavygee-Projects/hapi-inline/issues/489)) ([24741f0](https://github.com/Heavygee-Projects/hapi-inline/commit/24741f0985946b1e17bcae749b8764f9b75c6190)), closes [#488](https://github.com/Heavygee-Projects/hapi-inline/issues/488)\n\n\n### Documentation\n\n* remat tiers R/B/O and batch flush (--due) ([#485](https://github.com/Heavygee-Projects/hapi-inline/issues/485)) ([48669a4](https://github.com/Heavygee-Projects/hapi-inline/commit/48669a48f5c1ef894377e21316fd8af800722294))\n\n## [0.20.1](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.20.0...v0.20.1) (2026-10-12)\n\n\n### Bug Fixes\n\n* **dock:** route markup through AndroidOperator.requestMarkupCapture ([#474](https://github.com/Heavygee-Projects/hapi-inline/issues/474)) ([2c8e191](https://github.com/Heavygee-Projects/hapi-inline/commit/2c8e19172cf339fe317297cbd6830b1f447f6c60)), closes [#473](https://github.com/Heavygee-Projects/hapi-inline/issues/473)\n\n## [0.20.0](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.6...v0.20.0) (2026-10-12)\n\n\n### Features\n\n* **dock:** mic on replies interrupt composer ([#466](https://github.com/Heavygee-Projects/hapi-inline/issues/466)) ([#467](https://github.com/Heavygee-Projects/hapi-inline/issues/467)) ([5f42620](https://github.com/Heavygee-Projects/hapi-inline/commit/5f42620305d961d2787fb69eb267fa816c292ca3))\n\n## [0.19.6](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.5...v0.19.6) (2026-10-12)\n\n\n### Documentation\n\n* hubJwtProvider / getHubJwt must be hub JWT ([#460](https://github.com/Heavygee-Projects/hapi-inline/issues/460)) ([#461](https://github.com/Heavygee-Projects/hapi-inline/issues/461)) ([2e3d17c](https://github.com/Heavygee-Projects/hapi-inline/commit/2e3d17cfe4eabce680203c1ee096a3499f75ab08))\n\n## [0.19.5](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.4...v0.19.5) (2026-10-12)\n\n\n### Bug Fixes\n\n* **compose:** derive browser-hub STT when sttUrl is null ([#453](https://github.com/Heavygee-Projects/hapi-inline/issues/453)) ([7d51a9c](https://github.com/Heavygee-Projects/hapi-inline/commit/7d51a9c2e6a18e180ce7dcbca7a0c4112973422a))\n\n\n### Documentation\n\n* dock-spawned sessions are workers, not nested routers ([#443](https://github.com/Heavygee-Projects/hapi-inline/issues/443)) ([6337c9e](https://github.com/Heavygee-Projects/hapi-inline/commit/6337c9e0a1d54ae67a3ea122b16b007bc5f677b5)), closes [#442](https://github.com/Heavygee-Projects/hapi-inline/issues/442)\n\n## [0.19.4](https://github.com/Heavygee-Projects/hapi-inline/compare/v0.19.3...v0.19.4) (2026-10-10)\n\n\n### Bug Fixes\n\n* **dock:** freeze host scroll before markup capture ([#439](https://github.com/Heavygee-Projects/hapi-inline/issues/439)) ([1dffa4d](https://github.com/Heavygee-Projects/hapi-inline/commit/1dffa4dd11a4da95990ea8064edd31feac450cb0)), closes [#437](https://github.com/Heavygee-Projects/hapi-inline/issues/437)\n";
   /* END GENERATED bundled-changelog */
   function loadBundledChangelog() {
     if (bundledChangelogPromise) return bundledChangelogPromise;
@@ -5932,8 +5980,10 @@
 
   window.HapiInline = {
     init: init,
-    _version: '0.23.1', // x-release-please-version
+    _version: '0.25.0', // x-release-please-version
     openCluster: function () { return openCluster(); },
+    /** #580 — overlay WebView hosts: `full` | `bubble` | `idle` for touch routing. */
+    chromeMode: chromeMode,
     /** #287 — host Settings can offer the same hide/show the dock sheet does. */
     hideForThisUser: function () { setUserHidden(true); hideDockChrome(); },
     showForThisUser: function () {
@@ -5987,9 +6037,10 @@
       setTranscript(text);
     },
     // #343: listening / platform-limitation chrome — not speech.
-    setRecordStatus: function (text) {
+    // #597: warn=true paints the "this is not working" chip (denied/off), not the default chip.
+    setRecordStatus: function (text, warn) {
       if (!isExecuteSurface()) return;
-      setRecordStatus(text);
+      setRecordStatus(text, warn);
     },
     setInterim: function (text) {
       if (!isExecuteSurface()) return;
