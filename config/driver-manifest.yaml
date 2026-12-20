@@ -1238,17 +1238,16 @@ layers:
   # The stale premise came from the 2026-11-09 unfiled-work sweep, true when
   # written and since overtaken by two filings.
   #
-  # Still ACTIVE, for the correct reason: the feature is wanted until #2530 lands,
-  # so dropping now would pull working UX out of the soup. The re-thin belongs to
-  # #2530's peer, whose live workspace is worktrees/1996-fold-blocked-filter — do
-  # not treat it as an unowned chore, and do not re-thin AHEAD of #2530. #2530's
-  # body states that sessionIsBlocked / BlockedJumpPill / blockedCount /
-  # showBlockedOnly all come from #2520 as-is, which is the same overlap with
-  # driver/blocked-list-ux (an ancestor of the WIP) that this layer would hit — so
-  # that reconciliation already exists inside the PR. Re-thinning independently
-  # would duplicate it and then conflict with it. Sequence behind #2530 landing.
-  # See docs/operator/2026-11-19-absorb-redo-checkpoint.md.
-  - branch: driver/1996-consolidate-blocked-filter-wip
+  # DROPPED 2026-12-20: MERGED upstream as tiann/hapi#2530 (squash
+  # c46de3795 — feat(web) fold blocked lens into combined session list
+  # filters; stacked on #2520, 17 cold-review rounds addressing real
+  # fold/filter/focus interaction findings — sessionIsBlocked /
+  # BlockedJumpPill / blockedCount / showBlockedOnly all reused from #2520
+  # as-is, nothing reinvented). Feature now arrives from base. Do not
+  # re-enable this layer. Sessions eddfb230 / c89dc806 (orchestrator,
+  # resident for the later rounds); exit reflection
+  # docs/plans/retros/2026-12-20-1996-blocked-filter-exit.md.
+  # - branch: driver/1996-consolidate-blocked-filter-wip
 
   # Layer 3/3 — tiann/hapi#2002 (Active + Working), stacked on the #1996 layer
   # above (do not name that parent branch token here — incomplete_drop used to
