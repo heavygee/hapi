@@ -2361,7 +2361,8 @@ describe('blockerResolutionHint cleared before footer replacement publish (#2967
             observedAt: firstAt,
             observedKey: `notify:${firstAt}`,
             observedStatus: 'blocked',
-            observedNote: 'Waiting on acme/app#1'
+            observedNote: 'Waiting on acme/app#1',
+            reopenable: true
         })
         expect(cache.getSession(session.id)?.blockerResolutionHint).toBeTruthy()
         emitted.length = 0
@@ -2383,5 +2384,232 @@ describe('blockerResolutionHint cleared before footer replacement publish (#2967
             })
         }
         expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
+    })
+})
+
+describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
+    it('drops the hint when externalRefs change under a published advisory', async () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-unlink',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr',
+            url: 'https://github.com/acme/app/pull/42',
+            repo: 'acme/app',
+            number: 42,
+            role: 'primary'
+        }])
+        const at = Date.now()
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on #42'
+        })
+        cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on #42',
+            reopenable: false
+        })
+        expect(cache.getSession(session.id)?.blockerResolutionHint).toBeTruthy()
+
+        await cache.setSessionExternalRefs(session.id, [])
+        expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
+    })
+
+    it('keeps the hint when a refresh only rewrites PR snapshot fields', async () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-snapshot',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr',
+            url: 'https://github.com/acme/app/pull/42',
+            repo: 'acme/app',
+            number: 42,
+            role: 'primary'
+        }])
+        const at = Date.now()
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on #42'
+        })
+        cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on #42',
+            reopenable: false
+        })
+
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr',
+            url: 'https://github.com/acme/app/pull/42',
+            repo: 'acme/app',
+            number: 42,
+            role: 'primary',
+            openState: 'closed'
+        }])
+        expect(cache.getSession(session.id)?.blockerResolutionHint).toBeTruthy()
+    })
+
+    it('does not write a dismissal when a hint is published', () => {
+        const { cache } = makeCache()
+        const id = seedBlocked(cache, 'hint-display-only')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
+        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
+    })
+
+    it('lets the existing manual ack dismiss a hinted footer without a hint gate', () => {
+        const { cache } = makeCache()
+        const id = seedBlocked(cache, 'hint-manual-ack')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+
+        const manual = cache.setSessionBlockedAck(
+            id,
+            'operator dismissed without advisory',
+            at,
+            `notify:${at}`
+        )
+        expect(manual).toBeTruthy()
+        expect(cache.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
+    })
+
+    it('still allows a manual ack after the hint is gone', () => {
+        const { cache } = makeCache()
+        const id = seedBlocked(cache, 'hint-manual-after-clear')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+        cache.clearBlockerResolutionHint(id)
+
+        const manual = cache.setSessionBlockedAck(
+            id,
+            'operator dismissed without advisory',
+            at,
+            `notify:${at}`
+        )
+        expect(manual).toBeTruthy()
+    })
+
+    it('withdraws a hint when a same-at clipped replacement comes from a different message', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-same-at-clipped',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        const at = Date.now()
+        const clipped = `${'Waiting on context '.repeat(8)}acme/app#192…`
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: clipped,
+            reopenable: false
+        })
+        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-replacement'
+        })
+
+        expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
+    })
+
+    it('keeps a hint when the same source message is replayed', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-same-message-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        const at = Date.now()
+        const clipped = `${'Waiting on context '.repeat(8)}acme/app#192…`
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: clipped,
+            reopenable: false
+        })
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+
+        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
+        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
     })
 })

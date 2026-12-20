@@ -36,6 +36,16 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
+/** Linked-PR identity a bare `#N` hint is derived from. Snapshot fields
+ *  (`openState`, timestamps) are not part of that basis. */
+function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): string {
+    const identity = (refs ?? [])
+        .filter((ref): ref is ExternalRef & { kind: 'github_pr' } => ref.kind === 'github_pr')
+        .map((ref) => `${ref.repo}#${ref.number}@${ref.url}`)
+        .sort()
+    return JSON.stringify(identity)
+}
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
 // restoreSessionArchiveMetadata) retry on version-mismatch with a fresh cache
@@ -486,6 +496,8 @@ export class SessionCache {
              *  seam exists so tests can observe the call without execFile-ing
              *  Meta's batch script. */
             onExternalRefsWritten?: (sessionId: string) => void
+            /** Live githubPrAwareness. Advisory acks re-read this at use. */
+            isGithubPrAwarenessEnabled?: () => boolean
         } = {}
     ) {
     }
@@ -679,6 +691,20 @@ export class SessionCache {
             const parsed = MetadataSchema.safeParse(stored.metadata)
             return parsed.success ? parsed.data : null
         })()
+        const nextExternalRefs = metadata && 'externalRefs' in metadata
+            ? metadata.externalRefs ?? null
+            : null
+        const prevExternalRefs = existing?.metadata && 'externalRefs' in existing.metadata
+            ? existing.metadata.externalRefs ?? null
+            : null
+        // Hint is derived from the linked refs. A metadata refresh that changes
+        // that basis must drop the advisory rather than restore it (#2967).
+        if (
+            existing?.blockerResolutionHint
+            && hintDerivationRefKey(prevExternalRefs) !== hintDerivationRefKey(nextExternalRefs)
+        ) {
+            this.blockerResolutionHints.delete(sessionId)
+        }
 
         const agentState = (() => {
             const parsed = AgentStateSchema.safeParse(stored.agentState)
@@ -813,7 +839,7 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -848,10 +874,17 @@ export class SessionCache {
         }
         // Unchanged status for the same turn: skip the write + SSE fan-out.
         // The list only renders status/note, so a repeated footer is a no-op.
+        // Same `at` plus a clipped note is not identity: two different source
+        // messages can share those displayed fields (#2967). Callers that omit
+        // messageId keep the old skip; live ingest always supplies the id.
+        const storedMessageId = stored?.lastNotifyMessageId ?? null
+        const incomingMessageId = signal.messageId ?? null
+        const sameSourceMessage = incomingMessageId == null || storedMessageId === incomingMessageId
         if (session.lastNotify
             && session.lastNotify.status === signal.status
             && session.lastNotify.note === signal.note
             && session.lastNotify.at >= signal.at
+            && sameSourceMessage
         ) {
             return
         }
@@ -875,7 +908,7 @@ export class SessionCache {
         sessionId: string,
         reason: string,
         at: number = Date.now(),
-        key?: string
+        key?: string,
     ): {
         at: number
         reason: string
@@ -957,14 +990,24 @@ export class SessionCache {
      */
     setBlockerResolutionHint(
         sessionId: string,
-        hint: SessionBlockerResolutionHint
+        hint: Omit<SessionBlockerResolutionHint, 'id'> & { id?: string }
     ): SessionBlockerResolutionHint | null {
         const session = this.sessions.get(sessionId)
         if (!session) return null
-        this.blockerResolutionHints.set(sessionId, hint)
-        session.blockerResolutionHint = hint
+        const published: SessionBlockerResolutionHint = {
+            at: hint.at,
+            reason: hint.reason,
+            observedAt: hint.observedAt,
+            observedKey: hint.observedKey,
+            observedStatus: hint.observedStatus,
+            observedNote: hint.observedNote,
+            reopenable: hint.reopenable,
+            id: randomUUID()
+        }
+        this.blockerResolutionHints.set(sessionId, published)
+        session.blockerResolutionHint = published
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
-        return hint
+        return published
     }
 
     /**
@@ -1025,7 +1068,7 @@ export class SessionCache {
 
     replaceNotifyAfterTruncate(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         boundaryAt: number = Date.now(),
         boundaryAuthorAt: number | null = null
     ): void {
@@ -1085,6 +1128,8 @@ export class SessionCache {
         // rewind/merge also publish non-null replacements through here).
         this.clearBlockerResolutionHint(session.id, { emit: false })
         session.lastNotify = signal
+            ? { status: signal.status, at: signal.at, note: signal.note }
+            : null
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.
@@ -3938,7 +3983,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     status: oldStored.lastNotifyStatus,
                     at: oldNotifyAt,
                     note: oldStored.lastNotifyNote,
-                    receivedAt: oldStored.lastNotifyReceivedAt
+                    receivedAt: oldStored.lastNotifyReceivedAt,
+                    messageId: oldStored.lastNotifyMessageId
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
                     applyNotifyCacheUpdate = () => {

@@ -4,9 +4,10 @@
  * Read-side only: parse existing notify prose, check live state, and publish
  * a list-adjacent **advisory hint** when the cited dependency appears
  * resolved. Does NOT acknowledge, auto-wake, or resume the session. The
- * operator dismisses via the existing manual blocked-ack path (including
- * bulk dismiss with a confirm list). Does NOT persist a durable blocker
- * reference (that is Variant B / a schema change).
+ * operator dismisses via the existing manual blocked-ack path, one session
+ * at a time. The hint is display-only: it does not authorize a dismissal.
+ * Does NOT persist a durable blocker reference (that is Variant B / a
+ * schema change).
  *
  * Hang off the existing inactivity tick (see SyncEngine.expireInactive) —
  * same piggyback pattern as keepalive-idle reconciliation
@@ -18,7 +19,7 @@
  * collapses "machine thinks resolved" with "operator handled this" and
  * fails open across identity sites. The shipped Variant A shape publishes
  * `SessionBlockerResolutionHint` instead: the Blocked count stays loud
- * until a human (or bulk human) writes an acknowledgement. Hint reasons
+ * until a human writes an acknowledgement. Hint reasons
  * still start with the stable `auto-resolved:` prefix for greppability.
  *
  * ## Enablement — peer always; GitHub behind existing opt-in
@@ -344,6 +345,11 @@ export type BlockerClearance = {
      */
     observedNotifyUpdatedAt: number | null
     refs: BlockerReference[]
+    /**
+     * True when the cited GitHub evidence can reopen (closed issue). Merged
+     * PRs are terminal and must not be TTL-expired.
+     */
+    reopenable: boolean
 }
 
 function isNotifyAlreadyAcked(session: Session): boolean {
@@ -870,7 +876,9 @@ export async function evaluateBlockedSessionDetailed(
             sessionId: session.id,
             reason: buildAutoResolvedReason(verdicts.map(({ ref }) => ref)),
             ...clearanceSnapshot(session, notify),
-            refs: verdicts.map(({ ref }) => ref)
+            refs: verdicts.map(({ ref }) => ref),
+            // merged_at is terminal; a closed ordinary issue can reopen.
+            reopenable: verdicts.some(({ durable }) => !durable)
         },
         deferred: false
     }
@@ -1160,8 +1168,8 @@ export type RunBlockerResolutionSweepInput = {
     isGithubChecksEnabled?: () => boolean
     /**
      * Drop a previously published advisory. Used when a fresh lookup reports
-     * the dependency open again, or when a reopenable hint outlives its
-     * freshness window while revalidation is deferred (#2967).
+     * the dependency open again. Reopenable TTL is enforced at ack, not by
+     * retiring a still-visible chip (#2967).
      */
     clearHint?: (sessionId: string) => void
     enabled?: boolean
@@ -1340,6 +1348,8 @@ export async function runBlockerResolutionSweep(
 
     for (const session of candidates) {
         if (input.isCancelled?.()) return cleared
+        // Reopenable freshness is enforced at acknowledgement, not here.
+        // Sweep-side expiry hid the chip for most of the 60m cycle (#2967).
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
         if (now - last < intervalMs) continue
         const footerKey = session.lastNotify
@@ -1420,16 +1430,6 @@ export async function runBlockerResolutionSweep(
                     until,
                     notifyUpdatedAt: footerRev
                 })
-            }
-            // Reopenable advisories must not outlive the verdict-cache window
-            // while revalidation waits on budget / backoff (#2967).
-            const hint = session.blockerResolutionHint
-            if (
-                hint
-                && input.clearHint
-                && now - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-            ) {
-                input.clearHint(session.id)
             }
             continue
         }

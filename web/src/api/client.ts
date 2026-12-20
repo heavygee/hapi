@@ -1814,7 +1814,11 @@ export class ApiClient {
             method: 'PUT',
             body: JSON.stringify(observed === undefined
                 ? { reason }
-                : { reason, observedAt: observed.at, observedKey: observed.key })
+                : {
+                    reason,
+                    observedAt: observed.at,
+                    observedKey: observed.key
+                })
         })
     }
 

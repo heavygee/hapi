@@ -250,6 +250,9 @@ type DerivedNotifyState = {
         at: number
         note: string | null
         receivedAt?: number | null
+        /** Hub message id of the source footer. Same `created_at` plus a
+         *  clipped note is not identity (#2967). */
+        messageId?: string | null
         /** `notifySignalIdentity`'s identity for this footer — a native
          *  message id when one exists, content otherwise. Two footers can
          *  share every displayed field (status, note, author time) while
@@ -415,22 +418,21 @@ export class SyncEngine {
     /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
     private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
     /**
+     * Set by `stop()` so an in-flight blocker-resolution sweep cannot touch the
+     * store after teardown. `clearInterval` only prevents *new* sweeps; a sweep
+     * that began before `stop()` can still be awaiting a GitHub or peer check
+     * when the store closes. Checked on entry to `reconcileBlockerResolutions`
+     * and again immediately before applying a clearance (the await window spans
+     * both). See #2970 / PR #2971 for the related inactivity-tick teardown flake.
+     */
+    private blockerResolutionStopped = false
+    /**
      * Prevents overlapping blocker-resolution sweeps. The inactivity timer is
      * 5s; a slow GitHub GET can outlive that, and two concurrent sweeps each
      * holding a private request budget would exceed MAX_PER_TICK.
      */
     private blockerResolutionSweepInFlight = false
     private inactivityTimer: NodeJS.Timeout | null = null
-    /**
-     * Set by stop(). The #2966 blocker-resolution sweep is launched
-     * fire-and-forget from the inactivity tick (`void this.reconcileBlockerResolutions()`),
-     * so a sweep that began before stop() can still be awaiting a GitHub or peer
-     * check when the store closes, and would then touch sessionCache/store after
-     * close. stop() clears the interval, which prevents NEW sweeps; this flag is
-     * what stops an IN-FLIGHT one. Checked on entry and again immediately before
-     * applying a clearance, because the await window spans both.
-     */
-    private blockerResolutionStopped = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -572,7 +574,14 @@ export class SyncEngine {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
             // dedup alike — so enumeration cleanup rides on one hook.
-            onSessionMergedAway: (oldSessionId, newSessionId) => this.onSessionMergedAway(oldSessionId, newSessionId)
+            onSessionMergedAway: (oldSessionId, newSessionId) => this.onSessionMergedAway(oldSessionId, newSessionId),
+            isGithubPrAwarenessEnabled: () => {
+                try {
+                    return getConfiguration().githubPrAwareness
+                } catch {
+                    return false
+                }
+            }
         })
         this.eventPublisher.subscribe((event) => {
             if (event.type === 'message-received') {
@@ -856,7 +865,7 @@ export class SyncEngine {
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
-        // Bulk / manual dismiss (#2966 advisory) reuses this path — same ack
+        // Manual dismiss (#2966 advisory) reuses this path — same ack
         // chrome, never a resume. Hub no longer auto-acks from the sweep.
         const decidedAt = Date.now()
         const clearedBy: OperatorUnblockClearedBy = source === 'agent'
@@ -1158,13 +1167,14 @@ export class SyncEngine {
         const supersededIdentities = new Set<string>()
         const identity = notifySignalIdentity
         const footers: Array<{
-            signal: { status: string; at: number; note: string | null }
+            signal: { status: string; at: number; note: string | null; messageId: string }
             position: NotifyPosition
             identity: string
         }> = []
         for (const message of scanned) {
-            const signal = extractSessionNotifySignal(message.content, message.createdAt)
-            if (!signal) continue
+            const extracted = extractSessionNotifySignal(message.content, message.createdAt)
+            if (!extracted) continue
+            const signal = { ...extracted, messageId: message.id }
             const here = position(message)
             footers.push({ signal, position: here, identity: identity(message, signal) })
             if (boundary !== null && atOrBefore(here, boundary)) {
@@ -1178,7 +1188,7 @@ export class SyncEngine {
         // author cutoff (same clock as the other footers); which of the
         // eligible ones is newest is decided on AUTHOR time.
         let best: {
-            signal: { status: string; at: number; note: string | null }
+            signal: { status: string; at: number; note: string | null; messageId: string }
             position: NotifyPosition
             identity: string
         } | null = null
@@ -2128,7 +2138,8 @@ export class SyncEngine {
                     // clipped replacement cannot supply its own identity.
                     this.sessionCache.setSessionLastNotify(session.id, {
                         ...notifySignal,
-                        receivedAt: messageReceivedAt(event.message)
+                        receivedAt: messageReceivedAt(event.message),
+                        messageId: event.message.id
                     })
                 }
 
@@ -4290,8 +4301,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         // Peer auto-clear deferred (#2992). With awareness off the sweep has
         // nothing to clear — skip so lastCheckedAt is not stamped and the
         // first tick after opt-in can run immediately (#2967).
-        // Also retire any leftover advisories so the chip/bulk controls cannot
-        // keep offering dismissals after the owner opts out (#2967 Minor).
+        // Also retire leftover advisories so the chip cannot keep advertising
+        // a resolved dependency after the owner opts out.
         if (!githubChecksEnabled) {
             for (const session of this.sessionCache.getSessions()) {
                 if (session.blockerResolutionHint) {
@@ -4391,8 +4402,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                             this.recoverBlockerProbeTextFromTranscript(session)
                     })) return false
                     // Advisory only (#2966 ruling): inference proposes; the
-                    // operator disposes via manual / bulk blocked-ack. No
-                    // auto-ack, no watermark write, no resume.
+                    // operator disposes via the existing manual blocked-ack.
+                    // No auto-ack, no watermark write, no resume.
                     const hint = this.sessionCache.setBlockerResolutionHint(
                         clearance.sessionId,
                         {
@@ -4401,7 +4412,8 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                             observedAt: clearance.observedAt,
                             observedKey: clearance.observedKey,
                             observedStatus: clearance.observedStatus,
-                            observedNote: clearance.observedNote
+                            observedNote: clearance.observedNote,
+                            reopenable: clearance.reopenable
                         }
                     )
                     return hint != null

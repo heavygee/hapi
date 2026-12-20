@@ -189,12 +189,6 @@ import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionRe
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-import {
-    BulkDismissResolvedDialog,
-    filterStillHintedTargets,
-    toResolvedHintTargets,
-    type ResolvedHintTarget
-} from '@/components/BulkDismissResolvedDialog'
 
 /** Hit targets that must stay visible: icon, clear, calendar. Not the query text. */
 function measureSearchChrome(
@@ -3593,9 +3587,6 @@ export function SessionList(props: {
     // another client can move the row to a different section mid-typing, and
     // React would unmount the row — and the half-written reason with it.
     const [unblockTarget, setUnblockTarget] = useState<UnblockDialogTarget | null>(null)
-    const [bulkDismissResolvedOpen, setBulkDismissResolvedOpen] = useState(false)
-    const [bulkDismissSnapshot, setBulkDismissSnapshot] = useState<ResolvedHintTarget[] | null>(null)
-    const [bulkDismissPending, setBulkDismissPending] = useState(false)
     const requestUnblockDialog = useCallback((target: UnblockDialogTarget) => {
         setUnblockTarget(target)
         setBlockedDialogSessionId(target.sessionId)
@@ -4287,6 +4278,10 @@ export function SessionList(props: {
             .sort((a, b) => b.updatedAt - a.updatedAt)
     }, [sidebarSessions])
     const blockedCount = blockedSessions.length
+    const resolvedHintCount = useMemo(
+        () => blockedSessions.filter((session) => session.blockerResolutionHint).length,
+        [blockedSessions]
+    )
     const blockedAlerting = useBlockedArrivalAlert(
         useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
         blockedAlertMode,
@@ -4352,40 +4347,6 @@ export function SessionList(props: {
         }
         return [...pinned].sort(attentionSectionComparator)
     }, [topLevelSessions, rowSearchScoreIndex, hasTextQuery, attentionSectionComparator])
-    // Fleet-wide count, deliberately computed BEFORE search / time / unread /
-    // machine narrowing: the pill exists to tell the operator how much blocked
-    // work exists, and a count that silently shrank behind a filter would be
-    // worse than no count at all. `jumpToNextBlocked` drops those filters when
-    // it has to reach one of these rows.
-    const resolvedHintTargets = useMemo(
-        () => toResolvedHintTargets(blockedSessions),
-        [blockedSessions]
-    )
-    const resolvedHintCount = resolvedHintTargets.length
-
-    const confirmBulkDismissResolved = useCallback(async (targets: ResolvedHintTarget[]) => {
-        if (!api) throw new Error('API unavailable')
-        setBulkDismissPending(true)
-        try {
-            // Skip entries whose hint/blocker changed after the snapshot —
-            // new arrivals wait for the next Review (#2967).
-            const stillValid = filterStillHintedTargets(targets, blockedSessions)
-            const reason = t('sessions.resolvedHint.reason')
-            for (const target of stillValid) {
-                await api.acknowledgeSessionBlocked(target.session.id, reason, {
-                    at: target.observedAt,
-                    key: target.observedKey
-                })
-            }
-            await props.onRefresh()
-        } finally {
-            setBulkDismissPending(false)
-        }
-    }, [api, blockedSessions, props, t])
-
-    // Rows for the pinned Blocked section. Globally pinned rows keep their own
-    // section (the operator put them there on purpose) and still carry the
-    // rail + chip where they sit.
     // Globally pinned blockers stay in Pinned rather than moving to Blocked,
     // so their collapsed rows are attributed to THAT header (#1717).
     const pinnedBlockedIds = useMemo(() => {
@@ -6335,18 +6296,6 @@ export function SessionList(props: {
                                                 ? t('sessions.resolvedHint.bannerOne')
                                                 : t('sessions.resolvedHint.banner', { count: resolvedHintCount })}
                                         </span>
-                                        <button
-                                            type="button"
-                                            data-testid="blocked-resolved-hint-review"
-                                            className="shrink-0 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-bg)] px-2 py-1 font-semibold hover:opacity-90"
-                                            onClick={(event) => {
-                                                event.stopPropagation()
-                                                setBulkDismissSnapshot(resolvedHintTargets)
-                                                setBulkDismissResolvedOpen(true)
-                                            }}
-                                        >
-                                            {t('sessions.resolvedHint.review')}
-                                        </button>
                                     </div>
                                 ) : null}
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
@@ -6415,21 +6364,6 @@ export function SessionList(props: {
                     api={props.api}
                     scrollContainer={scrollContainerRef}
                     onClose={closeUnblockDialog}
-                />
-            ) : null}
-            {bulkDismissResolvedOpen && bulkDismissSnapshot && bulkDismissSnapshot.length > 0 ? (
-                <BulkDismissResolvedDialog
-                    isOpen
-                    targets={bulkDismissSnapshot}
-                    isPending={bulkDismissPending}
-                    onClose={() => {
-                        setBulkDismissResolvedOpen(false)
-                        setBulkDismissSnapshot(null)
-                    }}
-                    onConfirm={confirmBulkDismissResolved}
-                    returnFocusTo={() => document.querySelector<HTMLElement>(
-                        '[data-testid="blocked-resolved-hint-review"]'
-                    )}
                 />
             ) : null}
             </BlockedDialogOpenContext.Provider>

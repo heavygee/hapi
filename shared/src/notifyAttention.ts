@@ -137,8 +137,8 @@ export type SessionBlockedAck = {
  * Hub advisory that a cited blocker appears resolved (#2966 / #2967).
  *
  * Inference proposes; the operator disposes via the existing manual
- * blocked-ack path (including bulk dismiss). Never an acknowledgement —
- * the session stays in Blocked until a human writes one.
+ * blocked-ack path. Never an acknowledgement — the session stays in
+ * Blocked until a human writes one.
  */
 export type SessionBlockerResolutionHint = {
     /** Hub epoch ms when the sweep published this hint. */
@@ -153,6 +153,16 @@ export type SessionBlockerResolutionHint = {
     observedStatus: string
     /** Footer note at evaluate time (may be clipped). */
     observedNote: string | null
+    /**
+     * Opaque identity for this publication. Minted per publish so a later
+     * hint is a distinct display object, including after a hub restart.
+     */
+    id: string
+    /**
+     * True when the cited evidence can change back (closed issue). Merged PRs
+     * are terminal: those hints are not TTL-expired.
+     */
+    reopenable: boolean
 }
 
 /** Stable identity for a self-reported footer. */
