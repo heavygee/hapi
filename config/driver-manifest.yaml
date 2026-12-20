@@ -554,6 +554,17 @@ layers:
   # Session Log / SessionList soup callers of `@/lib/relative-time`.
   # Worktree: ~/coding/hapi/worktrees/relative-time-year @ feat/relative-time-upto-year
   # Topmost for cheap rollback. Drop when upstream PR merges.
+  # ORPHANED (verified 2026-12-20). No live owner session; the worktree above is
+  # GONE; and the stated exit condition — "drop when upstream PR merges" — is
+  # blocked, because tiann/hapi#1043 is CLOSED not_planned (admin stale-closure)
+  # and a reopen request from 12-17 has had no reply. Per docs/operator/AGENTS.md
+  # we do not wait on tiann; that is an operator escalation, not a blocker to
+  # absorb. The work itself is SAFE: feat/relative-time-upto-year is pushed
+  # (origin + local both 2518ff6a5) and composed into the live tip, so nothing is
+  # at risk from the missing worktree.
+  # Overlaps driver/relative-time-absolute-tooltips (tiann/hapi#1792) on the same
+  # formatting path — a PR naming only one of them will collide with the other.
+  # Needs ONE owner across both layers.
   - branch: feat/relative-time-upto-year
 
   # DROPPED 2026-07-27: fix/cursor-create-plan-outcome-envelope MERGED as tiann/hapi#1097
