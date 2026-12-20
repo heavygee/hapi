@@ -69,6 +69,14 @@ expect_allow "$(printf '{"tool_input":{"command":"cd %s/worktrees/demo && bun in
     "worktree install via realpath spelling"
 expect_allow '{"tool_input":{"command":"cd ~/coding/hapi/worktrees/demo && bun install"}}' \
     "worktree install via literal ~ spelling"
+
+# Sibling worktree layout: hapi-worktrees/<id> beside the mirror. hapi-worktree-create
+# emits this shape and it was denied outright, because _under_worktree matched only the
+# nested spelling. Caught when the #401 fix peer could not run bun install at all.
+expect_allow "$(jq -cn --arg c "cd $ROOT-worktrees/1220-de1f && bun install" '{command:$c}')" \
+    'sibling worktree install (cd spelling)'
+expect_allow "$(jq -cn --arg c 'bun install' --arg w "$ROOT-worktrees/1220-de1f" '{command:$c, working_directory:$w}')" \
+    'sibling worktree install (cwd spelling)'
 expect_deny '{"tool_input":{"command":"cd ~/coding/hapi && bun install"}}' \
     "mirror root install via literal ~ still denied"
 expect_deny "$(printf '{"tool_input":{"command":"cd %s && bun install"}}' "$REAL")" \
