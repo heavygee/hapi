@@ -746,8 +746,9 @@ layers:
   # (merge a03762b74). Fixes tiann/hapi#1403 - expanded composer Enter=newline.
   # Thin was 9011417f0; upstream PR tip ae8d0fa26. Worktree was
   # ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline.
-  # Holding-fix history: feat rebase for the PR broke soup lineage; empty re-thin 7713742e7
-  # contributed nothing; content thin + sentinel resolveComposerEnterKeyAction held until merge.
+  # Holding-fix history: feat rebase for the PR broke soup lineage; empty re-thin
+  # (0 files vs parent) contributed nothing; content thin + sentinel
+  # resolveComposerEnterKeyAction held until merge.
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
