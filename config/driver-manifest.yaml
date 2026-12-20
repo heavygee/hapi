@@ -742,52 +742,12 @@ layers:
   # DROPPED 2026-08-08: driver/inactive-session-drafts MERGED as tiann/hapi#1378
   # (bdf8da1d5a84). Was: preserve composer drafts across inactive resume.
 
-  # tiann/hapi#1403 — expanded composer: plain Enter = newline (Ctrl/Cmd+Enter sends).
-  # Web-only. Collapsed still honors composerEnterBehavior.
-  # DOGFOODED 2026-12-17 on :3006 (session f34d2f74) — expanded Enter=newline + collapsed Enter=send.
-  # Upstream PR: tiann/hapi#2968 (label dogfooded). Tip rebased: 282fead02.
-  # Worktree: ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline
-  # REPOINTED 2026-12-17: was `feat/composer-expand-enter-newline`. That branch
-  # was rebased onto current upstream/main for upstream PR tiann/hapi#2968, which
-  # changed its lineage and broke the soup merge — remat run 23 failed with
-  # CONFLICT (add/add) on HappyComposer.expandEnter.test.tsx and CONFLICT
-  # (content) on HappyComposer.tsx. The add/add is the tell: the soup already
-  # carries the pre-rebase copy of that file, so the rebased branch re-adds it
-  # from a different lineage. Live tip was left UNCHANGED at 94b8cc729.
-  # Measured both refs against the tip: pre-rebase 9011417f0 trial-merges CLEAN
-  # (0 conflicts); the rebased tip conflicts in 2 files. So the manifest now
-  # tracks `driver/1403-composer-expand-enter` @ 9011417f0 — same content, soup
-  # lineage — and the upstream PR keeps its own rebased branch.
-  # THIS IS A HOLDING FIX, not the end state: the layer owner should re-thin onto
-  # the current soup tip so the manifest tracks one lineage again. Until then the
-  # soup and the PR carry the same change on two different bases.
-  # The general trap, worth naming: rebasing a composed layer's branch for an
-  # upstream PR silently breaks the soup, because the manifest tracks the BRANCH
-  # NAME and a rebase moves it to a lineage the soup has never seen. DOGFOODED
-  # 2026-12-17 and PR-opened is good work; the rebase that followed is what broke
-  # the kitchen, and nothing warned about it.
-  # REPOINTED AGAIN 2026-12-17, and this one is the important correction. The
-  # layer owner re-thinned to driver/1403-composer-expand-enter @ 7713742e7,
-  # which is an EMPTY commit descended from the tip. It looks like it carries the
-  # feature only because it carries all 93 other layers with it; as a layer it
-  # contributes nothing. Measured: 0 files changed vs its own parent.
-  # That is unsafe here because resolveComposerEnterKeyAction and
-  # HappyComposer.expandEnter.test.tsx are ABSENT from fork main — the feature
-  # exists only in composed history. A tip-forward rebuild skips the empty layer
-  # and the feature survives from the tip; a from-base recompose would drop it
-  # silently. Same shape as the FUE loss found today, and with no sentinel it
-  # would have been just as quiet.
-  # Now tracks the content-carrying thin: 9011417f0, which adds 2 HappyComposer
-  # files against fork main and carries the symbol at 9 refs, and trial-merges
-  # clean onto the tip. Published under a NEW ref name because force-pushing the
-  # old one backwards was refused by the operator-leak scanner — the push RANGE
-  # crosses soup commits containing private tailnet hostnames. Those commits are
-  # already on origin, so a fresh ref at the same commit adds no exposure;
-  # flagged to the operator rather than pushed past.
-  # Sentinel added so the feature can never vanish quietly again.
-  - branch: driver/1403-composer-expand-enter-thin
-    sentinel: resolveComposerEnterKeyAction
-    sentinel_path: web/src/components/AssistantChat/HappyComposer.tsx
+  # DROPPED 2026-12-20: driver/1403-composer-expand-enter-thin MERGED UPSTREAM as tiann/hapi#2968
+  # (merge a03762b74). Fixes tiann/hapi#1403 - expanded composer Enter=newline.
+  # Thin was 9011417f0; upstream PR tip ae8d0fa26. Worktree was
+  # ~/coding/hapi/worktrees/composer-expand-enter-newline @ feat/composer-expand-enter-newline.
+  # Holding-fix history: feat rebase for the PR broke soup lineage; empty re-thin 7713742e7
+  # contributed nothing; content thin + sentinel resolveComposerEnterKeyAction held until merge.
 
   # DROPPED 2026-11-10: driver/session-job-progress-until — MERGED tiann/hapi#1424
   # (ee73f3a84814). Progress until / sleep-refuse now on upstream main.
