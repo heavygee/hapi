@@ -2638,7 +2638,7 @@ function GroupSummaryLine(props: {
     )
     // Indented past the agent icon (row padding + icon + gap) to the title column.
     return (
-        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+        <div className="mt-0 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
             {summary.open === null ? (
                 <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
                     {content}
@@ -2720,7 +2720,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         const refs = row.querySelector<HTMLElement>(':scope > .session-row-refs')
         const apply = () => {
             const width = refs ? Math.ceil(refs.getBoundingClientRect().width) : 0
-            row.style.setProperty('--session-row-ref-reserve', width > 0 ? `${width + 8}px` : '0px')
+            // Cap the reserved padding so a wide glyph+number chip cannot
+            // claim the entire metadata line and sit on top of the todo count.
+            const capped = width > 0
+                ? Math.min(width + 8, Math.max(48, Math.floor(row.clientWidth * 0.4)))
+                : 0
+            row.style.setProperty('--session-row-ref-reserve', capped > 0 ? `${capped}px` : '0px')
         }
         apply()
         if (!refs || typeof ResizeObserver === 'undefined') return
@@ -2999,12 +3004,18 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         return () => clearTimeout(timer)
     }, [blockedAt, blockedStale])
     const hasScheduleTooltip = showDetailedStatus && s.futureScheduledMessageCount > 0
-    const { attentionId, scheduleId, describedBy } = useSessionRowTooltipIds(
+    const { attentionId, scheduleId, describedBy: ownedDescribedBy } = useSessionRowTooltipIds(
         Boolean(attention),
         hasScheduleTooltip
     )
     const linkedIssue = getLinkedGithubIssue(s.metadata)
     const linkedIssueBoardMatch = linkedIssue ? getBoardMatchForIssue?.(linkedIssue) ?? null : null
+    const urgentAttention = attention !== null
+        && (attention.kind === 'permission' || attention.kind === 'input')
+    const combinedTooltipId = urgentAttention && hasScheduleTooltip && attentionId
+        ? `${attentionId}-combined`
+        : undefined
+    const describedBy = combinedTooltipId ?? ownedDescribedBy
     return (
         <>
             {/* The issue chip renders as a sibling of the role="button" div,
@@ -3154,6 +3165,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         attentionTooltipId={attentionId}
                         lastSeenVersion={lastSeenVersion}
                         scheduleTooltipId={scheduleId}
+                        combinedTooltipId={combinedTooltipId}
                         githubPrAwarenessEnabled={githubPrAwarenessEnabled}
                         showPrChip={!(githubPrAwarenessEnabled && primaryPrRef)}
                         prChipDisplay={prChipDisplay}
@@ -3173,9 +3185,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         data-testid="session-row-ref-stack"
                         data-stacked="1"
                         className="session-row-refs ml-auto flex shrink-0 flex-row items-center justify-end gap-1 self-end"
-                        style={hasQuickAction
-                            ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
-                            : undefined}
                     >
                         {linkedIssue ? (
                             <IssueRefChip
@@ -3212,10 +3221,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         {githubPrAwarenessEnabled && primaryPrRef ? (
                             <div
                                 data-testid="session-pr-chip-wrap"
-                                className="session-row-refs flex shrink-0 flex-row items-center self-end pr-2"
-                                style={hasQuickAction
-                                    ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
-                                    : undefined}
+                                className="session-row-refs flex min-w-0 max-w-[40%] items-center overflow-visible pr-2"
                             >
                                 <SessionPrChip
                                     refs={s.metadata?.externalRefs}
@@ -4887,6 +4893,9 @@ export function SessionList(props: {
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
+        // A later flat mode replaces this indent with a parent chip on
+        // .session-row-meta, budgeted at SESSION_ROW_PARENT_AFFORDANCE_REM
+        // (1.75rem). Do not reserve that width until the chip exists.
         return (
             <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>

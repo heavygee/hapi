@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatAbsoluteDateTime, formatRelativeTime, formatSessionRowRelativeTime } from './relativeTime'
+import {
+    formatAbsoluteDateTime,
+    formatRelativeTime,
+    formatSessionListDate,
+    formatSessionRowAbsoluteDate,
+    formatSessionRowRelativeTime,
+} from '@/lib/relativeTime'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
 
@@ -13,30 +19,65 @@ const t: TFunc = (key, params) => {
 }
 
 const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
+const DAY = 24 * 60 * 60_000
+
+afterEach(() => {
+    vi.useRealTimers()
+})
+
+describe('formatSessionListDate', () => {
+    it('zero-pads months and days', () => {
+        expect(formatSessionListDate(new Date(2026, 6, 7))).toBe('2026/07/07')
+    })
+})
+
+describe('formatSessionRowAbsoluteDate', () => {
+    it('uses a locale-aware compact stamp; width stays 5 / 8 across shipped locales', () => {
+        const now = new Date(2026, 11, 11)
+        const april5 = new Date(2026, 3, 5)
+        const prior = new Date(2025, 11, 4)
+        for (const locale of ['en', 'ja', 'zh-CN', 'ru'] as const) {
+            const sameYear = formatSessionRowAbsoluteDate(april5, now, locale)
+            const withYear = formatSessionRowAbsoluteDate(prior, now, locale)
+            expect(sameYear, `${locale} same-year`).not.toBeNull()
+            expect(withYear, `${locale} prior-year`).not.toBeNull()
+            expect(sameYear!.length, `${locale} same-year width`).toBe(5)
+            expect(withYear!.length, `${locale} prior-year width`).toBe(8)
+        }
+        expect(formatSessionRowAbsoluteDate(april5, now, 'en')).toBe('04/05')
+        expect(formatSessionRowAbsoluteDate(april5, now, 'ja')).toBe('04/05')
+        expect(formatSessionRowAbsoluteDate(april5, now, 'zh-CN')).toBe('04/05')
+        // Russian is day-first and dot-separated; 04/05 would read as 4 May.
+        expect(formatSessionRowAbsoluteDate(april5, now, 'ru')).toBe('05.04')
+        expect(formatSessionRowAbsoluteDate(prior, now, 'en')).toBe('12/04/25')
+        expect(formatSessionRowAbsoluteDate(prior, now, 'ru')).toBe('04.12.25')
+    })
+})
 
 describe('formatRelativeTime', () => {
-    const NOW = new Date('2026-07-14T12:00:00Z').getTime()
-    const DAY = 24 * 60 * 60_000
+    const NOW = new Date('2026-06-13T17:00:00Z').getTime()
 
     beforeEach(() => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(NOW))
     })
 
-    afterEach(() => {
-        vi.useRealTimers()
-    })
-
     it('returns just-now bucket for sub-minute deltas', () => {
         expect(formatRelativeTime(NOW - 30_000, t)).toBe('session.time.justNow')
+        expect(formatRelativeTime(NOW - 59_000, t)).toBe('session.time.justNow')
     })
 
     it('returns minutes bucket for sub-hour deltas', () => {
-        expect(formatRelativeTime(NOW - 5 * 60_000, keyed)).toBe('session.time.minutesAgo:5')
+        expect(formatRelativeTime(NOW - 5 * 60_000, t)).toBe('session.time.minutesAgo')
+        expect(formatRelativeTime(NOW - 5 * 60_000, ((key, params) => {
+            return `${key}:${params?.n ?? ''}`
+        }) as TFunc)).toBe('session.time.minutesAgo:5')
     })
 
     it('returns hours bucket for sub-day deltas', () => {
-        expect(formatRelativeTime(NOW - 3 * 60 * 60_000, keyed)).toBe('session.time.hoursAgo:3')
+        expect(formatRelativeTime(NOW - 3 * 60 * 60_000, ((key, params) => {
+            return `${key}:${params?.n ?? ''}`
+        }) as TFunc)).toBe('session.time.hoursAgo:3')
     })
 
     it('returns days bucket through 13 days', () => {
@@ -59,10 +100,9 @@ describe('formatRelativeTime', () => {
         expect(formatRelativeTime(NOW - 364 * DAY, t)).toBe('session.time.almostOneYearAgo')
     })
 
-    it('falls back to a locale date string for >= 1 year', () => {
-        const out = formatRelativeTime(NOW - 400 * DAY, t)
-        expect(out).not.toMatch(/session\.time\./)
-        expect(out).not.toBeNull()
+    it('falls back to the padded session-list date for >= 1 year', () => {
+        const longAgo = NOW - 400 * DAY
+        expect(formatRelativeTime(longAgo, t)).toBe(formatSessionListDate(new Date(longAgo)))
     })
 
     it('treats Unix-second timestamps the same as ms (auto-detect)', () => {
@@ -77,31 +117,43 @@ describe('formatRelativeTime', () => {
 })
 
 describe('formatSessionRowRelativeTime', () => {
-    const NOW = new Date('2026-07-14T12:00:00Z').getTime()
-    const DAY = 24 * 60 * 60_000
+    const NOW = new Date('2026-06-13T17:00:00Z').getTime()
 
     beforeEach(() => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(NOW))
     })
 
-    afterEach(() => {
-        vi.useRealTimers()
-    })
-
     it('drops the past-tense suffix from session-row ages', () => {
+        const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
         expect(formatSessionRowRelativeTime(NOW - 5 * 60_000, keyed)).toBe('session.time.compact.minutes:5')
         expect(formatSessionRowRelativeTime(NOW - 3 * 60 * 60_000, keyed)).toBe('session.time.compact.hours:3')
         expect(formatSessionRowRelativeTime(NOW - 4 * DAY, keyed)).toBe('session.time.compact.days:4')
         expect(formatSessionRowRelativeTime(NOW - 15 * DAY, keyed)).toBe('session.time.compact.weeks:2')
         expect(formatSessionRowRelativeTime(NOW - 70 * DAY, keyed)).toBe('session.time.compact.months:2')
+        expect(formatSessionRowRelativeTime(NOW - 340 * DAY, t)).toBe('session.time.compact.almostOneYear')
         expect(formatSessionRowRelativeTime(NOW - 30_000, t)).toBe('session.time.justNow')
+    })
+
+    it('uses a compact month/day stamp after the relative window', () => {
+        const longAgo = NOW - 400 * DAY
+        expect(formatSessionRowRelativeTime(longAgo, t)).toBe(
+            formatSessionRowAbsoluteDate(new Date(longAgo), new Date(NOW))
+        )
+    })
+
+    it('omits the age for a finite past timestamp outside the Date range', () => {
+        // Just past ECMAScript Time Clip — finite, but Invalid Date / Intl RangeError.
+        const pastOutOfRange = -8.64e15 - 1
+        expect(Number.isFinite(pastOutOfRange)).toBe(true)
+        expect(formatSessionRowRelativeTime(pastOutOfRange, t)).toBeNull()
+        expect(formatSessionRowAbsoluteDate(new Date(pastOutOfRange))).toBeNull()
     })
 })
 
 describe('formatAbsoluteDateTime', () => {
     it('returns a non-null string for finite ms timestamps', () => {
-        const out = formatAbsoluteDateTime(new Date('2026-07-14T12:00:00Z').getTime())
+        const out = formatAbsoluteDateTime(new Date('2026-06-13T17:00:00Z').getTime())
         expect(out).not.toBeNull()
         expect(typeof out).toBe('string')
     })
@@ -109,5 +161,9 @@ describe('formatAbsoluteDateTime', () => {
     it('returns null for non-finite values', () => {
         expect(formatAbsoluteDateTime(Number.NaN)).toBeNull()
         expect(formatAbsoluteDateTime(Number.POSITIVE_INFINITY)).toBeNull()
+    })
+
+    it('returns null for a finite out-of-range past timestamp', () => {
+        expect(formatAbsoluteDateTime(-8.64e15 - 1)).toBeNull()
     })
 })
