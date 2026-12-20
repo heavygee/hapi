@@ -1,0 +1,18 @@
+[Unit]
+Description=Hourly SQLite backup of HAPI hub DB (small GFS on /work; Borg offsite on proxmox)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=heavygee
+Group=heavygee
+Environment=HAPI_HOME=/var/lib/hapi
+Environment=HAPI_BACKUP_DIR=/work/hapi-guest-backups
+Environment=HAPI_GUEST_KEEP_HOURLY=2
+Environment=HAPI_GUEST_KEEP_DAILY=2
+Environment=HAPI_GUEST_KEEP_WEEKLY=1
+Environment=HAPI_GUEST_MIN_FREE_GB=25
+Environment=HAPI_GUEST_MAX_DIR_GB=20
+ExecStart=/var/lib/hapi/backup-oos-hapi-db-guest.sh
+StandardOutput=append:/var/lib/hapi/logs/guest-backup.log
+StandardError=append:/var/lib/hapi/logs/guest-backup.log
