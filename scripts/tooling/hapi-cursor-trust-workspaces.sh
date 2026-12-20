@@ -22,6 +22,33 @@
 #   today and will ALL fail the moment fleet auto-upgrade crosses 2026.12.14.
 #   Run this BEFORE upgrading, not after.
 #
+# THIS SCRIPT IS ONLY HALF THE FIX — SECOND PRECONDITION BEFORE ANY RE-UPGRADE
+#   Markers cover RESUME INTO AN EXISTING cwd. They cannot cover a worktree the
+#   hub mints at spawn time, because the directory does not exist when you plant
+#   markers. Freshly minted worktrees need the ACP server started with --trust,
+#   which is an argv change in the product, not a marker:
+#       cli/src/cursor/utils/cursorAcpBackend.ts  buildCursorAcpArgs()
+#       cli/src/cursor/utils/acpVerifyProbe.ts    (session/load is gated too)
+#
+#   >>> DO NOT RE-UPGRADE cursor-agent PAST 2026.12.14 UNTIL THE SERVING TREE
+#   >>> CARRIES --trust. Verify, do not assume:
+#         grep -c -- "'--trust'" \
+#           /work/coding/hapi/driver/cli/src/cursor/utils/cursorAcpBackend.ts
+#       1 = safe to upgrade.   0 = every new Cursor ACP spawn on this host will
+#       die as a 30s "operation has timed out" and then be archived — which is
+#       exactly how this went unreported the first time, on 2026-12-20 at 01:21Z.
+#
+#   Status when this note was written (2026-12-20 ~02:5xZ): fix exists on
+#   fix/cursor-acp-workspace-trust @ f334fa728 and upstream as tiann/hapi#3013,
+#   but is NOT in the manifest and NOT in origin/main, so the serving tree does
+#   not have it. cursor-agent on this host is rolled back to 2026.11.22-e9042b2,
+#   which is why spawns work right now. Tracker: heavygee/hapi#401.
+#
+#   Note the asymmetry that makes this worth writing down here rather than only
+#   in the issue: nothing breaks at the moment the fix is skipped. It breaks at
+#   the moment someone upgrades — so the precondition has to live where the
+#   upgrade happens, not where the fix was discussed.
+#
 # Marker: ~/.cursor/projects/<slug>/.workspace-trusted
 #   slug = cwd with leading/trailing '/' stripped, then '/' and '_' -> '-'
 #   body = {"trustedAt": "<iso8601>Z", "workspacePath": "<cwd>", "trustMethod": "cli-flag"}
