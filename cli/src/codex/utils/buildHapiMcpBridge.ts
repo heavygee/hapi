@@ -142,7 +142,7 @@ export async function buildHapiMcpBridge(
         };
     }
 
-    // Discovery shortlist only - same trust as skill_lookup / change_title.
+    // Discovery shortlist / keyword inventory - same trust as skill_lookup / change_title.
     // Skipped under HAPI_DISABLE_PEER_TOOLS (tool is not registered then).
     if (!isPeerToolsDisabled() && enabledTools.has('list_peers')) {
         tools.list_peers = {
@@ -155,6 +155,11 @@ export async function buildHapiMcpBridge(
     // bridge.mcpServers.hapi.tools while --tools stayed correct.
     if (enabledTools.has('search_content')) {
         tools.search_content = {
+            approval_mode: 'approve'
+        };
+    }
+    if (!isPeerToolsDisabled() && enabledTools.has('search_peers')) {
+        tools.search_peers = {
             approval_mode: 'approve'
         };
     }
