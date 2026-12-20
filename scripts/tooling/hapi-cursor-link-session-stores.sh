@@ -100,21 +100,34 @@ if [[ "$APPLY" != "1" ]]; then
     exit 0
 fi
 
+# BOTH DIRECTIONS. Shipped one-way first and needed the other within hours:
+#   central -> project : so cursor-agent can resolve the id (it looks in the cwd)
+#   project -> central : so HAPI's own existence probe can see it
+#                        (cursorChatStoreStatus.ts only looks under $HOME, and
+#                         reports "Cursor chat data is no longer available on the
+#                         recorded machine" about a store that is right there)
 printf '%s\n' "$PAIRS" | ssh -o BatchMode=yes -o ConnectTimeout=60 "$HOST" "bash -c '
-ok=0; nostore=0; nocwd=0; kept=0
+c2p=0; p2c=0; nostore=0; nocwd=0; kept=0
 while IFS=\"\$(printf \"\\t\")\" read -r cid path; do
   [ -n \"\$cid\" ] || continue
-  src=\$HOME/.cursor/acp-sessions/\$cid
-  [ -d \"\$src\" ] || { nostore=\$((nostore+1)); continue; }
+  cen=\$HOME/.cursor/acp-sessions/\$cid
   [ -d \"\$path\" ] || { nocwd=\$((nocwd+1)); continue; }
-  dst=\$path/.cursor/acp-sessions/\$cid
-  # Never clobber a real store cursor-agent wrote itself.
-  if [ -e \"\$dst\" ] && [ ! -L \"\$dst\" ]; then kept=\$((kept+1)); continue; fi
-  mkdir -p \"\$path/.cursor/acp-sessions\" 2>/dev/null || true
-  if ln -sfn \"\$src\" \"\$dst\" 2>/dev/null; then ok=\$((ok+1)); else nocwd=\$((nocwd+1)); fi
+  proj=\$path/.cursor/acp-sessions/\$cid
+  if [ -e \"\$cen/store.db\" ]; then
+    # central has the data -> expose it project-locally
+    if [ -e \"\$proj\" ] && [ ! -L \"\$proj\" ]; then kept=\$((kept+1)); continue; fi
+    mkdir -p \"\$path/.cursor/acp-sessions\" 2>/dev/null || true
+    ln -sfn \"\$cen\" \"\$proj\" 2>/dev/null && c2p=\$((c2p+1)) || nocwd=\$((nocwd+1))
+  elif [ -e \"\$proj/store.db\" ] && [ ! -L \"\$proj\" ]; then
+    # project has the data -> expose it centrally for the hub probe
+    ln -sfn \"\$proj\" \"\$cen\" 2>/dev/null && p2c=\$((p2c+1)) || nostore=\$((nostore+1))
+  else
+    nostore=\$((nostore+1))
+  fi
 done
-echo \"  linked:          \$ok\"
-echo \"  no central store: \$nostore\"
-echo \"  cwd missing:     \$nocwd\"
-echo \"  real store kept: \$kept\"
+echo \"  linked central->project: \$c2p\"
+echo \"  linked project->central: \$p2c\"
+echo \"  no store either side:    \$nostore\"
+echo \"  cwd missing:             \$nocwd\"
+echo \"  real store kept as-is:   \$kept\"
 '"
