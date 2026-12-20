@@ -2484,38 +2484,15 @@ layers:
     sentinel: composer-per-session-settings
     sentinel_path: web/src/components/AssistantChat/ComposerButtons.tsx
 
-  # 2026-12-17 github-credential-settings: dedicated Settings -> GitHub page
-  # for tiann/hapi#2969. Settings-backed credential (never reads
-  # GITHUB_TOKEN/GH_TOKEN), validated live against api.github.com on save
-  # with a guarded (TOCTOU-safe) write, periodic + manual recheck, five
-  # distinct states (not-configured/valid/invalid/expired/rate_limited/
-  # error). Orthogonal to #2967 (blocker-resolution sweep) -- #2967 has
-  # since gone anonymous-only on upstream/main, so there is no other GitHub
-  # credential in the system today; this module takes no position on
-  # future consumer precedence, it just never reads env itself (tested).
-  # Thin tip: driver/github-credential-settings @ 261efdf28, merged onto
-  # the soup tip 4dfd6d852 with adjacent-line conflicts resolved in
-  # startHub.ts / server.ts / client.ts / query-keys.ts (kept both sides).
-  # Verified on the merged tip: hub typecheck clean, full hub suite 3849
-  # pass / 11 skip / 0 fail across 279 files; web typecheck clean.
-  # PR branch (upstream/main-based, for review): feat/github-credential-settings.
-  # Worktree: ~/coding/hapi/worktrees/github-credential-settings (PR branch),
-  #           ~/coding/hapi/worktrees/github-credential-settings-driver (this layer).
-  # HELD UNCOMPOSED 2026-12-17 at the layer owner's request (#2969,
-  # /sessions/adb37c1a). Their orchestrator asked to keep a fresh,
-  # not-yet-operator-dogfooded layer out of the soup immediately before a pending
-  # fleet seal. The ask arrived AFTER run 26 had already composed it — a
-  # `- branch:` line committed to fork main IS the compose instruction, and I
-  # rebuilt eleven minutes later. Commented rather than deleted so the entry and
-  # its sentinel survive for whoever un-holds it.
-  # Nothing is wrong with the layer: merged-tip full hub suite 3849 pass / 0 fail
-  # across 279 files, both typechecks clean, and its trial-merge conflicts were
-  # correctly characterised as adjacent-line insertions with both sides kept.
-  # This is sequencing only. UNCOMMENT once the operator has dogfooded it or the
-  # seal has shipped.
-  # - branch: driver/github-credential-settings
-  #   sentinel: startGithubCredentialRecheckTimer
-  #   sentinel_path: hub/src/config/githubCredential.ts
+  # DROPPED 2026-12-20: github-credential-settings MERGED upstream as
+  # tiann/hapi#2973 (23 review rounds; merge commit d618dfdec on
+  # tiann/hapi:main, merged by tiann). This layer was HELD UNCOMPOSED the
+  # whole time (never actually entered live soup -- see prior git history
+  # on this entry for the full hold rationale), so there is nothing to
+  # absorb: the next `hapi-sync-fork-main` pulls the feature in directly
+  # from upstream/main. Worktrees and both branches (feat/ + driver/
+  # github-credential-settings) removed in the same cleanup turn. Exit
+  # reflection: docs/plans/retros/2026-12-20-github-credential-settings-exit.md.
 
   # 2026-12-18 tiann/hapi#2978 / PR #2983 — canonicalProjectKey: an optional,
   # opaque, machine-scoped grouping key recorded on session metadata so two
