@@ -2615,3 +2615,32 @@ layers:
   - branch: driver/session-canonical-project-key
     sentinel: function looksLikeBareRepository
     sentinel_path: cli/src/utils/worktreeEnv.ts
+
+  # tiann/hapi#3018 — classify the five hapi-share-* strings in the settings key
+  # guard. Carried so the soup is GREEN while fully absorbed: upstream main went
+  # red when #1695 landed ShareTurnDialog, because settingsTransfer.test.ts
+  # requires every `hapi-*` string in the tree to be classified as either a
+  # transferable setting or NOT_SETTINGS_KEYS, and those five were neither.
+  #
+  # WHY A LAYER AND NOT A SOUP HEAL. A heal is a blind patch: when #3018 merges
+  # upstream the content is already present, the patch conflicts, and a human
+  # has to notice it went redundant. A layer retires MECHANICALLY — once
+  # upstream carries it, hapi-sentinel-check reports this layer
+  # base-satisfiable, i.e. the tooling announces droppability instead of us
+  # remembering. Drop it then; do not hand-carry it forward.
+  #
+  # VERIFIED BEFORE ADOPTING (it is a PR that edits only test expectations, so
+  # it earns the check): four of the five strings are CSS class names —
+  # classList.add / className= / selectors / web/src/index.css:347 — and are
+  # scanner false positives. The fifth is real
+  # (ShareTurnDialog.tsx:32 SHARE_FULLSCREEN_STORAGE_KEY) and its cited
+  # precedent holds: `hapi-sidebar-width` is in NOT_SETTINGS_KEYS at line 19.
+  # This is classification, not suppression, and provably so: line 94 asserts
+  # no key may sit in BOTH lists, so these five cannot shadow a real setting
+  # later — if anyone marks one transferable, line 94 reddens.
+  #
+  # Sentinel is 0 on origin/main and 1 in the layer, so it is discriminating
+  # rather than base-satisfiable today. Tip: d272052a1 (upstream pull/3018/head).
+  - branch: driver/3018-share-key-classify
+    sentinel: hapi-share-preview-fullscreen
+    sentinel_path: web/src/lib/settingsTransfer.test.ts
