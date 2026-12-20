@@ -11,6 +11,13 @@
 # left e2e/peer/*.spec.ts on mirror main — blocked rematerialize for every agent.
 #
 # Bypass (operator TTY only): HAPI_OPERATOR_MIRROR_HYGIENE_OVERRIDE=1
+#
+# FIXING THIS FILE DOES NOT FIX IT FOR EXISTING SESSIONS. Hooks execute the
+# copy in the session's OWN worktree checkout, not the mirror's live file. A
+# peer spawned before your commit keeps hitting the old behaviour until it
+# re-syncs its checkout — which looks exactly like "the fix didn't work".
+# Observed 2026-12-20: the sibling-worktree fix landed in the mirror and the
+# #401 fix peer still saw denials until it pulled the change into its own tree.
 
 set -uo pipefail
 
