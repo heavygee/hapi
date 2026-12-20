@@ -25,4 +25,5 @@
 ## Open questions / landmines
 
 - Manifest layer 1/3 (`driver/1772-techotaku-base-wip`, #1772) is still present in `config/driver-manifest.yaml` as a provenance-only comment, not an active layer — already handled by an earlier session, nothing owed here.
+- **Intentional, not missed:** `refs/heads/driver/1996-consolidate-blocked-filter` and `-wip` are still on origin. Only the PR's own feature branch (`1996-fold-blocked-filter`) was deleted. The retained-branches convention established for the #1772 layer (same manifest file, "BRANCHES RETAINED DELIBERATELY — they cost nothing, deleting them makes the drop note unverifiable") applies identically here — the DROPPED comment names this branch as its own provenance, so it stays.
 - The dependency-tracking fix (Finding C above) is correct per the bot's own diagnosis but effectively untested in isolation. If a future round of this same fold/filter/focus machinery regresses silently, that gap is the first place to look.
