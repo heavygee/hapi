@@ -385,6 +385,55 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
     })
 
+    it('opens the folded member list and preserves focus when keyboard-unpinning a BLOCKED group member (connector P2 cold review, tiann/hapi#386)', async () => {
+        // Same scenario as the test above, but the member itself is blocked.
+        // A leftover `!targetIsBlocked` exception used to skip leader
+        // resolution and member-list expansion for a blocked target —
+        // stale from before `renderGroupMembers` dropped its own
+        // blocked-exclusion (tiann/hapi#2730 amendment: a blocked member
+        // nests under its leader exactly like any other member, never
+        // floats out on its own). `revealId` stayed the member's own id,
+        // the folded list never opened, and focus fell through to the
+        // generic fallback instead of landing on the now-visible row.
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        markSessionSeen('member-pin-blocked', 1000)
+        markSessionSeen('leader', 900)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const now = Date.now()
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-pin-blocked',
+                active: false,
+                globalPinned,
+                updatedAt: 1000,
+                lastNotify: { status: 'blocked', at: now, note: 'needs a decision' },
+                metadata: { path: '/work/quiet', name: 'Title member-pin-blocked', groupLeaderId: 'leader' },
+            }),
+            makeSession({
+                id: 'leader',
+                active: false,
+                updatedAt: 900,
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-pin-blocked', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByRole('button', { name: /\d+ members?\b/ })).toHaveAttribute('aria-expanded', 'true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin-blocked/ })))
+    })
+
     it('preserves focus when keyboard-unpinning a member into a filtered In progress section (tiann/hapi#1996 fold, absorbed into #386)', async () => {
         // "Working only" collapses In progress behind the *temporary* filter
         // fold (filterRunningSectionCollapsed), not the persistent one the

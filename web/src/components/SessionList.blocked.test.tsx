@@ -343,6 +343,65 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(screen.getAllByTestId('session-blocked-chip')).toHaveLength(2)
     })
 
+    it('offers neither the menu nor the search-bar blocked lens with the setting off (connector P2 cold review, tiann/hapi#386)', () => {
+        // The PR's own stated contract: with blockedSectionEnabled off,
+        // "no menu lens filtering anything out" — both entry points, not
+        // just the section and jump pill.
+        renderListFlagOff([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(screen.queryByRole('menuitemcheckbox', { name: 'Blocked only' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        expect(screen.queryByTestId('blocked-lens-toggle')).toBeNull()
+    })
+
+    it('clears an already-active blocked lens the instant the setting is disabled mid-session (connector P2 cold review, tiann/hapi#386)', () => {
+        // Turning the lens on, then disabling the owner-level setting, must
+        // eventually stop the list from staying narrowed, not just hide the
+        // toggle/menu entry points. Honest caveat: this does NOT by itself
+        // distinguish the derived `blockedOnlyActive` gate from the reset
+        // effect alone — RTL's `act()`-wrapped `rerender` flushes the effect
+        // synchronously before any assertion can observe the one render in
+        // between (confirmed by temporarily dropping the gate: this test
+        // still passed). The derived gate exists for the real one-tick
+        // window `act()` hides here, same reasoning as the orchestrator's
+        // correction; this test only guards the end state.
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+        })
+        const sessions = [blocked('stuck-one'), makeSession({ id: 'fine-one' })]
+        const tree = (enabled: boolean) => (
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={sessions}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            api={null}
+                            blockedSectionEnabled={enabled}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        const { rerender } = render(tree(true))
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(screen.queryByText('fine-one')).toBeNull()
+
+        rerender(tree(false))
+
+        expect(screen.getByText('fine-one')).toBeTruthy()
+        expect(screen.queryByTestId('blocked-section')).toBeNull()
+    })
+
     it('expands a collapsed Blocked section when Blocked only is turned on (#1996)', () => {
         renderList([blocked('stuck-one')])
 

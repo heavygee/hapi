@@ -3006,6 +3006,21 @@ export function SessionList(props: {
     const previewIsUnread = keepUnreadSessionsVisible ? isSessionUnread : undefined
     // Blocked lens + travel state (#1717). Transient for the same reason.
     const [showBlockedOnly, setShowBlockedOnly] = useState(false)
+    // Disabling blockedSectionEnabled (an owner-level hub setting) can
+    // happen mid-session, not just before mount. Resetting the raw state in
+    // an effect alone leaves one render — between the prop flipping and the
+    // effect's cleanup running — where the list is still narrowed; every
+    // filtering read below uses this derived, synchronously-gated value
+    // instead of `showBlockedOnly` directly, so the list cannot stay
+    // narrowed for even that one tick (cold review, orchestrator
+    // correction, tiann/hapi#386).
+    const blockedOnlyActive = blockedSectionEnabled && showBlockedOnly
+    // The effect still clears the raw toggle state itself, so the UI
+    // (search escape-hatch toggle, menu checkbox) does not relight "on"
+    // the moment the setting is re-enabled.
+    useEffect(() => {
+        if (!blockedSectionEnabled) setShowBlockedOnly(false)
+    }, [blockedSectionEnabled])
     const [blockedSectionCollapsed, setBlockedSectionCollapsed] = useState(false)
     const [pendingBlockedScrollId, setPendingBlockedScrollId] = useState<string | null>(null)
     /** One row exempted from the saved status / machine / date filters so the
@@ -3234,7 +3249,7 @@ export function SessionList(props: {
     const normalizedQuery = normalizeSearch(searchQuery)
     const timeRange = getSessionTimeRange(customStart, customEnd)
     const isSearchFiltering = normalizedQuery.length > 0 || timeRange !== null
-    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly || showBlockedOnly
+    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly || blockedOnlyActive
     const isFiltering = ephemeralFilter || listView.unreadOnly
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
@@ -3466,7 +3481,7 @@ export function SessionList(props: {
         // recently updated matching sessions, so submitting unblocked
         // candidates lets them consume the budget and drop an older blocked
         // match the lens is specifically asking for.
-        if (showBlockedOnly) {
+        if (blockedOnlyActive) {
             const now = Date.now()
             filtered = filtered.filter(session =>
                 session.id === filterExemptId || sessionIsBlocked(session, { now })
@@ -3488,7 +3503,7 @@ export function SessionList(props: {
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
-        showBlockedOnly,
+        blockedOnlyActive,
         listView.unreadOnly,
         timeRange?.start,
         timeRange?.end
@@ -3615,7 +3630,7 @@ export function SessionList(props: {
         // rather than inside it: "you have not looked at this" and "it stopped
         // and needs you" are different questions, and a blocked session you
         // already read is still blocked.
-        if (showBlockedOnly) {
+        if (blockedOnlyActive) {
             const now = Date.now()
             filtered = filtered.filter(session =>
                 session.id === filterExemptId || sessionIsBlocked(session, { now })
@@ -3632,7 +3647,7 @@ export function SessionList(props: {
         // restore (#1717 cold-review round 29).
         return restoreSelectedSessionExemption(filtered, sidebarSessions, selectedSessionId, filterExemptId)
     }, [
-        showBlockedOnly,
+        blockedOnlyActive,
         isScratchlistStatusLoading,
         lastSeenVersion,
         scratchlistSessionIds,
@@ -3833,7 +3848,7 @@ export function SessionList(props: {
         // Under the blocked lens the operator asked for blocked rows and
         // nothing else; every directory would otherwise contribute a bare
         // action-only header, which is exactly the noise the lens removes.
-        if (showBlockedOnly) {
+        if (blockedOnlyActive) {
             return []
         }
         // Otherwise only needed when the in-progress pin emptied a directory
@@ -3845,7 +3860,7 @@ export function SessionList(props: {
         }
         const visibleKeys = new Set(groups.map((group) => group.key))
         return allDirectoryGroups.filter((group) => !visibleKeys.has(group.key))
-    }, [groups, allDirectoryGroups, effectivePinInProgressMode, showBlockedOnly])
+    }, [groups, allDirectoryGroups, effectivePinInProgressMode, blockedOnlyActive])
     // Disambiguate colliding project basenames on the same machine (`work/hapi`
     // vs `oss/hapi`) while keeping unique basenames compact (`hapi`).
     const projectGroupTitles = useMemo(
@@ -3915,7 +3930,7 @@ export function SessionList(props: {
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
-        showBlockedOnly,
+        blockedOnlyActive,
         activeMachineFilter,
     ])
     useEffect(() => {
@@ -4615,14 +4630,14 @@ export function SessionList(props: {
         }
 
         // An unpinned member returns to its group: reveal the member list,
-        // then the leader's row wherever it lives. A member that is itself
-        // blocked floats into Blocked independently (#2730's exclusion from
-        // the leader's nested member list) — it never resolves through its
-        // leader, so the leader-nesting branch below must not run for it.
+        // then the leader's row wherever it lives. A blocked member stays
+        // nested under its leader exactly like any other member — the same
+        // "no blocked-exclusion" invariant `renderGroupMembers` documents
+        // (tiann/hapi#2730 amendment) — so it resolves through its leader
+        // the same way too; no exception needed here (cold review).
         const targetLeaderId = sessionGroupLayout.leaderIdByMember.get(target.sessionId)
-        const targetIsBlocked = blockedSectionSessions.some((session) => session.id === target.sessionId)
-        const revealId = (targetLeaderId && !targetIsBlocked) ? targetLeaderId : target.sessionId
-        if (targetLeaderId && !targetIsBlocked) {
+        const revealId = targetLeaderId ?? target.sessionId
+        if (targetLeaderId) {
             if (!isMemberListOpen(targetLeaderId, groupMembersByLeader.get(targetLeaderId) ?? [])) {
                 // The member's row mounts on the next pass; keep the target until then.
                 const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
@@ -5430,7 +5445,7 @@ export function SessionList(props: {
                         A compact cluster keeps both reachable. No
                         `blockedControlsRef` here: that measurement feeds the
                         shed budget of the row that is not currently rendered. */}
-                    {showSearch && searchExpanded && (blockedCount > 0 || showBlockedOnly) ? (
+                    {blockedSectionEnabled && showSearch && searchExpanded && (blockedCount > 0 || showBlockedOnly) ? (
                         <div
                             data-testid="blocked-search-controls"
                             // Claims the search field's focus boundary, so its
@@ -5513,8 +5528,8 @@ export function SessionList(props: {
                                             onActiveChange={setShowActiveOnly}
                                             workingOnly={showWorkingOnly}
                                             onWorkingChange={setShowWorkingOnly}
-                                            blockedOnly={showBlockedOnly}
-                                            onBlockedChange={setShowBlockedOnly}
+                                            blockedOnly={blockedSectionEnabled ? showBlockedOnly : undefined}
+                                            onBlockedChange={blockedSectionEnabled ? setShowBlockedOnly : undefined}
                                             customStart={customStart}
                                             customEnd={customEnd}
                                             sessionActivityDates={sessionActivityDates}
@@ -5739,7 +5754,7 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 ? (
+                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || blockedOnlyActive) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady
