@@ -29,6 +29,20 @@
 #   look. It does NOT prove the conversation is healthy: this tool never opens
 #   store.db. Proof of recovery is a resume that reaches agent-ready.
 #
+# THE FIX INVERTS THIS BREAKAGE — DO NOT DEPLOY IT WITHOUT THE REVERSE LINKS
+#   Once the caller stops exporting the project dir, Cursor goes back to the
+#   user-level root. Sessions whose store is USER-LEVEL then work again (that
+#   is the point). But sessions created WHILE the relocation was live wrote
+#   their store PROJECT-LOCAL ONLY, and those break the moment the fix lands —
+#   the same defect pointing the other way.
+#
+#   Count before deploying: 1 such session on Teemo (aad628f1), but ~30
+#   project-local `acp-sessions` dirs on prometheus-automation. Those need a
+#   reverse link (user root -> project store) or a move, FIRST. This script
+#   currently only links user->project; the reverse leg is not implemented.
+#   That asymmetry is why the Linux tool `hapi-cursor-link-session-stores.sh`
+#   links BOTH directions, and it is the only reason that masking was benign.
+#
 # THE REAL FIX IS NOT THE LINK
 #   --apply junctions/symlinks the user-level store into the project dir. That
 #   unblocks today and is reversible, but it ENTRENCHES the relocation. Fixing
@@ -42,7 +56,13 @@
 # Verdicts (first word of each row, named for what to DO):
 #   OK_PROJECT   store already visible at the project dir       -> nothing
 #   STRANDED     store is user-level only                       -> --apply links it
-#   REFUSED_VCS  stranded, but project .cursor is NOT gitignored -> fix .gitignore first
+#   REFUSED_VCS  stranded, but project .cursor is NOT gitignored -> --use-git-exclude
+#
+# --use-git-exclude
+#   Clears REFUSED_VCS by writing `.cursor/` into `.git/info/exclude` instead of
+#   `.gitignore`. That file is per-clone and is NEVER committed, so a repo we do
+#   not own gains no tracked diff and no commit for a HAPI-side workaround. Use
+#   it rather than editing someone's .gitignore to unblock our own tooling.
 #   CWD_GONE     launch dir no longer exists                    -> cwd repair first
 #   NO_STORE     no store in either location                     -> genuinely unrecoverable
 #   NO_TOKEN     session has no cursorSessionId                  -> never had a thread
@@ -53,12 +73,13 @@ err() { echo "hapi-cursor-store-visibility-audit: $*" >&2; }
 die() { err "$*"; exit 2; }
 
 DB="${HAPI_HUB_DB:-/var/lib/hapi/hapi.db}"
-HOST=""; STAT_VIA=""; APPLY=0
+HOST=""; STAT_VIA=""; APPLY=0; GIT_EXCLUDE=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --host) HOST="${2:-}"; shift 2 ;;
         --stat-via) STAT_VIA="${2:-}"; shift 2 ;;
         --apply) APPLY=1; shift ;;
+        --use-git-exclude) GIT_EXCLUDE=1; shift ;;
         --db) DB="${2:-}"; shift 2 ;;
         -h|--help) sed -n '1,60p' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
@@ -141,7 +162,26 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
     $ignored = $false
     if ($inRepo) { git check-ignore -q ".cursor" 2>$null; $ignored = ($LASTEXITCODE -eq 0) }
     Pop-Location
-    if ($inRepo -and -not $ignored) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
+    if ($inRepo -and -not $ignored) {
+        if (-not (__GITEXCLUDE__ -and $apply)) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
+        Push-Location $p
+        $gitDir = (git rev-parse --git-dir 2>$null)
+        Pop-Location
+        if (-not $gitDir) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
+        if (-not [IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $p $gitDir }
+        $info = Join-Path $gitDir "info"
+        New-Item -ItemType Directory -Path $info -Force | Out-Null
+        $ex = Join-Path $info "exclude"
+        $have = $false
+        if (Test-Path $ex) { $have = (Select-String -Path $ex -Pattern "^\.cursor/$" -Quiet) }
+        if (-not $have) { Add-Content -Path $ex -Value ".cursor/" }
+        Push-Location $p
+        git check-ignore -q ".cursor" 2>$null
+        $nowIgnored = ($LASTEXITCODE -eq 0)
+        Pop-Location
+        if (-not $nowIgnored) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
+        Write-Output ("EXCLUDED`t" + $sid + "`t" + $nm)
+    }
     if (-not $apply) { Write-Output ("STRANDED`t" + $sid + "`t" + $nm); continue }
     New-Item -ItemType Directory -Path $projRoot -Force | Out-Null
     New-Item -ItemType Junction -Path $link -Target (Join-Path $central $cs) | Out-Null
@@ -150,6 +190,7 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
 }
 '
     PS_BODY="${PS_BODY//__APPLY__/$([[ "$APPLY" == "1" ]] && echo '$true' || echo '$false')}"
+    PS_BODY="${PS_BODY//__GITEXCLUDE__/$([[ "$GIT_EXCLUDE" == "1" ]] && echo '$true' || echo '$false')}"
     [[ -n "$STAT_VIA" ]] || die "win32 host requires --stat-via (no local PowerShell)"
     # Ship both halves as FILES. Piping a plan on stdin while also feeding the
     # script body on stdin cannot work (the heredoc wins), and quoting a
@@ -170,6 +211,7 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
 else
     SH_BODY='
 apply='"$APPLY"'
+gitexclude='"$GIT_EXCLUDE"'
 central="$HOME/.cursor/acp-sessions"
 while IFS="'"$(printf '\t')"'" read -r sid cs p nm plat; do
     [ -n "$sid" ] || continue
@@ -180,7 +222,17 @@ while IFS="'"$(printf '\t')"'" read -r sid cs p nm plat; do
     if [ ! -e "$central/$cs/store.db" ]; then printf "NO_STORE\t%s\t%s\n" "$sid" "$nm"; continue; fi
     if git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
        && ! git -C "$p" check-ignore -q .cursor 2>/dev/null; then
-        printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
+        if [ "$gitexclude" != "1" ] || [ "$apply" != "1" ]; then
+            printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
+        fi
+        gd="$(git -C "$p" rev-parse --git-dir 2>/dev/null)"
+        case "$gd" in /*) : ;; *) gd="$p/$gd" ;; esac
+        mkdir -p "$gd/info" 2>/dev/null
+        grep -qx '\.cursor/' "$gd/info/exclude" 2>/dev/null || printf '.cursor/\n' >> "$gd/info/exclude"
+        if ! git -C "$p" check-ignore -q .cursor 2>/dev/null; then
+            printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
+        fi
+        printf "EXCLUDED\t%s\t%s\n" "$sid" "$nm"
     fi
     if [ "$apply" != "1" ]; then printf "STRANDED\t%s\t%s\n" "$sid" "$nm"; continue; fi
     mkdir -p "$p/.cursor/acp-sessions" 2>/dev/null
