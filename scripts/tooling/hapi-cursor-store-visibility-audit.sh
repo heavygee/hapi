@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# hapi-cursor-store-visibility-audit — will Cursor FIND the conversation store
+# at the config dir HAPI is going to point it at?
+#
+# WHY THIS EXISTS (2026-12-21)
+#   Cursor resolves its ENTIRE config root from one env var:
+#       CURSOR_CONFIG_DIR ?? ($XDG_CONFIG_HOME/cursor) ?? ~/.cursor
+#   (cursor-agent bundle, cursor-config/dist/paths.js). That root holds
+#   `acp-sessions/<cursorSessionId>/store.db` — the conversation itself.
+#
+#   The soup sets CURSOR_CONFIG_DIR to the PROJECT dir so `agent mcp enable`
+#   reads the same mcp.json HAPI just wrote:
+#       cli/src/cursor/cursorAcpRemoteLauncher.ts  mcpConfigDir: join(session.path,'.cursor')
+#       cli/src/cursor/utils/cursorMcpOverlay.ts   syncCursorConfigDirEnv() -> process.env.CURSOR_CONFIG_DIR
+#   Cursor obeys it for everything, so the session store relocates too. Any
+#   session whose store was written to the USER-level dir is then invisible.
+#
+#   Cursor's session/load gates on exactly one fact and reports it misleadingly:
+#       if (resumeChatId && !existsSync(cfgDir/acp-sessions/<id>/store.db))
+#           throw new SessionNotFoundError(resumeChatId)   // -> JSON-RPC -32602
+#   so the operator sees `Session "<id>" not found` for a conversation that is
+#   sitting on disk, intact. It is indistinguishable from real data loss, and
+#   it is the SAME STRING the workspace-trust refusal produces (heavygee/hapi#401,
+#   tiann/hapi#3013) — which is why that fingerprint must never be used to
+#   assign a cause. Check the store path; do not match the message.
+#
+# WHAT IT CANNOT TELL YOU
+#   A STRANDED verdict says Cursor will not find the store where it is going to
+#   look. It does NOT prove the conversation is healthy: this tool never opens
+#   store.db. Proof of recovery is a resume that reaches agent-ready.
+#
+# THE REAL FIX IS NOT THE LINK
+#   --apply junctions/symlinks the user-level store into the project dir. That
+#   unblocks today and is reversible, but it ENTRENCHES the relocation. Fixing
+#   the soup to stop exporting the project dir as Cursor's whole config root
+#   makes every link here redundant (harmless, but redundant). Tracker: the
+#   discovery session owns where that fix lands.
+#
+# Usage:
+#   hapi-cursor-store-visibility-audit.sh --host NAME [--stat-via SSH] [--apply] [--db PATH]
+#
+# Verdicts (first word of each row, named for what to DO):
+#   OK_PROJECT   store already visible at the project dir       -> nothing
+#   STRANDED     store is user-level only                       -> --apply links it
+#   REFUSED_VCS  stranded, but project .cursor is NOT gitignored -> fix .gitignore first
+#   CWD_GONE     launch dir no longer exists                    -> cwd repair first
+#   NO_STORE     no store in either location                     -> genuinely unrecoverable
+#   NO_TOKEN     session has no cursorSessionId                  -> never had a thread
+#
+# Exit: 0 ok · 2 usage/infra
+set -uo pipefail
+err() { echo "hapi-cursor-store-visibility-audit: $*" >&2; }
+die() { err "$*"; exit 2; }
+
+DB="${HAPI_HUB_DB:-/var/lib/hapi/hapi.db}"
+HOST=""; STAT_VIA=""; APPLY=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --host) HOST="${2:-}"; shift 2 ;;
+        --stat-via) STAT_VIA="${2:-}"; shift 2 ;;
+        --apply) APPLY=1; shift ;;
+        --db) DB="${2:-}"; shift 2 ;;
+        -h|--help) sed -n '1,60p' "$0"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+[[ -n "$HOST" ]] || HOST="$(hostname)"
+[[ -f "$DB" ]] || die "hub DB not found: $DB"
+
+# mode=ro, never immutable=1 — immutable ignores the WAL and serves a stale
+# pre-WAL snapshot, which once made a just-repaired row read as still broken.
+PLAN="$(python3 - "$DB" "$HOST" <<'PY'
+import json, sqlite3, sys
+db, host = sys.argv[1], sys.argv[2]
+con = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
+hosts, plat = {}, {}
+for mid, mmd in con.execute('SELECT id, metadata FROM machines'):
+    h, p = mid, ''
+    if mmd:
+        try:
+            j = json.loads(mmd) or {}
+            h = j.get('host') or mid
+            p = j.get('platform') or ''
+        except Exception:
+            pass
+    hosts[mid], plat[mid] = h, p
+deleted = {r[0] for r in con.execute('SELECT id FROM deleted_sessions')}
+rows = []
+for sid, cmid, md in con.execute('SELECT id, machine_id, metadata FROM sessions'):
+    if sid in deleted or not md:
+        continue
+    try:
+        m = json.loads(md)
+    except Exception:
+        continue
+    if m.get('flavor') != 'cursor':
+        continue
+    mid = m.get('machineId') or cmid
+    if hosts.get(mid) != host:
+        continue
+    # Every field non-empty: with IFS=tab an empty field shifts every column
+    # after it, which once invented 15 false NO_CWD verdicts.
+    rows.append('\t'.join([
+        sid,
+        m.get('cursorSessionId') or '-',
+        m.get('path') or '-',
+        (m.get('name') or '-').replace('\t', ' '),
+        plat.get(mid) or '-',
+    ]))
+print('\n'.join(rows))
+PY
+)"
+n="$(printf '%s\n' "$PLAN" | grep -c . || true)"
+echo "cursor sessions on $HOST: $n"
+[[ "$n" -gt 0 ]] || { echo 'nothing to do'; exit 0; }
+
+PLATFORM="$(printf '%s\n' "$PLAN" | head -1 | cut -f5)"
+
+if [[ "$PLATFORM" == "win32" ]]; then
+    # PowerShell leg. Junctions need no admin; symlinks would.
+    PS_BODY='
+$ErrorActionPreference = "SilentlyContinue"
+$apply = __APPLY__
+$central = Join-Path $env:USERPROFILE ".cursor\acp-sessions"
+foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
+    if (-not $line.Trim()) { continue }
+    $f = $line -split "`t"
+    $sid = $f[0]; $cs = $f[1]; $p = $f[2]; $nm = $f[3]
+    if ($cs -eq "-" -or $p -eq "-") { Write-Output ("NO_TOKEN`t" + $sid + "`t" + $nm); continue }
+    if (-not (Test-Path $p)) { Write-Output ("CWD_GONE`t" + $sid + "`t" + $nm); continue }
+    $projRoot = Join-Path $p ".cursor\acp-sessions"
+    $link = Join-Path $projRoot $cs
+    $projStore = Join-Path $link "store.db"
+    $centStore = Join-Path (Join-Path $central $cs) "store.db"
+    if (Test-Path $projStore) { Write-Output ("OK_PROJECT`t" + $sid + "`t" + $nm); continue }
+    if (-not (Test-Path $centStore)) { Write-Output ("NO_STORE`t" + $sid + "`t" + $nm); continue }
+    # Refuse to write into a tree that would commit the link.
+    Push-Location $p
+    git rev-parse --is-inside-work-tree 2>$null | Out-Null
+    $inRepo = ($LASTEXITCODE -eq 0)
+    $ignored = $false
+    if ($inRepo) { git check-ignore -q ".cursor" 2>$null; $ignored = ($LASTEXITCODE -eq 0) }
+    Pop-Location
+    if ($inRepo -and -not $ignored) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
+    if (-not $apply) { Write-Output ("STRANDED`t" + $sid + "`t" + $nm); continue }
+    New-Item -ItemType Directory -Path $projRoot -Force | Out-Null
+    New-Item -ItemType Junction -Path $link -Target (Join-Path $central $cs) | Out-Null
+    if (Test-Path $projStore) { Write-Output ("LINKED`t" + $sid + "`t" + $nm) }
+    else { Write-Output ("LINK_FAILED`t" + $sid + "`t" + $nm) }
+}
+'
+    PS_BODY="${PS_BODY//__APPLY__/$([[ "$APPLY" == "1" ]] && echo '$true' || echo '$false')}"
+    [[ -n "$STAT_VIA" ]] || die "win32 host requires --stat-via (no local PowerShell)"
+    # Ship both halves as FILES. Piping a plan on stdin while also feeding the
+    # script body on stdin cannot work (the heredoc wins), and quoting a
+    # multi-line PowerShell body through ssh -> cmd.exe -> powershell mangles
+    # every quote it touches. Files sidestep both.
+    tmp_ps="$(mktemp)"; tmp_plan="$(mktemp)"
+    trap 'rm -f "$tmp_ps" "$tmp_plan"' EXIT
+    printf '%s\n' "$PS_BODY" > "$tmp_ps"
+    printf '%s\n' "$PLAN" > "$tmp_plan"
+    remote_ps="C:/Users/HeavyGee/.hapi-store-audit.ps1"
+    remote_plan="C:/Users/HeavyGee/.hapi-store-audit.tsv"
+    scp -o BatchMode=yes -o ConnectTimeout=60 "$tmp_ps" "$STAT_VIA:$remote_ps" >/dev/null \
+        || die "could not copy audit script to $STAT_VIA"
+    scp -o BatchMode=yes -o ConnectTimeout=60 "$tmp_plan" "$STAT_VIA:$remote_plan" >/dev/null \
+        || die "could not copy plan to $STAT_VIA"
+    ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" \
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\$env:HAPI_AUDIT_PLAN='${remote_plan//\//\\}'; & '${remote_ps//\//\\}'\""
+else
+    SH_BODY='
+apply='"$APPLY"'
+central="$HOME/.cursor/acp-sessions"
+while IFS="'"$(printf '\t')"'" read -r sid cs p nm plat; do
+    [ -n "$sid" ] || continue
+    if [ "$cs" = "-" ] || [ "$p" = "-" ]; then printf "NO_TOKEN\t%s\t%s\n" "$sid" "$nm"; continue; fi
+    if [ ! -d "$p" ]; then printf "CWD_GONE\t%s\t%s\n" "$sid" "$nm"; continue; fi
+    link="$p/.cursor/acp-sessions/$cs"
+    if [ -e "$link/store.db" ]; then printf "OK_PROJECT\t%s\t%s\n" "$sid" "$nm"; continue; fi
+    if [ ! -e "$central/$cs/store.db" ]; then printf "NO_STORE\t%s\t%s\n" "$sid" "$nm"; continue; fi
+    if git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+       && ! git -C "$p" check-ignore -q .cursor 2>/dev/null; then
+        printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
+    fi
+    if [ "$apply" != "1" ]; then printf "STRANDED\t%s\t%s\n" "$sid" "$nm"; continue; fi
+    mkdir -p "$p/.cursor/acp-sessions" 2>/dev/null
+    ln -s "$central/$cs" "$link" 2>/dev/null
+    if [ -e "$link/store.db" ]; then printf "LINKED\t%s\t%s\n" "$sid" "$nm"
+    else printf "LINK_FAILED\t%s\t%s\n" "$sid" "$nm"; fi
+done
+'
+    if [[ -n "$STAT_VIA" ]]; then
+        printf '%s\n' "$PLAN" | ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" "bash -c $(printf '%q' "$SH_BODY")"
+    else
+        printf '%s\n' "$PLAN" | bash -c "$SH_BODY"
+    fi
+fi
+
+[[ "$APPLY" == "1" ]] || echo '(audit only — pass --apply to link stranded stores)'
