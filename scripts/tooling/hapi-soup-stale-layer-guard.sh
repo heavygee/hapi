@@ -199,7 +199,90 @@ def extract_function_signature(src, name):
         ret_chars.append(ch)
     return_type = ''.join(ret_chars).lstrip(':').strip()
     return_type = re.sub(r'\s+', ' ', return_type)
-    return {'paramCount': param_count, 'paramNames': param_names, 'returnType': return_type}
+    param_decls = [p for p in parts if p]
+    return {'paramCount': param_count, 'paramNames': param_names, 'returnType': return_type,
+            'paramDecls': param_decls}
+
+def param_type_text(decl):
+    """From a raw parameter declaration ('includeLocalPermissions?: boolean = false'),
+    return the normalized type annotation text, or None if there isn't one (e.g. a bare
+    destructured object with no type, or a param with no annotation at all)."""
+    depth = 0
+    cut = len(decl)
+    for i, ch in enumerate(decl):
+        if ch in '([{<':
+            depth += 1
+        elif ch in ')]}>':
+            depth -= 1
+        elif ch == '=' and depth == 0:
+            cut = i
+            break
+    decl = decl[:cut]
+    depth = 0
+    colon = None
+    for i, ch in enumerate(decl):
+        if ch in '([{<':
+            depth += 1
+        elif ch in ')]}>':
+            depth -= 1
+        elif ch == ':' and depth == 0:
+            colon = i
+            break
+    if colon is None:
+        return None
+    return re.sub(r'\s+', ' ', decl[colon + 1:]).strip()
+
+SIMPLE_IDENTIFIER = re.compile(r'^[A-Za-z_$][\w$]*$')
+
+def positional_type_analysis(main_sig, tip_sig):
+    """For a confirmed signature mismatch, walk BOTH param lists position-by-position
+    (not by name) and flag positions where the name changed but the TYPE is identical
+    AND the old name was genuinely DISPLACED (still exists elsewhere in the other
+    side's list), not just renamed in place.
+
+    THE DANGEROUS SHAPE (cbd1073e, buildHookSettings): includePreToolUse (boolean) is
+    inserted at the exact slot includeLocalPermissions (boolean) used to occupy, and
+    includeLocalPermissions still exists — just moved to the end. A positional call
+    written against one side type-checks against the other side too: same type,
+    wrong meaning, no compiler error, ever.
+
+    TWO FALSE POSITIVES CAUGHT BUILDING THIS, both real, both on the first sweep:
+    1. errorBodyForMessage(body, contentType) -> (bodyText, contentType, maxLen): name
+       differs at position 0 (body/bodyText), type matches (string/string) — looked
+       "silent" under the naive rule. But 'body' does not exist ANYWHERE in the tip's
+       param list: it was renamed in place, not displaced by a different parameter.
+       Same role, same slot, just a new name. Not a hazard. Added the displacement
+       check: only dangerous if the OLD name still exists elsewhere in the NEW list
+       (proving something else now sits where it used to be) or vice versa.
+    2. MessageActions({ align, copyText, ..., messageElementId, ... }: Props) -> adds
+       a `messageId` field inside the SAME single destructured object param. paramCount
+       is 1 on both sides; the "name" at position 0 is the whole destructuring block,
+       which differs textually, so it tripped the same-type/different-name rule even
+       though destructured props are matched BY FIELD NAME, not by position — there is
+       no positional risk here at all. Added: skip any position where either side's
+       "name" is not a bare identifier (starts with `{`/`[` -> destructuring pattern).
+
+    Contrast resolvePreferredLaunchSettings: the shifted slot holds PermissionMode on
+    one side and boolean|null on the other — a merge that brings one side's call
+    pattern onto the other's order is a TYPE ERROR there, caught at compile time.
+    """
+    rows = []
+    n = min(len(main_sig['paramNames']), len(tip_sig['paramNames']))
+    for i in range(n):
+        mn, tn = main_sig['paramNames'][i], tip_sig['paramNames'][i]
+        if mn == tn:
+            continue
+        if not (SIMPLE_IDENTIFIER.match(mn) and SIMPLE_IDENTIFIER.match(tn)):
+            continue   # destructured param — name-based, not positional; no risk here
+        displaced = (mn in tip_sig['paramNames'][:i] + tip_sig['paramNames'][i + 1:] or
+                     tn in main_sig['paramNames'][:i] + main_sig['paramNames'][i + 1:])
+        mt = param_type_text(main_sig['paramDecls'][i])
+        tt = param_type_text(tip_sig['paramDecls'][i])
+        silent = displaced and mt is not None and tt is not None and mt == tt
+        rows.append({'position': i, 'mainName': mn, 'tipName': tn,
+                     'mainType': mt, 'tipType': tt, 'displaced': displaced,
+                     'silentTypeMatch': silent})
+    return rows
 
 # ---- SELF-TEST ---------------------------------------------------------
 def run_self_test():
@@ -259,9 +342,68 @@ def run_self_test():
               f"corrupted the parameter count: {noisy_sig}. Refusing to run.", file=sys.stderr)
         sys.exit(2)
 
+    # Positional type-compat: the silent/detectable/benign-rename/destructured split.
+    # Each fixture below is modeled on a REAL case this script misjudged on the first
+    # sweep, not a hypothetical.
+
+    # 1. TRUE DISPLACEMENT (buildHookSettings shape) — the old name reappears
+    # elsewhere in the new list, proving something else now occupies its slot.
+    disp_main = "export function dispProbe(a: string, includeLocalPermissions?: boolean, c?: string): void {}\n"
+    disp_tip = "export function dispProbe(a: string, includePreToolUse?: boolean, c?: string, includeLocalPermissions?: boolean): void {}\n"
+    dpm = extract_function_signature(disp_main, 'dispProbe')
+    dpt = extract_function_signature(disp_tip, 'dispProbe')
+    disp_rows = positional_type_analysis(dpm, dpt)
+    if not any(r['silentTypeMatch'] for r in disp_rows):
+        print("hapi-soup-stale-layer-guard: SELF-TEST FAILED — missed a true-displacement silent "
+              f"case (the buildHookSettings shape). rows={disp_rows}", file=sys.stderr)
+        sys.exit(2)
+
+    # 2. BENIGN RENAME (errorBodyForMessage shape) — name changes but the OLD name
+    # does not exist anywhere else in the new list. Same role, new label, not a hazard.
+    # Caught this as a false positive on driver/1607-project-group-menu et al. before
+    # adding the displacement check.
+    ren_main = "export function renProbe(body: string, contentType: string): void {}\n"
+    ren_tip = "export function renProbe(bodyText: string, contentType: string, maxLen = 300): void {}\n"
+    rnm = extract_function_signature(ren_main, 'renProbe')
+    rnt = extract_function_signature(ren_tip, 'renProbe')
+    ren_rows = positional_type_analysis(rnm, rnt)
+    if any(r['silentTypeMatch'] for r in ren_rows):
+        print("hapi-soup-stale-layer-guard: SELF-TEST FAILED — flagged a benign in-place rename "
+              f"(errorBodyForMessage shape) as a silent hazard. rows={ren_rows}", file=sys.stderr)
+        sys.exit(2)
+
+    # 3. DESTRUCTURED PARAM (MessageActions shape) — single object param, fields
+    # added inside it. paramCount is 1 on both sides; there is no positional risk
+    # at all because destructured props are matched by field name, not position.
+    # Caught this as a false positive on driver/384-bridge-2891 before adding the
+    # simple-identifier guard.
+    destr_main = "export function destrProbe({ align, onBranch }: Props): void {}\n"
+    destr_tip = "export function destrProbe({ align, messageId, onBranch }: Props): void {}\n"
+    dm2 = extract_function_signature(destr_main, 'destrProbe')
+    dt2 = extract_function_signature(destr_tip, 'destrProbe')
+    destr_rows = positional_type_analysis(dm2, dt2)
+    if destr_rows:
+        print("hapi-soup-stale-layer-guard: SELF-TEST FAILED — flagged a destructured single-param "
+              f"component (MessageActions shape) as having positional risk. rows={destr_rows}",
+              file=sys.stderr)
+        sys.exit(2)
+
+    # 4. TYPE-DETECTABLE (resolvePreferredLaunchSettings shape) — displaced AND
+    # type-incompatible, so it would surface as a compile error, not silently.
+    detect_main = "export function detectProbe(a: string, mode?: string, b?: string): void {}\n"
+    detect_tip = "export function detectProbe(a: string, legacy?: boolean, b?: string, mode?: string): void {}\n"
+    dm = extract_function_signature(detect_main, 'detectProbe')
+    dt = extract_function_signature(detect_tip, 'detectProbe')
+    drows = positional_type_analysis(dm, dt)
+    if any(r['silentTypeMatch'] for r in drows):
+        print("hapi-soup-stale-layer-guard: SELF-TEST FAILED — positional analysis called a "
+              f"string-vs-boolean displaced position 'silent'. rows={drows}", file=sys.stderr)
+        sys.exit(2)
+
     print("self-test: signature extractor distinguishes same vs different; alias regex fires; "
           "exported-only relocation check rejects private same-named helpers; comment noise "
-          "does not corrupt param counts — probe proven", file=sys.stderr)
+          "does not corrupt param counts; positional analysis separates true displacement from "
+          "benign rename and ignores destructured params — probe proven", file=sys.stderr)
 
 run_self_test()
 
@@ -352,10 +494,26 @@ for path in files:
         # Present on both — signature compare, functions only.
         main_sig = extract_function_signature(base_src, s)
         tip_sig = extract_function_signature(tip_src, s)
-        if main_sig is not None and tip_sig is not None and main_sig != tip_sig:
+        # Scope: param COUNT/ORDER and return type only — not inline type changes at a
+        # stable name (e.g. an object param's type gaining a field with the same name
+        # at the same position). That's a real change but not THIS hazard: no name
+        # moved, so there is no positional rebinding risk. Comparing full paramDecls
+        # (raw text, used only for positional_type_analysis's type lookup) flagged
+        # paintDisplayLinks/NewSession here on pure type-annotation growth with
+        # identical names/order — out of scope, would have been noise in every sweep.
+        sig_changed = (main_sig is not None and tip_sig is not None and
+                       (main_sig['paramCount'], main_sig['paramNames'], main_sig['returnType']) !=
+                       (tip_sig['paramCount'], tip_sig['paramNames'], tip_sig['returnType']))
+        if sig_changed:
+            positional = positional_type_analysis(main_sig, tip_sig)
+            silent = any(r['silentTypeMatch'] for r in positional)
             signature_mismatches.setdefault(path, []).append({
                 'symbol': s, 'main': main_sig, 'tip': tip_sig,
+                'positionalAnalysis': positional, 'silent': silent,
             })
+
+silent_mismatches = sum(1 for items in signature_mismatches.values() for it in items if it['silent'])
+detectable_mismatches = sum(len(v) for v in signature_mismatches.values()) - silent_mismatches
 
 result = {
     'layer': LAYER, 'tip': TIP, 'base_ref': BASE, 'footprintMethod': method,
@@ -365,6 +523,8 @@ result = {
     'confirmedMissingCount': sum(len(v) for v in missing_confirmed.values()),
     'cosmeticMissingCount': sum(len(v) for v in missing_cosmetic.values()),
     'signatureMismatchCount': sum(len(v) for v in signature_mismatches.values()),
+    'silentSignatureMismatchCount': silent_mismatches,
+    'detectableSignatureMismatchCount': detectable_mismatches,
 }
 
 if AS_JSON:
@@ -381,12 +541,23 @@ else:
         for f, syms in missing_cosmetic.items():
             print(f"    {f}: {', '.join(syms)}")
     if result['signatureMismatchCount']:
-        print(f"  SIGNATURE MISMATCH (same name, different shape): {result['signatureMismatchCount']}")
+        print(f"  SIGNATURE MISMATCH: {result['signatureMismatchCount']} "
+              f"({silent_mismatches} SILENT type-compatible, {detectable_mismatches} type-detectable)")
         for f, items in signature_mismatches.items():
             for it in items:
-                print(f"    {f}: {it['symbol']}")
+                tag = "SILENT" if it['silent'] else "detectable"
+                print(f"    {f}: {it['symbol']}  [{tag}]")
                 print(f"      main: paramCount={it['main']['paramCount']} params={it['main']['paramNames']} return={it['main']['returnType']!r}")
                 print(f"      tip:  paramCount={it['tip']['paramCount']} params={it['tip']['paramNames']} return={it['tip']['returnType']!r}")
+                for r in it['positionalAnalysis']:
+                    if r['silentTypeMatch']:
+                        flag = "SILENT: same type, DISPLACED (old name still exists elsewhere -- true swap)"
+                    elif not r['displaced']:
+                        flag = "benign: old name renamed in place, not displaced -- same role, new label"
+                    else:
+                        flag = "type differs at a displaced position (would surface as a compile error on merge)"
+                    print(f"        position {r['position']}: main={r['mainName']!r}:{r['mainType']!r} "
+                          f"tip={r['tipName']!r}:{r['tipType']!r}  -- {flag}")
     if not (result['confirmedMissingCount'] or result['cosmeticMissingCount'] or result['signatureMismatchCount']):
         print("  clean: no missing symbols, no signature mismatches")
 PY
