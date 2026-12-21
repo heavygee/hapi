@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Worktree-REMOVE guard — refuses `git worktree remove` when the target
+# contains a real Cursor conversation store with no surviving copy at the
+# user-level Cursor config root.
+#
+# WHY THIS EXISTS (heavygee/hapi#412, 2026-12-21 — ALREADY COST REAL DATA)
+#   The soup exports the PROJECT `.cursor` dir as Cursor's whole config root
+#   (CURSOR_CONFIG_DIR), so a session launched in a worktree writes its
+#   conversation store to <worktree>/.cursor/acp-sessions/<id>/store.db
+#   instead of ~/.cursor/acp-sessions/<id>/store.db. `git worktree remove`
+#   then destroys it. No warning, no recovery. On proxmox, worktrees removed
+#   2026-12-20 01:48-01:59 cost three Cursor threads: 1011 messages, 405
+#   messages, 5 hub messages — hub transcripts survived (text is readable),
+#   the resumable thread did not.
+#
+#   `~/.local/bin/git` already polices `worktree add` (see
+#   git-shim-worktree-guard.sh) — it is add-only. Removal had NO chokepoint
+#   at all, which is exactly why the loss above was silent. This is that
+#   chokepoint.
+#
+# THREE TRAPS THIS SCRIPT SELF-TESTS AGAINST (quoted from the finder — each
+# one already produced a wrong answer the same night this was discovered)
+#
+#   1. THE PER-SESSION DIRECTORY IS THE SYMLINK, NOT THE FILE. `.cursor` and
+#      `acp-sessions` are real dirs even on a host where every store is
+#      safely project-visible; only the per-session `<id>/` entry underneath
+#      is the symlink (pointing out to the user root). Testing `-L store.db`
+#      or testing whether `acp-sessions` itself is linked reports "nothing
+#      linked" on every host, which reads as maximally dangerous when it is
+#      actually safe. The correct predicate is a three-way intersection:
+#      REAL directory (not symlinked) AT the per-session level, INSIDE the
+#      doomed worktree path, with NO store.db at the user root. Checked here
+#      via `-L` on the per-session entry ITSELF, never on `store.db`.
+#   2. A LINK DOES NOT PROTECT ANYTHING. If the real bytes live inside the
+#      worktree, a user-root symlink pointing INTO the worktree is a
+#      dangling pointer the moment the worktree is removed — it looks
+#      "linked" right up until it is gone. This guard's remediation message
+#      says "copy the bytes to the user root" (`cp -a`), never "link it."
+#      The safety test is "does `<user-root>/<id>/store.db` exist as REAL
+#      recoverable content", not "is there a link anywhere."
+#   3. `find <symlinked-root>` RETURNS ZERO ROWS AT EXIT 0 without a
+#      trailing slash or `-L`, and a path reached via a symlinked alias
+#      (e.g. `~/coding` -> `/work/coding`) scans nothing and reads as a
+#      clean pass — the exact false-clean shape as the #402 excision census
+#      that lacked `re.MULTILINE`. This script resolves the target to its
+#      real path with `realpath` BEFORE scanning (never scans through an
+#      unresolved alias), and uses `find -mindepth 1 -maxdepth 1` on an
+#      already-confirmed-real directory rather than a bare glob or a blind
+#      recursive find that could silently cross or miss a symlink boundary.
+#      Self-tested below via a fixture reached ONLY through a symlinked alias.
+#
+# Usage (invoked by the git wrapper, flags already stripped by caller):
+#   git-shim-worktree-remove-guard.sh worktree remove [-f] <path-or-name>
+#   git-shim-worktree-remove-guard.sh --self-test
+#
+# Exit: 0 safe to proceed (git should still run the real removal) ·
+#       1 BLOCKED — an unrescued store would be destroyed ·
+#       2 self-test failed, refuses to run at all
+#
+# Bypass (operator only, use after manually confirming via the audit tool):
+#   HAPI_SKIP_CURSOR_STORE_GUARD=1
+set -uo pipefail
+
+USER_CURSOR_ROOT="${HAPI_CURSOR_USER_ROOT:-$HOME/.cursor/acp-sessions}"
+
+# store_total_bytes DIR -> sum of store.db + store.db-wal + store.db-shm sizes
+# in DIR (0 for any that don't exist). A Cursor store.db is ONE SQLite page
+# (4096 bytes) even for a multi-megabyte conversation — THE CONTENT LIVES IN
+# THE WAL (heavygee/hapi#412, cbd1073e 2026-12-21: the triage seat sized
+# store.db alone and classified four live conversations, one holding 1.3 MB,
+# as "empty 4 KB stubs"). Sizing store.db alone here would make this guard
+# recommend treating a live store as already-safe the moment a careless `cp`
+# (not `cp -a` on the whole directory) copied only the page file. Never size
+# just store.db; always sum the whole on-disk set.
+store_total_bytes() {
+    local dir="$1" total=0 f sz
+    for f in "$dir/store.db" "$dir/store.db-wal" "$dir/store.db-shm"; do
+        [[ -f "$f" ]] || continue
+        sz="$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f" 2>/dev/null || echo 0)"
+        total=$((total + sz))
+    done
+    echo "$total"
+}
+
+# is_real_store_dir ENTRY -> 0 if ENTRY is a REAL (non-symlink) directory
+# containing store.db. Deliberately tests -L on ENTRY itself, not on
+# ENTRY/store.db — see trap 1 above.
+is_real_store_dir() {
+    local d="$1"
+    [[ -e "$d" || -L "$d" ]] || return 1
+    [[ -L "$d" ]] && return 1
+    [[ -d "$d" ]] || return 1
+    [[ -f "$d/store.db" ]] || return 1
+    return 0
+}
+
+# find_unrescued_stores TARGET_REAL_PATH USER_ROOT_REAL_PATH
+# Prints one "<entry-path>\t<id>" line per session whose store is real,
+# inside TARGET, and is NOT already safely rescued at USER_ROOT. Caller must
+# have already resolved both paths with realpath (trap 3).
+#
+# "Safely rescued" means the user-root copy's total bytes (store.db + -wal +
+# -shm) is >= the source's — not merely "store.db exists at the user root".
+# A copy that grabbed only store.db (missing a live WAL) looks identical to
+# "already rescued" under an existence-only check while holding zero rows —
+# the worst outcome, because it then passes every later check too. A size
+# DISAGREEMENT between source and destination is a signal, not noise: it is
+# exactly what exposed the triage seat's false-empty misclassification, and
+# this guard must treat dst_total < src_total as "not rescued yet", full stop.
+find_unrescued_stores() {
+    local target="$1" user_root="$2" cursor_dir acp entry id src_total dst_total
+    cursor_dir="$target/.cursor"
+    [[ -e "$cursor_dir" ]] || return 0
+    [[ -L "$cursor_dir" ]] && return 0          # whole .cursor is a symlink -> safe elsewhere
+    acp="$cursor_dir/acp-sessions"
+    [[ -d "$acp" ]] || return 0
+    [[ -L "$acp" ]] && return 0                 # acp-sessions itself is a symlink -> safe elsewhere
+    while IFS= read -r -d '' entry; do
+        is_real_store_dir "$entry" || continue
+        id="$(basename "$entry")"
+        src_total="$(store_total_bytes "$entry")"
+        dst_total="$(store_total_bytes "$user_root/$id")"
+        [[ "$dst_total" -ge "$src_total" ]] && continue   # genuinely rescued, not just "a file exists"
+        printf '%s\t%s\n' "$entry" "$id"
+    done < <(find "$acp" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+}
+
+run_self_test() {
+    local tmp real_target alias_target
+    tmp="$(mktemp -d)" || return 2
+    trap 'rm -rf "$tmp"' RETURN
+
+    real_target="$tmp/real_root/worktrees/doomed"
+    mkdir -p "$real_target/.cursor/acp-sessions"
+    mkdir -p "$tmp/fake_user_root"
+
+    # Case A: real store dir, NO user-root copy -> MUST be flagged.
+    mkdir -p "$real_target/.cursor/acp-sessions/sess-a"
+    echo fake-sqlite-bytes > "$real_target/.cursor/acp-sessions/sess-a/store.db"
+
+    # Case B: real store dir, user-root copy ALREADY exists -> must NOT flag.
+    mkdir -p "$real_target/.cursor/acp-sessions/sess-b"
+    echo fake-sqlite-bytes > "$real_target/.cursor/acp-sessions/sess-b/store.db"
+    mkdir -p "$tmp/fake_user_root/sess-b"
+    echo fake-sqlite-bytes > "$tmp/fake_user_root/sess-b/store.db"
+
+    # Case C: per-session dir is a SYMLINK pointing out -> must NOT flag,
+    # even though there is no store.db for it under fake_user_root (the
+    # trap this guards: a bare "-L store.db" or dir-type test on
+    # acp-sessions itself would see nothing special and treat this as
+    # Case A by accident if the per-session level isn't tested directly).
+    mkdir -p "$tmp/elsewhere/sess-c"
+    echo fake-sqlite-bytes > "$tmp/elsewhere/sess-c/store.db"
+    ln -s "$tmp/elsewhere/sess-c" "$real_target/.cursor/acp-sessions/sess-c"
+
+    # Case F (cbd1073e 2026-12-21, #412): source has a store.db PLUS a WAL
+    # holding the real content; user-root copy has only store.db (the exact
+    # mistake a naive `cp store.db` makes). Existence-only would call this
+    # "already rescued" and wave the removal through, destroying the WAL --
+    # the only place the conversation actually lives. MUST still be flagged.
+    mkdir -p "$real_target/.cursor/acp-sessions/sess-f"
+    printf 'onepage' > "$real_target/.cursor/acp-sessions/sess-f/store.db"
+    head -c 4096 /dev/zero > "$real_target/.cursor/acp-sessions/sess-f/store.db-wal"
+    mkdir -p "$tmp/fake_user_root/sess-f"
+    printf 'onepage' > "$tmp/fake_user_root/sess-f/store.db"   # WAL deliberately NOT copied
+
+    found="$(find_unrescued_stores "$real_target" "$tmp/fake_user_root")"
+    ids_found="$(printf '%s\n' "$found" | cut -f2 | sort | tr '\n' ',' )"
+
+    if [[ "$ids_found" != "sess-a,sess-f," ]]; then
+        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (cases A/B/C/F) — expected exactly "\
+             "'sess-a,sess-f,' flagged (F = hollow store.db-only copy missing its WAL), got "\
+             "'$ids_found'. A clean-looking narrow result here would be meaningless; refusing "\
+             "to run." >&2
+        return 2
+    fi
+
+    # Case D (trap 3): reach the SAME real_target only through a symlinked
+    # alias, the ~/coding -> /work/coding shape. A find rooted at the alias
+    # without resolving first must not silently scan nothing.
+    alias_target="$tmp/alias_root"
+    ln -s "$tmp/real_root" "$alias_target"
+    resolved="$(realpath -m "$alias_target/worktrees/doomed" 2>/dev/null)"
+    if [[ "$resolved" != "$real_target" ]]; then
+        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (case D setup) — realpath did not "\
+             "resolve the symlinked alias as expected ($resolved != $real_target)." >&2
+        return 2
+    fi
+    found_via_alias="$(find_unrescued_stores "$resolved" "$tmp/fake_user_root")"
+    ids_via_alias="$(printf '%s\n' "$found_via_alias" | cut -f2 | sort | tr '\n' ',')"
+    if [[ "$ids_via_alias" != "sess-a,sess-f," ]]; then
+        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (case D, trap 3) — scanning through "\
+             "a symlinked alias path returned '$ids_via_alias' instead of 'sess-a,sess-f,'. This is "\
+             "the exact false-clean shape (find on an unresolved symlinked root silently scans "\
+             "nothing)." >&2
+        return 2
+    fi
+
+    # Case E (trap 1, whole-.cursor symlink): .cursor itself symlinked out ->
+    # nothing underneath should ever be scanned, regardless of what it holds.
+    whole_link_target="$tmp/wholelink_worktree"
+    mkdir -p "$tmp/wholelink_elsewhere/.cursor/acp-sessions/sess-e"
+    echo fake-sqlite-bytes > "$tmp/wholelink_elsewhere/.cursor/acp-sessions/sess-e/store.db"
+    mkdir -p "$whole_link_target"
+    ln -s "$tmp/wholelink_elsewhere/.cursor" "$whole_link_target/.cursor"
+    found_e="$(find_unrescued_stores "$whole_link_target" "$tmp/fake_user_root")"
+    if [[ -n "$found_e" ]]; then
+        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (case E) — scanned INTO a worktree "\
+             "whose whole .cursor dir is a symlink to elsewhere; found='$found_e'" >&2
+        return 2
+    fi
+
+    echo "self-test: real-store-no-copy flagged, full-copy-exists not flagged, hollow " \
+         "store.db-only copy (missing WAL) still flagged, symlinked per-session dir not " \
+         "flagged, symlinked-alias path still scanned correctly, whole-.cursor-symlink " \
+         "not scanned — probe proven" >&2
+    return 0
+}
+
+if [[ "${1:-}" == "--self-test" ]]; then
+    run_self_test
+    exit $?
+fi
+
+# Always prove the probe before trusting any real-repo result.
+run_self_test || exit 2
+
+[[ "${HAPI_SKIP_CURSOR_STORE_GUARD:-}" == "1" ]] && exit 0
+[[ "${1:-}" == "worktree" && "${2:-}" == "remove" ]] || exit 0
+shift 2
+
+path_arg=""
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -f|--force) shift ;;
+        --*=*|-*) shift ;;
+        *) path_arg="$1"; break ;;
+    esac
+done
+[[ -n "$path_arg" ]] || exit 0
+
+REAL_GIT="${REAL_GIT_BIN:-/usr/bin/git}"
+abs=""
+if [[ -d "$path_arg" ]]; then
+    abs="$(realpath -m "$path_arg" 2>/dev/null)"
+elif [[ -x "$REAL_GIT" ]]; then
+    # Caller passed a worktree NAME, not a path (git itself accepts this) --
+    # resolve it the same way git would, against the registered worktree list.
+    abs="$("$REAL_GIT" worktree list --porcelain 2>/dev/null \
+        | awk -v n="$path_arg" '/^worktree /{p=$2} p && p ~ ("/"n"$"){print p; exit}')"
+    [[ -n "$abs" ]] && abs="$(realpath -m "$abs" 2>/dev/null)"
+fi
+[[ -n "$abs" && -d "$abs" ]] || exit 0   # can't resolve a target -> nothing to protect, let git decide
+
+USER_ROOT_REAL="$(realpath -m "$USER_CURSOR_ROOT" 2>/dev/null)"
+
+FOUND="$(find_unrescued_stores "$abs" "$USER_ROOT_REAL")"
+[[ -n "$FOUND" ]] || exit 0
+
+echo "" >&2
+echo "git: BLOCKED -- git worktree remove would destroy an unrescued Cursor conversation store" >&2
+echo "" >&2
+echo "  Target:     $abs" >&2
+echo "  User root:  $USER_ROOT_REAL" >&2
+echo "" >&2
+echo "  heavygee/hapi#412: the soup exports the PROJECT .cursor dir as Cursor's whole config" >&2
+echo "  root, so these sessions wrote their conversation store INSIDE this worktree instead of" >&2
+echo "  the user root. Removing it destroys the resumable thread permanently (already happened" >&2
+echo "  once: proxmox, 2026-12-20, three sessions, 1011+405+5 messages gone for good)." >&2
+echo "" >&2
+echo "  COPY the bytes to the user root first -- do NOT link, a link into a path about to be" >&2
+echo "  deleted is a dangling pointer the instant this removal completes. COPY THE WHOLE" >&2
+echo "  DIRECTORY, not just store.db -- store.db is ONE SQLITE PAGE (4096 bytes) even for a" >&2
+echo "  multi-megabyte conversation; the actual content lives in store.db-wal. A copy of" >&2
+echo "  store.db alone produces a readable, healthy-LOOKING, EMPTY database that then passes" >&2
+echo "  every later check. The command below copies the directory ('cp -a SRC/. DEST/'), not" >&2
+echo "  the file, on purpose:" >&2
+echo "" >&2
+printf '%s\n' "$FOUND" | while IFS=$'\t' read -r entry id; do
+    echo "    mkdir -p \"$USER_ROOT_REAL/$id\" && cp -a \"$entry/.\" \"$USER_ROOT_REAL/$id/\"" >&2
+done
+echo "" >&2
+echo "  Then verify with the TOTAL size (store.db + store.db-wal + store.db-shm), not store.db" >&2
+echo "  alone, and confirm it reads (sqlite3 \"\$USER_ROOT_REAL/<id>/store.db\" '.tables') before" >&2
+echo "  re-running the removal. Audit tool: scripts/tooling/hapi-cursor-store-visibility-audit.sh" >&2
+echo "  Bypass (operator only, after manual confirmation): HAPI_SKIP_CURSOR_STORE_GUARD=1" >&2
+echo "" >&2
+exit 1
