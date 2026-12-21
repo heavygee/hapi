@@ -137,6 +137,20 @@ def tree_text():
         tip_tree = '\n'.join(parts)
     return tip_tree
 
+# ---- CLASS 2: WHOLE FILES ---------------------------------------------------
+# The first version of this check compared only files present on BOTH refs and
+# skipped anything missing outright, calling it "a different class". That was the
+# bigger class: on a FULLY ABSORBED tip it hid 5 production files, including an
+# entire keyboard-shortcuts feature (chatShortcuts.ts, useChatShortcuts.ts and
+# its settings/shortcuts.tsx page) plus SessionFilesPanel.tsx and
+# ToolCard/codexPatch.ts. A symbol census cannot see a file that is not there.
+tip_files = set(f for f in git('ls-tree', '-r', '--name-only', TIP).split('\n') if f)
+base_files = set(f for f in git('ls-tree', '-r', '--name-only', BASE).split('\n') if f)
+missing_files = sorted(
+    f for f in (base_files - tip_files)
+    if f not in allow and not f.startswith('docs/')
+)
+
 missing = {}
 compared = 0
 checked_syms = 0
@@ -146,7 +160,7 @@ for f in files:
         continue
     tip_src = git('show', f'{TIP}:{f}')
     if not tip_src:
-        continue          # file absent entirely — a different class, not excision
+        continue          # counted above as a whole-file excision
     compared += 1
     syms = set(EXPORT.findall(base_src))
     checked_syms += len(syms)
@@ -164,18 +178,27 @@ for f in files:
         missing[f] = gone
 
 total = sum(len(v) for v in missing.values())
+prod_missing_files = [f for f in missing_files
+                      if not f.endswith(('.test.ts', '.test.tsx'))]
 
 if AS_JSON:
     print(json.dumps({'tip': TIP, 'base': BASE, 'filesCompared': compared,
                       'symbolsChecked': checked_syms,
                       'filesWithExcisions': len(missing),
-                      'symbolsMissing': total, 'missing': missing}, indent=2))
+                      'symbolsMissing': total, 'missing': missing,
+                      'filesMissing': missing_files,
+                      'productionFilesMissing': prod_missing_files}, indent=2))
 elif not QUIET:
     print(f"excision-check: tip={TIP} base={BASE}")
     print(f"  files compared: {compared}   exported symbols checked: {checked_syms}")
-    if total == 0:
-        print("  no excisions — every exported symbol on the base is present in the soup")
-    else:
+    if missing_files:
+        print(f"  MISSING FILES: {len(missing_files)} present on {BASE}, absent from {TIP} "
+              f"({len(prod_missing_files)} non-test)")
+        for f in missing_files:
+            print(f"    {f}{'' if f.endswith(('.test.ts','.test.tsx')) else '   <- PRODUCTION'}")
+    if total == 0 and not missing_files:
+        print("  no excisions — every exported symbol and file on the base is present in the soup")
+    elif total:
         print(f"  EXCISIONS: {len(missing)} file(s), {total} symbol(s) present on "
               f"{BASE} but ABSENT from {TIP}")
         for f, syms in missing.items():
@@ -183,8 +206,9 @@ elif not QUIET:
         print("  A stale layer that owns a file reverts fixes to it; rerere then")
         print("  replays the discard. Re-thin the owning layer onto current main,")
         print("  or drop it if upstream now carries its content.")
-elif total:
-    print(f"excision-check: {len(missing)} file(s), {total} symbol(s) excised from {TIP}")
+elif total or missing_files:
+    print(f"excision-check: {len(missing)} file(s) with {total} symbol(s) excised, "
+          f"{len(missing_files)} whole file(s) missing from {TIP}")
 
-sys.exit(1 if total else 0)
+sys.exit(1 if (total or missing_files) else 0)
 PY
