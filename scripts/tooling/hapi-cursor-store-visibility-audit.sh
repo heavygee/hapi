@@ -233,8 +233,9 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
         || die "could not copy audit script to $STAT_VIA"
     scp -o BatchMode=yes -o ConnectTimeout=60 "$tmp_plan" "$STAT_VIA:$remote_plan" >/dev/null \
         || die "could not copy plan to $STAT_VIA"
-    ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" \
-        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\$env:HAPI_AUDIT_PLAN='${remote_plan//\//\\}'; & '${remote_ps//\//\\}'\""
+    VERDICTS="$(ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" \
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\$env:HAPI_AUDIT_PLAN='${remote_plan//\//\\}'; & '${remote_ps//\//\\}'\"")"
+    rc=$?
 else
     SH_BODY='
 apply='"$APPLY"'
@@ -269,10 +270,33 @@ while IFS="'"$(printf '\t')"'" read -r sid cs p nm plat; do
 done
 '
     if [[ -n "$STAT_VIA" ]]; then
-        printf '%s\n' "$PLAN" | ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" "bash -c $(printf '%q' "$SH_BODY")"
+        VERDICTS="$(printf '%s\n' "$PLAN" | ssh -o BatchMode=yes -o ConnectTimeout=60 "$STAT_VIA" "bash -c $(printf '%q' "$SH_BODY")")"
+        rc=$?
     else
-        printf '%s\n' "$PLAN" | bash -c "$SH_BODY"
+        VERDICTS="$(printf '%s\n' "$PLAN" | bash -c "$SH_BODY")"
+        rc=$?
     fi
 fi
+
+printf '%s\n' "$VERDICTS"
+
+# SELF-TEST: this probe must not be able to report a clean sweep it never took.
+# Every session in the plan has to come back with exactly one verdict. Without
+# this, a remote leg that dies half way prints a short list of OK_PROJECT rows
+# and reads as a pass — the false-clean-at-exit-0 shape that produced four
+# separate wrong answers on this estate on 2026-12-21 (a `find` on a symlinked
+# start path, a regex missing re.MULTILINE, a watchdog whose every fire exited
+# 2 into /dev/null, and sizing a store.db while its content sat in the -wal).
+emitted="$(printf '%s\n' "$VERDICTS" | grep -c . || true)"
+if [[ "$rc" -ne 0 ]]; then
+    err "remote leg exited $rc — verdicts below are INCOMPLETE, do not read as a pass"
+    exit 2
+fi
+if [[ "$emitted" -ne "$n" ]]; then
+    err "examined $emitted of $n sessions — INCOMPLETE. A missing row is not an OK row."
+    err "re-run before trusting any count; do NOT treat this as 'no problems found'."
+    exit 2
+fi
+echo "self-test: $emitted/$n sessions examined"
 
 [[ "$APPLY" == "1" ]] || echo '(audit only — pass --apply to link stranded stores)'
