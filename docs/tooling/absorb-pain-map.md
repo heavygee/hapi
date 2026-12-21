@@ -105,6 +105,60 @@ web/src/components/ToolCard/codexPatch.ts
 
 ---
 
+## 3.5. Layer footprint — "which layer owns this file" is now computable (#405, 2026-12-21)
+
+Diffing a `driver/*` layer branch against `merge-base(branch, origin/main)` answers the
+wrong question: that branch was cut FROM a composed soup tip, so its history already
+contains every other layer that was in the tip at cut time. The merge-base walks back
+past all of that. Measured: `driver/a2a-2251-strict-delta` reported **1800 files** this
+way; two dozen other active layers measured 800–1800.
+
+**Fix:** `scripts/tooling/hapi-soup-layer-footprint.sh --layer <branch> [--json]`
+recovers the layer's TRUE fork point from `driver/integration`'s own merge history
+(each layer-merge during a remat is a real two-parent commit: parent1 = soup state
+immediately before, parent2 = that layer's branch tip) instead of guessing from
+manifest comments. Exact match only — an ancestor-based fallback meant to tolerate
+re-thins was tried and **rejected**: for a fat branch it matches almost every merge on
+the chain by inheritance alone (647 false "candidates", 0-file footprint on
+`a2a-2251-strict-delta`). When no exact match exists the script reports
+`method: degraded` and falls back to the old (overcounting) method — explicitly, never
+silently.
+
+Also load-bearing: the diff from the recovered base must be **three-dot**
+(`git diff base...tip`), not two-dot. The recovered base is not guaranteed to be an
+ancestor of the branch (a layer forked at that point, after which the soup composed
+something else before the layer was finally remerged) — two-dot then reports the files
+the layer is merely *missing* relative to that sibling drift as if the layer owned them.
+
+**Self-tests twice** (never report a false-narrow number the way the first excision
+census reported a false-clean one): a synthetic repo proves the recovered method beats
+the naive one, and a second proves three-dot beats two-dot on a stale-sibling fixture.
+
+**First real output — validated against the known #402 culprits:**
+
+```
+driver/1922-parent-stamp-delta   base=bd69f6037   31 files, incl. spawnPeer.ts
+driver/1931-spawn-machine-delta  base=0cc63ffc5    11 files, incl. spawnPeer.ts
+```
+
+Both layers are among 27 (of 88 resolvable; 5 reported `degraded`) whose footprint has
+**100% overlap** with files `origin/main` changed since that layer's base — every file
+either layer owns also has a newer upstream copy, i.e. zero "safe" content in them.
+Full 93-layer run, hit list, and the degraded 5: issue **#406** comment, 2026-12-21.
+Cross-check: the files that recur most across all 74 overlapping layers
+(`hub/src/sync/syncEngine.ts` 16×, `web/src/lib/locales/en.ts` 10×, `cli/src/runner/run.ts`
+9×, `hub/src/startHub.ts` 9×, `hub/src/sync/rpcGateway.ts` 5×, `web/src/components/
+SessionList.tsx` 6×) are exactly the hot files `driver-soup.md` § Layer collisions /
+SessionList hot-conflict already documents by hand — the primitive reproduces a known
+phenomenon rather than inventing noise.
+
+**What this does NOT yet prove:** file-level overlap ("main touched this path too") is
+necessary but not sufficient for #406's actual claim ("the composed tip silently
+reverted main's fix"). That needs a content check on top of this footprint — the next
+step, owned by #406.
+
+---
+
 ## 4. The programme — who owns what
 
 ### Orchestrator seat (`22daa4d8`, tooling pain killer) — upstream, decision risk
@@ -118,15 +172,16 @@ web/src/components/ToolCard/codexPatch.ts
 ### Tooling/meta seat — soup machinery, accident risk
 | Issue | What |
 |---|---|
-| [#405](../../issues/405) | Layers cut from soup tips, not main — makes per-layer footprint **uncomputable**; gates #406 |
-| [#406](../../issues/406) | Stale layer + `rerere` = upstream fixes silently reverted forever (**the #402 mechanism**) |
+| [#405](../../issues/405) | Layers cut from soup tips, not main — **DONE 2026-12-21**: `hapi-soup-layer-footprint.sh` makes per-layer footprint computable (§3.5); gated #406's guard |
+| [#406](../../issues/406) | Stale layer + `rerere` = upstream fixes silently reverted forever (**the #402 mechanism**) — file-level hit list produced (§3.5 / issue comment), content-level confirmation still owed |
 | [#407](../../issues/407) | Shipped artifact never verified against composed tip |
 | [#410](../../issues/410) | The soup lags our own PRs (shipped a 199-line draft; reviewed 506-line version went upstream) |
 | [#411](../../issues/411) | Cleanly-merged files arrive with duplicate declarations |
 
-**Dependency worth knowing:** #405 must land before #406's guard can be written at all —
-today "which layer owns this file" is not a computable question, which is also why the
-per-feature hit list had to be derived from the conflict set rather than from layer data.
+**#405 landed:** "which layer owns this file" is now a query
+(`hapi-soup-layer-footprint.sh --layer <branch>`), not an investigation — see §3.5.
+#406 can now build its content-level guard on top of a real per-layer file list instead
+of deriving a hit list from the conflict set by hand.
 
 ---
 
@@ -154,6 +209,10 @@ per-feature hit list had to be derived from the conflict set rather than from la
 # excision surface — symbols AND whole files, fails closed
 ./scripts/tooling/hapi-soup-excision-check.sh --tip driver/integration
 ./scripts/tooling/hapi-soup-excision-check.sh --tip <absorb-tip> --json
+
+# per-layer footprint — which files a layer TRULY owns (not vs origin/main)
+./scripts/tooling/hapi-soup-layer-footprint.sh --layer <branch> --json
+./scripts/tooling/hapi-soup-layer-footprint.sh --self-test
 
 # conflict surface of a given absorb merge (both sides changed the file)
 M=<merge-sha>; read P1 P2 <<<"$(git rev-list --parents -n1 $M | cut -d' ' -f2-3)"
