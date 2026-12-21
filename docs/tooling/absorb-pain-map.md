@@ -157,6 +157,28 @@ necessary but not sufficient for #406's actual claim ("the composed tip silently
 reverted main's fix"). That needs a content check on top of this footprint — the next
 step, owned by #406.
 
+**#406 landed on top of #405 (2026-12-21).** `hapi-soup-stale-layer-guard.sh` composes
+the footprint with symbol-presence (same approach as `hapi-soup-excision-check.sh`,
+exported-only relocation this time — a private non-exported same-named helper in an
+unrelated file was misread as "relocated" once, fixed) plus a NEW signature compare
+(param count/order, return type) for symbols present on both sides. The signature pass
+exists because blob equality was prototyped and rejected: the serving tip's
+`spawnPeer.ts` blob matches **neither** parent (a genuinely 3-way-merged file reading as
+"fine"), and symbol presence alone missed a second real hazard class entirely —
+`resolvePreferredLaunchSettings` and `buildHookSettings` both type-check fine on either
+side alone while inserting a new optional param **in the middle** of the list, which
+silently rebinds positional args the next time one side's call pattern merges onto the
+other's order.
+
+**Full 27-layer sweep (all 100%-footprint-overlap layers), not just the top 5:** 6
+layers with confirmed excised symbols (up from the 3 already escalated — 3 new ones
+verified to have zero surviving caller anywhere, i.e. "tip lags main's whole feature,"
+not the #402 caller-survives shape), 2 layers with the signature-mismatch hazard above,
+4 with lower-risk append-only signature diffs, 1 with an arity reduction (tip behind
+main's own growth), 2 cosmetic alias losses, 15 clean. Full breakdown with severity
+classes: issue #406 comment, 2026-12-21. **Severity is not uniform across these 8 of 27
+— report the breakdown, not a single count.**
+
 ---
 
 ## 4. The programme — who owns what
