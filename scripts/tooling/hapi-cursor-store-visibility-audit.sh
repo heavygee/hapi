@@ -29,19 +29,28 @@
 #   look. It does NOT prove the conversation is healthy: this tool never opens
 #   store.db. Proof of recovery is a resume that reaches agent-ready.
 #
-# THE FIX INVERTS THIS BREAKAGE — DO NOT DEPLOY IT WITHOUT THE REVERSE LINKS
+# THE FIX INVERTS THIS BREAKAGE — COUNT THE PROJECT-ONLY SESSIONS FIRST
 #   Once the caller stops exporting the project dir, Cursor goes back to the
-#   user-level root. Sessions whose store is USER-LEVEL then work again (that
-#   is the point). But sessions created WHILE the relocation was live wrote
-#   their store PROJECT-LOCAL ONLY, and those break the moment the fix lands —
-#   the same defect pointing the other way.
+#   user-level root. Sessions whose store is USER-LEVEL work again (the point).
+#   Sessions created WHILE the relocation was live wrote their store
+#   PROJECT-LOCAL ONLY, and those break when the fix lands — same defect, other
+#   direction. So the question before deploying is one number: how many stores
+#   exist project-local and NOT user-level.
 #
-#   Count before deploying: 1 such session on Teemo (aad628f1), but ~30
-#   project-local `acp-sessions` dirs on prometheus-automation. Those need a
-#   reverse link (user root -> project store) or a move, FIRST. This script
-#   currently only links user->project; the reverse leg is not implemented.
-#   That asymmetry is why the Linux tool `hapi-cursor-link-session-stores.sh`
-#   links BOTH directions, and it is the only reason that masking was benign.
+#   Measured 2026-12-21, and it is near zero wherever the bidirectional linking
+#   has already run: prometheus-automation 2 of 508, oos 2 of 431, Teemo 1 of
+#   29 (since aliased). All four remaining are 4 KB empty stubs from aborted
+#   worktree sessions. I first reported "~30 at risk" here from a one-level
+#   glob that counted DIRECTORIES and called them SESSIONS — overstating a
+#   hazard costs the same credibility as missing one, so measure, don't glob.
+#
+#   MEASURE IT WITH INODES, NOT WITH A SYMLINK TEST. The PER-SESSION DIRECTORY
+#   is the link; `.cursor` and `acp-sessions` are real dirs. So `-L store.db`
+#   reports nothing linked, a directory test on `acp-sessions` reports nothing
+#   linked, and the obvious deploy check returns a confident "no project-local
+#   stores, safe to ship" on a host where every store is project-visible.
+#   Compare inodes between the two roots, and apply the store.db predicate to
+#   BOTH sides: this host has 2571 user-level dirs but only 731 with a store.
 #
 # THE REAL FIX IS NOT THE LINK
 #   --apply junctions/symlinks the user-level store into the project dir. That
