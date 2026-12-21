@@ -5,7 +5,7 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { DissolveGroupDialog, getGroupDissolveTargets } from '@/components/DissolveGroupDialog'
+import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -17,7 +17,7 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating } from '@tanstack/react-query'
+import { useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -26,7 +26,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
-import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
+import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, MinusCircleIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
@@ -1760,22 +1760,39 @@ export function SessionListSearch(props: {
         </>
     ) : null
 
+    // Exclude mode is used in a tiny fraction of searches (tiann/hapi#3008),
+    // so the control carries no label — and no row width — until it's
+    // actually doing something non-default.
+    const isSearchMatchModeActive = searchMatchMode !== 'default'
+
     const renderSearchMatchMode = () => canChangeSearchMatchMode && searchMode === 'metadata' ? (
         <div className="relative shrink-0">
             <button
                 type="button"
+                data-testid="session-list-search-match-mode"
                 aria-label={t('sessions.search.scope.toggle')}
                 aria-expanded={searchMatchModeOpen}
+                title={isSearchMatchModeActive ? t(`sessions.search.scope.${searchMatchMode}`) : t('sessions.search.scope.toggle')}
                 onClick={() => setSearchMatchModeOpen(open => !open)}
-                className="flex h-full w-auto items-center gap-0.5 border-r border-[var(--app-border)] px-1.5 text-xs leading-none text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
+                className={cn(
+                    'flex h-full items-center gap-0.5 border-r border-[var(--app-border)] text-xs leading-none transition-colors',
+                    isSearchMatchModeActive
+                        ? 'w-auto bg-[var(--app-subtle-bg)] px-1.5 text-[var(--app-link)]'
+                        : 'w-10 shrink-0 justify-center text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+                )}
             >
-                <span className="shrink-0 whitespace-nowrap leading-none">
-                    {t(`sessions.search.scope.${searchMatchMode}`)}
-                </span>
-                <ChevronDownIcon className={cn(
-                    'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
-                    searchMatchModeOpen && 'rotate-180'
-                )} />
+                <MinusCircleIcon className="h-4 w-4 shrink-0" />
+                {isSearchMatchModeActive ? (
+                    <>
+                        <span className="shrink-0 whitespace-nowrap leading-none">
+                            {t(`sessions.search.scope.${searchMatchMode}`)}
+                        </span>
+                        <ChevronDownIcon className={cn(
+                            'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
+                            searchMatchModeOpen && 'rotate-180'
+                        )} />
+                    </>
+                ) : null}
             </button>
             {searchMatchModeOpen ? (
                 <div className="absolute left-0 top-full z-30 mt-1 flex w-max min-w-full flex-col gap-0.5 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-0.5 shadow-lg">
@@ -2036,6 +2053,63 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
     )
 }
 
+const SESSION_PIN_MUTATION_KEY_PREFIX = sessionPinMutationKey(null)[0]
+const SESSION_ARCHIVE_MUTATION_KEY_PREFIX = sessionArchiveMutationKey(null)[0]
+const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set()
+
+function extractExactSessionMutationId(
+    mutationKey: readonly unknown[] | undefined,
+    prefix: string
+): string | null {
+    if (!Array.isArray(mutationKey) || mutationKey.length !== 2) {
+        return null
+    }
+    if (mutationKey[0] !== prefix || typeof mutationKey[1] !== 'string') {
+        return null
+    }
+    return mutationKey[1]
+}
+
+// Subscribe at the list level rather than inside each SessionItem row so
+// mutation cache notifications stay O(1) instead of scaling with row count.
+// Reading from the shared mutation cache also preserves spinners when a row
+// remounts across sections (e.g. leaving Pinned or Active) before settling.
+function usePendingSessionQuickActions(): {
+    quickUnpinPendingIds: ReadonlySet<string>
+    quickArchivePendingIds: ReadonlySet<string>
+} {
+    const pendingUnpinIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_PIN_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_PIN_MUTATION_KEY_PREFIX) !== null
+                && mutation.state.variables === 'none',
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+    const pendingArchiveIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_ARCHIVE_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_ARCHIVE_MUTATION_KEY_PREFIX) !== null,
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+
+    const quickUnpinPendingIds = useMemo(
+        () => (pendingUnpinIds.length > 0 ? new Set(pendingUnpinIds) : EMPTY_SESSION_ID_SET),
+        [pendingUnpinIds]
+    )
+    const quickArchivePendingIds = useMemo(
+        () => (pendingArchiveIds.length > 0 ? new Set(pendingArchiveIds) : EMPTY_SESSION_ID_SET),
+        [pendingArchiveIds]
+    )
+
+    return { quickUnpinPendingIds, quickArchivePendingIds }
+}
+
 type SessionItemProps = {
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
@@ -2065,6 +2139,8 @@ type SessionItemProps = {
     /** Every member of the group this row leads, for the dissolve action. */
     groupMembers?: readonly SessionSummary[]
     onToggleGroup?: (leaderId: string, open: boolean) => void
+    quickUnpinPending: boolean
+    quickArchivePending: boolean
 }
 
 /**
@@ -2141,7 +2217,7 @@ function GroupSummaryLine(props: {
     )
     // Indented past the agent icon (row padding + icon + gap) to the title column.
     return (
-        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+        <div className="mt-0 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
             {summary.open === null ? (
                 <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
                     {content}
@@ -2186,7 +2262,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         showStoppedTime = false,
         groupSummary,
         groupMembers,
-        onToggleGroup
+        onToggleGroup,
+        quickUnpinPending,
+        quickArchivePending
     } = props
     const { haptic, isTouch } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -2207,6 +2285,25 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const pendingRequestPressedRef = useRef(false)
     const rowRef = useRef<HTMLDivElement>(null)
     const rowButtonRef = useRef<HTMLButtonElement>(null)
+    useLayoutEffect(() => {
+        const row = rowRef.current
+        if (!row) return
+        const refs = row.querySelector<HTMLElement>(':scope > .session-row-refs')
+        const apply = () => {
+            const width = refs ? Math.ceil(refs.getBoundingClientRect().width) : 0
+            // Cap the reserved padding so a wide glyph+number chip cannot
+            // claim the entire metadata line and sit on top of the todo count.
+            const capped = width > 0
+                ? Math.min(width + 8, Math.max(48, Math.floor(row.clientWidth * 0.4)))
+                : 0
+            row.style.setProperty('--session-row-ref-reserve', capped > 0 ? `${capped}px` : '0px')
+        }
+        apply()
+        if (!refs || typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(apply)
+        observer.observe(refs)
+        return () => observer.disconnect()
+    })
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const requestUnblockDialog = useContext(UnblockDialogRequestContext)
@@ -2288,11 +2385,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const quickUnpinPending = useIsMutating({
-        mutationKey: sessionPinMutationKey(s.id),
-        exact: true,
-        predicate: (mutation) => mutation.state.variables === 'none',
-    }) > 0
     const isPinned = Boolean(s.pinned || s.globalPinned)
     // The row can lose its pinned flags before the unpin request settles;
     // keep the spinner until it does.
@@ -2346,10 +2438,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // Hover archive: an idle session archives in one click with a Reopen toast;
     // one that is replying, waiting on approval or running background work
     // still goes through the confirmation, since archiving stops its agent.
-    // Read from the shared mutation cache, not row state: the row remounts when
-    // an archived session moves between sections (e.g. out of Active), and the
-    // spinner must survive that until the request settles.
-    const quickArchivePending = useIsMutating({ mutationKey: sessionArchiveMutationKey(s.id), exact: true }) > 0
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
@@ -2428,8 +2516,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     }
     const sessionName = getSessionTitle(s)
     // Read only while the menu is open: it consults the unconfirmed-archive store.
-    const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
+    const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
+        ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
         : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
@@ -2480,16 +2568,23 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         return () => clearTimeout(timer)
     }, [blockedAt, blockedStale])
     const hasScheduleTooltip = showDetailedStatus && s.futureScheduledMessageCount > 0
-    const { attentionId, scheduleId, describedBy } = useSessionRowTooltipIds(
+    const { attentionId, scheduleId, describedBy: ownedDescribedBy } = useSessionRowTooltipIds(
         Boolean(attention),
         hasScheduleTooltip
     )
+    const urgentAttention = attention !== null
+        && (attention.kind === 'permission' || attention.kind === 'input')
+    const combinedTooltipId = urgentAttention && hasScheduleTooltip && attentionId
+        ? `${attentionId}-combined`
+        : undefined
+    const describedBy = combinedTooltipId ?? ownedDescribedBy
     return (
         <>
             <div
                 ref={rowRef}
-                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary ? ' flex-wrap' : ''}`}
+                className="session-list-row relative w-full rounded-lg transition-colors"
                 data-session-row-id={s.id}
+                data-ref-chips={githubPrAwarenessEnabled && primaryPrRef ? 'pr' : undefined}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
             >
@@ -2517,7 +2612,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         // Selection highlight now lives in CSS, keyed off
                         // aria-current on this element (upstream), so no inline
                         // selected/bg class or duplicate transition-colors here.
-                        'session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
+                        'session-list-item session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
                         // Reserve the rail width on every row so blocked rows do
                         // not shift their neighbours when the flag appears.
                         'border-l-2',
@@ -2543,6 +2638,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         attentionTooltipId={attentionId}
                         lastSeenVersion={lastSeenVersion}
                         scheduleTooltipId={scheduleId}
+                        combinedTooltipId={combinedTooltipId}
                         githubPrAwarenessEnabled={githubPrAwarenessEnabled}
                         showPrChip={!(githubPrAwarenessEnabled && primaryPrRef)}
                         prChipDisplay={prChipDisplay}
@@ -2559,10 +2655,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-pr-chip-wrap"
-                        className="flex shrink-0 items-center self-start py-2 pr-2"
-                        style={hasQuickAction
-                            ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
-                            : undefined}
+                        className="session-row-refs flex min-w-0 max-w-[40%] items-center overflow-visible pr-2"
                     >
                         <SessionPrChip
                             refs={s.metadata?.externalRefs}
@@ -2649,7 +2742,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
+                onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
@@ -2886,6 +2979,7 @@ export function SessionList(props: {
         [listView]
     )
     const lastSeenVersion = useSessionLastSeenVersion()
+    const { quickUnpinPendingIds, quickArchivePendingIds } = usePendingSessionQuickActions()
 
     // Date, scratchlist, active, and working are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
@@ -4084,6 +4178,8 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -4245,6 +4341,8 @@ export function SessionList(props: {
             flashHighlight={s.id === flashBlockedSessionId}
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
+            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+            quickArchivePending={quickArchivePendingIds.has(s.id)}
         />
     )
 
@@ -4261,6 +4359,9 @@ export function SessionList(props: {
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
+        // A later flat mode replaces this indent with a parent chip on
+        // .session-row-meta, budgeted at SESSION_ROW_PARENT_AFFORDANCE_REM
+        // (1.75rem). Do not reserve that width until the chip exists.
         return (
             <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>
@@ -4514,10 +4615,14 @@ export function SessionList(props: {
         }
 
         // An unpinned member returns to its group: reveal the member list,
-        // then the leader's row wherever it lives.
+        // then the leader's row wherever it lives. A member that is itself
+        // blocked floats into Blocked independently (#2730's exclusion from
+        // the leader's nested member list) — it never resolves through its
+        // leader, so the leader-nesting branch below must not run for it.
         const targetLeaderId = sessionGroupLayout.leaderIdByMember.get(target.sessionId)
-        const revealId = targetLeaderId ?? target.sessionId
-        if (targetLeaderId) {
+        const targetIsBlocked = blockedSectionSessions.some((session) => session.id === target.sessionId)
+        const revealId = (targetLeaderId && !targetIsBlocked) ? targetLeaderId : target.sessionId
+        if (targetLeaderId && !targetIsBlocked) {
             if (!isMemberListOpen(targetLeaderId, groupMembersByLeader.get(targetLeaderId) ?? [])) {
                 // The member's row mounts on the next pass; keep the target until then.
                 const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
@@ -4552,6 +4657,14 @@ export function SessionList(props: {
             if (!target.pending) quickUnpinFocusRef.current = null
             return
         }
+
+        // Not ported from upstream #2530 (absorbed into fork main as the
+        // same #1996 fold): its "a globally-pinned blocker keyboard-unpinned
+        // here moves into Blocked" branch assumed the relocation model
+        // #386 removed. A blocked session — pinned or not — falls through
+        // to the ordinary `groups` branch below like any other session;
+        // there is no separate Blocked destination for this effect to know
+        // about (tiann/hapi#2730 amendment).
 
         // A globally-pinned blocker keyboard-unpinned here falls through to
         // the ordinary `groups` branch below, same as any other session
@@ -5716,6 +5829,8 @@ export function SessionList(props: {
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>

@@ -365,6 +365,31 @@ driver_soup_single_exe_publish_github_release() {
         return 1
     fi
 
+    # POST-CONDITION: a successful upload is not a published release. On
+    # 2026-12-17 the publish step hit HTTP 500 after all 7 assets had uploaded,
+    # the draft cleanup ALSO 500'd, and the retry then printed "mirror OK" with
+    # rc=0 while the release was still a DRAFT and /releases/latest still
+    # resolved to the PREVIOUS tag. Consumers fetch
+    # releases/latest/download/..., so a draft mirror serves the old soup while
+    # the tool reports success — the silent half of "a promote that publishes
+    # nothing". This file already knows drafts can orphan (see the
+    # delete-then-recreate note and the orphaned-draft healing below); the OK
+    # path just never checked. Assert the outcome, don't assume it.
+    if [[ "$(gh release view "$tag" --repo "$repo" --json isDraft -q '.isDraft' 2>/dev/null)" == "true" ]]; then
+        echo "soup-artifact: release $tag uploaded but still DRAFT — publishing"
+        if ! gh release edit "$tag" --repo "$repo" --draft=false >/dev/null 2>&1; then
+            echo "ERROR: soup-artifact: $tag is a DRAFT and could not be published." >&2
+            echo "       Assets are uploaded but releases/latest still serves the previous tag." >&2
+            echo "       Fix: gh release edit $tag --repo $repo --draft=false" >&2
+            return 1
+        fi
+    fi
+    _latest_tag="$(gh api "repos/${repo}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+    if [[ -n "$_latest_tag" && "$_latest_tag" != "$tag" ]]; then
+        echo "WARNING: soup-artifact: releases/latest is '$_latest_tag', not '$tag' —" >&2
+        echo "         download/latest consumers will fetch the older soup." >&2
+    fi
+
     echo "soup-artifact: GitHub Releases mirror OK"
     echo "soup-artifact: latest linux x64: https://github.com/${repo}/releases/latest/download/hapi-linux-x64-baseline"
     echo "soup-artifact: manifest: https://github.com/${repo}/releases/latest/download/manifest.json"
@@ -687,6 +712,26 @@ driver_soup_fleet_seal_channel_notes() {
         fi
     fi
 
+    # BOOTSTRAP-GAP WARNING (2026-12-18). An empty baseline on a channel that
+    # ALREADY has a published tag is not a genuine first-ever seal — it means a
+    # previous seal (or some other route) moved the channel without leaving a
+    # baseline, so the catch-up range silently narrows to the last internal soup
+    # publish. That is how the 2026-12-18 seal shipped 42 commits of housekeeping
+    # in place of the real 857-commit, 16-day range, with nothing erroring and a
+    # well-formed manifest. Warn rather than fail: a narrow changelog is not worth
+    # refusing a seal over, but it must not pass silently.
+    if [[ -z "$body" ]] && [[ -z "${baseline_tag:-}" ]]; then
+        local _published_tag
+        _published_tag="$(curl -fsSL "$manifest_url" 2>/dev/null | jq -r '.tag // empty' 2>/dev/null || true)"
+        if [[ -n "$_published_tag" && "$_published_tag" != "$sealed_tag" ]]; then
+            echo "WARNING: fleet-seal: no notes baseline recorded, but channel ${channel} already publishes ${_published_tag}." >&2
+            echo "         Catch-up notes are being SKIPPED and the changelog will cover only the last internal" >&2
+            echo "         soup publish, not ${_published_tag} → ${sealed_tag}. To emit the full range:" >&2
+            echo "           printf '%s\\n' ${_published_tag} > $(driver_soup_fleet_notes_baseline_path)" >&2
+            echo "         then re-run the seal (same tag, idempotent)." >&2
+        fi
+    fi
+
     if [[ -z "$body" && -f "$tip_dir/NOTES.md" ]]; then
         body="$(cat "$tip_dir/NOTES.md")"
         body="${body%"${body##*[![:space:]]}"}"
@@ -834,6 +879,31 @@ driver_soup_fleet_seal_github_channel() {
     notes="$(driver_soup_fleet_seal_channel_notes "$tip_dir" "$sealed_tag" "$tip_sha")"
     # Ensure NOTES.md asset matches the channel body (pets download this file).
     printf '%s\n' "$notes" >"$staging/NOTES.md"
+    # And the MANIFEST, which is what Layer A actually polls (2026-12-18).
+    # `manifest.json` is copied verbatim from the tip dir (:263), where
+    # `releaseNotes` was written at PUBLISH time by the rebuild — not at seal
+    # time. So the catch-up changelog reached NOTES.md and the GitHub release
+    # body while every subscriber kept reading the narrow publish-time notes.
+    # The 2026-12-18 seal and re-seal both showed 700 commits in the body and 42
+    # in the manifest for exactly this reason.
+    #
+    # Rewrites the STAGED copy only, so the published asset and the local
+    # artifact do not silently diverge in any other field. Safe against hash
+    # self-coverage: the manifest hashes only the five platform binaries
+    # (`binaries[].path`) and `verification` carries no digests, so no recorded
+    # sha256 covers manifest.json itself. Verified before writing this.
+    if [[ -f "$staging/manifest.json" ]] && command -v jq >/dev/null 2>&1; then
+        local _mtmp
+        _mtmp="$(mktemp "${TMPDIR:-/tmp}/hapi-fleet-manifest.XXXXXX")"
+        if jq --arg n "$notes" '.releaseNotes = $n' "$staging/manifest.json" >"$_mtmp" 2>/dev/null \
+            && [[ -s "$_mtmp" ]]; then
+            mv -f "$_mtmp" "$staging/manifest.json"
+            echo "fleet-seal: manifest.json releaseNotes ← channel notes ($(printf '%s' "$notes" | grep -c '^- ') commit line(s))" >&2
+        else
+            rm -f "$_mtmp"
+            echo "WARNING: fleet-seal: could not rewrite manifest.json releaseNotes — subscribers will read publish-time notes" >&2
+        fi
+    fi
     if [[ ! " ${files[*]} " =~ " $staging/NOTES.md " ]]; then
         files+=("$staging/NOTES.md")
     fi

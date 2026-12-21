@@ -194,16 +194,20 @@ describe('hub arrival survives the socket hop into ingestion (#1717)', () => {
 })
 
 describe('blocked chrome through the real socket-to-ingestion path (#1717)', () => {
-    // Every wire() builds a SyncEngine, and SyncEngine schedules a 5s
-    // inactivity interval in its constructor. Without stopping it the timer
-    // outlives the test and keeps calling expireInactive — which reaches the
+    // stop() before close: SyncEngine's 5s inactivity tick otherwise outlives
+    // the store and throws "Cannot use a closed database" between tests (#2970).
+    // Every wire() builds a SyncEngine, which schedules that interval in its
+    // constructor; the timer keeps calling expireInactive — which reaches the
     // store — so once these in-memory databases are finalized the tick throws
-    // `RangeError: Cannot use a closed database` inside whatever unrelated test
-    // happens to be running. That is how a leak here surfaced as four failures
-    // in importDedupBoundary.test.ts, a file with correct teardown of its own.
-    const cleanups: Array<() => void> = []
+    // inside whatever unrelated test happens to be running. That is how a leak
+    // here surfaced as four failures in importDedupBoundary.test.ts, a file
+    // with correct teardown of its own.
+    const live: Array<{ engine: { stop(): void }; store: Store }> = []
     afterEach(() => {
-        for (const cleanup of cleanups.splice(0)) cleanup()
+        for (const { engine, store } of live.splice(0)) {
+            engine.stop()
+            store.close()
+        }
     })
 
     function footerText(status: string): string {
@@ -218,10 +222,7 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
-        cleanups.push(() => {
-            engine.stop()
-            store.close()
-        })
+        live.push({ engine, store })
         const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
         const socket = new FakeSocket()
@@ -728,6 +729,78 @@ describe('cli session handlers', () => {
         expect(typeof data?.updatedAt).toBe('number')
         // Same-ms create+update is common in unit tests; store still touches updated_at.
         expect(data?.updatedAt).toBeGreaterThanOrEqual(session.updatedAt)
+    })
+
+    it('stores, acknowledges and broadcasts answered requests without copied tool inputs', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const socket = new FakeSocket()
+        const webEvents: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: (event) => {
+                webEvents.push(event)
+            }
+        })
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const asyncQuestion = { ...question, isBlocking: false }
+        const plan = { plan: '# Steps' }
+        const acks: unknown[] = []
+        for (const [id, input] of [['call-ask', question], ['call-sync-rui', { ...question, isBlocking: true }]] as const) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }]
+                        }
+                    }
+                }
+            })
+        }
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: {
+                requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
+                completedRequests: {
+                    'call-ask': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-acp-edit': { tool: 'Edit', arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        const expected = {
+            requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
+            completedRequests: {
+                'call-ask': { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-acp-edit': { tool: 'Edit', arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(expected)
+        expect(acks).toEqual([{ result: 'success', version: session.agentStateVersion + 1, agentState: expected }])
+        const cliUpdate = socket.roomEvents.find((entry) => entry.event === 'update')?.data as { body: { agentState: { value: unknown } } }
+        expect(cliUpdate.body.agentState.value).toEqual(expected)
+        const webUpdate = webEvents.find((event) => event.type === 'session-updated')
+        expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
     })
 
     it('update-metadata broadcasts the merged value, not the pre-merge payload', () => {

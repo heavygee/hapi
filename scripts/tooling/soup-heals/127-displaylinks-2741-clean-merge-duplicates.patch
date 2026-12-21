@@ -1,0 +1,114 @@
+# 127-displaylinks-2741-clean-merge-duplicates
+#
+# The #2741 absorb's merge of origin/main produces THREE duplicate-code defects
+# with no conflict marker (git merge-file returns rc=0 for all three), so
+# rerere does not replay the fixes and a fresh remat reintroduces them:
+#
+#   1. buildHapiMcpBridge.ts  - `enableDisplayLinks` declared twice in one
+#      options interface and assigned twice in one object literal.
+#   2. assistant-runtime.ts   - two identical `block.kind === 'display-links'`
+#      branches; the second is unreachable.
+#   3. AcpMessageHandler.test.ts - the fork's texts-redaction regression guard
+#      still asserts the pre-#2741 broad predicate (bare + any *_display_links).
+#      Shipped behaviour is HAPI-published-only, and the redactor is an
+#      ALLOWLIST that drops `texts` rather than value-replacing it.
+#
+# Both 1 and 2 are TS errors, so they fail the rebuild's typecheck gate rather
+# than shipping - but they fail it every single remat until this heal lands.
+--- a/cli/src/codex/utils/buildHapiMcpBridge.ts
++++ b/cli/src/codex/utils/buildHapiMcpBridge.ts
+@@ -54,8 +54,6 @@
+     /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
+     enableDisplayLinks?: boolean;
+     onChangeTitle?: (title: string) => void;
+-    /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
+-    enableDisplayLinks?: boolean;
+     /** Session project cwd for relative spawn_peer directories (Codex --cd aware). */
+     workingDirectory?: string;
+     skillLookup?: {
+@@ -97,7 +95,6 @@
+         enableLinkPr: options.enableLinkPr,
+         enableDisplayLinks: options.enableDisplayLinks,
+         onChangeTitle: options.onChangeTitle,
+-        enableDisplayLinks: options.enableDisplayLinks,
+         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
+         skillLookup: options.skillLookup,
+         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})
+--- a/web/src/lib/assistant-runtime.ts
++++ b/web/src/lib/assistant-runtime.ts
+@@ -832,29 +832,6 @@
+         }
+     }
+ 
+-    if (block.kind === 'display-links') {
+-        const linksBlock: DisplayLinksBlock = block
+-        return {
+-            role: 'assistant',
+-            id: threadMessageId,
+-            createdAt: new Date(timestamp),
+-            content: [{
+-                type: 'tool-call',
+-                toolCallId: linksBlock.id,
+-                toolName: 'DisplayLinks',
+-                argsText: '',
+-                artifact: linksBlock
+-            }],
+-            metadata: {
+-                custom: {
+-                    kind: 'tool',
+-                    toolCallId: linksBlock.id,
+-                    invokedAt: linksBlock.invokedAt ?? null
+-                } satisfies HappyChatMessageMetadata
+-            }
+-        }
+-    }
+-
+     const toolBlock: ToolCallBlock = block
+     const inputText = safeStringify(toolBlock.tool.input)
+ 
+--- a/cli/src/agent/backends/acp/AcpMessageHandler.test.ts
++++ b/cli/src/agent/backends/acp/AcpMessageHandler.test.ts
+@@ -2635,17 +2635,37 @@
+         return messages.find((m) => m.type === 'tool_call') as { input?: { texts?: unknown[] } } | undefined;
+     };
+ 
+-    // Bare name is today's soup shape; the per-session form is what #2741 moves
+-    // to (hapi_<sessionId>_display_links) to avoid concurrent Cursor bridge
+-    // collisions. Both must redact, so the rename cannot quietly escape this.
++    // UPDATED with the #2741 absorb (2026-12-17), as the note in AcpMessageHandler.ts
++    // instructed. The handler now asks shouldRedactDisplayLinksToolInput, which
++    // matches ONLY HAPI's own per-session name (hapi_<uuid>_display_links — what
++    // startHappyServer advertises). Redacting bare / suffixed `*_display_links` as
++    // well was raised as a review Minor on #2741: it blanks third-party tools HAPI
++    // never published. This guard now pins BOTH halves of that policy, so neither
++    // a re-widening nor a dropped HAPI name can pass silently.
++    it('redacts the texts of HAPI\'s own per-session display_links tool call', () => {
++        const call = emit('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links');
++        expect(call).toBeDefined();
++        // #2741's redaction is an ALLOWLIST (shared/src/displayLinks.ts): it keeps
++        // only `urls` and `sessionId` and drops every other key, so `texts` is
++        // absent rather than value-replaced with DISPLAY_LINKS_REDACTED_VALUE as
++        // the fork's own redactor did. Strictly safer — assert the stronger fact.
++        expect(call!.input).not.toHaveProperty('texts');
++        expect(JSON.stringify(call)).not.toContain('https://private.example/board/secret');
++    });
++
++    // The other half: names HAPI did not publish keep their input. 'display_links'
++    // is the pre-#2741 bare name, 'other_server_display_links' is the third-party
++    // case from the review Minor, and 'hapi_abc123_display_links' is a short-form
++    // that is NOT a uuid — in practice unreachable because
++    // buildDisplayLinksToolName always stamps a real session uuid.
+     it.each([
+         ['display_links'],
++        ['other_server_display_links'],
+         ['hapi_abc123_display_links']
+-    ])('redacts the texts of a %s tool call', (name) => {
++    ])('leaves %s tool input untouched (not HAPI-published)', (name) => {
+         const call = emit(name);
+         expect(call).toBeDefined();
+-        expect(call!.input!.texts![0]).toBe(DISPLAY_LINKS_REDACTED_VALUE);
+-        expect(call!.input!.texts![1]).toEqual({ value: DISPLAY_LINKS_REDACTED_VALUE });
++        expect(call!.input!.texts![0]).toBe('https://private.example/board/secret');
+     });
+ 
+     it('leaves a non-display_links tool call untouched', () => {

@@ -1,3 +1,21 @@
+# STATUS 2026-12-18: this heal currently fails `apply -3` and the rebuild logs
+# `WARN: skip 123-… (apply -3 failed; tip-forward does not heal_fail)`, counted as
+# `anomalous=1` in the heal summary. That warning is EXPECTED and benign — the
+# substance is already present in the composed tip, carried natively by the
+# density layer's SessionList rewrite:
+#     session-row-control occurrences : 3
+#     the "NOT `session-list-item`" naming comment : present
+# so there is nothing missing; the patch context simply moved.
+#
+# DELIBERATELY NOT PARKED. A heal that re-adds content a layer dropped is
+# protective exactly when a future retip drops it again — and a thin tip cut
+# against an older base reverted shared files three separate times on
+# 2026-12-17/18 (sessionRowRefChips, showIssueChip/TFunc, formatRelativeTime
+# buckets). Parking this would remove the net at the moment it is most likely to
+# be needed. The cost of keeping it is one WARN line per rebuild.
+#
+# Re-check before parking: if `session-row-control` is still present after the
+# density layer is retired or re-thinned, this heal is genuinely dead.
 diff --git a/web/src/components/SessionList.tsx b/web/src/components/SessionList.tsx
 index 0de764a83..7765bcabf 100644
 --- a/web/src/components/SessionList.tsx

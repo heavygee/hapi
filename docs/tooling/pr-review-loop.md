@@ -380,6 +380,82 @@ variant of the same objection. Eleven rounds of `#2740` were exactly that.
 
 ---
 
+## Counts are for description; verdicts are for decisions
+
+> **Any gate keyed on a finding COUNT is non-deterministic across resamples. Key on the reviewer's stated verdict instead.**
+
+A resample of `tiann/hapi#2967` moved the finding count **9 Minor → 10 Minor on byte-identical code**. No commit, no edit — the reviewer simply looked again. So a predicate of the form "findings > 0 ⇒ not clean" can flip between two reads of the same tree, which is the definition of a gate you cannot trust.
+
+This is why `**✅ All stages passed** (9 Minor)` is a pass and `**⚠️ Needs changes** (1 Major)` is not, *regardless of either number*. The verdict is the reviewer's judgement; the counts describe what they saw while forming it.
+
+Two consequences already realised:
+
+- `hapi-pr-status` gate 3 keyed on findings-count and reported a Ready PR as ❌ — fixed 2026-12-19 (`247fb7253`) by asking the structured parser for `verdict`/`clean` instead. That fix was made because the predicate was wrong on its own terms, and is **incidentally immune** to the drift above.
+- The PR chip carried findings without saying what happened to them — see `heavygee/hapi#398`.
+
+Generalisation credited to the PR watcher.
+
+## `codex-review:pass` is eventually consistent — read the verdict, not the label
+
+**The authoritative source is the tip-matched verdict. The label is a snapshot and has a recurring false-negative window.** The connector removes `codex-review:pass` when a resample starts and restores it when the resample finishes, so a passing PR carries no pass label for the duration — with no code change anywhere.
+
+Measured on `tiann/hapi#2967` (2026-12-19):
+
+```
+13:44:19Z  review posted    "✅ All stages passed" (9 Minor, 1 Nit)   mode: follow-up after new commits
+13:44:22Z  labeled          codex-review:pass
+14:24:17Z  referenced       (PR cross-referenced from elsewhere)
+14:33:54Z  unlabeled        codex-review:pass        <- label OFF
+14:40:16Z  review posted    "✅ All stages passed" (10 Minor)         mode: follow-up after CONTEXT CHANGES
+14:40:19Z  labeled          codex-review:pass        <- label back ON
+```
+
+**A 6m25s window with no pass label on a passing PR**, and the resample drifted the finding count (9 Minor → 10 Minor) on byte-identical code.
+
+**The trigger appears to be a `ReferencedEvent` — a COMMIT whose message names the PR**, not a push to it and not a body edit.
+
+> REST's timeline calls two different things `referenced`. GraphQL separates them: **`ReferencedEvent`** is a *commit* naming the issue/PR; **`CrossReferencedEvent`** is an *issue or PR* linking it. Reading the shared REST label and assuming the second is the same text-vs-target error as counting a symbol in prose — an API event name that covers two causes.
+
+Verified on `#2967` (GraphQL `timelineItems`, 2026-12-19):
+
+```
+00:50:29Z  ReferencedEvent       25bc4b33c
+01:28:54Z  ReferencedEvent       fe9663f37
+12:18:50Z  ReferencedEvent       45c8c027f
+13:34:56Z  CrossReferencedEvent  #3003
+14:24:17Z  ReferencedEvent       247fb7253   <- preceded the 14:40 resample
+16:20:09Z  ReferencedEvent       0be1befb9
+```
+
+**So a fork commit message citing an upstream PR creates a `ReferencedEvent` on it.** Five of the entries above are fork commits from one session's tooling work.
+
+**Causation is NOT established, and a controlled check weakened it further.** The `0be1befb9` reference at `16:20:09Z` was followed by **no resample at all** — checked 23 minutes later, against observed lags of 7 minutes to workflow start and 16 to review on the `14:24` reference, with no confounding references in between (the commits after it deliberately cite no PR number):
+
+```
+16:20:09Z  ReferencedEvent 0be1befb9
+16:43Z     newest review still 14:40:16Z · codex-review:pass on continuously since 14:40:19Z
+```
+
+So **a `ReferencedEvent` is not sufficient to trigger a resample.** Two of three correlated (`12:18` → review at `12:36`; `14:24` → review at `14:40`), one did not. The `CrossReferencedEvent` from `#3003` predates the earlier verdict, so it is not the cause either. Something else gates it — a schedule, a debounce, or a condition not visible from the timeline. Treat a reference as a cost that **may** land, not a mechanism.
+
+> Note the near-miss in measuring this: the first check ran **1 minute** after the reference and showed no resample. That is not evidence — it is an input that has not had time to produce the effect, and it reads exactly like a negative result. Size the observation window against the known lag *before* believing an absence.
+
+### The practice cost, and who pays it
+
+Citing the PR where a defect was found is good provenance — it is how someone later finds *why* a tool changed. But the cost lands on a **different seat**: a resample makes the owning seat reply to and resolve display-only threads, and on `#2967` the count drifted 9 Minor → 10 Minor on byte-identical code.
+
+**Cheaper habit with the same provenance: cite the ISSUE rather than the PR.** `heavygee/hapi#395` records the same finding without poking a PR under active review. Reserve the PR citation for when the PR genuinely is the record a reader needs.
+
+### What this does and does not affect
+
+Swept every label read in `scripts/` (2026-12-19). **No tooling keys on `codex-review:*`** — the only match in the tree is a comment in `pr-emoji-core.sh`. The label reads that do exist target `cold-review-clean` and `dogfooded`, neither of which the connector removes, and `hapi-pr-status` reads the verdict text rather than the label.
+
+So the window does **not** currently produce a wrong automated verdict. It misleads a **person or agent reading labels by eye**, which is the common case during a promote decision. If anything new keys on `codex-review:*`, it inherits this defect — check the verdict instead.
+
+### Keep this separate from the findings-vs-clean defect
+
+`hapi-pr-status` separately reported *findings present* as *not clean*, so a verdict whose own headline was "✅ All stages passed" rendered the PR ❌ (fixed 2026-12-19, `247fb7253`). **These are two independent defects and fixing one does not touch the other** — one is a label-consistency window, the other was a predicate choice. Filing them as a single "review status is unreliable" item loses both.
+
 ## What `cold-review-clean` means (and what it doesn't)
 
 The `cold-review-clean` label on a fork PR is the operator's explicit signal that the **fork-side bot pass is satisfactory** - either the bot found nothing actionable, or the operator explicitly accepts/defers what it did find. `hapi-pr-create` requires this signal (or `--skip-fork-stage`) before opening the upstream PR.

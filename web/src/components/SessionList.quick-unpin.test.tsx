@@ -391,6 +391,18 @@ describe('session row hover unpin', () => {
         // test above exercises — the reveal effect's own dependency array
         // must track the effective (filter-aware) value, or it never
         // re-runs once the temporary fold flips back open.
+        //
+        // Not ported from upstream #2530 (absorbed into fork main as the
+        // same #1996 fold): its three "reveals/reopens Blocked ... when
+        // keyboard-unpinning" tests all assume a blocked member's real row
+        // ends up INSIDE the Blocked section itself — the relocation model
+        // #386 removed. Under this amendment the Blocked section only ever
+        // holds lightweight references; a member's real row stays nested
+        // under its leader (or In progress/Pinned) regardless of blocked
+        // state, so those three tests assert something that cannot happen
+        // here. This is the one test from that set whose claim is generic
+        // (a filtered section's temporary fold must reopen on reveal,
+        // independent of blocked state at all), which is why it is kept.
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {

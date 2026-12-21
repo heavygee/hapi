@@ -545,6 +545,61 @@ describe('pingPeer', () => {
         })).rejects.toMatchObject({ code, message: expect.stringMatching(pattern) })
     })
 
+    it('sends after a resume timeout when the session is already active', async () => {
+        const sessionId = 'deadbeef-2222-2222-2222-222222222222'
+        let resumeCalls = 0
+        let active = false
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith(`/api/sessions/${sessionId}/resume`)) {
+                    resumeCalls += 1
+                    active = true
+                    throw new Error('timeout of 30000ms exceeded')
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    expect(active).toBe(true)
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: false, metadata: { name: 'Archived' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active, metadata: { name: 'Archived' } } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await pingPeer({
+            sessionIdPrefix: 'deadbeef',
+            message: 'nudge',
+            deliveryMode: 'queue',
+            wake: true,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            waitActiveSecs: 10,
+            http: http as never,
+            now: () => nowMs,
+            sleep: async (ms) => {
+                sleepCalls.push(ms)
+                nowMs += ms
+            }
+        })
+
+        expect(result.resumed).toBe(true)
+        expect(resumeCalls).toBe(1)
+    })
+
     it.each([
         ['list snapshot inactive', false],
         ['stale active list snapshot', true]
@@ -1008,6 +1063,118 @@ describe('formatPeerSessionsList', () => {
         expect(peerListFetchLimit(100)).toBe(101)
         expect(peerListFetchLimit(499, { excludeCaller: true })).toBe(500)
     })
+
+    it('dense layout uses a legend and compact a|i rows for MCP context', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const longTitle = `ExcuseMe ${'x'.repeat(120)}`
+        const text = formatPeerSessionsList([
+            {
+                id: '3df6f984-44f4-4885-8a87-86fc4fedf833',
+                active: false,
+                updatedAt: 1,
+                metadata: { name: longTitle, flavor: 'cursor' }
+            },
+            {
+                id: 'aaaaaaaa-1111-1111-1111-111111111111',
+                active: true,
+                updatedAt: 2,
+                metadata: { name: 'Hot', flavor: 'claude' }
+            }
+        ], { dense: true, preserveOrder: true, maxRows: 2 })
+        const lines = text.split('\n')
+        expect(lines[0]).toBe('# id a=active|i=inactive flavor title')
+        expect(lines[1]).toBe(
+            `3df6f984-44f4-4885-8a87-86fc4fedf833 i cursor ${longTitle.slice(0, 72)}`
+        )
+        expect(lines[2]).toBe('aaaaaaaa-1111-1111-1111-111111111111 a claude Hot')
+        expect(text).not.toContain('active=')
+        expect(text).not.toContain('flavor=')
+    })
+
+    it('dense truncation drops a whole emoji that would straddle the 72-unit cutoff', async () => {
+        const { resolvePeerSessionLabel } = await import('./pingPeer')
+        const emoji = '\u{1F600}' // 😀 — two UTF-16 units
+        const straddling = `${'a'.repeat(71)}${emoji}` // 73 units
+        const fitting = `${'a'.repeat(70)}${emoji}` // 72 units
+        const session = (name: string) => ({
+            id: 'dddddddd-4444-4444-4444-444444444444',
+            active: false,
+            updatedAt: 1,
+            metadata: { name, flavor: 'cursor' }
+        })
+        const dropped = resolvePeerSessionLabel(session(straddling), { maxChars: 72 })
+        expect(dropped).toBe('a'.repeat(71))
+        expect(dropped).not.toMatch(/\uFFFD/)
+        expect(dropped.includes('\uD83D') || dropped.includes('\uDE00')).toBe(false)
+        expect(resolvePeerSessionLabel(session(fitting), { maxChars: 72 })).toBe(fitting)
+    })
+
+    it('dense overflow footer stays short', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const text = formatPeerSessionsList([
+            {
+                id: 'aaaaaaaa-1111-1111-1111-111111111111',
+                active: true,
+                updatedAt: 1,
+                metadata: { name: 'Only', flavor: 'claude' }
+            }
+        ], { dense: true, maxRows: 1, hasMore: true })
+        expect(text.split('\n').at(-1)).toBe('…+')
+    })
+
+    it('dense rows strip terminal controls from titles', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const dirty = 'Restore\u001b[31m staging\u001b[0m\u0007'
+        const text = formatPeerSessionsList([
+            {
+                id: 'bbbbbbbb-2222-2222-2222-222222222222',
+                active: false,
+                updatedAt: 1,
+                metadata: { name: dirty, flavor: 'codex' }
+            }
+        ], { dense: true, maxRows: 1 })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain('Restore staging')
+    })
+
+    it('verbose rows sanitize promptTitle controls via shared label', async () => {
+        const { formatPeerSessionsList, resolvePeerSessionLabel } = await import('./pingPeer')
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        const session = {
+            id: 'cccccccc-3333-3333-3333-333333333333',
+            active: true,
+            updatedAt: 1,
+            metadata: { promptTitle: dirty, flavor: 'cursor', path: '/tmp/x' }
+        }
+        expect(resolvePeerSessionLabel(session)).toBe('Scout hetzner')
+        const text = formatPeerSessionsList([session])
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain('Scout hetzner')
+        expect(text).not.toContain('(unnamed)')
+    })
+
+    it('empty search miss message strips terminal controls from the echoed query', async () => {
+        const { formatPeerSessionsList, formatSearchPeersEmptyMessage } = await import('./pingPeer')
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        expect(formatSearchPeersEmptyMessage(dirty)).toBe("No peer sessions matched query 'Scout hetzner'.")
+        expect(formatSearchPeersEmptyMessage('\u0007')).toBe('No peer sessions matched the query.')
+        const text = formatPeerSessionsList([], {
+            dense: true,
+            emptyMessage: formatSearchPeersEmptyMessage(dirty)
+        })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain("No peer sessions matched query 'Scout hetzner'.")
+    })
+
+    it('sanitizes emptyMessage at the list writer even if a caller forgets the helper', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const text = formatPeerSessionsList([], {
+            dense: true,
+            emptyMessage: "No peer sessions matched query 'Scout\u001b[31m x\u001b[0m\u0007'."
+        })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toMatch(/No peer sessions matched query 'Scout x\s*'\./)
+    })
 })
 
 describe('listPeerSessions auth failures', () => {
@@ -1186,7 +1353,119 @@ describe('HAPI_DISABLE_PEER_TOOLS kill switch', () => {
         await expect(listPeerSessions()).rejects.toMatchObject({ code: 'disabled' })
     })
 
+    it('searchPeerSessions refuses before any network call', async () => {
+        const { searchPeerSessions } = await import('./pingPeer')
+        await expect(searchPeerSessions({ query: 'hetzner' })).rejects.toMatchObject({ code: 'disabled' })
+    })
+
     it('maps the disabled code to the usage exit code', () => {
         expect(exitCodeForPingPeerError(new PingPeerError('disabled', 'disabled on this machine'))).toBe(2)
+    })
+})
+
+describe('searchPeerSessions', () => {
+    it('POSTs /api/sessions/search with q + limit in JSON body', async () => {
+        const { searchPeerSessions } = await import('./pingPeer')
+        let captured: { url?: string; body?: unknown } = {}
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith('/api/sessions/search')) {
+                    captured = { url, body }
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: '08461427-9b0e-48c2-82cc-cbb5fad1c148',
+                                active: false,
+                                updatedAt: 10,
+                                metadata: { name: 'Arthur Scout deploy (hetzner)', path: '/tmp', flavor: 'cursor' }
+                            }],
+                            q: 'hetzner'
+                        }
+                    }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            }
+        })
+        const sessions = await searchPeerSessions({
+            query: 'hetzner',
+            limit: 15,
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })
+        expect(captured.url).toBe('http://hub.test/api/sessions/search')
+        expect(captured.body).toEqual({ q: 'hetzner', limit: 15 })
+        expect(sessions).toHaveLength(1)
+        expect(sessions[0]!.id).toMatch(/^08461427/)
+    })
+
+    it('rejects empty query', async () => {
+        const { searchPeerSessions, PingPeerError } = await import('./pingPeer')
+        await expect(searchPeerSessions({
+            query: '   ',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok'
+        })).rejects.toBeInstanceOf(PingPeerError)
+    })
+
+    it('maps search HTTP failures without a blanket reauth hint', async () => {
+        const { searchPeerSessions, PingPeerError } = await import('./pingPeer')
+        const makeHttp = (status: number) => createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith('/api/sessions/search')) {
+                    return { status, data: { error: `boom-${status}` } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            }
+        })
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(401) as never
+        })).rejects.toMatchObject({
+            code: 'auth_failed',
+            message: expect.stringMatching(/credentials|auth login/i)
+        })
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(503) as never
+        })).rejects.toMatchObject({
+            code: 'send_failed',
+            message: expect.stringMatching(/hub unavailable/i)
+        })
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(503) as never
+        })).rejects.toSatisfy((error: unknown) => !(error instanceof PingPeerError && /auth login|credentials/i.test(error.message)))
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(404) as never
+        })).rejects.toMatchObject({
+            code: 'not_found',
+            message: expect.stringMatching(/search endpoint|older hub/i)
+        })
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(404) as never
+        })).rejects.toSatisfy((error: unknown) => !(error instanceof PingPeerError && /auth login|credentials/i.test(error.message)))
     })
 })

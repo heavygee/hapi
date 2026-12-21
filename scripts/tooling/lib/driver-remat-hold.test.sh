@@ -86,4 +86,34 @@ driver_remat_hold_clear "test" || { echo "FAIL: clear"; exit 1; }
 driver_remat_hold_active && { echo "FAIL: still active after clear"; exit 1; }
 echo "OK: clear"
 
+# The hold ping must be self-dating and must tell the reader to re-check.
+# A ping lands when the recipient's runtime next consumes it, which can be well
+# after the hold is cleared — on 2026-12-18 a cleared hold was acted on twice
+# from stale notices. "others blocked" with no timestamp reads as present-tense
+# indefinitely, so this asserts the two properties that make it falsifiable by
+# its own reader rather than asserting the exact wording.
+# The stub is NAMED hapi-ping-peer and put on PATH deliberately: the emitter
+# only evals when `command -v hapi-ping-peer` succeeds or the configured command
+# starts with that name. A differently-named stub captures nothing on a box
+# without hapi-ping-peer installed, so the test would pass here and fail in CI.
+CAPTURE="$TMP/ping-capture.txt"
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/hapi-ping-peer" <<EOF
+#!/usr/bin/env bash
+printf '%s' "\$*" >"$CAPTURE"
+EOF
+chmod +x "$TMP/bin/hapi-ping-peer"
+PATH="$TMP/bin:$PATH" HAPI_REMAT_PING_CMD="hapi-ping-peer" \
+    driver_remat_hold_set "stale notice check" "/tmp/remat" "deadbeef" "driver/integration-wip" "feat/x"
+[[ -s "$CAPTURE" ]] || { echo "FAIL: hold ping produced no message"; exit 1; }
+PING_MSG="$(cat "$CAPTURE")"
+grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' <<<"$PING_MSG" \
+    || { echo "FAIL: hold ping carries no UTC timestamp: $PING_MSG"; exit 1; }
+grep -q 'hapi-remat-hold status' <<<"$PING_MSG" \
+    || { echo "FAIL: hold ping does not tell the reader how to re-check: $PING_MSG"; exit 1; }
+grep -qiE 'may arrive|still reports' <<<"$PING_MSG" \
+    || { echo "FAIL: hold ping does not warn it may be stale: $PING_MSG"; exit 1; }
+driver_remat_hold_clear "test" >/dev/null
+echo "OK: hold ping is timestamped and warns it may be stale"
+
 echo "driver-remat-hold.test.sh: all cases OK"

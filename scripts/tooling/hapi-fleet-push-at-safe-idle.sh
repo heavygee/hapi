@@ -64,16 +64,29 @@ if [[ -z "${CLI_API_TOKEN:-}" ]]; then
 fi
 
 # Hub must be answering before we fan out RPCs.
+#
+# Window sized for a POST-RESTART probe, which is the only context this runs in:
+# hapi-driver-rebuild calls it immediately after `systemctl restart`, so "not
+# answering yet" is the expected first state, not an error. The previous window
+# was 15 attempts and on 2026-12-19 the hub bound after it expired — the remat
+# reported "hub health not 200" and skipped the fleet push while the hub came up
+# healthy seconds later. systemctl returning from `restart` means the unit is
+# active, NOT that the listener is bound.
+#
+# `|| echo 000` was also wrong and produced the confusing "got 000000": curl with
+# `-w '%{http_code}'` ALREADY prints 000 when the connection fails, and also
+# exits non-zero, so the fallback appended a second 000 to curl's own. Use
+# `|| true` so the variable holds exactly what curl reported.
 code=000
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$HAPI_HOST/health" 2>/dev/null || echo 000)"
+for _ in $(seq 1 40); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$HAPI_HOST/health" 2>/dev/null || true)"
     if [[ "$code" == "200" ]]; then
         break
     fi
     sleep 1
 done
 if [[ "$code" != "200" ]]; then
-    echo "fleet-push-safe-idle: ERROR — hub health not 200 at $HAPI_HOST (got $code)" >&2
+    echo "fleet-push-safe-idle: ERROR — hub health not 200 at $HAPI_HOST (got ${code:-<no response>}) after 40 attempts" >&2
     exit 1
 fi
 
