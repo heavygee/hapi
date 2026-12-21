@@ -38,11 +38,29 @@
 #   exist project-local and NOT user-level.
 #
 #   Measured 2026-12-21, and it is near zero wherever the bidirectional linking
-#   has already run: prometheus-automation 2 of 508, oos 2 of 431, Teemo 1 of
-#   29 (since aliased). All four remaining are 4 KB empty stubs from aborted
-#   worktree sessions. I first reported "~30 at risk" here from a one-level
+#   has already run: prometheus-automation 2 of 508, proxmox 1 of 346, Teemo 1
+#   of 29 (since aliased). I first reported "~30 at risk" here from a one-level
 #   glob that counted DIRECTORIES and called them SESSIONS — overstating a
 #   hazard costs the same credibility as missing one, so measure, don't glob.
+#
+#   THOSE FOUR ARE NOT EMPTY. This header previously called them "4 KB empty
+#   stubs" and said to accept them as loss. Wrong: a 4,096-byte store.db is ONE
+#   SQLITE PAGE, and the content sits in store.db-wal (247 KB / 255 KB / 330 KB
+#   / 1.31 MB respectively, 10 blob rows each, ~96 KB of blob data). All four
+#   hold real conversation and all four are now copied to the user root.
+#
+#   SO: NEVER JUDGE A STORE BY store.db's SIZE OR EXISTENCE.
+#     - content  -> open `file:<db>?mode=ro` (honours the WAL; `immutable=1`
+#                   does NOT — it serves a stale pre-WAL snapshot) and COUNT(*)
+#     - footprint-> `du -sh` the directory, or sum db + -wal + -shm
+#     - move/copy-> take the WHOLE DIRECTORY (`cp -a`): store.db, -wal, -shm,
+#                   meta.json. Copying store.db alone yields a file that opens
+#                   cleanly, reports a valid schema, and contains NOTHING. It
+#                   passes an existence check and passes "is it valid SQLite".
+#                   Prefer cp over mv so a live resume cannot break.
+#   The error was only visible from OUTSIDE the probe: a peer measured the same
+#   stores as 288K (directory) against my 4,096 (file). Neither number was
+#   usable until that disagreement was explained. Cross-check beats care.
 #
 #   MEASURE IT WITH INODES, NOT WITH A SYMLINK TEST. The PER-SESSION DIRECTORY
 #   is the link; `.cursor` and `acp-sessions` are real dirs. So `-L store.db`
