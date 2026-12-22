@@ -18,7 +18,11 @@ $ErrorActionPreference = 'Stop'
 # this loop is even running. By the time a second trigger fires, Scheduler
 # sees no tracked instance and happily starts another one. Enforce the
 # invariant ourselves instead of relying on Scheduler trigger hygiene.
-$hapiSupervisorMutex = New-Object System.Threading.Mutex($false, 'HapiRunnerSupervisor')
+# Global\ (not session-local): on an operator desktop (not just an
+# autologon-only build VM) the console and an RDP logon for the same
+# account are two different Terminal Services sessions, and a session-
+# scoped mutex would not arbitrate across them.
+$hapiSupervisorMutex = New-Object System.Threading.Mutex($false, 'Global\HapiRunnerSupervisor')
 try {
     $hapiSupervisorAcquired = $hapiSupervisorMutex.WaitOne(0)
 } catch [System.Threading.AbandonedMutexException] {
