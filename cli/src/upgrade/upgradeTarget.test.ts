@@ -246,6 +246,108 @@ describe('upgradeTarget', () => {
         }
     })
 
+    it('treats a missing targetVersion as unparseable rather than automatically non-stale', () => {
+        // Regression for heavygee/hapi OOS-BUILD upgrade loop cause 1: a
+        // legacy plain-path marker (targetVersion: '') pinned a 17-day-old
+        // soup build forever because the old guard returned "not stale"
+        // unconditionally whenever it had no version to compare.
+        const previous = process.env.HAPI_CLI_EXECUTABLE
+        const previousHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+        const markerPath = join(home, 'hapi-legacy-no-version')
+        const currentPath = join(home, 'hapi-current-newer')
+        writeFileSync(markerPath, 'old')
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(markerPath, past, past)
+        writeFileSync(currentPath, 'new')
+        process.env.HAPI_CLI_EXECUTABLE = currentPath
+        try {
+            const target = { path: markerPath, targetVersion: '', updatedAt: Date.now() }
+            expect(isUpgradeTargetStaleRelativeToCli(target, '0.37.3', { currentPath })).toBe(true)
+            expect(shouldDelegateToUpgradeTarget(target, { currentVersion: '0.37.3' })).toBe(false)
+        } finally {
+            if (previous === undefined) {
+                delete process.env.HAPI_CLI_EXECUTABLE
+            } else {
+                process.env.HAPI_CLI_EXECUTABLE = previous
+            }
+            if (previousHandoff === undefined) {
+                delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+            } else {
+                process.env.HAPI_DISABLE_VERSION_HANDOFF = previousHandoff
+            }
+        }
+    })
+
+    it('still delegates to a fresher marker that carries no targetVersion at all', () => {
+        // Control for the test above: a missing targetVersion must not be
+        // refused outright either — soup artifacts legitimately carry none,
+        // so the mtime tiebreak must still let a genuinely newer one through.
+        const previous = process.env.HAPI_CLI_EXECUTABLE
+        const previousHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+        const markerPath = join(home, 'hapi-soup-fresh-no-version')
+        const currentPath = join(home, 'hapi-current-older')
+        writeFileSync(currentPath, 'old')
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(currentPath, past, past)
+        writeFileSync(markerPath, 'new')
+        process.env.HAPI_CLI_EXECUTABLE = currentPath
+        try {
+            const target = { path: markerPath, targetVersion: '', updatedAt: Date.now() }
+            expect(isUpgradeTargetStaleRelativeToCli(target, '0.37.3', { currentPath })).toBe(false)
+            expect(shouldDelegateToUpgradeTarget(target, { currentVersion: '0.37.3' })).toBe(true)
+        } finally {
+            if (previous === undefined) {
+                delete process.env.HAPI_CLI_EXECUTABLE
+            } else {
+                process.env.HAPI_CLI_EXECUTABLE = previous
+            }
+            if (previousHandoff === undefined) {
+                delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+            } else {
+                process.env.HAPI_DISABLE_VERSION_HANDOFF = previousHandoff
+            }
+        }
+    })
+
+    it('treats an unparseable soup-tag targetVersion the same as a missing one', () => {
+        // The actual OOS-BUILD marker carried a soup build tag
+        // ("hapi-hapi-soup-v2026.12.05-7daf16e"), not a bare empty string —
+        // compareHapiVersions returns null for it (no numeric core), which
+        // hit the identical fails-open dead end as the missing-version case.
+        const previous = process.env.HAPI_CLI_EXECUTABLE
+        const previousHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+        const markerPath = join(home, 'hapi-soup-v2026.12.05-7daf16e')
+        const currentPath = join(home, 'hapi-soup-v2026.12.22-0d74ee0')
+        writeFileSync(markerPath, 'old')
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(markerPath, past, past)
+        writeFileSync(currentPath, 'new')
+        process.env.HAPI_CLI_EXECUTABLE = currentPath
+        try {
+            const target = {
+                path: markerPath,
+                targetVersion: 'hapi-soup-v2026.12.05-7daf16e',
+                updatedAt: Date.now(),
+            }
+            expect(isUpgradeTargetStaleRelativeToCli(target, '0.37.3', { currentPath })).toBe(true)
+            expect(shouldDelegateToUpgradeTarget(target, { currentVersion: '0.37.3' })).toBe(false)
+        } finally {
+            if (previous === undefined) {
+                delete process.env.HAPI_CLI_EXECUTABLE
+            } else {
+                process.env.HAPI_CLI_EXECUTABLE = previous
+            }
+            if (previousHandoff === undefined) {
+                delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+            } else {
+                process.env.HAPI_DISABLE_VERSION_HANDOFF = previousHandoff
+            }
+        }
+    })
+
     it('clears a durable target marker so a broken path cannot restart-loop', () => {
         const path = join(home, 'hapi-gone')
         writeFileSync(path, 'x')

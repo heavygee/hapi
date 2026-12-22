@@ -196,19 +196,27 @@ export function isUpgradeTargetStaleRelativeToCli(
     currentVersion: string = packageJson.version,
     deps: { currentPath?: string } = {},
 ): boolean {
-    if (!target.targetVersion) {
-        return false
-    }
-    const relation = compareHapiVersions(currentVersion, target.targetVersion)
+    // No semver verdict is possible when the marker carries no targetVersion
+    // (soup binaries have none) or an unparseable one — treat both the same
+    // as an exact semver match below, rather than defaulting to "not stale".
+    // A blanket "not stale" here is how cause 1 of heavygee/hapi's OOS-BUILD
+    // upgrade loop persisted: a legacy plain-path marker (targetVersion: '')
+    // pinned a 17-day-old soup build forever, because this guard could never
+    // prove it wrong.
+    const relation = target.targetVersion
+        ? compareHapiVersions(currentVersion, target.targetVersion)
+        : null
     if (relation !== null && relation > 0) {
         return true
     }
-    // Same semver: soup remats / same-version installs can replace the
-    // entrypoint without bumping package.json. Prefer that newer binary over
-    // an older content-addressed marker. Skip for plain source `bun` runs —
-    // resolveHappyCliExecutable is the Bun runtime there, and a Bun upgrade
-    // must not clear a valid artifact marker.
-    if (relation === 0) {
+    // Same semver, or no semver verdict at all: soup remats / same-version
+    // installs can replace the entrypoint without bumping package.json, and
+    // soup binaries may carry no comparable version whatsoever. Prefer the
+    // newer binary on disk over an older (or unverifiable) content-addressed
+    // marker. Skip for plain source `bun` runs — resolveHappyCliExecutable is
+    // the Bun runtime there, and a Bun upgrade must not clear a valid
+    // artifact marker.
+    if (relation === 0 || relation === null) {
         if (!isBunCompiled() && !process.env.HAPI_CLI_EXECUTABLE?.trim()) {
             return false
         }
