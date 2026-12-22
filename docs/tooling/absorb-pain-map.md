@@ -199,6 +199,7 @@ classes: issue #406 comment, 2026-12-21. **Severity is not uniform across these 
 | [#407](../../issues/407) | Shipped artifact never verified against composed tip |
 | [#410](../../issues/410) | The soup lags our own PRs (shipped a 199-line draft; reviewed 506-line version went upstream) |
 | [#411](../../issues/411) | Cleanly-merged files arrive with duplicate declarations |
+| [#417](../../issues/417) | Remat re-deletes `SessionList.groups.test.tsx` as a modify/delete resolution history cannot see; soup then ships without the grouping grafts that test guards |
 
 **#405 landed:** "which layer owns this file" is now a query
 (`hapi-soup-layer-footprint.sh --layer <branch>`), not an investigation — see §3.5.

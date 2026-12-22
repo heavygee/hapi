@@ -86,10 +86,18 @@
 #   REFUSED_VCS  stranded, but project .cursor is NOT gitignored -> --use-git-exclude
 #
 # --use-git-exclude
-#   Clears REFUSED_VCS by writing `.cursor/` into `.git/info/exclude` instead of
-#   `.gitignore`. That file is per-clone and is NEVER committed, so a repo we do
-#   not own gains no tracked diff and no commit for a HAPI-side workaround. Use
-#   it rather than editing someone's .gitignore to unblock our own tooling.
+#   Clears REFUSED_VCS by writing `.cursor/acp-sessions/` into
+#   `.git/info/exclude` instead of `.gitignore`. That file is per-clone and is
+#   NEVER committed, so a repo we do not own gains no tracked diff and no commit
+#   for a HAPI-side workaround. Use it rather than editing someone's .gitignore.
+#
+#   IT MUST BE `.cursor/acp-sessions/`, NOT `.cursor/`. The hapi repo TRACKS 12
+#   files under `.cursor/` (the rules). Ignoring the whole directory there would
+#   not remove the tracked files, but it would silently hide any NEW rule file
+#   from `git status` — a quiet trap, in a repo we very much do own. Two hapi
+#   worktree sessions stayed REFUSED_VCS on 2026-12-21 with the broad pattern,
+#   and that refusal was CORRECT behaviour, not a tool failure. Narrowing to the
+#   store subdirectory clears them and is strictly safer everywhere else too.
 #   CWD_GONE     launch dir no longer exists                    -> cwd repair first
 #   NO_STORE     no store in either location                     -> genuinely unrecoverable
 #   NO_TOKEN     session has no cursorSessionId                  -> never had a thread
@@ -187,7 +195,7 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
     git rev-parse --is-inside-work-tree 2>$null | Out-Null
     $inRepo = ($LASTEXITCODE -eq 0)
     $ignored = $false
-    if ($inRepo) { git check-ignore -q ".cursor" 2>$null; $ignored = ($LASTEXITCODE -eq 0) }
+    if ($inRepo) { git check-ignore -q ".cursor/acp-sessions" 2>$null; $ignored = ($LASTEXITCODE -eq 0) }
     Pop-Location
     if ($inRepo -and -not $ignored) {
         if (-not (__GITEXCLUDE__ -and $apply)) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
@@ -200,10 +208,10 @@ foreach ($line in (Get-Content $env:HAPI_AUDIT_PLAN)) {
         New-Item -ItemType Directory -Path $info -Force | Out-Null
         $ex = Join-Path $info "exclude"
         $have = $false
-        if (Test-Path $ex) { $have = (Select-String -Path $ex -Pattern "^\.cursor/$" -Quiet) }
+        if (Test-Path $ex) { $have = (Select-String -Path $ex -Pattern "^\.cursor/acp-sessions/$" -Quiet) }
         if (-not $have) { Add-Content -Path $ex -Value ".cursor/" }
         Push-Location $p
-        git check-ignore -q ".cursor" 2>$null
+        git check-ignore -q ".cursor/acp-sessions" 2>$null
         $nowIgnored = ($LASTEXITCODE -eq 0)
         Pop-Location
         if (-not $nowIgnored) { Write-Output ("REFUSED_VCS`t" + $sid + "`t" + $nm); continue }
@@ -249,15 +257,15 @@ while IFS="'"$(printf '\t')"'" read -r sid cs p nm plat; do
     if [ -e "$link/store.db" ]; then printf "OK_PROJECT\t%s\t%s\n" "$sid" "$nm"; continue; fi
     if [ ! -e "$central/$cs/store.db" ]; then printf "NO_STORE\t%s\t%s\n" "$sid" "$nm"; continue; fi
     if git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-       && ! git -C "$p" check-ignore -q .cursor 2>/dev/null; then
+       && ! git -C "$p" check-ignore -q .cursor/acp-sessions 2>/dev/null; then
         if [ "$gitexclude" != "1" ] || [ "$apply" != "1" ]; then
             printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
         fi
         gd="$(git -C "$p" rev-parse --git-dir 2>/dev/null)"
         case "$gd" in /*) : ;; *) gd="$p/$gd" ;; esac
         mkdir -p "$gd/info" 2>/dev/null
-        grep -qx '\.cursor/' "$gd/info/exclude" 2>/dev/null || printf '.cursor/\n' >> "$gd/info/exclude"
-        if ! git -C "$p" check-ignore -q .cursor 2>/dev/null; then
+        grep -qx '\.cursor/acp-sessions/' "$gd/info/exclude" 2>/dev/null || printf '.cursor/acp-sessions/\n' >> "$gd/info/exclude"
+        if ! git -C "$p" check-ignore -q .cursor/acp-sessions 2>/dev/null; then
             printf "REFUSED_VCS\t%s\t%s\n" "$sid" "$nm"; continue
         fi
         printf "EXCLUDED\t%s\t%s\n" "$sid" "$nm"

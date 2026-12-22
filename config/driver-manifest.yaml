@@ -2702,6 +2702,25 @@ layers:
   # modes. Worktree: ~/coding/hapi/worktrees/fix-402-spawn-path
   # Tip: de6da1cd6 (origin/driver/402-soup-spawn-path)
   # CLI-only; remat still needs --build-web from an agent shell.
+  # Promote also greps isCrossPlatformAbsolutePath (hapi-402-spawn-path-promote-check)
+  # and soup-required-surface.yaml lists the same symbol, so a later layer or a
+  # reorder cannot silently drop the helper.
   - branch: driver/402-soup-spawn-path
     sentinel: isCrossPlatformAbsolutePath
     sentinel_path: cli/src/modules/spawnPeer/spawnPeer.ts
+
+  # heavygee/hapi#417 — restore SessionList grouping behaviour remat dropped.
+  # Soup remat re-deletes web/src/components/SessionList.groups.test.tsx as a
+  # modify/delete resolution history cannot see, then ships without origin/main
+  # grafts that test guards: DissolveGroupDialog mount, directory-folder
+  # membership, member-boosted search rank, fold-override reset, active-member
+  # expand, nested-member labels. Thin tip on remat WIP c7ecba116 (do NOT
+  # fat-merge fork main). Last so a later stale SessionList copy cannot
+  # re-excise the mount. Web-only → remat --build-web. Worktree:
+  # ~/coding/hapi/worktrees/grouping-parity
+  # Tip: 786196636 (origin/driver/grouping-parity-test)
+  # Sentinel is the restored test file: deleting it is the original accident,
+  # and --verify only reddens if the file is present to run.
+  - branch: driver/grouping-parity-test
+    sentinel: folds members under their leader and opens them on request
+    sentinel_path: web/src/components/SessionList.groups.test.tsx

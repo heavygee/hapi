@@ -113,6 +113,12 @@ required:
     path: cli/src/commands/registry.ts
   - symbol: spawnPeerCommand
     path: cli/src/commands/registry.ts
+  # heavygee/hapi#402 — origin/main helper. Soup auto-merge of spawnPeer.ts drops
+  # it every remat; last-layer restore is order-dependent. This entry is not:
+  # a miss fails --verify even if the #402 layer is reordered or dropped.
+  - symbol: isCrossPlatformAbsolutePath
+    path: cli/src/modules/spawnPeer/spawnPeer.ts
+    why: cross-host spawn --dir must keep POSIX/Windows absolute roots; without this helper Linux callers rewrite C:\ paths against local cwd and the hub rejects them as outside workspace roots
   - symbol: inspectPeerCommand
     path: cli/src/commands/registry.ts
   - symbol: pingPeerCommand

@@ -626,6 +626,19 @@ if [[ -f "$DEPENDENCY_CHECK" ]]; then
     fi
 fi
 
+# #402: spawnPeer.ts auto-merge drops origin/main's cross-host path helpers on
+# every remat. Survival currently depends on driver/402-soup-spawn-path being
+# last. Assert the helper in the composed tree BEFORE promote so a reorder or
+# a later spawnPeer layer cannot ship the silent regression. Always — not only
+# --verify. Layer sentinel + required-surface still run post-promote on --verify.
+SPAWN_PATH_CHECK="$PRIMARY/scripts/tooling/hapi-402-spawn-path-promote-check.sh"
+if [[ -f "$SPAWN_PATH_CHECK" ]]; then
+    echo "Checking #402 cross-host spawn-peer path helper in composed tree..."
+    if ! bash "$SPAWN_PATH_CHECK" "$REMAT"; then
+        heal_fail "#402 isCrossPlatformAbsolutePath missing from composed spawnPeer.ts"
+    fi
+fi
+
 WIP_SHA="$(git -C "$REMAT" rev-parse HEAD)"
 echo "Promoting live tip $DRIVER_BRANCH → ${WIP_SHA:0:12} (layers+heals OK)..."
 driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"
