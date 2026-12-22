@@ -50,13 +50,13 @@ _i=1
 while [[ "\$_i" -le "\$#" ]]; do
     _a="\${!_i}"
     case "\$_a" in
-        -C) _j=\$((_i + 1)); _chdir="\${_j:-}"; _i=\$((_i + 2)) ;;
+        -C) _j=\$((_i + 1)); _chdir="\${!_j:-}"; _i=\$((_i + 2)) ;;
         -c|--git-dir|--work-tree|--namespace|--exec-path|--list-cmds|--super-prefix) _i=\$((_i + 2)) ;;
         --bare|--paginate|--no-pager|-p|-P|--no-optional-locks|\
         --literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|\
         --no-replace-objects) _i=\$((_i + 1)) ;;
         --*=*|-*) _i=\$((_i + 1)) ;;
-        *) _sub="\$_a"; _j=\$((_i + 1)); _sub2="\${_j:-}"; break ;;
+        *) _sub="\$_a"; _j=\$((_i + 1)); _sub2="\${!_j:-}"; break ;;
     esac
 done
 

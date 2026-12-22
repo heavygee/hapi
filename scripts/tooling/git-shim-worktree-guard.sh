@@ -44,6 +44,17 @@ COMMON="$("$REAL_GIT" rev-parse --git-common-dir 2>/dev/null || true)"
 HAPI_ROOT="${HAPI_PRIMARY:-$HOME/coding/hapi}"
 HAPI_ROOT="$(cd "$HAPI_ROOT" 2>/dev/null && pwd -P || echo "$HAPI_ROOT")"
 
+# Resolved, not literal. On any host where ~/coding is itself a symlink (this
+# one: ~/coding -> /work/coding), $abs below is realpath'd through that link
+# before it is ever compared, so a literal "$HOME/coding/"* pattern can never
+# match it again — the canonical-layout check silently fell through to the
+# "outside ~/coding, warn only" branch for every single non-canonical path on
+# this host, the exact same alias trap cbd1073e named for the Cursor-store
+# guard (2026-12-21), independently present here and only found because the
+# wrapper dispatch fix (below this script, in install-git-wrapper.sh) made
+# this guard reachable through `git` at all for the first time.
+HOME_CODING_REAL="$(cd "$HOME/coding" 2>/dev/null && pwd -P || echo "$HOME/coding")"
+
 COMMON_ABS=""
 if [[ -n "$COMMON" ]]; then
     COMMON_ABS="$(cd "$COMMON" 2>/dev/null && pwd -P || echo "$COMMON")"
@@ -55,7 +66,7 @@ if [[ -n "$COMMON_ABS" && "$COMMON_ABS" == "$HAPI_ROOT/.git" ]]; then
 fi
 if [[ "$is_hapi" -ne 1 && -n "$TOP" ]]; then
     case "$TOP" in
-        "$HAPI_ROOT"|"$HAPI_ROOT"/*|"$HOME/coding/hapi-"*) is_hapi=1 ;;
+        "$HAPI_ROOT"|"$HAPI_ROOT"/*|"$HOME_CODING_REAL/hapi-"*) is_hapi=1 ;;
     esac
 fi
 [[ "$is_hapi" -eq 1 ]] || exit 0
@@ -98,7 +109,7 @@ case "$abs" in
 esac
 
 case "$abs" in
-    "$HOME/coding/"*)
+    "$HOME_CODING_REAL/"*)
         cat <<EOF >&2
 
 git: BLOCKED -- git worktree add at non-canonical path inside hapi area
