@@ -1,0 +1,51 @@
+# 132-user-activity-record-call.patch
+#
+# The #402 mechanism, INVERTED. The documented shape is "a stale layer silently
+# reverts an upstream fix". This is the mirror: the origin/main merge silently
+# reverts a LAYER's addition, by auto-taking upstream's side of a hunk whose
+# upstream version carries only the epoch bump.
+#
+# Counts that establish it is soup-only, not a fork-main bug:
+#   upstream/main  hub/src/store/messages.ts  recordUserMessage( x7
+#   origin/main    (fork main)                recordUserMessage( x7   <- same as upstream
+#   78b87c5e7      (serving driver)           recordUserMessage( x8   <- the soup adds one
+# So the 8th call is a soup-layer addition. Fork main is self-consistent at 7 and
+# typechecks; only the composed tree needs this.
+#
+# Symptom when the call is missing — 2 failures, no typecheck error, no conflict:
+#   (fail) persisted last user-message time > advances only for new human input,
+#          including attachment-only input
+#   (fail) user-activity ordering SSE > publishes a summary patch only when
+#          stored user input advances the clock
+# addMessage still writes the row; it just never persists the last-user-message
+# clock, so activity ordering stops advancing. Nothing fails loudly.
+#
+# WHY THIS IS A HEAL AND NOT A WIP COMMIT — the expensive lesson of 2026-12-22.
+# This exact fix was made once already tonight, as WIP commit b39a27164 on the
+# `absorb-2026-12-21-wip` lineage. That lineage was superseded; the WIP was
+# re-cut tip-forward from the serving tip; the same auto-merge reproduced the
+# same defect; and the fix was simply gone (`git merge-base --is-ancestor
+# b39a27164 HEAD` -> false). A WIP commit survives tip-forward and evaporates
+# under a re-cut or full-recipe remat. A heal is re-applied every compose, which
+# is the only durable home for a soup-only correction. rerere does not help here
+# either: it replays CONFLICT resolutions, and this hunk never conflicts.
+#
+# Verified before committing: applied to the remat WIP and ran
+# `bun test src/store/sessionUserActivity.test.ts src/sync/sessionUserActivity.test.ts`
+# in hub/ -> 4 pass, 0 fail (both named failures above are in those two files).
+diff --git a/hub/src/store/messages.ts b/hub/src/store/messages.ts
+index 7c3d7f2c9..1e027a0c5 100644
+--- a/hub/src/store/messages.ts
++++ b/hub/src/store/messages.ts
+@@ -240,6 +240,11 @@ export function addMessage(
+         }
+
+         const positionAt = invokedAt ?? stampedAt
++        // Restored: upstream's side of this hunk carried only the epoch bump, so
++        // taking it drops the recordUserMessage call that persists the
++        // last-user-message clock. That is what reddens sessionUserActivity.test.ts
++        // and the user-activity ordering SSE test. See soup-heals/132.
++        recordUserMessage(db, sessionId, content, stampedAt)
+         if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
+         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
+         if (!row) throw new Error('Failed to create message')
