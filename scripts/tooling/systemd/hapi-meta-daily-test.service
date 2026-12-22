@@ -10,14 +10,25 @@
 # were fixed into a suite that then executed nowhere. The suite's own header makes
 # the case: "the 13 cannot regress silently only because nobody is looking at all."
 #
-# THE "KNOWN HANG" IS ALMOST CERTAINLY A TIMEOUT, NOT A HANG
+# THE "KNOWN HANG" WAS A TIMEOUT — BUT NOT THIS ONE. TWO INSTANCES, ONE CLASS.
 # The suite is 6-10 min CPU and 11-27 min WALL depending on fleet contention
-# (641s, 982s, 1362s, 1583s, 1593s and 1616s all observed on this host). A
-# Type=oneshot service inherits DefaultTimeoutStartSec (90s here), which would
-# kill it well inside its normal runtime and report failure — indistinguishable
-# from a hang to anyone reading the result rather than the duration. Hence the
-# explicit, generous TimeoutStartSec below. If this unit ever reports a timeout,
-# compare elapsed against those figures BEFORE calling it a hang again.
+# (641s, 982s, 1362s, 1583s, 1593s and 1616s all observed on this host).
+#
+#   HISTORICAL (two months): a CI-side timeout in soup-redeploy plus, per the
+#   triage seat, a `timeout 60` wall-clock instrument whose result was read as a
+#   statement about the suite. That is what the SKIP= exclusion was added for.
+#
+#   PROSPECTIVE (this unit): Type=oneshot inherits DefaultTimeoutStartSec, 90s on
+#   this host, which would kill it well inside normal runtime and report failure
+#   in exactly the same misleading shape. Configured away below.
+#
+# Do not let the second displace the first in the record: there was no systemd
+# unit for this suite before 2026-12-22, so the 90s default cannot be what made
+# the historical label survive. Same class — a timeout read as a hang — different
+# instance. The class is the reusable part.
+#
+# If this unit ever reports a timeout, compare elapsed against the figures above
+# BEFORE calling it a hang again.
 #
 # IT DOES NOT TOUCH PRODUCTION
 # The suite mocks gh, curl, the classifier batch and ping (see its header), so it
