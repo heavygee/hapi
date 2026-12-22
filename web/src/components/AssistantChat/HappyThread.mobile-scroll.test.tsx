@@ -1764,6 +1764,7 @@ describe('HappyThread gentle upward scroll', () => {
             <QueryClientProvider client={queryClient}>
                 <I18nProvider>
                     <HappyThread
+                        tailRevision={0}
                         api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
                         session={{ metadata: {} } as Session}
                         sessionId="gentle-scroll-session"
@@ -1843,6 +1844,7 @@ describe('HappyThread gentle upward scroll', () => {
             <QueryClientProvider client={queryClient}>
                 <I18nProvider>
                     <HappyThread
+                        tailRevision={0}
                         api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
                         session={{ metadata: {} } as Session}
                         sessionId="gentle-reverse-session"
