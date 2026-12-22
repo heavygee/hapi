@@ -148,6 +148,43 @@ Corollary: a **heal** is the right home for a soup-only correction whose defect
 *regenerates* on every origin/main merge. A WIP commit is sufficient only for something that
 will not be re-dropped.
 
+**`rerere` cuts both ways, and the second way is worse: a conflict you are never shown.**
+The paragraph above is `rerere` failing to help. The inverse bit us in the same compose.
+`driver/3018-share-key-classify` had become redundant — upstream closed `#3018` unmerged and
+landed the same classification via `#3032` under a *different commit* — so the layer
+conflicted on comment order instead of no-opping. The log:
+
+```
+Layer 93/95: merging driver/3018-share-key-classify ...
+CONFLICT (content): Merge conflict in web/src/lib/settingsTransfer.test.ts
+Staged 'web/src/lib/settingsTransfer.test.ts' using previous resolution.
+Layer 93/95: conflicts auto-resolved by git rerere; committing replay
+```
+
+**A redundant layer plus a warm `rr-cache` resolves itself, wrongly and quietly.** Not "a
+conflict you must resolve" but "a conflict nobody is asked about" — an unreviewed decision
+from an unknown earlier date, re-applied to a layer that should no longer exist. The
+`rerere` line was noticed at the time and filed as a generic caution; it was not joined to
+the layer's redundancy. **The join is the finding**, and it was made by the PR-watcher seat
+measuring `#3018`'s state, not by the person holding the compose.
+
+Two durable consequences:
+
+1. **A pinned layer self-announces on COMMIT identity, not on content.** The manifest's own
+   adoption note claimed such a layer "retires MECHANICALLY — once upstream carries it,
+   hapi-sentinel-check reports this layer base-satisfiable". True when upstream merges the
+   same commit; false when it merges an equivalent commit under a different SHA. That text
+   was mine and it was wrong in exactly the case that occurred; the correction now sits
+   beside the original claim in `config/driver-manifest.yaml`, not only here — a correction
+   filed anywhere but next to the claim leaves the claim running.
+2. **"Upstream has it" and "the fork has it" are two facts.** The retirement recommendation
+   checked `upstream/main` (1 occurrence) and not `origin/main` (0). The layer was the
+   composed tree's *only* source of that classification, and dropping it first would have
+   removed it from the soup **and** tripped the required-surface check on its own
+   `sentinel:`. Correct order: absorb, verify the affected file on the merged tip
+   (`settingsTransfer.test.ts` 4/4 — a trial-merge exit 0 proves no textual conflict, not
+   that the result behaves), *then* retire. Retired at `c316ae07b`; 95 layers → 94.
+
 **Positive-control every zero.** Two false "clean" results tonight:
 - a grep whose pattern never matched (reported absent code that was present);
 - the removal guard invoked with a bare path, so its first line
