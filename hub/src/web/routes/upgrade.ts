@@ -415,49 +415,14 @@ export function createUpgradeCliRoutes(): Hono<CliEnv> {
             return c.json({ error: 'Fleet upgrade disabled' }, 403)
         }
 
-        // Only serve the hub's current offer version — prevents arbitrary-version
-        // compiles and keeps path tokens aligned with a known semver / soup tag.
-        if (targetVersion !== effectiveOffer.targetVersion) {
-            return c.json({ error: 'Unsupported artifact version' }, 400)
-        }
-
-        try {
-            const wantedSha = c.req.query('sha256')
-            if (wantedSha) {
-                // Digest-pinned offer: serve the retained bytes only. Do not
-                // rebuild — a newer generation would fail the runner's sha check.
-                const retained = findArtifactMetaBySha256(wantedSha, config.dataDir, {
-                    preferVersion: targetVersion,
-                })
-                if (!retained || !existsSync(retained.path)) {
-                    // Soup tip may not yet be mirrored into upgrade-artifacts —
-                    // materialize on demand when the digest matches the tip.
-                    if (
-                        preferPublishedSoupTip()
-                        && effectiveOffer.targetVersion.startsWith('hapi-soup-v')
-                    ) {
-                        const tip = readPublishedSoupTip()
-                        if (tip && tip.tag === effectiveOffer.targetVersion) {
-                            const meta = ensureSoupCliArtifact({
-                                tip,
-                                platform,
-                                arch,
-                                dataDir: config.dataDir,
-                            })
-                            if (meta.sha256 === wantedSha.trim().toLowerCase() && existsSync(meta.path)) {
-                                return new Response(Bun.file(meta.path), {
-                                    headers: {
-                                        'Content-Type': 'application/octet-stream',
-                                        'Content-Disposition': `attachment; filename="hapi-${meta.version}"`,
-                                        'X-Hapi-Artifact-Sha256': meta.sha256,
-                                        'X-Hapi-Artifact-Version': meta.version,
-                                    },
-                                })
-                            }
-                        }
-                    }
-                    return c.json({ error: 'Artifact not retained for digest' }, 404)
-                }
+        const wantedSha = c.req.query('sha256')
+        if (wantedSha) {
+            // Digest-pinned downloads must survive a seal/tag move. The version
+            // gate below is only for build/materialize of the current offer.
+            const retained = findArtifactMetaBySha256(wantedSha, config.dataDir, {
+                preferVersion: targetVersion,
+            })
+            if (retained && existsSync(retained.path)) {
                 // Digest is identity. An older soup-tag sidecar with the same SHA
                 // must not 400 (Teemo/homelab 2026-10-06: reused linux/win bytes
                 // across hapi-soup-v* tags). PreferVersion already picks the
@@ -476,6 +441,44 @@ export function createUpgradeCliRoutes(): Hono<CliEnv> {
                         'X-Hapi-Artifact-Version': retained.version,
                     },
                 })
+            }
+        }
+
+        // Only serve the hub's current offer version — prevents arbitrary-version
+        // compiles and keeps path tokens aligned with a known semver / soup tag.
+        if (targetVersion !== effectiveOffer.targetVersion) {
+            return c.json({ error: 'Unsupported artifact version' }, 400)
+        }
+
+        try {
+            if (wantedSha) {
+                // Soup tip may not yet be mirrored into upgrade-artifacts —
+                // materialize on demand when the digest matches the current tip.
+                if (
+                    preferPublishedSoupTip()
+                    && effectiveOffer.targetVersion.startsWith('hapi-soup-v')
+                ) {
+                    const tip = readPublishedSoupTip()
+                    if (tip && tip.tag === effectiveOffer.targetVersion) {
+                        const meta = ensureSoupCliArtifact({
+                            tip,
+                            platform,
+                            arch,
+                            dataDir: config.dataDir,
+                        })
+                        if (meta.sha256 === wantedSha.trim().toLowerCase() && existsSync(meta.path)) {
+                            return new Response(Bun.file(meta.path), {
+                                headers: {
+                                    'Content-Type': 'application/octet-stream',
+                                    'Content-Disposition': `attachment; filename="hapi-${meta.version}"`,
+                                    'X-Hapi-Artifact-Sha256': meta.sha256,
+                                    'X-Hapi-Artifact-Version': meta.version,
+                                },
+                            })
+                        }
+                    }
+                }
+                return c.json({ error: 'Artifact not retained for digest' }, 404)
             }
 
             // Unpinned: soup tip → retain published bytes; else compile from tree.
