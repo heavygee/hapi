@@ -144,6 +144,24 @@ else
     ok "remove-guard: hollow store.db-only copy correctly treated as NOT rescued"
 fi
 
+t "a user-root SYMLINK POINTING BACK INTO the target must still BLOCK (#3027 live-rescue shape)"
+WT4="$WORK/proj-wt4"
+git -C "$PROJ" worktree add -q "$WT4" -b wt-branch-4 >/dev/null 2>&1
+mkdir -p "$WT4/.cursor/acp-sessions/sess-live-rescue"
+printf 'onepage' > "$WT4/.cursor/acp-sessions/sess-live-rescue/store.db"
+head -c 4096 /dev/zero > "$WT4/.cursor/acp-sessions/sess-live-rescue/store.db-wal"
+# The only safe rescue for a LIVE writer is a symlink back into the worktree
+# (a copy would freeze while the real writer keeps going) — which means the
+# user-root "entry exists with enough bytes" check alone would wrongly call
+# this rescued. It must resolve the entry and see it lands back inside WT4.
+ln -s "$WT4/.cursor/acp-sessions/sess-live-rescue" "$USER_ROOT/sess-live-rescue"
+if HAPI_CURSOR_USER_ROOT="$USER_ROOT" "$WRAPPER" -C "$PROJ" worktree remove "$WT4" >"$WORK/rm-selflink.out" 2>&1; then
+    bad "remove-guard: wrapper exited 0 removing a store whose only 'rescue' was a symlink back into itself"
+    cat "$WORK/rm-selflink.out"
+else
+    ok "remove-guard: user-root symlink pointing back into the target correctly treated as NOT rescued"
+fi
+
 t "operator bypass env var must still work"
 WT2="$WORK/proj-wt2"
 git -C "$PROJ" worktree add -q "$WT2" -b wt-branch-2 >/dev/null 2>&1
