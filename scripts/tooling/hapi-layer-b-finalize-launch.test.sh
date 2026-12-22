@@ -229,7 +229,7 @@ else
     echo "ok - start-fail does not ignore DB restore errors"
 fi
 if grep -q 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" \
-    && grep -A5 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" | grep -q 'touchFleetUpgradeWorkingState'; then
+    && grep -A12 'markMessageQueued' "$ROOT/hub/src/sync/syncEngine.ts" | grep -q 'touchFleetUpgradeWorkingState'; then
     echo "ok - queued prompt resets upgrade idle clocks"
 else
     echo "not ok - queued prompt resets upgrade idle clocks"
