@@ -6,6 +6,13 @@ seat shepherding fork divergences *upstream*, and the tooling/meta seat fixing t
 *soup machinery*. Each will make local progress and neither can see the whole. This
 document is the whole, and every issue in the programme links back here.
 
+**Post-mortem of the 2026-12-22 promote:**
+[`absorb-2026-12-22-postmortem.md`](absorb-2026-12-22-postmortem.md) — eleven compose
+attempts, each blocked by a *different* merge-introduced defect, **none of which produced a
+conflict marker**. Read it for the defect taxonomy (duplication-by-merge, excision,
+fork-only-flavor table gaps, upstream-test-meets-fork-divergence) and for the discriminators
+that actually find them.
+
 **Baseline measured 2026-12-21** against the completed upstream absorb
 (merge `c65f3793b`, 229 conflict hunks across 76 files, 48 upstream commits).
 **Every number below is re-measurable — see § Re-measuring. Do not quote these

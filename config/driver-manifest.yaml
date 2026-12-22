@@ -825,14 +825,25 @@ layers:
 
   # tiann/hapi#1613 — Cursor MCP overlay isolation: project `.cursor/mcp.json`
   # single `hapi` key + dead-PID prune (fixes live multiplex N hapi-<uuid> user keys).
-  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-isolation @ fix/cursor-mcp-overlay-isolation
-  # Tip: 957a3d00a — rebase+fold #1951 ACP cwd + #1856 hard-fail collision (was 4b2fa0f5c;
-  # soup tip had unique hapi-<uuid> regression from #1909 thin — remat restores stable `hapi`)
-  - branch: fix/cursor-mcp-overlay-isolation
+  # PR branch (upstream/main-based, for review): fix/cursor-mcp-overlay-isolation @ 10ef694b6
+  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-isolation (PR branch),
+  #           ~/coding/hapi/worktrees/cursor-mcp-isolation-rethin (this layer, re-cut).
+  # Thin onto driver tip 3c9d7f734 @ 60c602d96. The fat PR tip carries an
+  # upstream/main merge and is un-composable (21 hunks / 5 files). This layer
+  # keeps the isolation mailbox, fail-closed second live session, git shield,
+  # and the lexical project `.cursor` symlink refusal. User-root resolver still
+  # follows relocated homes.
+  - branch: driver/cursor-mcp-overlay-isolation
+    sentinel: lstat the lexical path
+    sentinel_path: cli/src/cursor/utils/cursorMcpOverlay.ts
 
   # Stacked on isolation: auto-worktree when Cursor mailbox held (dock spawn) — #195
-  # Worktree: ~/coding/hapi/worktrees/cursor-spawn-mailbox-worktree
-  - branch: fix/cursor-spawn-auto-worktree
+  # PR/fork branch: fix/cursor-spawn-auto-worktree @ c9d4eaa18 (contains fat isolation
+  # merge 10ef694b6 — do not remat). Feature already lives on driver tip 3c9d7f734
+  # and is preserved on the isolation rethin. Thin layer is the same SHA 60c602d96
+  # so remat merge is contained instead of colliding with the fat stacked tip.
+  # Worktree: ~/coding/hapi/worktrees/cursor-spawn-auto-worktree (PR branch)
+  - branch: driver/cursor-spawn-auto-worktree
 
   # Steer + CLI help for search_content discoverability (#197 / PR #198)
   # Worktree: ~/coding/hapi/worktrees/search-content-mcp-steer
@@ -2623,8 +2634,31 @@ layers:
   # the `dogfooded` 48h-countdown note above: ancestry against the
   # ACTUAL serving tip, with no rebuild in flight, and the sentinel
   # actually present in the serving tree).
+  # Re-cut again on 2026-12-22 (layer tip 49a1bd224, cut from PR head
+  # e386f00ae, onto soup/driver tip 3c9d7f734 — confirmed via
+  # `git diff 8ffe56cd9..3c9d7f734 -- cli/src/utils/worktreeEnv.ts
+  # cli/src/parity/run.ts` returning empty, so again a direct content
+  # swap). Material this time: a tooling ruling (heavygee/hapi#398)
+  # requires a greppable marker at the site of each bot finding a
+  # dispositioned verdict declines, not just a resolved review-thread
+  # reply — added `// ACCEPTED RESIDUAL (declined on #2983)` at both
+  # accepted-residual sites and `// KNOWN GAP (tiann/hapi#3043,
+  # declined on #2983)` at the deferred one, alongside the existing
+  # prose, not replacing it. The PR head also merged upstream/main (50
+  # commits, clean, no overlap with these two files) and refreshed one
+  # unrelated parity golden fixture for upstream drift — neither
+  # affects what this layer serves.
+  # `function looksLikeBareRepository` (the previous sentinel) no
+  # longer discriminates, since it already existed in the prior cut's
+  # content. New sentinel is the literal comment text `ACCEPTED
+  # RESIDUAL (declined on #2983)`, confirmed absent (0 occurrences) in
+  # the pre-swap driver content and present twice in the PR head's
+  # content before swapping. Tip not yet verified served from the live
+  # driver worktree as of this edit — same caveat as every prior round
+  # here: verification happens at rebuild time, against the ACTUAL
+  # serving tree, not this comment.
   - branch: driver/session-canonical-project-key
-    sentinel: function looksLikeBareRepository
+    sentinel: ACCEPTED RESIDUAL (declined on #2983)
     sentinel_path: cli/src/utils/worktreeEnv.ts
 
   # tiann/hapi#3018 — classify the five hapi-share-* strings in the settings key
@@ -2650,11 +2684,35 @@ layers:
   # no key may sit in BOTH lists, so these five cannot shadow a real setting
   # later — if anyone marks one transferable, line 94 reddens.
   #
-  # Sentinel is 0 on origin/main and 1 in the layer, so it is discriminating
-  # rather than base-satisfiable today. Tip: d272052a1 (upstream pull/3018/head).
-  - branch: driver/3018-share-key-classify
-    sentinel: hapi-share-preview-fullscreen
-    sentinel_path: web/src/lib/settingsTransfer.test.ts
+  # RETIRED 2026-12-22 05:30Z — base now satisfies it. Upstream CLOSED #3018
+  # unmerged and landed the SAME CLASSIFICATION via #3032 (merged 04:38:18Z)
+  # under a DIFFERENT commit. Fork main absorbed it at 52122594d, so
+  # `hapi-share-preview-fullscreen` in web/src/lib/settingsTransfer.test.ts is
+  # now 1 on origin/main (was 0) — the sentinel stopped discriminating, which
+  # is precisely the droppability signal the note below predicted.
+  #
+  # CORRECTION TO THAT NOTE, worth keeping: it claimed a layer "retires
+  # MECHANICALLY — once upstream carries it, hapi-sentinel-check reports this
+  # layer base-satisfiable". That holds when upstream merges THE SAME COMMIT.
+  # It does not when upstream merges an EQUIVALENT commit under a different
+  # SHA: the layer then CONFLICTS on comment order instead of no-opping. It
+  # did exactly that during the 2026-12-22 compose — "CONFLICT (content):
+  # web/src/lib/settingsTransfer.test.ts ... Staged using previous resolution"
+  # — and `rerere` silently replayed an old resolution over it. So the
+  # self-announcing property is real but narrower than stated: it announces on
+  # COMMIT identity, and upstream reserves the right to land equivalent
+  # content under a different SHA. Found by the PR-watcher seat, 05:21:34Z.
+  #
+  # ORDER MATTERED: dropping this before the absorb would have REMOVED the
+  # classification from the composed tree (fork main carried 0 occurrences at
+  # the time; the layer was the soup's only source) and tripped the
+  # required-surface check on its own sentinel. Absorb first, then retire.
+  #
+  # Retired entry was:
+  #   - branch: driver/3018-share-key-classify
+  #     sentinel: hapi-share-preview-fullscreen
+  #     sentinel_path: web/src/lib/settingsTransfer.test.ts
+  #   Tip was d272052a1 (upstream pull/3018/head, now closed unmerged).
 
   # WITHDRAWN 2026-12-22 before composing: driver/403-fork-tool-gates
   # (branch origin/driver/403-fork-tool-gates @ ba5900342, worktree
