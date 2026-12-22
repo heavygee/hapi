@@ -845,6 +845,16 @@ async function applyRunnerSelfUpgradeUnlocked(options: {
         })
     }
 
+    // Unsupervised in-process handoff still needs #288 runnerProof delivery.
+    // Layer B fleet apply is supervised-only until that lands.
+    if (!shouldUseSupervisedUpgradeExit()) {
+        return stayAlive({
+            status: 'unsupported',
+            message: 'Unsupervised runner self-upgrade is deferred; set HAPI_RUNNER_SUPERVISED=1',
+            channel: options.offer.channel,
+        })
+    }
+
     try {
         let installedExecutable: string | undefined
         if (options.offer.channel === 'npm') {

@@ -514,6 +514,34 @@ describe('shouldUseSupervisedUpgradeExit', () => {
     })
 })
 
+describe('applyRunnerSelfUpgrade unsupervised refuse', () => {
+    const originalSupervised = process.env.HAPI_RUNNER_SUPERVISED
+
+    afterEach(() => {
+        __resetRunnerSelfUpgradeGateForTests()
+        if (originalSupervised === undefined) {
+            delete process.env.HAPI_RUNNER_SUPERVISED
+        } else {
+            process.env.HAPI_RUNNER_SUPERVISED = originalSupervised
+        }
+    })
+
+    it('refuses unsupervised self-upgrade until #288 lands', async () => {
+        delete process.env.HAPI_RUNNER_SUPERVISED
+        const result = await applyRunnerSelfUpgrade({
+            offer: baseOffer(),
+            downloadBaseUrl: 'http://localhost',
+            authToken: 't',
+            localVersion: '0.20.0',
+        })
+        expect(result).toEqual({
+            status: 'unsupported',
+            message: 'Unsupervised runner self-upgrade is deferred; set HAPI_RUNNER_SUPERVISED=1',
+            channel: 'npm',
+        })
+    })
+})
+
 describe('applyRunnerSelfUpgrade concurrency gate', () => {
     afterEach(() => {
         __resetRunnerSelfUpgradeGateForTests()
