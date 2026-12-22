@@ -33,23 +33,23 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_skill_lookup',
     'happy__skill_lookup',
     'mcp__hapi__skill_lookup',
-    // Discovery shortlist / keyword inventory — same as ping-peer --list / search-peers.
+    // Discovery shortlist — same as ping-peer --list.
     'list_peers',
     'hapi_list_peers',
     'happy__list_peers',
     'mcp__hapi__list_peers',
-    'search_peers',
-    'hapi_search_peers',
-    'happy__search_peers',
-    'mcp__hapi__search_peers',
-    // Transcript fleet search — read-only hub REST, same trust as search_peers.
+    // search_peers is deliberately ABSENT here: it is gated on trusted HAPI MCP
+    // provenance by isVerifiedHapiSearchPeersTool below, because ACP titles are
+    // spoofable. The #2739 layer added its names (and the 'search peer sessions'
+    // title) to this name-only set, which silently overrode that gate — the
+    // permissive path matches first, so the provenance check never ran.
+    // Transcript fleet search — read-only hub REST.
     'search_content',
     'hapi_search_content',
     'happy__search_content',
     'mcp__hapi__search_content',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
     'list peer sessions',
-    'search peer sessions',
     'search session transcripts',
 ]);
 export type AutoApprovalContext = {

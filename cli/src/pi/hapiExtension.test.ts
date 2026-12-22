@@ -135,7 +135,12 @@ describe('pi peer MCP integration', () => {
             minLength: 1,
             maxLength: 256,
         });
-        expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
+        // Re-anchored from upstream's 'read it with <tool>' marker, same as
+        // agy/utils/systemPrompt.test.ts: upstream shrank
+        // buildSessionCitationSteerInstruction to a one-line pointer, the fork still
+        // emits the long form (`Call "<tool>" with sessionIdPrefix=<id>`). Asserting
+        // a phrase the fork never emits is a guaranteed red, not a caught defect.
+        expect(harness.prompt()).toContain('Call "mcp__hapi__inspect_peer" with sessionIdPrefix=<id>');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
         expect(harness.prompt().length).toBeLessThanOrEqual(2_900); // fork ceiling; see promptBudget.test.ts
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');

@@ -3479,7 +3479,11 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('change_title');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('skill_lookup');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('Session jobs (`hapi job run`)');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('read it with inspect_peer');
+        // Re-anchored from upstream's 'read it with <tool>' marker, same as
+        // agy/utils/systemPrompt.test.ts and pi/hapiExtension.test.ts: upstream
+        // shrank buildSessionCitationSteerInstruction to a one-line pointer, the fork
+        // still emits the long form (shared/src/sessionCitation.ts:292).
+        expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('Call "inspect_peer" with sessionIdPrefix=<id>');
         expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('Peer session MCP tools are not exposed');
 
         // Calling onChangeTitle locks manual title so native ACP updates cannot overwrite it.
