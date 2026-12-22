@@ -24,14 +24,16 @@ import {
     HAPI_MCP_OVERLAY_HOME_ENV,
     HAPI_MCP_OVERLAY_PID_ENV,
     cursorHapiMcpServerId,
-    findLiveProjectHapiMcpMailboxSession,
     installCursorMcpOverlay,
     isProcessAlive,
     readLockOwner,
     resolveCursorMcpConfigDir,
-    resolveCursorSpawnSessionType,
     withMcpJsonLock,
     writeMcpJsonAtomic,
+} from './cursorMcpOverlay';
+import {
+    findLiveProjectHapiMcpMailboxSession,
+    resolveCursorSpawnSessionType,
 } from './cursorMcpOverlay';
 
 describe('installCursorMcpOverlay', () => {
