@@ -44,6 +44,7 @@ import {
 } from '../../upgrade/fleetUpgradeSchedule'
 import {
     hubInstallTrailsStagedTip,
+    isHubLayerBFinalizePending,
     resolveHubDataPaths,
 } from '../../upgrade/hubLayerBRuntime'
 import { buildPreMigrateSnapshotView } from '../../upgrade/preMigrateDbSnapshot'
@@ -207,11 +208,13 @@ export function createUpgradeRoutes(getSyncEngine: () => SyncEngine | null): Hon
         const seen = new Set<string>()
 
         const hubTrail = hubInstallTrailsStagedTip()
+        const hubPending = isHubLayerBFinalizePending()
+        const hubTrailing = hubTrail.trailing || hubPending
         const hubId = fleetUpgradeHubLocalMachineId()
         candidates.push({
             machineId: hubId,
-            trailing: hubTrail.trailing,
-            tipKey: hubTrail.trailing ? hubTrail.tipKey : null,
+            trailing: hubTrailing,
+            tipKey: hubTrailing ? hubTrail.tipKey : null,
             isWorking: engine?.hasAnyWorkingSessions() ?? false,
         })
         seen.add(hubId)

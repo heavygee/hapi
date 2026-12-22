@@ -347,3 +347,101 @@ describe('hub-local Layer B host exclusion before scheduler', () => {
         }
     })
 })
+
+describe('Layer B pending finalize currency', () => {
+    let root: string
+    let currencyDir: string
+    const prevEnv: Record<string, string | undefined> = {}
+
+    beforeEach(async () => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeDrainForTests()
+        resetFleetUpgradeCurrencyForTests()
+        initFleetUpgradePolicy({ dataDir: '' })
+        await setFleetUpgradePolicy('auto')
+        root = mkdtempSync(join(tmpdir(), 'layerb-pending-'))
+        currencyDir = mkdtempSync(join(tmpdir(), 'layerb-pending-cur-'))
+        initFleetUpgradeCurrency({ dataDir: currencyDir })
+        for (const key of [
+            'HAPI_SOUP_ARTIFACTS_ROOT',
+            'HAPI_HUB_BIN',
+            'HAPI_LAYER_B_STAGE_DIR',
+            'HAPI_LAYER_B_FORCE',
+            'HAPI_DISABLE_VERSION_HANDOFF',
+            'HAPI_HOME',
+        ]) {
+            prevEnv[key] = process.env[key]
+        }
+        process.env.HAPI_SOUP_ARTIFACTS_ROOT = join(root, 'artifacts')
+        process.env.HAPI_HUB_BIN = join(root, 'bin', 'hapi')
+        process.env.HAPI_LAYER_B_STAGE_DIR = join(root, 'stage')
+        process.env.HAPI_LAYER_B_FORCE = '1'
+        process.env.HAPI_HOME = currencyDir
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+
+        const { soupPlatformDir } = await import('./soupArtifact')
+        const platDir = soupPlatformDir(process.platform, process.arch)
+        const soupPlatform = process.platform === 'win32' ? 'windows' : process.platform
+        const tag = 'hapi-soup-v2026.12.22-seal'
+        const tipDir = join(root, 'artifacts', tag)
+        mkdirSync(join(tipDir, platDir), { recursive: true })
+        mkdirSync(join(root, 'bin'), { recursive: true })
+        mkdirSync(join(root, 'stage'), { recursive: true })
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify({
+            tag,
+            binaries: [{
+                platform: soupPlatform, arch: process.arch, variant: 'baseline',
+                path: `./${platDir}/hapi`, sha256: 'c'.repeat(64),
+            }],
+        }))
+        writeFileSync(join(tipDir, platDir, 'hapi'), 'NEW')
+        // Post put-in-place: install already matches staged tip.
+        writeFileSync(process.env.HAPI_HUB_BIN, 'NEW')
+        writeFileSync(join(root, 'stage', 'hapi.previous'), 'OLD')
+        symlinkSync(tipDir, join(root, 'artifacts', 'fleet-latest'))
+    })
+
+    afterEach(() => {
+        resetFleetUpgradePolicyForTests()
+        resetFleetUpgradeDrainForTests()
+        resetFleetUpgradeCurrencyForTests()
+        for (const [key, value] of Object.entries(prevEnv)) {
+            if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+        }
+        rmSync(root, { recursive: true, force: true })
+        rmSync(currencyDir, { recursive: true, force: true })
+    })
+
+    it('NEGATIVE: pending Layer B finalize must keep hub currency after put-in-place', async () => {
+        const hub = fleetUpgradeHubLocalMachineId()
+        expect(hubInstallTrailsStagedTip().trailing).toBe(false)
+        writeFileSync(join(currencyDir, 'layer-b-finalize-pending'), 'pending\n')
+        observeFleetUpgradeCurrency({
+            machineId: hub,
+            tipKey: 'hapi-soup-v2026.12.22-seal',
+            trailing: true,
+            nowMs: 1_000,
+            isWorking: false,
+        })
+        expect(getFleetUpgradeCurrency(hub)?.newerAvailableSinceMs).toBe(1_000)
+
+        await tickHubLocalLayerBSchedule(2_000, { isWorking: false })
+
+        expect(getFleetUpgradeCurrency(hub)).not.toBeNull()
+        expect(getFleetUpgradeCurrency(hub)?.newerAvailableSinceMs).toBe(1_000)
+    })
+
+    it('matching install without pending finalize clears hub currency', async () => {
+        const hub = fleetUpgradeHubLocalMachineId()
+        observeFleetUpgradeCurrency({
+            machineId: hub,
+            tipKey: 'hapi-soup-v2026.12.22-seal',
+            trailing: true,
+            nowMs: 1_000,
+            isWorking: false,
+        })
+        await tickHubLocalLayerBSchedule(2_000, { isWorking: false })
+        expect(getFleetUpgradeCurrency(hub)).toBeNull()
+    })
+})

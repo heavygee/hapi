@@ -32,7 +32,7 @@ import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
 
 import { findMonorepoRoot, defaultHubPackageRoot, resolveUpgradeOffer, setConfiguredUpgradeTargetVersion } from './upgrade/resolveUpgradeOffer'
-import { ensureCliArtifact, isTransientArtifactBuildFailure, resolveArtifactSourceFingerprint, retainArtifactOffer } from './upgrade/cliArtifact'
+import { ensureCliArtifact, isTransientArtifactBuildFailure, resolveArtifactSourceFingerprint, retainArtifactOffer, stampHubArtifactSourceGeneration } from './upgrade/cliArtifact'
 import {
     ensureSoupCliArtifact,
     preferPublishedSoupTip,
@@ -178,7 +178,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 return cached
             }
         }
-        const offer = resolveUpgradeOffer({
+        let offer = resolveUpgradeOffer({
             hubPackageRoot: defaultHubPackageRoot(),
             execPath: process.execPath,
             targetVersion: options.cliVersion,
@@ -205,19 +205,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 }
             }
         }
-        if (platform !== process.platform || arch !== process.arch) {
-            const cross: ReturnType<typeof resolveUpgradeOffer> = {
-                ...offer,
-                artifact: undefined,
-            }
-            cachedUpgradeOffer = { at: now, platform, arch, offer: cross }
-            return cross
-        }
+        // Fingerprint before the cross-platform return: same-semver source
+        // changes must still trail remotes whose artifact is compiled later.
         if (offer.channel === 'hub-artifact' && !offer.targetGeneration) {
             const monorepoRoot = findMonorepoRoot(defaultHubPackageRoot())
             if (monorepoRoot) {
                 try {
-                    offer.targetGeneration = resolveArtifactSourceFingerprint(monorepoRoot)
+                    offer = stampHubArtifactSourceGeneration(
+                        offer,
+                        resolveArtifactSourceFingerprint(monorepoRoot),
+                    )
                 } catch (error) {
                     if (!isTransientArtifactBuildFailure(error)) {
                         throw error
@@ -225,6 +222,14 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                     console.warn('[fleet-upgrade] source is changing; deferring generation fingerprint')
                 }
             }
+        }
+        if (platform !== process.platform || arch !== process.arch) {
+            const cross: ReturnType<typeof resolveUpgradeOffer> = {
+                ...offer,
+                artifact: undefined,
+            }
+            cachedUpgradeOffer = { at: now, platform, arch, offer: cross }
+            return cross
         }
         cachedUpgradeOffer = { at: now, platform, arch, offer }
         return offer

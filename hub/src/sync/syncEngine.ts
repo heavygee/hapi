@@ -40,7 +40,7 @@ import {
     fleetUpgradeDrainRefuseMessage,
     isFleetUpgradeDrainArmed,
 } from '../upgrade/fleetUpgradeDrain'
-import { touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
+import { observeFleetUpgradeCurrency, touchFleetUpgradeWorkingState } from '../upgrade/fleetUpgradeCurrency'
 import { tickHubLocalLayerBSchedule } from '../upgrade/hubLayerBRuntime'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
@@ -3149,6 +3149,25 @@ export class SyncEngine {
         const workingIds = this.listWorkingSessionIdsOnMachine(machineId, machine.namespace)
         const isWorking = workingIds.length > 0
         const host = machine.metadata.host ?? machine.metadata.displayName ?? machineId
+
+        // Legacy runners trail via missing capabilities/version, but cannot
+        // self-upgrade. Arming pressure drain then treating upgrade_unavailable
+        // as transient would refuse new turns hub-wide forever (#375 Codex P1).
+        const liveSelfUpgrade = this.machineCache.hasLiveRpc(
+            machineId,
+            MACHINE_CAPABILITIES.RunnerSelfUpgrade,
+        )
+        if (trailing && !liveSelfUpgrade) {
+            observeFleetUpgradeCurrency({
+                machineId,
+                tipKey,
+                trailing: true,
+                nowMs,
+                isWorking,
+            })
+            clearFleetUpgradeDrain(machineId)
+            return
+        }
 
         // A6.5 schedule (#359): auto keepalive is no longer instant-on-idle.
         // Soft path requires continuous idle + notice; force at deadline may

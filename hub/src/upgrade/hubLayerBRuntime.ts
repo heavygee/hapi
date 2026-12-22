@@ -17,9 +17,9 @@
  * Soup-primary / foundry entrypoints are skipped (remat owns those hosts).
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
     applyHubSelfUpgrade,
@@ -37,6 +37,7 @@ import {
     clearFleetUpgradeCurrency,
     ensureFleetUpgradeCurrencyDataDir,
     fleetUpgradeHubLocalMachineId,
+    getFleetUpgradeCurrencyDataDir,
     observeFleetUpgradeCurrency,
     setFleetUpgradeCooldownUntil,
 } from './fleetUpgradeCurrency'
@@ -346,6 +347,48 @@ export function hubInstallTrailsStagedTip(): {
     return { trailing, tipKey, installBin, stagedBin }
 }
 
+const LAYER_B_FINALIZE_PENDING_NAME = 'layer-b-finalize-pending'
+
+function layerBFinalizePendingPath(
+    env: NodeJS.ProcessEnv = process.env,
+): string | null {
+    const dir = getFleetUpgradeCurrencyDataDir()
+        ?? ensureFleetUpgradeCurrencyDataDir(env)
+        ?? resolveHubDataPaths(env).dataDir
+    if (!dir) return null
+    return join(dir, LAYER_B_FINALIZE_PENDING_NAME)
+}
+
+/** Durable: replacement hub ticks immediately after restart, so this must survive process death. */
+export function markHubLayerBFinalizePending(
+    env: NodeJS.ProcessEnv = process.env,
+): void {
+    const path = layerBFinalizePendingPath(env)
+    if (!path) return
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, 'pending\n')
+}
+
+export function clearHubLayerBFinalizePending(
+    env: NodeJS.ProcessEnv = process.env,
+): void {
+    const path = layerBFinalizePendingPath(env)
+    if (!path || !existsSync(path)) return
+    try {
+        unlinkSync(path)
+    } catch {
+        // Finalize already recorded success/rollback; a leftover marker only
+        // keeps the clock until the next successful clear.
+    }
+}
+
+export function isHubLayerBFinalizePending(
+    env: NodeJS.ProcessEnv = process.env,
+): boolean {
+    const path = layerBFinalizePendingPath(env)
+    return Boolean(path && existsSync(path))
+}
+
 /**
  * Resolve HAPI_HOME + hapi.db for Layer B finalize (#361).
  *
@@ -577,6 +620,12 @@ export async function armHubLayerBApply(): Promise<
     const installSha = fileSha256(installBin)
     const stagedSha = fileSha256(stagedBin)
     if (installSha && stagedSha && installSha === stagedSha) {
+        if (isHubLayerBFinalizePending()) {
+            return {
+                status: 'armed',
+                reason: 'Layer B finalize already pending; install matches sealed tip',
+            }
+        }
         return { status: 'already-current', reason: 'ExecStart binary matches sealed tip digest' }
     }
     let previousPath: string
@@ -591,6 +640,13 @@ export async function armHubLayerBApply(): Promise<
             status: 'failed',
             reason: `put in place failed: ${err instanceof Error ? err.message : String(err)}`,
         }
+    }
+    try {
+        markHubLayerBFinalizePending()
+    } catch (err) {
+        console.warn('[fleet-upgrade] Layer B pending marker write failed', {
+            message: err instanceof Error ? err.message : String(err),
+        })
     }
 
     const scope = resolveLayerBSystemdScope()
@@ -626,6 +682,7 @@ export async function armHubLayerBApply(): Promise<
             if (existsSync(previousPath)) {
                 restoreHubBinaryFromPrevious({ installBin, previousPath })
             }
+            clearHubLayerBFinalizePending()
         } catch (restoreErr) {
             return {
                 status: 'failed',
@@ -663,6 +720,16 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
     const result = await applyHubSelfUpgrade(deps, { skipPutInPlace: true })
     const hubId = fleetUpgradeHubLocalMachineId()
     const nowMs = Date.now()
+    if (result.status === 'rolled-back') {
+        clearHubLayerBFinalizePending()
+    } else if (result.status === 'failed') {
+        // Candidate may still be installed; keep the pending marker so the
+        // next tick does not treat matching SHAs as current and drop the clock.
+        const { trailing } = hubInstallTrailsStagedTip()
+        if (trailing) {
+            clearHubLayerBFinalizePending()
+        }
+    }
     if (result.status === 'rolled-back' || result.status === 'failed') {
         const knobs = resolveFleetUpgradeScheduleKnobs()
         setFleetUpgradeCooldownUntil(hubId, nowMs + knobs.abortCooldownMs)
@@ -675,6 +742,7 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
             machineId: hubId,
         })
     } else if (result.status === 'applied') {
+        clearHubLayerBFinalizePending()
         clearFleetUpgradeCurrency(hubId)
         await emitFleetUpgradeAlert({
             kind: 'upgrade-applied',
@@ -750,7 +818,10 @@ export async function tickHubLocalLayerBSchedule(
         })
         return
     }
-    const { trailing, tipKey } = hubInstallTrailsStagedTip()
+    const { trailing: shaTrailing, tipKey } = hubInstallTrailsStagedTip()
+    // Put-in-place makes install SHA match staged while finalize is still
+    // verifying health. Treat that window as trailing so currency survives.
+    const trailing = shaTrailing || isHubLayerBFinalizePending()
     const isWorking = options?.isWorking === true
     await runFleetUpgradeScheduleTick({
         machineId: hubId,
@@ -762,6 +833,9 @@ export async function tickHubLocalLayerBSchedule(
             const layerB = await armHubLayerBApply()
             console.warn('[fleet-upgrade] hub-local Layer B', { layerB, reason })
             if (layerB.status === 'already-current') {
+                if (isHubLayerBFinalizePending()) {
+                    return { ok: false, pending: true, message: layerB.reason }
+                }
                 return { ok: true, message: layerB.reason }
             }
             if (layerB.status === 'armed') {

@@ -280,6 +280,23 @@ export function __resetArtifactFingerprintCacheForTests(): void {
     cachedContentFingerprint = null
 }
 
+/**
+ * Attach the live-tree source generation to a hub-artifact offer.
+ * Cross-platform offers keep `artifact` unset until prepare compiles that
+ * platform; generation must still be present or same-semver source changes
+ * never look trailing (#375 Codex P2).
+ */
+export function stampHubArtifactSourceGeneration<T extends {
+    channel: string
+    targetGeneration?: string
+}>(offer: T, generation: string): T {
+    if (offer.channel !== 'hub-artifact') return offer
+    if (offer.targetGeneration) return offer
+    const trimmed = generation.trim()
+    if (!trimmed) return offer
+    return { ...offer, targetGeneration: trimmed }
+}
+
 function listArtifactInputFiles(monorepoRoot: string): string[] {
     const treeRoots = [
         join(monorepoRoot, 'cli', 'src'),

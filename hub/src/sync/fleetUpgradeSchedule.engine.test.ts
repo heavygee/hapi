@@ -15,6 +15,7 @@ import {
 import {
     getFleetUpgradeCurrency,
     initFleetUpgradeCurrency,
+    observeFleetUpgradeCurrency,
     resetFleetUpgradeCurrencyForTests,
 } from '../upgrade/fleetUpgradeCurrency'
 import {
@@ -289,6 +290,74 @@ describe('SyncEngine A6.5 schedule wiring', () => {
             else process.env.HAPI_FLEET_UPGRADE_IDLE_MS = prevIdle
             if (prevNotice === undefined) delete process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
             else process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = prevNotice
+        }
+    })
+
+    it('NEGATIVE: legacy runner without self-upgrade RPC must not arm hub-wide drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const prevPressure = process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS
+        process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS = String(24 * 60 * 60_000)
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const legacyOffer: HubUpgradeOffer = {
+            channel: 'npm',
+            targetVersion: '0.24.0',
+            targetCapabilities: ['cursor-chat-store-status', 'runner-self-upgrade'],
+            npmPackage: '@twsxtd/hapi',
+        }
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => legacyOffer },
+        )
+        try {
+            const runnerSelfUpgrade = mock(async () => ({
+                status: 'started', message: 'ok', channel: 'npm',
+            }))
+            ;(engine as any).rpcGateway.runnerSelfUpgrade = runnerSelfUpgrade
+            engine.getOrCreateMachine('legacy', {
+                host: 'old-box', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['cursor-chat-store-status'],
+            }, null, 'default')
+            const session = engine.getOrCreateSession('legacy-s', {
+                path: '/tmp', host: 'old-box', flavor: 'cursor', machineId: 'legacy',
+            }, null, 'default')
+            ;(engine as any).sessionCache.getSession(session.id).thinking = true
+
+            const since = Date.now() - (10 * 24 * 60 * 60_000 - 60 * 60_000)
+            observeFleetUpgradeCurrency({
+                machineId: 'legacy',
+                tipKey: 'npm:0.24.0:',
+                trailing: true,
+                nowMs: since,
+                isWorking: true,
+            })
+            armFleetUpgradeDrain('leftover pressure', Date.now(), 'legacy')
+            expect(isFleetUpgradeDrainArmed()).toBe(true)
+
+            engine.handleMachineAlive({ machineId: 'legacy', time: Date.now() })
+            await Bun.sleep(80)
+
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
+            expect(getFleetUpgradeCurrency('legacy')).not.toBeNull()
+            expect(getFleetUpgradeCurrency('legacy')?.newerAvailableSinceMs).toBe(since)
+            expect(runnerSelfUpgrade).not.toHaveBeenCalled()
+
+            const idle = engine.getOrCreateSession('idle-other', {
+                path: '/tmp', host: 'box', flavor: 'cursor',
+            }, null, 'default')
+            try {
+                await engine.sendMessage(idle.id, { text: 'hello' })
+            } catch (err) {
+                const e = err as Error & { code?: string }
+                expect(e.code).not.toBe(FLEET_UPGRADE_DRAIN_REFUSED_CODE)
+            }
+        } finally {
+            engine.stop()
+            if (prevPressure === undefined) delete process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS
+            else process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS = prevPressure
         }
     })
 

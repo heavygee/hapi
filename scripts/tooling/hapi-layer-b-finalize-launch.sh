@@ -300,7 +300,14 @@ notify() {
     curl -fsS -m 5 -H 'content-type: application/json' -d "$payload" "$WEBHOOK_URL" >/dev/null 2>&1 || true
 }
 
+pending_clear() {
+    local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
+    local marker="$home/layer-b-finalize-pending"
+    as_service_user rm -f "$marker" || true
+}
+
 currency_clear() {
+    pending_clear
     local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
     local file="$home/fleet-upgrade-currency.json"
     # Existence check as service user — root must not touch this path.

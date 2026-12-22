@@ -56,6 +56,11 @@ export function resetFleetUpgradeCurrencyForTests(): void {
     cached = { version: 1, machines: {} }
 }
 
+/** Currency/pending files live here after init; null before hub startup. */
+export function getFleetUpgradeCurrencyDataDir(): string | null {
+    return dataDir
+}
+
 function currencyPath(root: string): string {
     return join(root, 'fleet-upgrade-currency.json')
 }
