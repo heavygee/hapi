@@ -30,7 +30,7 @@ All runner base units set **`KillMode=process`** ([upstream #915](https://github
 
 Auto-detect deliberately refuses interpreter-style units. Reusing argv[0] from `bun run …/index.ts runner start-sync` would emit `bun runner stop`, which `bun` reads as a script name and fails — swallowed by the `-`, reproducing the original bug with a stop that looks present. There are **no hardcoded host paths** in the resolver; if it cannot be sure, it fails closed and names the flag to pass.
 
-`install-hapi-systemd-units.sh` passes the right thing per profile: `--runner-bin` for `fleet-binary`, an explicit `--runner-stop-cmd` built from `$BUN_BIN`/`$HAPI_DRIVER_DIR` for `primary-soup`. Running `install-hapi-primary-hub-tier1.sh` standalone on a soup host will fail closed — pass `--runner-stop-cmd`, or use the profile installer.
+`install-hapi-systemd-units.sh` passes the right thing per profile: `--runner-bin` and `--disable-version-handoff 0` for `fleet-binary`, an explicit `--runner-stop-cmd` built from `$BUN_BIN`/`$HAPI_DRIVER_DIR` plus `--disable-version-handoff 1` for `primary-soup`. Running `install-hapi-primary-hub-tier1.sh` standalone on a soup host will fail closed — pass `--runner-stop-cmd`, or use the profile installer. Fleet hosts that already have the soup opt-out drop-in need a reinstall (or a later drop-in that sets `HAPI_DISABLE_VERSION_HANDOFF=0`) before Layer B runner apply will stick.
 
 `user-pet` gets no Tier-1, but its base unit does set `HAPI_DISABLE_VERSION_HANDOFF=1` and `Restart=always` — so the equivalent `ExecStartPre=-<bin> runner stop` lives directly in that template.
 

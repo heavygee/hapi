@@ -9,7 +9,9 @@
 #
 # Installs:
 #   - runner: 10-resilience.conf (Restart=always, KillMode=process,
-#     HAPI_DISABLE_VERSION_HANDOFF=1, ExecStartPre=runner stop)
+#     HAPI_DISABLE_VERSION_HANDOFF=@DISABLE_VERSION_HANDOFF@, ExecStartPre=runner stop)
+#     Soup default is 1; fleet-binary must pass --disable-version-handoff 0 so
+#     Layer B runner apply is not fail-closed.
 #     Rendered per host from 10-resilience.conf.in — the stop command must be
 #     valid HERE. Restart=always is only safe with a working stop (see the
 #     template's own header). Resolution order:
@@ -55,11 +57,13 @@ WATCHDOG_HAPI_HOME=""
 WATCHDOG_PORT=""
 WITH_WRAPPER=1
 WATCHDOG_LIBDIR="/usr/local/lib/hapi"
+DISABLE_VERSION_HANDOFF=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --restart) DO_RESTART=1; shift ;;
         --runner-bin) RUNNER_BIN="${2:?--runner-bin needs a path}"; shift 2 ;;
         --runner-stop-cmd) RUNNER_STOP_CMD="${2:?--runner-stop-cmd needs a command}"; shift 2 ;;
+        --disable-version-handoff) DISABLE_VERSION_HANDOFF="${2:?--disable-version-handoff needs 0 or 1}"; shift 2 ;;
         --watchdog-user) WATCHDOG_USER="${2:?--watchdog-user needs a user}"; shift 2 ;;
         --hapi-home) WATCHDOG_HAPI_HOME="${2:?--hapi-home needs a path}"; shift 2 ;;
         --hapi-port) WATCHDOG_PORT="${2:?--hapi-port needs a port}"; shift 2 ;;
@@ -163,9 +167,14 @@ mkdir -p "$HUB_D" "$RUNNER_D"
 
 # shellcheck source=lib/render-hapi-systemd-unit.sh
 source "$REPO_ROOT/scripts/tooling/lib/render-hapi-systemd-unit.sh"
+if [[ "$DISABLE_VERSION_HANDOFF" != 0 && "$DISABLE_VERSION_HANDOFF" != 1 ]]; then
+    echo "ERROR: --disable-version-handoff must be 0 or 1" >&2
+    exit 2
+fi
 render_hapi_systemd_unit \
     "$SYS_D/10-resilience.conf.in" "$RUNNER_D/10-resilience.conf" \
-    "RUNNER_STOP_CMD=$RESOLVED_STOP_CMD"
+    "RUNNER_STOP_CMD=$RESOLVED_STOP_CMD" \
+    "DISABLE_VERSION_HANDOFF=$DISABLE_VERSION_HANDOFF"
 chmod 0644 "$RUNNER_D/10-resilience.conf"
 install -m 0644 "$SYS_D/90-oom-protect-runner.conf" "$RUNNER_D/90-oom-protect-runner.conf"
 install -m 0644 "$SYS_D/90-oom-protect-hub.conf" "$HUB_D/90-oom-protect-hub.conf"

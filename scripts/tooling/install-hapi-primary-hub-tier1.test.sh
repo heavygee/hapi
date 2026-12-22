@@ -206,5 +206,19 @@ check "hapi-protect carries no render placeholder" '! grep -q "@SUDO_USER_NAME@"
 check "install-hapi-sudoers.sh finds its source file" '! bash "$ROOT/scripts/tooling/install-hapi-sudoers.sh" --help 2>&1 | grep -q "source file missing"'
 
 
+# --- version-handoff env is profile-specific --------------------------------
+# Fleet-binary Layer B apply fail-closes when the runner advertises
+# HAPI_DISABLE_VERSION_HANDOFF=1. Soup primary still needs the opt-out.
+RENDER="$ROOT/scripts/tooling/lib/render-hapi-systemd-unit.sh"
+RESILIENCE="$ROOT/scripts/tooling/systemd/10-resilience.conf.in"
+TD="$(mktemp -d)"
+bash "$RENDER" "$RESILIENCE" "$TD/soup.conf" "RUNNER_STOP_CMD=-/bin/true runner stop" "DISABLE_VERSION_HANDOFF=1"
+check "soup resilience keeps version-handoff opt-out" 'grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=1$" "$TD/soup.conf"'
+bash "$RENDER" "$RESILIENCE" "$TD/fleet.conf" "RUNNER_STOP_CMD=-/opt/hapi/hapi runner stop" "DISABLE_VERSION_HANDOFF=0"
+check "fleet resilience leaves version handoff enabled" 'grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=0$" "$TD/fleet.conf"'
+check "fleet resilience does not plant the soup opt-out" '! grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=1$" "$TD/fleet.conf"'
+check "fleet-binary installer passes handoff enabled" 'grep -q -- "--disable-version-handoff 0" "$ROOT/scripts/tooling/install-hapi-systemd-units.sh"'
+rm -rf "$TD"
+
 echo "# pass=$pass fail=$fail"
 [[ "$fail" -eq 0 ]]
