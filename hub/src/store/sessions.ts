@@ -416,6 +416,7 @@ type DbSessionRow = {
     last_notify_status: string | null
     last_notify_at: number | null
     last_notify_note: string | null
+    last_notify_message_id: string | null
     blocked_ack_at: number | null
     blocked_ack_reason: string | null
     blocked_ack_key: string | null
@@ -460,6 +461,7 @@ function toStoredSession(row: DbSessionRow): StoredSession {
         lastNotifyStatus: row.last_notify_status,
         lastNotifyAt: row.last_notify_at,
         lastNotifyNote: row.last_notify_note,
+        lastNotifyMessageId: row.last_notify_message_id ?? null,
         blockedAckAt: row.blocked_ack_at,
         blockedAckReason: row.blocked_ack_reason,
         blockedAckKeys: parseAckKeys(row.blocked_ack_key),
@@ -908,7 +910,7 @@ export function compactAnsweredRequestInputs(db: Database, sessionId: string, ag
 export function setSessionLastNotify(
     db: Database,
     id: string,
-    signal: { status: string; at: number; note: string | null; receivedAt?: number | null },
+    signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null },
     namespace: string
 ): boolean {
     try {
@@ -917,6 +919,7 @@ export function setSessionLastNotify(
             SET last_notify_status = @status,
                 last_notify_at = @at,
                 last_notify_note = @note,
+                last_notify_message_id = @messageId,
                 last_notify_received_at = @receivedAt,
                 last_notify_updated_at = MAX(COALESCE(last_notify_updated_at, 0) + 1, @rev),
                 seq = seq + 1
@@ -956,6 +959,7 @@ export function setSessionLastNotify(
             status: signal.status,
             at: signal.at,
             note: signal.note,
+            messageId: signal.messageId ?? null,
             receivedAt: signal.receivedAt ?? null,
             namespace, rev: Date.now() })
         return result.changes === 1
@@ -1057,6 +1061,7 @@ export function clearSessionLastNotify(
             SET last_notify_status = NULL,
                 last_notify_at = NULL,
                 last_notify_note = NULL,
+                last_notify_message_id = NULL,
                 last_notify_cleared_at = MAX(COALESCE(last_notify_cleared_at, 0), @clearedAt),
                 -- Capture the author time of the footer being cleared, in the
                 -- same move that nulls it. Delayed output from that turn is
@@ -1584,7 +1589,7 @@ export function replaceSessionNotifyAfterTruncate(
     db: Database,
     id: string,
     namespace: string,
-    signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+    signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
     clearedAt: number,
     clearedAuthorAt: number | null = null
 ): boolean {
@@ -1598,6 +1603,7 @@ export function replaceSessionNotifyAfterTruncate(
             SET last_notify_status = @status,
                 last_notify_at = @at,
                 last_notify_note = @note,
+                last_notify_message_id = @messageId,
                 last_notify_received_at = @receivedAt,
                 last_notify_cleared_at = @clearedAt,
                 -- Re-derived from the RETAINED history, not dropped. Nulling
@@ -1617,6 +1623,7 @@ export function replaceSessionNotifyAfterTruncate(
             status: signal?.status ?? null,
             at: signal?.at ?? null,
             note: signal?.note ?? null,
+            messageId: signal?.messageId ?? null,
             receivedAt: signal?.receivedAt ?? null,
             clearedAuthorAt,
             // The derived delivery boundary, already a hub stamp. No clamping
