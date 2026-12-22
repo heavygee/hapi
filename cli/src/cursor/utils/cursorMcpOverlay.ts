@@ -1,9 +1,13 @@
 /**
- * Cursor ACP does not connect MCP servers passed on session/new (upstream limitation).
- * The working path is user-level `~/.cursor/mcp.json` + `agent mcp enable <id>` (spawned
- * with the session cwd). Project `.cursor/mcp.json` is intentionally avoided so ephemeral
- * `hapi-<sessionId>` bridges cannot be `git add`ed from the checked-out tree.
- * See https://forum.cursor.com/t/acp-agent-silently-ignores-mcpservers-in-session-new/153623
+ * Cursor ACP historically ignored mcpServers on session/new, so HAPI overlays
+ * native mcp.json. Cursor **merges** user `~/.cursor/mcp.json` with project
+ * `<cwd>/.cursor/mcp.json`. Unique `hapi-<uuid>` keys in the user file therefore
+ * union-load every live session's ping_peer into every agent (wrong sender +
+ * N copies of the tool schema).
+ *
+ * Isolation: write one stable `hapi` mailbox into the **project** file, and strip
+ * PID-stamped `hapi` / `hapi-*` keys from the user file. Same-cwd second live
+ * mailbox fails closed rather than multiplexing.
  */
 
 import {
@@ -29,13 +33,13 @@ import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlay
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
 
-/** Historical fixed id — prefer {@link cursorHapiMcpServerId} so concurrent sessions do not share one key. */
+/** Stable project mcp.json key — one mailbox per Cursor cwd. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
 
 /**
- * Per-session MCP server id for user-level `~/.cursor/mcp.json`.
- * Concurrent sessions must not share a single `hapi` key — cleanup of an
- * older session would otherwise restore a dead loopback URL over a newer live bridge.
+ * Historical unique id shape (`hapi-<session>`). Production install uses
+ * {@link CURSOR_HAPI_MCP_SERVER_ID} only; keep this helper for tests / crash
+ * recovery of older overlays still present on disk.
  */
 export function cursorHapiMcpServerId(sessionId: string): string {
     const trimmed = sessionId.trim();
@@ -56,7 +60,8 @@ export function cursorHapiMcpServerId(sessionId: string): string {
  *
  * Write / `agent mcp enable` / ACP child must agree: callers that honor a
  * non-default dir should also export `CURSOR_CONFIG_DIR` (see
- * {@link syncCursorConfigDirEnv}).
+ * {@link syncCursorConfigDirEnv}). Isolation restore in the launcher undoes
+ * any process-wide export before the ACP child spawns (#412).
  */
 export function resolveCursorMcpConfigDir(override?: string): string {
     // Do not `.trim()` — trailing whitespace is a real path component (same as
@@ -322,6 +327,7 @@ function comparableMcpEnv(env?: Record<string, string>): string {
                 key !== HAPI_MCP_OVERLAY_PID_ENV
                 && key !== HAPI_MCP_OVERLAY_PID_START_ENV
                 && key !== HAPI_MCP_OVERLAY_HOME_ENV
+                && key !== HAPI_MCP_OVERLAY_SESSION_ENV
             ))
             .sort(([left], [right]) => left.localeCompare(right)),
     );
@@ -337,44 +343,20 @@ function sameMcpEntry(a: McpServerEntry | undefined, b: McpServerEntry | undefin
 }
 
 /**
- * Merge the per-session HAPI stdio bridge into `~/.cursor/mcp.json` (or
- * `options.mcpConfigDir`) and approve it for Cursor's native MCP loader.
- *
- * Concurrent `hapi-*` entries stay enabled. Each Cursor HappyServer registers a
- * per-session `hapi_<sessionId>_display_links` tool so bare-name collisions
- * (forum 148059) cannot paint the wrong chat; `assertBoundDisplayLinksSession`
- * remains defense-in-depth. Do not `agent mcp disable` siblings — cleanup never
- * re-enables them, which strands a live session.
- *
- * Cleanup undoes only the exact entry this session installed under `serverId` (or restores a
- * pre-existing value for that same id). Concurrent edits to other mcpServers keys — and to
- * this id when it no longer matches the installed overlay — survive the session.
- *
- * Install and cleanup serialize via a lockfile and write mcp.json atomically so concurrent
- * CLI processes cannot clobber each other's `hapi-*` entries.
+ * Write one HAPI stdio bridge into the **project** `.cursor/mcp.json` and approve it.
+ * When `userMcpConfigDir` is set, strip PID-stamped `hapi` / `hapi-*` keys from that
+ * user-level file so Cursor cannot merge sibling session mailboxes into this agent.
  */
 export function installCursorMcpOverlay(
     cwd: string,
     bridge: { command: string; args: string[] },
     options: {
         serverId: string;
-        enableCursorMcp?: EnableCursorMcp;
-        /** Override config dir (tests). Production uses `~/.cursor`. */
-        mcpConfigDir?: string;
-        /**
-         * FORK: session that owns this mailbox. Stamped into the overlay env so
-         * findLiveProjectHapiMcpMailboxSession (restored below, consumed by
-         * runner/run.ts via resolveCursorSpawnSessionType) can refuse a second
-         * live overlay in one cwd. Restoring the reader without this writer
-         * would leave it permanently returning null.
-         */
         overlaySessionId?: string;
-        /**
-         * FORK: user-level Cursor config dir. Stale PID-stamped `hapi-<pid>` keys
-         * accumulate in ~/.cursor/mcp.json across crashes; the write path prunes
-         * dead ones here. Upstream has no equivalent, and the launcher
-         * (cursorAcpRemoteLauncher.ts:304) passes it on every overlay install.
-         */
+        enableCursorMcp?: EnableCursorMcp;
+        /** Project Cursor config dir. Default `<cwd>/.cursor`. */
+        mcpConfigDir?: string;
+        /** User-level Cursor config dir to strip multiplex `hapi-*` keys from. */
         userMcpConfigDir?: string;
     },
 ): CursorMcpOverlayHandle {
@@ -383,19 +365,18 @@ export function installCursorMcpOverlay(
         throw new Error('serverId is required for Cursor HAPI MCP overlay');
     }
 
-    // resolveCursorMcpConfigDir follows a relocated ~/.cursor symlink to a real dir.
-    const cursorDir = syncCursorConfigDirEnv(resolveCursorMcpConfigDir(options.mcpConfigDir));
+    const cursorDir = resolveProjectCursorConfigDir(
+        cwd,
+        options.mcpConfigDir ?? join(cwd, '.cursor'),
+    );
     const mcpJsonPath = join(cursorDir, 'mcp.json');
     const lockPath = `${mcpJsonPath}.hapi.lock`;
     mkdirSync(cursorDir, { recursive: true });
 
+    const overlaySessionId = options.overlaySessionId?.trim() || undefined;
     // Do not stamp HAPI_SESSION_ID / ORIGIN into mcp.json — those must come from
     // the Cursor agent env so a sibling overlay sees the *calling* chat identity.
-    // Cursor does not forward that env to MCP children. The bridge then accepts
-    // display_links only when this pid is still this process and an ancestor.
     const overlayStart = readProcessStartTime(process.pid);
-    // Home is configuration, not proof of the calling chat. Ancestry still
-    // decides whether this bridge may use it.
     const overlayHome = resolveHapiHomeDir();
     const installedHapi: McpServerEntry = {
         command: bridge.command,
@@ -404,22 +385,11 @@ export function installCursorMcpOverlay(
             [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
             ...(overlayStart ? { [HAPI_MCP_OVERLAY_PID_START_ENV]: overlayStart } : {}),
             [HAPI_MCP_OVERLAY_HOME_ENV]: overlayHome,
-            ...(options?.overlaySessionId?.trim()
-                ? { [HAPI_MCP_OVERLAY_SESSION_ENV]: options.overlaySessionId.trim() }
-                : {}),
+            ...(overlaySessionId ? { [HAPI_MCP_OVERLAY_SESSION_ENV]: overlaySessionId } : {}),
         },
     };
 
-    let hadFile = false;
-    let hadServer = false;
-    let previousServer: McpServerEntry | undefined;
-
-    // FORK: upstream's crash recovery below prunes dead hapi-* overlays in the
-    // PROJECT config only. Stale PID-stamped keys also accumulate in the USER
-    // config (~/.cursor/mcp.json) across crashes and nothing else clears them, so
-    // prune there too when the launcher supplies the dir. Not a duplicate of the
-    // loop below — different file.
-    const userDirRaw = options?.userMcpConfigDir?.trim();
+    const userDirRaw = options.userMcpConfigDir?.trim();
     if (userDirRaw) {
         // User dir is operator-trusted — follow estate-disk symlinks.
         const userDir = resolveExistingPath(resolveCursorMcpConfigDir(userDirRaw));
@@ -436,47 +406,85 @@ export function installCursorMcpOverlay(
         }
     }
 
-    withMcpJsonLock(lockPath, () => {
+    let hadFile = false;
+    let hadServer = false;
+    let previousServer: McpServerEntry | undefined;
+
+    const prepareOverlayMutation = (): CursorMcpJson => {
         hadFile = existsSync(mcpJsonPath);
-        const previous = hadFile ? readMcpJson(mcpJsonPath) : { mcpServers: {} as Record<string, McpServerEntry> };
+        const previous = hadFile
+            ? readMcpJson(mcpJsonPath)
+            : { mcpServers: {} as Record<string, McpServerEntry> };
         previous.mcpServers ??= {};
 
-        // Crash recovery: drop prior hapi-* overlays whose owner PID is gone.
-        // Only prune entries we stamped with HAPI_MCP_OVERLAY_PID — never user-owned keys.
-        for (const [id, entry] of Object.entries(previous.mcpServers)) {
-            if (!id.startsWith('hapi-')) {
-                continue;
-            }
-            const pidRaw = entry.env?.[HAPI_MCP_OVERLAY_PID_ENV];
-            if (typeof pidRaw !== 'string' || pidRaw.trim() === '') {
-                continue;
-            }
-            const pid = Number(pidRaw);
-            if (!Number.isSafeInteger(pid) || pid <= 0) {
-                continue;
-            }
-            if (!isProcessAlive(pid)) {
-                delete previous.mcpServers[id];
-            }
+        stripPidStampedHapiOverlays(previous.mcpServers, serverId);
+
+        const existing = previous.mcpServers[serverId];
+        const existingPid = overlayPid(existing);
+        if (existing && existingPid === null) {
+            throw new Error(
+                `Project MCP server "${serverId}" already exists (refusing to overwrite a non-HAPI entry)`,
+            );
+        }
+        const existingSession = existing?.env?.[HAPI_MCP_OVERLAY_SESSION_ENV];
+        if (
+            overlaySessionId
+            && existingPid !== null
+            && isProcessAlive(existingPid)
+            && typeof existingSession === 'string'
+            && existingSession.length > 0
+            && existingSession !== overlaySessionId
+        ) {
+            throw new Error(
+                `Cannot install a second live HAPI MCP mailbox in this workspace (held by session ${existingSession}).`,
+            );
         }
 
         hadServer = Object.prototype.hasOwnProperty.call(previous.mcpServers, serverId);
         previousServer = hadServer ? previous.mcpServers[serverId] : undefined;
+        // Crash left a dead PID-stamped slot — do not restore it on cleanup.
+        if (hadServer && isDeadPidStampedOverlay(previousServer)) {
+            hadServer = false;
+            previousServer = undefined;
+        }
+        return previous;
+    };
 
-        const config: CursorMcpJson = {
-            ...previous,
-            mcpServers: {
-                ...previous.mcpServers,
-                [serverId]: installedHapi,
-            },
-        };
-        writeMcpJsonAtomic(mcpJsonPath, config);
+    // Validate under lock without writing — Git shield must land before the mailbox mutate.
+    withMcpJsonLock(lockPath, () => {
+        prepareOverlayMutation();
     });
 
+    // Exclude lease before any mcp.json write so a crash cannot leave an unignored mailbox.
+    const unshieldGit = shieldProjectMcpJsonFromGit(cwd, mcpJsonPath);
+
+    try {
+        withMcpJsonLock(lockPath, () => {
+            const previous = prepareOverlayMutation();
+            const config: CursorMcpJson = {
+                ...previous,
+                mcpServers: {
+                    ...previous.mcpServers,
+                    [serverId]: installedHapi,
+                },
+            };
+            writeMcpJsonAtomic(mcpJsonPath, config);
+        });
+    } catch (error) {
+        try {
+            unshieldGit();
+        } catch (unshieldError) {
+            logger.debug('[cursor-acp] unshield after mcp.json write failure failed', unshieldError);
+        }
+        throw error;
+    }
+
     const cleanup = (): void => {
+        let safeToUnshield = false;
         try {
             withMcpJsonLock(lockPath, () => {
                 if (!existsSync(mcpJsonPath)) {
+                    safeToUnshield = true;
                     return;
                 }
 
@@ -485,7 +493,7 @@ export function installCursorMcpOverlay(
 
                 const currentServer = current.mcpServers[serverId];
                 if (!sameMcpEntry(currentServer, installedHapi)) {
-                    // User/Cursor replaced or removed our overlay entry — leave alone.
+                    safeToUnshield = true;
                     return;
                 }
 
@@ -503,13 +511,22 @@ export function installCursorMcpOverlay(
                     && Object.keys(otherTopLevel).length === 0
                 ) {
                     rmSync(mcpJsonPath, { force: true });
+                    safeToUnshield = true;
                     return;
                 }
 
                 writeMcpJsonAtomic(mcpJsonPath, current);
+                safeToUnshield = true;
             });
         } catch (error) {
             logger.debug('[cursor-acp] cursor MCP overlay cleanup failed', error);
+        }
+        if (safeToUnshield) {
+            try {
+                unshieldGit();
+            } catch (error) {
+                logger.debug('[cursor-acp] cursor MCP overlay git unshield failed', error);
+            }
         }
     };
 
@@ -877,7 +894,12 @@ export function findLiveProjectHapiMcpMailboxSession(
  * symlink prefix (common on first install when `.cursor` does not exist yet).
  */
 export function resolveProjectCursorConfigDir(cwd: string, mcpConfigDir: string): string {
-    const lexical = resolvePath(resolveCursorMcpConfigDir(mcpConfigDir));
+    // Do not use resolveCursorMcpConfigDir here: that helper follows directory
+    // symlinks so a relocated *user* home can be written. Project `.cursor` is
+    // untrusted — lstat the lexical path and refuse a link before any follow.
+    const lexical = resolvePath(
+        mcpConfigDir.length > 0 ? mcpConfigDir : join(cwd, '.cursor'),
+    );
     const entry = lstatSync(lexical, { throwIfNoEntry: false });
     if (entry?.isSymbolicLink()) {
         throw new Error(
