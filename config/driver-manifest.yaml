@@ -2683,3 +2683,14 @@ layers:
   # names vs upstream's 15, ~2.2x description payload), and an upstream-side
   # default-tool-budget test. De-MCPing set_voice_mode/ferry_* is fork-internal
   # and tracked separately.
+
+  # heavygee/hapi#402 — restore cross-host spawn-peer directory resolution on soup.
+  # Driver tip resolved --dir before the target machine was known, so Linux→C:\
+  # rewrote Windows roots against the local cwd. Last so later stale spawnPeer
+  # copies cannot re-excise origin/main's helpers. Keep soup launch-permission
+  # modes. Worktree: ~/coding/hapi/worktrees/fix-402-spawn-path
+  # Tip: de6da1cd6 (origin/driver/402-soup-spawn-path)
+  # CLI-only; remat still needs --build-web from an agent shell.
+  - branch: driver/402-soup-spawn-path
+    sentinel: isCrossPlatformAbsolutePath
+    sentinel_path: cli/src/modules/spawnPeer/spawnPeer.ts
