@@ -48,6 +48,20 @@
 #      already-confirmed-real directory rather than a bare glob or a blind
 #      recursive find that could silently cross or miss a symlink boundary.
 #      Self-tested below via a fixture reached ONLY through a symlinked alias.
+#   4. A SYMLINK AT THE USER ROOT IS ONLY PROTECTION IF IT RESOLVES OUTSIDE
+#      THE TARGET (5225a255, 2026-12-22). The original predicate ("does a
+#      user-root entry exist with enough bytes") was correct until a LIVE
+#      rescue needed a different shape: a running Cursor process holds
+#      store.db open, so a COPY freezes while the real writer keeps going
+#      (confirmed by #3027's own revert of three such copies). The only safe
+#      live rescue is a SYMLINK at the user root pointing BACK INTO the
+#      worktree — same inode, writer keeps working. That makes the earlier
+#      predicate wrong in the other direction: a size/existence check sees
+#      "entry exists, same bytes" and calls it rescued, when removing the
+#      target destroys the only copy and leaves that symlink dangling. Fixed
+#      by resolving the user-root entry and refusing to count it as
+#      protection when its real path falls under the target being removed —
+#      a second NAME for the same doomed bytes is not a copy.
 #
 # Usage (invoked by the git wrapper, flags already stripped by caller):
 #   git-shim-worktree-remove-guard.sh worktree remove [-f] <path-or-name>
@@ -108,7 +122,7 @@ is_real_store_dir() {
 # exactly what exposed the triage seat's false-empty misclassification, and
 # this guard must treat dst_total < src_total as "not rescued yet", full stop.
 find_unrescued_stores() {
-    local target="$1" user_root="$2" cursor_dir acp entry id src_total dst_total
+    local target="$1" user_root="$2" cursor_dir acp entry id dst dst_real src_total dst_total protected
     cursor_dir="$target/.cursor"
     [[ -e "$cursor_dir" ]] || return 0
     [[ -L "$cursor_dir" ]] && return 0          # whole .cursor is a symlink -> safe elsewhere
@@ -118,9 +132,31 @@ find_unrescued_stores() {
     while IFS= read -r -d '' entry; do
         is_real_store_dir "$entry" || continue
         id="$(basename "$entry")"
-        src_total="$(store_total_bytes "$entry")"
-        dst_total="$(store_total_bytes "$user_root/$id")"
-        [[ "$dst_total" -ge "$src_total" ]] && continue   # genuinely rescued, not just "a file exists"
+        dst="$user_root/$id"
+        protected=0
+        if [[ -e "$dst" || -L "$dst" ]]; then
+            # A symlink AT the user root is only protection if it resolves
+            # OUTSIDE the doomed target. heavygee/hapi#412 (5225a255,
+            # 2026-12-22): a live-session rescue made the user-root entry a
+            # SYMLINK *back into the worktree* (same inode, required because
+            # a running Cursor process must keep writing the one file it has
+            # open — a copy would freeze while the real writer moved on, per
+            # the #3027 revert). A size/existence check alone sees "an entry
+            # exists at the user root, same bytes" and calls it safe, when
+            # removing the target destroys the ONLY copy and leaves that
+            # symlink dangling. Resolve first; a second NAME for the same
+            # doomed bytes is not a copy.
+            dst_real="$(realpath -m "$dst" 2>/dev/null)"
+            case "$dst_real" in
+                "$target"|"$target"/*) protected=0 ;;   # points back into what we're about to delete
+                *)
+                    src_total="$(store_total_bytes "$entry")"
+                    dst_total="$(store_total_bytes "$dst")"
+                    [[ "$dst_total" -ge "$src_total" ]] && protected=1
+                    ;;
+            esac
+        fi
+        [[ "$protected" -eq 1 ]] && continue
         printf '%s\t%s\n' "$entry" "$id"
     done < <(find "$acp" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
 }
@@ -164,13 +200,30 @@ run_self_test() {
     mkdir -p "$tmp/fake_user_root/sess-f"
     printf 'onepage' > "$tmp/fake_user_root/sess-f/store.db"   # WAL deliberately NOT copied
 
+    # Case G (5225a255, 2026-12-22, heavygee/hapi#412): the user-root entry
+    # is a SYMLINK POINTING BACK INTO the doomed target -- the live-rescue
+    # shape peer #3027 had to use because a copy would freeze mid-write for
+    # a session whose ACP process is still running (SQLite follows the
+    # renamed/original inode, not the promoted copy). A naive size/existence
+    # check sees "entry exists at user root, same bytes (same inode)" and
+    # calls it safe; removing the target destroys the ONLY copy and leaves
+    # that symlink dangling. MUST still be flagged -- resolving the
+    # user-root entry and finding it lands back inside the target is NOT
+    # protection, it is a second name for the same doomed bytes.
+    mkdir -p "$real_target/.cursor/acp-sessions/sess-g"
+    printf 'onepage' > "$real_target/.cursor/acp-sessions/sess-g/store.db"
+    head -c 4096 /dev/zero > "$real_target/.cursor/acp-sessions/sess-g/store.db-wal"
+    mkdir -p "$tmp/fake_user_root"
+    ln -s "$real_target/.cursor/acp-sessions/sess-g" "$tmp/fake_user_root/sess-g"
+
     found="$(find_unrescued_stores "$real_target" "$tmp/fake_user_root")"
     ids_found="$(printf '%s\n' "$found" | cut -f2 | sort | tr '\n' ',' )"
 
-    if [[ "$ids_found" != "sess-a,sess-f," ]]; then
-        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (cases A/B/C/F) — expected exactly "\
-             "'sess-a,sess-f,' flagged (F = hollow store.db-only copy missing its WAL), got "\
-             "'$ids_found'. A clean-looking narrow result here would be meaningless; refusing "\
+    if [[ "$ids_found" != "sess-a,sess-f,sess-g," ]]; then
+        echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (cases A/B/C/F/G) — expected "\
+             "exactly 'sess-a,sess-f,sess-g,' flagged (F = hollow store.db-only copy missing its "\
+             "WAL, G = user-root symlink pointing BACK into the target), got '$ids_found'. A "\
+             "clean-looking narrow result here would be meaningless; refusing "\
              "to run." >&2
         return 2
     fi
@@ -188,11 +241,11 @@ run_self_test() {
     fi
     found_via_alias="$(find_unrescued_stores "$resolved" "$tmp/fake_user_root")"
     ids_via_alias="$(printf '%s\n' "$found_via_alias" | cut -f2 | sort | tr '\n' ',')"
-    if [[ "$ids_via_alias" != "sess-a,sess-f," ]]; then
+    if [[ "$ids_via_alias" != "sess-a,sess-f,sess-g," ]]; then
         echo "git-shim-worktree-remove-guard: SELF-TEST FAILED (case D, trap 3) — scanning through "\
-             "a symlinked alias path returned '$ids_via_alias' instead of 'sess-a,sess-f,'. This is "\
-             "the exact false-clean shape (find on an unresolved symlinked root silently scans "\
-             "nothing)." >&2
+             "a symlinked alias path returned '$ids_via_alias' instead of 'sess-a,sess-f,sess-g,'. "\
+             "This is the exact false-clean shape (find on an unresolved symlinked root silently "\
+             "scans nothing)." >&2
         return 2
     fi
 
@@ -211,9 +264,10 @@ run_self_test() {
     fi
 
     echo "self-test: real-store-no-copy flagged, full-copy-exists not flagged, hollow " \
-         "store.db-only copy (missing WAL) still flagged, symlinked per-session dir not " \
-         "flagged, symlinked-alias path still scanned correctly, whole-.cursor-symlink " \
-         "not scanned — probe proven" >&2
+         "store.db-only copy (missing WAL) still flagged, user-root symlink pointing BACK " \
+         "into the target still flagged, symlinked per-session dir not flagged, " \
+         "symlinked-alias path still scanned correctly, whole-.cursor-symlink not scanned " \
+         "— probe proven" >&2
     return 0
 }
 
