@@ -1,22 +1,30 @@
 import fs from 'fs/promises';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import type { ChildProcess } from 'node:child_process';
 import os from 'os';
 
-import { ApiClient } from '@/api/api';
-import { TrackedSession } from './types';
-import { RunnerState, Metadata } from '@/api/types';
-import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/rpcTypes';
-import { logger } from '@/ui/logger';
-import { authAndSetupMachineIfNeeded } from '@/ui/auth';
-import { configuration } from '@/configuration';
+import { ApiClient } from '@/api/api'
+import { TrackedSession } from './types'
+import { RunnerState, Metadata } from '@/api/types'
+import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/rpcTypes'
+import { resolveWebhookTimeoutMs, webhookTimeoutHint } from './webhookTimeout'
+import { logger } from '@/ui/logger'
+import { authAndSetupMachineIfNeeded } from '@/ui/auth'
+import { configuration } from '@/configuration'
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
+import { isBunCompiled } from '@/projectPath';
+import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
-import { findStopSessionOrphanTargets, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
+import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
+import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
+import { buildChildExitNotices, type ChildExitNotice } from './childExitNotice';
 import {
     decideKeepWrapperArchive,
     decideRawPidStop,
@@ -28,25 +36,27 @@ import {
     trackedSharedWrapperPidsWithSiblings,
     wrapperHasActiveSiblingRoots,
 } from '@/runner/sharedSessionStop';
-import { PERMISSION_MODES } from '@hapi/protocol/modes';
-import { RUNNER_CAPABILITIES } from '@hapi/protocol';
-import { withRetry } from '@/utils/time';
-import { isRetryableConnectionError } from '@/utils/errorUtils';
+import { PERMISSION_MODES } from '@hapi/protocol/modes'
+import { getRewindStopPreparation, RUNNER_CAPABILITIES } from '@hapi/protocol'
+import { withRetry, monotonicTimeMs } from '@/utils/time'
+import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils'
 
-import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
-import { startRunnerControlServer } from './controlServer';
-import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
-import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
-import { join } from 'path';
-import { resolveCursorSpawnSessionType } from '@/cursor/utils/cursorMcpOverlay';
-import { buildMachineMetadata } from '@/agent/sessionFactory';
-import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
-import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
-import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared/registry';
-import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
-import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
-import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
-import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
+import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient'
+import { startRunnerControlServer } from './controlServer'
+import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree'
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeCwdSpawnError } from './validateWorkspaceDirectory'
+import { buildSpawnAuthEnv } from './spawnAuth'
+import { resolveCursorSpawnSessionType } from '@/cursor/utils/cursorMcpOverlay'
+import { buildMachineMetadata } from '@/agent/sessionFactory'
+import { resolveWorkspaceRoots } from '@/utils/workspaceRoot'
+import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity'
+import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared/registry'
+import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm'
+import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree'
+import { agentRequiresSpawnReady, resolveAgentReadyTimeoutMs } from './spawnReadyGate'
+import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability'
+import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome'
+import { coalesceStopRequests } from './stopSessionRequests';
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -67,7 +77,7 @@ export function createSpawnDeduplicator(
   const childState = new Map<string, 'alive' | 'stopping'>();
 
   const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-    const key = options.existingSessionId;
+    const key = options.existingSessionId ?? options.reservedSessionId;
     if (!key) {
       return await spawnOnce(options);
     }
@@ -114,11 +124,35 @@ export function createSpawnDeduplicator(
 export function classifyRecoveredProcessGeneration(
   processAlive: boolean,
   currentMarker: string | null,
-  persistedMarker: string
+  persistedMarker: string,
+  evidence?: { pid: number; threadGroupId: number | null; currentBootId: string | null; persistedBootId?: string }
 ): 'verified' | 'quarantined' | 'exited' {
   if (!processAlive) return 'exited';
+  if (evidence?.persistedBootId && evidence.currentBootId && evidence.persistedBootId !== evidence.currentBootId) return 'exited';
+  // A runner child is a process leader. kill(pid, 0) also succeeds for Linux
+  // thread IDs, while ps -p does not report their start time.
+  if (evidence?.threadGroupId != null && evidence.threadGroupId !== evidence.pid) return 'exited';
   if (currentMarker === null) return 'quarantined';
   return currentMarker === persistedMarker ? 'verified' : 'exited';
+}
+
+export function probeRecoveredProcessGeneration(
+  pid: number,
+  record: { processStartMarker: string; bootId?: string },
+  currentMarker?: string | null,
+  knownAlive = false
+): 'verified' | 'quarantined' | 'exited' {
+  // A successful process-table lookup already establishes liveness. Avoid a
+  // synchronous per-PID tasklist call that blocks the socket event loop.
+  if (!knownAlive && !isProcessAlive(pid)) return 'exited';
+  const evidence = {
+    pid,
+    threadGroupId: getProcessThreadGroupId(pid),
+    currentBootId: getSystemBootId(),
+    persistedBootId: record.bootId,
+  };
+  if (classifyRecoveredProcessGeneration(true, null, record.processStartMarker, evidence) === 'exited') return 'exited';
+  return classifyRecoveredProcessGeneration(true, currentMarker !== undefined ? currentMarker : getProcessStartMarker(pid), record.processStartMarker, evidence);
 }
 
 export function releaseRecoveredSpawnDedupe(
@@ -130,6 +164,14 @@ export function releaseRecoveredSpawnDedupe(
   if (!existingSessionId) return;
   spawnSession.onChildExited(existingSessionId);
   existingSessionIdByChildPid.delete(pid);
+}
+
+export function drainChildStdout(child: ChildProcess): void {
+  // The CLI logger writes info and warnings to stdout. When nothing reads a
+  // child's stdout pipe, a wrapper that logs enough blocks once the pipe
+  // buffer fills and stops answering reopens. The runner does not need the
+  // output, so keep the pipe flowing and discard it.
+  child.stdout?.on('data', () => {});
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
@@ -279,7 +321,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
   try {
     // Ensure auth and machine registration BEFORE anything else
-    const { machineId } = await authAndSetupMachineIfNeeded();
+    const { machineId, machineTag } = await authAndSetupMachineIfNeeded();
+    // Memory-only generation proof (#1473). Cold restart rebinds hash in place
+    // when machineTag matches — keep this process-local, never persist to disk.
+    const runnerProof = randomUUID();
     logger.debug('[RUNNER RUN] Auth and machine setup complete');
 
     // Setup state - key by PID
@@ -346,6 +391,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       confirmedSessionId?: string;
       pid: number;
       processStartMarker: string;
+      bootId?: string;
+      // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
+      flavor?: string;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const persistedResumeProcesses = (() => {
@@ -365,6 +413,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             confirmedSessionId: typeof record.confirmedSessionId === 'string' ? record.confirmedSessionId : undefined,
             pid: record.pid,
             processStartMarker: record.processStartMarker,
+            bootId: normalizeBootId(record.bootId) ?? undefined,
+            flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
           }]];
         }));
       } catch (error) {
@@ -400,24 +450,24 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     }
     persistResumeProcesses();
 
-    // Webhook timeout tolerance. Opus 1M + --resume can legitimately take
-    // longer than the default 15s to reach the "Session started" webhook
-    // (observed real-world durations of 30s – 60min under rate-limit /
-    // heavy session restore). Allow advanced users to raise this ceiling
-    // so that slow starts no longer leave orphaned child processes which
-    // later report back as ghost sessions.
-    const envWebhookTimeout = Number(process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS);
-    const webhookTimeoutMs =
-      Number.isFinite(envWebhookTimeout) && envWebhookTimeout > 0
-        ? envWebhookTimeout
-        : 15_000;
-
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
     const pidToErrorAwaiter = new Map<number, (errorMessage: string) => void>();
+    /** Runner-spawned sessions waiting for agent-ready after the initial webhook (heavygee/hapi#151). */
+    const sessionIdAwaitingReady = new Map<string, number>();
+    const pidToSpawnCompleter = new Map<number, (session: TrackedSession) => void>();
     // existingSessionId identifies the HAPI row, not a permanent spawn request.
     // Keep the dedupe entry only while this runner still owns the child PID.
     const existingSessionIdByChildPid = new Map<number, string>();
+    // PIDs the runner is deliberately killing (archive/stop/switch), consumed
+    // once when the exit is observed. Their exit must not be reported to the
+    // hub as an unexpected child death: those flows already end the session
+    // through the normal session-end / archive path.
+    const intentionallyStoppedPids = new Set<number>();
+    // Wired once the machine socket exists (see apiMachine.connect below).
+    // Before that an unexpected child exit is not reported; the child's own
+    // socket plus keep-alive expiry remain the hub-side backstop.
+    let reportChildExitToHub: ((notice: ChildExitNotice) => void) | null = null;
     type SpawnFailureDetails = {
       message: string
       pid?: number
@@ -462,6 +512,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         existingSession.sharedSessions[sessionId] = sessionMetadata;
         invalidateVerifiedExit(sessionId);
         // Native /new or /fork cannot replace the primary spawn confirmation.
+        if (pidToAwaiter.has(pid) && existingSession.requestedHappySessionId
+          && existingSession.requestedHappySessionId !== sessionId) return;
         if (existingSession.happySessionId && existingSession.happySessionId !== sessionId) return;
       }
 
@@ -474,6 +526,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
           persisted.confirmedSessionId = sessionId;
+          persisted.flavor = sessionMetadata.flavor ?? persisted.flavor;
           persistResumeProcesses();
         } else {
           // Fresh Claude/etc. spawns often have no reserved HAPI id at spawn
@@ -486,7 +539,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               requestedSessionId: existingSession.requestedHappySessionId ?? sessionId,
               confirmedSessionId: sessionId,
               pid,
-              processStartMarker
+              processStartMarker,
+              bootId: getSystemBootId() ?? undefined,
+              flavor: sessionMetadata.flavor ?? undefined,
             });
             persistResumeProcesses();
           }
@@ -520,11 +575,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // post-restart CLIs must be adopted so StopSession can find them —
           // Claude often has no HAPI id on argv yet (#1910 / #1911).
           const timedOutByThisRunner = webhookTimeoutOrphanPids.has(pid);
-          webhookTimeoutOrphanPids.delete(pid);
+          // Adoption persists this marker as the generation a later stopSession
+          // may tree-kill, so the webhook must prove it still owns the PID
+          // (metadata.hostStartMarker). A late webhook after PID reuse would
+          // otherwise pin a foreign process to the session.
+          const processStartMarker = getProcessStartMarker(pid);
           const decision = decideUntrackedRunnerWebhook({
             concurrentClients: Boolean(sessionMetadata.capabilities?.concurrentClients),
             timedOutByThisRunner,
+            reportedStartMarker: sessionMetadata.hostStartMarker,
+            currentStartMarker: processStartMarker,
           });
+          if (decision === 'ignore') {
+            // Keep the timeout stamp: a transient probe failure must not turn
+            // the ghost's next webhook into an adoption.
+            logger.debug(
+              `[RUNNER RUN] Untracked runner-spawned PID ${pid} (session ${sessionId}) did not prove its process generation (reported ${sessionMetadata.hostStartMarker ?? 'none'}, current ${processStartMarker ?? 'unknown'}). Leaving it untracked.`
+            );
+            return;
+          }
+          webhookTimeoutOrphanPids.delete(pid);
           if (decision === 'kill') {
             logger.debug(
               `[RUNNER RUN] Ignoring late webhook from orphaned runner-spawned PID ${pid} (session ${sessionId}). Terminating child.`
@@ -540,7 +610,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             return;
           }
 
-          const processStartMarker = getProcessStartMarker(pid);
           const adopted: TrackedSession = {
             ...(sessionMetadata.capabilities?.concurrentClients
               ? { sharedSessions: { [sessionId]: sessionMetadata } }
@@ -560,6 +629,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               confirmedSessionId: sessionId,
               pid,
               processStartMarker,
+              bootId: getSystemBootId() ?? undefined,
+              flavor: sessionMetadata.flavor ?? undefined,
             });
             persistResumeProcesses();
           }
@@ -584,12 +655,37 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
+    const onHappySessionReady = (sessionId: string) => {
+      const pid = sessionIdAwaitingReady.get(sessionId);
+      if (pid === undefined) {
+        return;
+      }
+      sessionIdAwaitingReady.delete(sessionId);
+      const session = pidToTrackedSession.get(pid);
+      const completer = pidToSpawnCompleter.get(pid);
+      if (!session || !completer) {
+        logger.debug(`[RUNNER RUN] Session-ready for ${sessionId} but spawn completer already cleared (PID ${pid})`);
+        return;
+      }
+      pidToAwaiter.delete(pid);
+      pidToErrorAwaiter.delete(pid);
+      pidToSpawnCompleter.delete(pid);
+      logger.debug(`[RUNNER RUN] Session ${sessionId} agent-ready; completing runner spawn for PID ${pid}`);
+      completer(session);
+    };
+
     // Spawn a new session (sessionId reserved for future --resume functionality)
     let spawnSession!: SpawnDeduplicator;
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-      logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
+      // `options.token` is a live credential; never let it reach the log file.
+      logger.debugLargeJson('[RUNNER RUN] Spawning session', {
+        ...options,
+        token: options.token ? '<redacted>' : undefined
+      });
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
+      const { directory, sessionId, machineId } = options;
+      const isResumeSpawnRequest = isResumeSpawn(options);
+      const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
@@ -616,6 +712,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
       }
       const yolo = options.yolo === true;
+      // Webhook timeout tolerance, resolved per spawn so a Settings change on
+      // the hub applies to the next session without restarting this runner.
+      // Opus 1M + --resume can legitimately take far longer than the default
+      // 15s to reach the "Session started" webhook (observed 30s – 60min under
+      // rate-limit / heavy session restore), and constrained hosts (ChromeOS
+      // Crostini, #2062) exceed it on a plain cold create.
+      const webhookTimeoutMs = resolveWebhookTimeoutMs({
+        env: process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS,
+        requestedMs: options.sessionStartTimeoutMs,
+        agent: options.agent
+      });
       // Cursor project MCP isolation refuses a second live bare `hapi` mailbox in
       // the same cwd. Dock/machine spawn uses sessionType=simple into the project
       // path — escalate to worktree so the new session gets its own mcp.json
@@ -661,6 +768,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
+            ...(isResumeSpawnRequest ? { isResume: true } : {}),
           };
         }
         if (validation.type === 'error') {
@@ -704,36 +812,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       if (sessionType === 'worktree') {
-        // Cursor Agent has native `--worktree` under ~/.cursor/worktrees/. Prefer that
-        // over HAPI's sibling-directory worktree so Cursor sandbox/skills see the same layout.
-        // Exception: if `directory` is already a linked git worktree (e.g. HAPI feature
-        // worktree or driver/), nesting `--cursor-worktree` hangs ACP initialize (#1085).
-        if (agent === 'cursor') {
-          spawnDirectory = directory;
-          if (isLinkedGitWorktree(directory)) {
-            logger.debug(
-              `[RUNNER RUN] Directory is already a linked git worktree; skipping Cursor --worktree (cwd=${directory})`
-            );
-          } else {
-            logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
-          }
-        } else {
-          const worktreeResult = await createWorktree({
-            basePath: directory,
-            nameHint: worktreeName
-          });
-          if (!worktreeResult.ok) {
-            logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
-            return {
-              type: 'error',
-              errorMessage: worktreeResult.error,
-              childStarted: false,
-            };
-          }
-          worktreeInfo = worktreeResult.info;
-          spawnDirectory = worktreeInfo.worktreePath;
-          logger.debug(`[RUNNER RUN] Created worktree ${worktreeInfo.worktreePath} (branch ${worktreeInfo.branch})`);
+        // Always create a HAPI git worktree for isolation. Cursor `--cursor-worktree`
+        // on the shared base repo collides on project MCP mailboxes and can hang ACP
+        // initialize (heavygee/hapi#152). Linked worktrees skip `--cursor-worktree` in
+        // buildCliArgs (#1085) and get per-path MCP overlay + clean git state.
+        // (Fork keeps this over upstream's cursor-native --worktree preference.)
+        const worktreeResult = await createWorktree({
+          basePath: directory,
+          nameHint: worktreeName
+        });
+        if (!worktreeResult.ok) {
+          logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
+          return {
+            type: 'error',
+            errorMessage: worktreeResult.error,
+            childStarted: false,
+          };
         }
+        worktreeInfo = worktreeResult.info;
+        spawnDirectory = worktreeInfo.worktreePath;
+        logger.debug(`[RUNNER RUN] Created worktree ${worktreeInfo.worktreePath} (branch ${worktreeInfo.branch})`);
       }
 
       const cleanupWorktree = async () => {
@@ -765,30 +863,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       try {
 
-        // Resolve authentication token if provided
-        let extraEnv: Record<string, string> = {};
-        if (options.token) {
-          if (options.agent === 'codex') {
-
-            // Create a temporary directory for Codex
-            const codexHomeDir = await fs.mkdtemp(join(os.tmpdir(), 'hapi-codex-'));
-
-            // Preserve user MCP/config settings while keeping token auth isolated.
-            copiedCodexConfigPath = await copyCodexConfigFile(resolveCodexHome(), codexHomeDir);
-
-            // Write the token to the temporary directory
-            await fs.writeFile(join(codexHomeDir, 'auth.json'), options.token);
-
-            // Set the environment variable for Codex
-            extraEnv = {
-              CODEX_HOME: codexHomeDir
-            };
-          } else if (options.agent === 'claude' || !options.agent) {
-            extraEnv = {
-              CLAUDE_CODE_OAUTH_TOKEN: options.token
-            };
-          }
-        }
+        // Resolve the session's credentials: an explicit per-spawn token from
+        // the hub/mobile app, else a directory-scoped profile from
+        // ~/.hapi/settings.json, else nothing - the child inherits the
+        // runner's ambient login exactly as it always has.
+        let extraEnv: Record<string, string> = await buildSpawnAuthEnv({
+          agent: options.agent,
+          token: options.token,
+          spawnDirectory,
+          directory
+        });
 
         if (worktreeInfo) {
           extraEnv = {
@@ -801,7 +885,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
-        const args = buildCliArgs(agent, options, yolo);
+        // Pass the effective cwd (spawnDirectory), not the original base path.
+        // After createWorktree, options.directory is still the primary checkout;
+        // buildCliArgs must see the linked worktree so it skips --cursor-worktree
+        // (nested Cursor worktree hangs ACP init — heavygee/hapi#152 / Codex P1).
+        const args = buildCliArgs(agent, { ...options, directory: spawnDirectory }, yolo);
 
         // sessionId reserved for future use
         const MAX_TAIL_CHARS = 4000;
@@ -827,7 +915,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           detached: true,  // Sessions stay alive when runner stops
           stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
           env: {
+            // Make JSC collect earlier so idle wrappers keep a lower heap
+            // high-water mark. Placed before process.env so users can override it.
+            BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
             ...process.env,
+            HAPI_AGENT_CONTEXT: '1',
             ...extraEnv
           }
         });
@@ -838,6 +930,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         happyProcess.stderr?.on('data', (data) => {
           stderrTail = appendTail(stderrTail, data);
         });
+        drainChildStdout(happyProcess);
 
         let spawnErrorBeforePidCheck: Error | null = null;
         const captureSpawnErrorBeforePidCheck = (error: Error) => {
@@ -852,7 +945,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (spawnErrorBeforePidCheck) {
             details.push(formatSpawnError(spawnErrorBeforePidCheck));
           }
-          const errorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          const baseErrorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+          // not found" - the OS process never starts either way, so this is
+          // the common no-PID case for a workspace that vanished between
+          // validation and spawn. Check the cwd directly rather than leaving
+          // the diagnostic naming only the agent binary.
+          const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
           logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
           reportSpawnOutcomeToHub?.({
             type: 'error',
@@ -885,14 +984,37 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug(`[RUNNER RUN] Spawned process with PID ${pid}`);
         let observedExitCode: number | null = null;
         let observedExitSignal: NodeJS.Signals | null = null;
-        const buildWebhookFailureMessage = (reason: 'timeout' | 'exit-before-webhook' | 'process-error-before-webhook'): string => {
+        const requiresAgentReady = agentRequiresSpawnReady(agent);
+        const agentReadyTimeoutMs = resolveAgentReadyTimeoutMs();
+        let agentReadyTimeout: ReturnType<typeof setTimeout> | null = null;
+        const clearAgentReadyTimeout = () => {
+          if (agentReadyTimeout) {
+            clearTimeout(agentReadyTimeout);
+            agentReadyTimeout = null;
+          }
+        };
+        const clearAwaitingReadyForPid = () => {
+          for (const [sid, awaitingPid] of sessionIdAwaitingReady) {
+            if (awaitingPid === pid) {
+              sessionIdAwaitingReady.delete(sid);
+            }
+          }
+        };
+
+        const buildWebhookFailureMessage = (
+          reason: 'timeout' | 'exit-before-webhook' | 'process-error-before-webhook' | 'exit-before-agent-ready' | 'agent-ready-timeout'
+        ): string => {
           let message = '';
           if (reason === 'exit-before-webhook') {
             message = `Session process exited before webhook for PID ${pid}`;
           } else if (reason === 'process-error-before-webhook') {
             message = `Session process error before webhook for PID ${pid}`;
+          } else if (reason === 'exit-before-agent-ready') {
+            message = `Session process exited before agent ready for PID ${pid}`;
+          } else if (reason === 'agent-ready-timeout') {
+            message = `Session agent-ready timeout for PID ${pid} (${agentReadyTimeoutMs}ms)`;
           } else {
-            message = `Session webhook timeout for PID ${pid}`;
+            message = `Session webhook timeout for PID ${pid} after ${webhookTimeoutMs}ms`;
           }
 
           if (observedExitCode !== null || observedExitSignal) {
@@ -901,6 +1023,25 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             } else {
               message += ` (signal ${observedExitSignal})`;
             }
+          }
+
+          // A child that died before its webhook left no session logs — Bun's
+          // pre-init fatal crash is the classic silent case (low inherited
+          // RLIMIT_NOFILE), so name it when the signature matches.
+          if (reason === 'exit-before-webhook' || reason === 'process-error-before-webhook') {
+            const fatalContext = describeChildFatalContext({
+              exitCode: observedExitCode,
+              signal: observedExitSignal,
+              stderrTail,
+              compiledMode: isBunCompiled()
+            });
+            if (fatalContext) {
+              message += `. ${fatalContext}`;
+            }
+          }
+
+          if (reason === 'timeout') {
+            message += `. ${webhookTimeoutHint(webhookTimeoutMs)}`;
           }
 
           const trimmedTail = stderrTail.trim();
@@ -919,7 +1060,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
+          message: directoryCreated ? describeDirectoryCreatedMessage(directory, isResumeSpawnRequest) : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -930,7 +1071,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             persistedResumeProcesses.set(pid, {
               requestedSessionId: trackedSession.requestedHappySessionId,
               pid,
-              processStartMarker
+              processStartMarker,
+              bootId: getSystemBootId() ?? undefined,
+              flavor: agent,
             });
             persistResumeProcesses();
           }
@@ -943,11 +1086,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (code !== 0 || signal) {
             logStderrTail();
           }
+          clearAgentReadyTimeout();
+          const wasAwaitingReady = [...sessionIdAwaitingReady.values()].includes(pid);
+          clearAwaitingReadyForPid();
+          pidToSpawnCompleter.delete(pid);
           const errorAwaiter = pidToErrorAwaiter.get(pid);
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
+            errorAwaiter(buildWebhookFailureMessage(
+              wasAwaitingReady ? 'exit-before-agent-ready' : 'exit-before-webhook'
+            ));
           }
           onChildExited(pid);
         });
@@ -958,7 +1107,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('process-error-before-webhook'));
+            // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+            // not found" - Node names the command either way. Check the cwd
+            // directly so a workspace that vanished between validation and
+            // spawn (e.g. a worktree removed in that window) is reported by
+            // path, not confused for a missing agent executable.
+            errorAwaiter(describeCwdSpawnError(spawnDirectory, buildWebhookFailureMessage('process-error-before-webhook')));
           }
           // A ChildProcess error is not itself proof that the OS process exited.
           // Keep tracking a live PID so machine StopSession can still terminate it.
@@ -968,14 +1122,47 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // Wait for webhook to populate session with happySessionId
         logger.debug(`[RUNNER RUN] Waiting for session webhook for PID ${pid}`);
 
-        const spawnResult = await new Promise<SpawnSessionResult>((resolve) => {
+        const recoverableStartup = options.agent === 'codex' ? waitForRecoverableStartup<TrackedSession>({
+          timeoutMs: webhookTimeoutMs,
+          timeoutMessage: `Codex startup is still unconfirmed for PID ${pid}; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.`,
+          sessionId: session => session.happySessionId!,
+          onLateReady: session => {
+            if (trackHubId) spawnSession.recoverChild(trackHubId, { type: 'success', sessionId: session.happySessionId! });
+            reportSpawnOutcomeToHub?.({ type: 'success' });
+            logger.debug(`[RUNNER RUN] Late startup confirmed for PID ${pid}`);
+          },
+          onLateFailure: message => {
+            reportSpawnOutcomeToHub?.({ type: 'error', details: { message, pid } });
+            if (worktreeInfo && happyProcess) cleanupFailedStartupAfterExit(
+              happyProcess,
+              () => !trackedSession.happySessionId,
+              () => { void cleanupWorktree().catch(error => logger.debug('[RUNNER RUN] Late startup worktree cleanup failed', error)); },
+            );
+          },
+        }) : null;
+        if (recoverableStartup) {
+          // Keep both callbacks and all PID bindings after the caller deadline.
+          // A shared wrapper can already own roots; expiry is not exit evidence.
+          pidToAwaiter.set(pid, session => {
+            pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
+            recoverableStartup.confirm(session);
+          });
+          pidToErrorAwaiter.set(pid, message => {
+            pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
+            recoverableStartup.fail(message);
+          });
+        }
+        const spawnResult = recoverableStartup ? await recoverableStartup.result : await new Promise<SpawnSessionResult>((resolve) => {
           // Set timeout for webhook. Default is 15s but can be raised via
           // HAPI_RUNNER_WEBHOOK_TIMEOUT_MS for users on slow models
           // (e.g. opus[1m] --resume).
           const timeout = setTimeout(() => {
             void (async () => {
+              clearAgentReadyTimeout();
+              clearAwaitingReadyForPid();
               pidToAwaiter.delete(pid);
               pidToErrorAwaiter.delete(pid);
+              pidToSpawnCompleter.delete(pid);
 
               // Remove the tracked session entry so a late-arriving webhook
               // from this orphaned PID cannot be silently promoted into a
@@ -1029,7 +1216,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 }
               }
 
-              logger.debug(`[RUNNER RUN] Session webhook timeout for PID ${pid}`);
+              logger.debug(`[RUNNER RUN] Session webhook timeout for PID ${pid} after ${webhookTimeoutMs}ms`);
               logStderrTail();
               resolve({
                 type: 'error',
@@ -1038,15 +1225,76 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             })();
           }, webhookTimeoutMs);
 
-          // Register awaiter
-          pidToAwaiter.set(pid, (completedSession) => {
+          const completeRunnerSpawn = (completedSession: TrackedSession) => {
+            clearAgentReadyTimeout();
+            clearAwaitingReadyForPid();
             clearTimeout(timeout);
+            pidToAwaiter.delete(pid);
             pidToErrorAwaiter.delete(pid);
+            pidToSpawnCompleter.delete(pid);
             logger.debug(`[RUNNER RUN] Session ${completedSession.happySessionId} fully spawned with webhook`);
             resolve({
               type: 'success',
               sessionId: completedSession.happySessionId!
             });
+          };
+
+          const failRunnerSpawn = (reason: 'agent-ready-timeout') => {
+            clearAgentReadyTimeout();
+            clearAwaitingReadyForPid();
+            pidToAwaiter.delete(pid);
+            pidToErrorAwaiter.delete(pid);
+            pidToSpawnCompleter.delete(pid);
+            clearTimeout(timeout);
+            pidToTrackedSession.delete(pid);
+            if (happyProcess) {
+              void killProcessByChildProcess(happyProcess).finally(() => {
+                void cleanupCopiedCodexConfig('agent-ready-timeout');
+              });
+            } else {
+              void cleanupCopiedCodexConfig('agent-ready-timeout');
+            }
+            if (worktreeInfo && happyProcess) {
+              happyProcess.once('exit', () => {
+                void cleanupWorktree();
+              });
+            }
+            logStderrTail();
+            resolve({
+              type: 'error',
+              errorMessage: buildWebhookFailureMessage(reason)
+            });
+          };
+
+          pidToSpawnCompleter.set(pid, completeRunnerSpawn);
+
+          // Register awaiter
+          pidToAwaiter.set(pid, (completedSession) => {
+            const sessionId = completedSession.happySessionId;
+            if (requiresAgentReady) {
+              // Keep pidToErrorAwaiter until completeRunnerSpawn / failRunnerSpawn
+              // so exit-during-ACP-init still rejects the spawn promise (Codex P1).
+              if (!sessionId) {
+                pidToErrorAwaiter.delete(pid);
+                pidToSpawnCompleter.delete(pid);
+                clearTimeout(timeout);
+                resolve({
+                  type: 'error',
+                  errorMessage: 'Session webhook missing session id'
+                });
+                return;
+              }
+              clearTimeout(timeout);
+              sessionIdAwaitingReady.set(sessionId, pid);
+              logger.debug(`[RUNNER RUN] Session ${sessionId} webhook received; waiting for agent-ready (PID ${pid})`);
+              agentReadyTimeout = setTimeout(() => {
+                failRunnerSpawn('agent-ready-timeout');
+              }, agentReadyTimeoutMs);
+              agentReadyTimeout.unref?.();
+              return;
+            }
+            pidToSpawnCompleter.delete(pid);
+            completeRunnerSpawn(completedSession);
           });
           pidToErrorAwaiter.set(pid, (errorMessage) => {
             clearTimeout(timeout);
@@ -1072,19 +1320,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return spawnResult;
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
+        const baseErrorMessage = `Failed to spawn session: ${rawErrorMessage}`;
+        // This catch wraps the whole spawn+webhook-wait flow, so an
+        // intermediate throw (e.g. a file operation against spawnDirectory)
+        // can land here with the same binary-vs-cwd ENOENT ambiguity as the
+        // no-PID and process 'error' paths above - check the cwd directly
+        // rather than leaving this one generic diagnostic unchecked.
+        const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
         await cleanupCopiedCodexConfig('exception');
         await maybeCleanupWorktree('exception');
         reportSpawnOutcomeToHub?.({
           type: 'error',
           details: {
-            message: `Failed to spawn session: ${errorMessage}`
+            message: errorMessage
           }
         });
         return {
           type: 'error',
-          errorMessage: `Failed to spawn session: ${errorMessage}`
+          errorMessage
         };
       }
     };
@@ -1101,12 +1356,66 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       );
     }
 
-    // Stop a session by sessionId or PID fallback
-    const stopSession = async (
+    // A stop (archive/switch/user stop) kills this session's child. Record the
+    // owning PIDs before any kill so onChildExited treats their exit as
+    // deliberate and does not report it as an unexpected child death.
+    // Returns the marked PIDs plus the subset the runner spawned itself: only
+    // those have an 'exit' listener that consumes their entry in onChildExited.
+    const markIntentionalStop = (sessionId: string) => {
+      const marked = new Set<number>();
+      const withExitListener = new Set<number>();
+      const mark = (pid: number) => {
+        marked.add(pid);
+        intentionallyStoppedPids.add(pid);
+        if (pidToTrackedSession.get(pid)?.childProcess) withExitListener.add(pid);
+      };
+      for (const [pid, session] of pidToTrackedSession) {
+        if (session.requestedHappySessionId === sessionId
+          || session.happySessionId === sessionId
+          || session.sharedSessions?.[sessionId]) {
+          mark(pid);
+        }
+      }
+      for (const [pid, record] of persistedResumeProcesses) {
+        if (record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId) {
+          mark(pid);
+        }
+      }
+      if (sessionId.startsWith('PID-')) {
+        const pid = Number(sessionId.slice('PID-'.length));
+        if (Number.isInteger(pid) && pid > 0) mark(pid);
+      }
+      return { marked, withExitListener };
+    };
+
+    // Stop a session by sessionId or PID fallback. `terminated` collects the
+    // marked PIDs this attempt actually killed, so the caller can keep their
+    // suppression only while their own exit event is still pending.
+    const attemptStopSession = async (
       sessionId: string,
-      opts?: { processStartMarker?: string }
+      opts?: { processStartMarker?: string },
+      terminated: Set<number> = new Set<number>()
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       logger.debug(`[RUNNER RUN] Attempting to stop session ${sessionId}`);
+      const signalDeadlines = new Map<number, number>();
+      const prepareSessionStop = async (id: string, pid: number, expectedMarker?: string): Promise<boolean> => {
+        if (!isProcessAlive(pid)) return true;
+        const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
+          ?? persistedResumeProcesses.get(pid)?.flavor;
+        if (flavor && getRewindStopPreparation(flavor) !== 'prepare-lease') return true;
+        const marker = expectedMarker ?? getProcessStartMarker(pid);
+        if (!marker) return false;
+        try {
+          const client = await ApiClient.create();
+          const expiresAt = await client.prepareOpenCodeSessionStop(id, machineId, pid, marker);
+          if (expiresAt !== undefined) signalDeadlines.set(pid, expiresAt);
+          return (!isProcessAlive(pid) || getProcessStartMarker(pid) === marker)
+            && (expiresAt === undefined || monotonicTimeMs() < expiresAt);
+        } catch (error) {
+          logger.debug(`[RUNNER RUN] Session ${id} shutdown preparation unconfirmed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+          return false;
+        }
+      };
 
       // After a mapped/persisted PID path succeeds, still scan argv for other
       // generations of the same HAPI id (untracked orphans from an earlier
@@ -1124,16 +1433,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         || wrapperHasActiveSiblingRoots(liveRuntimes, id, pid)
       );
 
-      // Strict registry read for sibling protection — soft [] after parse/readdir
-      // failure would tree-kill a shared wrapper hosting live roots (#1911 Opus).
       // Fail-closed only for Codex stop contexts; other flavors must not become
       // permanently un-archivable on a single corrupt runtime JSON (#1911 Major).
       const isCodexStopContext = (): boolean => {
         for (const [, session] of pidToTrackedSession) {
-          if (session.sharedSessions?.[sessionId]) return true
+          if (session.sharedSessions?.[sessionId]) return true;
         }
-        return false
-      }
+        return false;
+      };
 
       const readLiveRuntimesForStop = async () => {
         try {
@@ -1175,6 +1482,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
+          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
+            : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
             id,
             (sid, pid) => shouldSkipOrphanPid(liveRuntimes, protectedTrackedPids, sid, pid)
@@ -1266,7 +1576,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             );
             return await finishWithOrphanSweep('stopped');
           }
-          if (!(await killProcessTreeByPid(pid))) return 'still_alive';
+          const tracked = pidToTrackedSession.get(pid);
+          const logicalId = tracked?.happySessionId ?? pidToConfirmedSessionId.get(pid)
+            ?? persistedResumeProcesses.get(pid)?.confirmedSessionId ?? pidToRequestedSessionId.get(pid);
+          const flavor = tracked?.happySessionMetadataFromLocalWebhook?.flavor;
+          if (logicalId && (!flavor || getRewindStopPreparation(flavor) === 'prepare-lease')
+            && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
+          // Preparation can outlive the target generation. Recheck after that
+          // await before signalling a raw PID that the OS may have reused.
+          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+          if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
+          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          terminated.add(pid);
           rememberVerifiedExit(sessionId);
           return await finishWithOrphanSweep('stopped');
         }
@@ -1333,6 +1654,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             return await finishKeepWrapperDetach(pid);
           }
 
+          let treeTerminationVerified = false;
           if (session.startedBy === 'runner') {
             // Adopted post-restart sessions have no ChildProcess handle — still
             // tree-kill so agent grandchildren cannot outlive the wrapper.
@@ -1349,27 +1671,37 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (orphan === 'stopped') return 'stopped';
                 return 'unknown';
               }
-              const currentMarker = getProcessStartMarker(pid);
-              if (currentMarker === null || currentMarker !== persisted.processStartMarker) {
+              // Probe failure (null marker) is quarantined, not a confirmed
+              // mismatch — keep tracking and report still_alive (#360 P2).
+              const generation = probeRecoveredProcessGeneration(pid, persisted);
+              if (generation === 'quarantined') return 'still_alive';
+              if (generation === 'exited') {
                 logger.debug(
                   `[RUNNER RUN] Adopted PID ${pid} generation mismatch; dropping stale tracking for ${sessionId}`
                 );
-                pidToTrackedSession.delete(pid);
-                pidToRequestedSessionId.delete(pid);
-                pidToConfirmedSessionId.delete(pid);
-                if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
-                releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
+                discardStaleProcess(pid);
                 continue;
               }
             }
             try {
+              if (!await prepareSessionStop(sessionId, pid, persistedResumeProcesses.get(pid)?.processStartMarker)) return 'still_alive';
+              // Preparation can outlive the target generation (same recheck as
+              // the raw-PID path): never signal a dead or recycled PID.
+              if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+              const trackedMarker = persistedResumeProcesses.get(pid)?.processStartMarker;
+              if (trackedMarker && getProcessStartMarker(pid) !== trackedMarker) return 'unknown';
+              const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
+                logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
+              };
               const treeStopped = session.childProcess
-                ? await killProcessByChildProcess(session.childProcess)
-                : await killProcessTreeByPid(pid);
+                ? await killProcessByChildProcess(session.childProcess, false, reportStop, signalDeadlines.get(pid))
+                : await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid));
               if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
               }
+              treeTerminationVerified = true;
+              terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for runner-spawned session ${sessionId}`);
             } catch (error) {
               logger.debug(`[RUNNER RUN] Failed to kill session ${sessionId}:`, error);
@@ -1378,7 +1710,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           } else {
             // For externally started sessions, try to kill by PID
             try {
-              if (!(await killProcess(pid))) return 'still_alive';
+              if (!await prepareSessionStop(sessionId, pid)) return 'still_alive';
+              if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+              if (!(await killProcess(pid, false, signalDeadlines.get(pid)))) return 'still_alive';
+              terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for external session PID ${pid}`);
             } catch (error) {
               logger.debug(`[RUNNER RUN] Failed to kill external session PID ${pid}:`, error);
@@ -1393,10 +1728,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             spawnSession.markChildStopping(existingSessionId);
           }
           const deadline = Date.now() + 5_000;
-          while (isProcessAlive(pid) && Date.now() < deadline) {
+          // Full-tree termination already proved this generation exited. A
+          // second raw-PID probe can observe an unrelated, newly reused PID.
+          while (!treeTerminationVerified && isProcessAlive(pid) && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
           }
-          if (isProcessAlive(pid)) {
+          if (!treeTerminationVerified && isProcessAlive(pid)) {
             logger.debug(`[RUNNER RUN] Session ${sessionId} process ${pid} is still alive after stop request`);
             return 'still_alive';
           }
@@ -1457,7 +1794,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             );
             return decision;
           }
-          if (!(await killProcessTreeByPid(pid))) return 'still_alive';
+          if (!await prepareSessionStop(sessionId, pid, persisted.processStartMarker)) return 'still_alive';
+          // Preparation can outlive the target generation (same recheck as
+          // the raw-PID path): never signal a dead or recycled PID.
+          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+          if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
+          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
           rememberVerifiedExit(`PID-${pid}`);
@@ -1489,13 +1832,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
+          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
+            : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
             id,
             (sid, pid) => shouldSkipOrphanPid(liveRuntimes, protectedTrackedPids, sid, pid)
           ),
         });
         if (orphanStatus === 'still_alive') {
-          logger.debug(`[RUNNER RUN] Orphan argv reap still_alive for session ${sessionId} (scan_failed or kill left live PIDs)`);
+          logger.debug(`[RUNNER RUN] Orphan argv scan left live PIDs for session ${sessionId}`);
           return 'still_alive';
         }
         if (orphanStatus === 'stopped') {
@@ -1503,11 +1849,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           logger.debug(`[RUNNER RUN] Reaped argv-orphan PID(s) for session ${sessionId}`);
           return 'stopped';
         }
-        // No killable orphans: siblings may protect the wrapper, but that is
-        // not proof this root ended. Only an inactive registry binding (Codex
-        // KillSession ack) may claim stopped; otherwise stay unknown on retry.
-        if (sessionRuntimeHasActiveSiblings(liveRuntimes, sessionId) || protectedTrackedPids.size > 0) {
-          const binding = sessionRegistryBindingState(liveRuntimes, sessionId);
+        // An inactive binding confirms KillSession even for the last root,
+        // whose wrapper may still be finishing cleanup after tracking loss.
+        // Sibling protection alone remains insufficient proof of archival.
+        const binding = sessionRegistryBindingState(liveRuntimes, sessionId);
+        // Protected wrappers hosting only other sessions must not mask this
+        // session's verified exit, or reconcileCodexResume stays pending forever.
+        if (binding !== 'absent' || sessionRuntimeHasActiveSiblings(liveRuntimes, sessionId)
+            || (protectedTrackedPids.size > 0 && !hasVerifiedExit(sessionId))) {
           const decision = decideKeepWrapperArchive(binding);
           logger.debug(
             `[RUNNER RUN] Session ${sessionId}; shared siblings remain; archive=${decision}`
@@ -1531,8 +1880,40 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       return 'unknown';
     };
 
+    // Late RPC retries join the same operation, but every attempt records its
+    // own intentional PIDs and releases the ones this attempt did not
+    // terminate: a preserved shared wrapper or a child the stop left alive
+    // must not suppress its later real unexpected exit.
+    const stopSession = coalesceStopRequests(async (
+      sessionId: string,
+      opts?: { processStartMarker?: string }
+    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
+      const intentional = markIntentionalStop(sessionId);
+      const terminated = new Set<number>();
+      try {
+        return await attemptStopSession(sessionId, opts, terminated);
+      } finally {
+        for (const pid of intentional.marked) {
+          if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
+        }
+      }
+    });
+
+    // A reused PID invalidates a binding, not every runtime for that session.
+    const discardStaleProcess = (pid: number) => {
+      pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} generation changed before startup was confirmed`);
+      pidToTrackedSession.delete(pid);
+      pidToAwaiter.delete(pid);
+      pidToErrorAwaiter.delete(pid);
+      pidToRequestedSessionId.delete(pid);
+      pidToConfirmedSessionId.delete(pid);
+      if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
+      releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
+    };
+
     // Handle child process exit
     const onChildExited = (pid: number) => {
+      pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
       for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
       const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid);
@@ -1546,7 +1927,27 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         spawnSession.onChildExited(existingSessionId);
         existingSessionIdByChildPid.delete(pid);
       }
+      // Tell the hub this generation died, unless we killed it on purpose.
+      // The marker from the durable resume record outlives a dropped
+      // TrackedSession (webhook timeout), so a late exit still carries the
+      // generation the hub compares against.
+      const intentional = intentionallyStoppedPids.delete(pid);
+      const notices = buildChildExitNotices({
+        pid,
+        processStartMarker: persistedResumeProcesses.get(pid)?.processStartMarker,
+        tracked: session,
+        requestedSessionId,
+        confirmedSessionId,
+        existingSessionId
+      }, { time: Date.now(), intentional });
+      for (const notice of notices) reportChildExitToHub?.(notice);
       pidToTrackedSession.delete(pid);
+      for (const [sid, awaitingPid] of sessionIdAwaitingReady) {
+        if (awaitingPid === pid) {
+          sessionIdAwaitingReady.delete(sid);
+        }
+      }
+      pidToSpawnCompleter.delete(pid);
       pidToAwaiter.delete(pid);
       pidToErrorAwaiter.delete(pid);
       pidToRequestedSessionId.delete(pid);
@@ -1561,7 +1962,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       stopSession,
       spawnSession,
       requestShutdown: () => requestShutdown('hapi-cli'),
-      onHappySessionWebhook
+      onHappySessionWebhook,
+      onHappySessionReady
     });
 
     // Baseline mtime at runner-process start. Immutable: per Codex review #814
@@ -1603,7 +2005,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sharedCodexRuntime: true,
       pid: process.pid,
       httpPort: controlPort,
-      startTime: new Date().toLocaleString(),
+      startTime: new Date().toISOString(),
       startedWithCliVersion: packageJson.version,
       startedWithCliMtimeMs,
       startedWithApiUrl: configuration.apiUrl,
@@ -1633,31 +2035,64 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     logger.debug(`[RUNNER RUN] Workspace roots: ${workspaceRoots?.join(', ') ?? '(not set)'}`);
 
     // Get or create machine (with retry for transient connection errors)
-    const machine = await withRetry(
-      () => api.getOrCreateMachine({
-        machineId,
-        metadata: buildMachineMetadata({
-            workspaceRoots,
-            startedCliMtimeMs: startedWithCliMtimeMs,
-            asRunner: true,
+    let machine;
+    try {
+      machine = await withRetry(
+        () => api.getOrCreateMachine({
+          machineId,
+          machineTag,
+          runnerProof,
+          metadata: buildMachineMetadata({
+              workspaceRoots,
+              startedCliMtimeMs: startedWithCliMtimeMs,
+              asRunner: true,
+              versionHandoffDisabled: startedWithVersionHandoffDisabled,
+          }),
+          runnerState: initialRunnerState
         }),
-        runnerState: initialRunnerState
-      }),
-      {
-        maxAttempts: 60,
-        minDelay: 1000,
-        maxDelay: 30000,
-        shouldRetry: isRetryableConnectionError,
-        onRetry: (error, attempt, nextDelayMs) => {
-          const errorMsg = error instanceof Error ? error.message : String(error)
-          logger.debug(`[RUNNER RUN] Failed to register machine (attempt ${attempt}), retrying in ${nextDelayMs}ms: ${errorMsg}`)
+        {
+          maxAttempts: 60,
+          minDelay: 1000,
+          maxDelay: 30000,
+          shouldRetry: isRetryableConnectionError,
+          onRetry: (error, attempt, nextDelayMs) => {
+            const errorMsg = error instanceof Error ? error.message : String(error)
+            const line = `[RUNNER RUN] Failed to register machine (attempt ${attempt}), retrying in ${nextDelayMs}ms: ${errorMsg}`
+            if (attempt >= 3) {
+              logger.warn(line)
+            } else {
+              logger.debug(line)
+            }
+          }
         }
-      }
-    );
+      );
+    } catch (error) {
+      const { httpStatus, responseErrorText, message } = extractErrorInfo(error)
+      const detail = responseErrorText || message
+      console.error('')
+      console.error('FATAL: Runner failed to register machine with the hub.')
+      console.error(`  Machine ID: ${machineId}`)
+      console.error(`  Hub status: ${httpStatus ?? 'n/a'}`)
+      console.error(`  Detail: ${detail}`)
+      console.error('  Check that ~/.hapi/settings.json machineTag matches the hub machines.tag row.')
+      console.error('  Run `hapi doctor` for a registration probe. Do not wipe tag unless re-enrolling.')
+      console.error('')
+      throw error
+    }
     logger.debug(`[RUNNER RUN] Machine registered: ${machine.id}`);
+    // Legacy re-enroll can return a new id. Heartbeats rewrite fileState, so
+    // the persisted identity must match settings or the next start kills us.
+    if (machine.id !== fileState.startedWithMachineId) {
+      fileState.startedWithMachineId = machine.id
+      writeRunnerState(fileState)
+    }
 
     // Create realtime machine session
-    const apiMachine = api.machineSyncClient(machine, { workspaceRoots });
+    const apiMachine = api.machineSyncClient(machine, {
+      workspaceRoots,
+      machineTag,
+      runnerProof,
+    });
 
     // Set RPC handlers
     apiMachine.setRPCHandlers({
@@ -1666,8 +2101,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       requestShutdown: () => requestShutdown('hapi-app')
     });
 
-    // Connect to server
-    apiMachine.connect();
+    // hubReadyAt means RPCs are acknowledged, not merely that the socket
+    // connected. Handoff overlap retries registration (#288).
+    await apiMachine.connectUntilRpcReady()
+    fileState.hubReadyAt = Date.now()
+    writeRunnerState(fileState)
+    // Route unexpected child exits to the hub on the same machine socket.
+    reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,
@@ -1751,19 +2191,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
       ]);
+      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
+      // can block their acknowledgements even after tree shutdown is async.
+      const heartbeatTable = isWindows() && pidsToCheck.size
+        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
       for (const pid of pidsToCheck) {
-        if (!isProcessAlive(pid)) {
+        if (heartbeatTable === null) continue; // Failed query is not exit proof.
+        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid);
           continue;
         }
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
-          const generation = classifyRecoveredProcessGeneration(
-            true,
-            getProcessStartMarker(pid),
-            persisted.processStartMarker
-          );
+          const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
+          const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
           if (generation === 'exited') {
             logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
             onChildExited(pid);
@@ -1837,8 +2279,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // the child knows it is an authorized handoff and must NOT call
           // stopRunner() against us before writing its own state.
           // Codex review #814 [Major] on run.ts:892.
+          let replacement: ReturnType<typeof spawnHappyCLI> | null = null;
           try {
-            spawnHappyCLI(handoffArgv, {
+            replacement = spawnHappyCLI(handoffArgv, {
               detached: true,
               stdio: 'ignore',
               env: {
@@ -1868,9 +2311,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
           logger.debug(`[RUNNER RUN] Spawned replacement runner with argv: ${JSON.stringify(handoffArgv)}; released lock; waiting for handoff`);
 
-          const handoffOk = await waitForRunnerHandoff(process.pid, { timeoutMs: 30_000 });
+          // hubReadyAt is written only after RPC acks. Release our methods
+          // first or the child and this process wait on each other (#288).
+          apiMachine.releaseRpcOwnership();
+          // REST registration alone can take the 60s POST timeout. Reclaiming
+          // RPC ownership before that finishes deadlocks a still-live child.
+          // Child budget is one 60s machine POST plus 30s connect plus 30s RPC ack.
+          const handoffOk = await waitForRunnerHandoff(process.pid, { timeoutMs: 150_000 });
           if (!handoffOk) {
-            logger.debug(`[RUNNER RUN] Replacement runner did not register within 30s; attempting to re-acquire lock and stay alive to avoid leaving the machine offline.`);
+            const stopped = typeof replacement?.pid === 'number'
+              ? await killProcessTreeByPid(replacement.pid, true)
+              : true;
+            if (!stopped) {
+              // A live grandchild still owns the handoff. Rebinding the proof
+              // or the lock from here races that process.
+              logger.debug('[RUNNER RUN] Could not stop timed-out replacement; exiting');
+              clearInterval(restartOnStaleVersionAndHeartbeat);
+              process.exit(1);
+              return;
+            }
+            logger.debug(`[RUNNER RUN] Replacement runner did not register within 150s; attempting to re-acquire lock and stay alive to avoid leaving the machine offline.`);
             // Re-acquire the lock with a long window (the child has likely
             // either succeeded and we're seeing a stale state, or it gave
             // up - in either case the lock should be available shortly).
@@ -1889,6 +2349,25 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               return;
             }
             runnerLockHandle = reacquired;
+            try {
+              await apiMachine.rebindStoredRunnerProof();
+            } catch (error) {
+              // Child may already have replaced runner_proof_hash. Staying up
+              // with the old proof fails every later reconnect.
+              logger.debug('[RUNNER RUN] Failed to restore parent runner proof after failed handoff; exiting', error);
+              clearInterval(restartOnStaleVersionAndHeartbeat);
+              process.exit(1);
+              return;
+            }
+            apiMachine.restoreRpcOwnership();
+            // The child may have replaced runner.state.json with its own pid.
+            // The next heartbeat treats a foreign pid as a takeover and shuts
+            // this process down. Put our snapshot back first.
+            try {
+              writeRunnerState(fileState);
+            } catch (error) {
+              logger.debug('[RUNNER RUN] Failed to restore parent runner state after failed handoff', error);
+            }
             deferHandoffRetry();
             return;
           }
@@ -1987,11 +2466,13 @@ export function buildCliArgs(
             ? 'opencode'
             : agent === 'dsh'
               ? 'dsh'
-              : agent === 'pi'
-                ? 'pi'
-                : agent === 'agy'
-                  ? 'agy'
-                  : 'claude';
+              : agent === 'museai'
+                ? 'museai'
+                : agent === 'pi'
+                  ? 'pi'
+                  : agent === 'agy'
+                    ? 'agy'
+                    : 'claude';
   const args = [agentCommand];
   if (options.resumeSessionId) {
     if (agent === 'codex') {
@@ -2011,6 +2492,11 @@ export function buildCliArgs(
   if (options.forkSession && agentCommand === 'claude') {
     args.push('--fork-session');
   }
+  // Fork at a message / rewind: native resume-time truncation (v2.1.223+).
+  // resume-session-at alone truncates unconditionally.
+  if (agentCommand === 'claude' && options.resumeSessionAt) {
+    args.push('--resume-session-at', options.resumeSessionAt);
+  }
   const startingMode = options.startingMode || 'remote';
   // Codex shares one engine; Runner owns the wrapper, not a remote mode.
   if (agent !== 'codex') args.push('--hapi-starting-mode', startingMode);
@@ -2020,7 +2506,7 @@ export function buildCliArgs(
   // different operations — never collapse them (#1911 Opus Critical + Codex Major).
   // Local HTTP non-UUID sessionId stays on --hapi-session-id (reap-only; create
   // ignores non-UUID reserved ids). A UUID sessionId must NOT stamp adopt — that
-  // would 404/409 against a non-stub row (#1911 Opus Major @ 09141964c).
+  // would 404/409 against a non-stub row (#1911 Opus Major).
   const hubUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (options.existingSessionId) {
     args.push('--existing-session-id', options.existingSessionId);
@@ -2032,7 +2518,7 @@ export function buildCliArgs(
   if (options.model) {
     args.push('--model', options.model);
   }
-  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy')) {
+  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy' || agent === 'kimi' || agent === 'copilot')) {
     args.push('--effort', options.effort);
   }
   if (options.modelReasoningEffort && (agent === 'codex' || agent === 'opencode')) {
@@ -2047,9 +2533,12 @@ export function buildCliArgs(
   if (options.copilotAgentMode && options.copilotAgentMode !== 'interactive' && agent === 'copilot') {
     args.push('--copilot-agent-mode', options.copilotAgentMode);
   }
+  if (options.museaiMode && agent === 'museai') {
+    args.push('--museai-mode', options.museaiMode);
+  }
   // Pi RPC mode has no permission switching; never pass these flags to it
   // (the Pi parser rejects --permission-mode and ignores --yolo).
-  if (agent !== 'pi' && agent !== 'dsh') {
+  if (agent !== 'pi') {
     if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
       args.push('--permission-mode', options.permissionMode);
     } else if (yolo) {
