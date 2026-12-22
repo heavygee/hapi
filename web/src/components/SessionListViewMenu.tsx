@@ -323,14 +323,6 @@ export function SessionListViewMenu(props: {
                                     onSelect={() => props.onWorkingChange?.(!props.workingOnly)}
                                 />
                             ) : null}
-                            {props.onBlockedChange ? (
-                                <MenuRow
-                                    role="menuitemcheckbox"
-                                    label={t('sessions.view.blocked')}
-                                    checked={props.blockedOnly}
-                                    onSelect={() => props.onBlockedChange?.(!props.blockedOnly)}
-                                />
-                            ) : null}
                             {props.onScratchlistChange ? (
                                 <MenuRow
                                     role="menuitemcheckbox"

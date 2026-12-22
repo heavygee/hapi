@@ -5266,7 +5266,7 @@ export function SessionList(props: {
             // effect does not rerun and focus would otherwise stay on body.
             if (revealId !== target.sessionId) {
                 const row = scrollContainerRef.current?.querySelector<HTMLElement>(
-                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                    `[data-session-id="${CSS.escape(target.sessionId)}"]`
                 )
                 if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
                     row.focus({ preventScroll: true })
@@ -5300,7 +5300,7 @@ export function SessionList(props: {
             // open, the same way the generic fallback below finds a row.
             if (revealId !== target.sessionId) {
                 const row = scrollContainerRef.current?.querySelector<HTMLElement>(
-                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                    `[data-session-id="${CSS.escape(target.sessionId)}"]`
                 )
                 if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
                     row.focus({ preventScroll: true })
