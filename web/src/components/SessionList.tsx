@@ -3499,6 +3499,16 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
+            {dissolveOpen && groupMembers ? (
+                <DissolveGroupDialog
+                    leader={s}
+                    members={groupMembers}
+                    leaderTitle={sessionName}
+                    api={api}
+                    onClose={() => setDissolveOpen(false)}
+                />
+            ) : null}
+
             {/* Per-row delete state is gone: the list owns `deleteTarget` and the
                 row raises props.onRequestDelete, with one DeleteSessionDialog
                 rendered at list level (which also guards a running attached job). */}
@@ -4520,8 +4530,8 @@ export function SessionList(props: {
                     // last-message order for ties, whatever the list view says.
                     hasTextQuery ? undefined : listView
             )
-            if (searchScoreIndex && hasTextQuery) {
-                return rankSessionGroupsBySearchRelevance(grouped, searchScoreIndex)
+            if (rowSearchScoreIndex && hasTextQuery) {
+                return rankSessionGroupsBySearchRelevance(grouped, rowSearchScoreIndex)
             }
             return grouped
         },
@@ -4546,10 +4556,10 @@ export function SessionList(props: {
 
     const allDirectoryGroups = useMemo(
         () => groupSessionsByDirectory(
-            machineFilteredSessions.filter((session) => !session.globalPinned),
+            topLevelSessions.filter((session) => !session.globalPinned),
             listView
         ),
-        [machineFilteredSessions, listView]
+        [topLevelSessions, listView]
     )
     const actionOnlyGroups = useMemo(() => {
         // Under the blocked lens the operator asked for blocked rows and
@@ -4593,6 +4603,10 @@ export function SessionList(props: {
     const [filterMemberListOverrides, setFilterMemberListOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
+    useEffect(() => {
+        if (isFiltering) return
+        setFilterMemberListOverrides(prev => prev.size === 0 ? prev : new Map())
+    }, [isFiltering])
     const savedFolds = useMemo(() => readClosedProjects(foldKey), [foldKey, foldRevision])
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
@@ -4681,11 +4695,15 @@ export function SessionList(props: {
         if (listView.status === 'archived') return false
         // Unread-only would otherwise fold unread rows into quiet collapsed groups.
         if (listView.unreadOnly) return false
-        const hasSelectedSession = selectedSessionId
-            ? group.sessions.some(session => session.id === selectedSessionId)
+        const hasSelectedSession = folderSelectedId
+            ? group.sessions.some(session => session.id === folderSelectedId)
             : false
+        // An active member keeps the folder open, as its own row did.
+        const hasActiveMember = group.sessions.some(session =>
+            groupMembersByLeader.get(session.id)?.some(member => member.active) ?? false
+        )
         // Project pins should stay findable after reload (upstream #1115).
-        return !group.hasActiveSession && !group.hasPinnedSession && !hasSelectedSession
+        return !group.hasActiveSession && !hasActiveMember && !group.hasPinnedSession && !hasSelectedSession
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
@@ -5000,6 +5018,8 @@ export function SessionList(props: {
             lastSeenVersion={lastSeenVersion}
             getBoardMatchForIssue={props.getBoardMatchForIssue}
             onOpenBoardItem={props.onOpenBoardItem}
+            projectLabel={labels?.projectLabel}
+            machineLabel={labels?.machineLabel}
             showStoppedTime={stoppedTimeShown}
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
