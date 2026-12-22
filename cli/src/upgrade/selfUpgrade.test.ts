@@ -596,6 +596,14 @@ describe('shouldAttemptInstalledCliMtimeHandoff', () => {
             nextHandoffAttemptAt: 5_000,
         })).toBe(false)
     })
+
+    it('is consumed by the runner heartbeat mtime gate', async () => {
+        const { readFileSync } = await import('node:fs')
+        const { fileURLToPath } = await import('node:url')
+        const runTs = readFileSync(fileURLToPath(new URL('../runner/run.ts', import.meta.url)), 'utf8')
+        expect(runTs).toContain('shouldAttemptInstalledCliMtimeHandoff')
+        expect(runTs).toContain('isRunnerSelfUpgradeInFlight')
+    })
 })
 
 describe('waitForChildSpawn', () => {

@@ -274,9 +274,20 @@ export function soupTipToUpgradeOffer(
 }
 
 /** Disk name for the upgrade-artifacts mirror of a soup tip binary. */
-export function soupFleetMirrorFileName(tag: string, platform: string, arch: string): string {
+export function soupFleetMirrorFileName(
+    tag: string,
+    platform: string,
+    arch: string,
+    sha256: string,
+): string {
     const dir = soupPlatformDir(platform, arch)
-    return `${tag}-${dir}`
+    const digest = sha256.trim().toLowerCase()
+    if (!/^[a-f0-9]{64}$/.test(digest)) {
+        throw new Error(`Invalid soup mirror digest for ${tag}`)
+    }
+    // Digest suffix keeps same-tag refreshes from overwriting previously
+    // offered bytes that digest-pinned downloads still resolve via sha256.
+    return `${tag}-${dir}-${digest.slice(0, 16)}`
 }
 
 /**
@@ -298,7 +309,12 @@ export function ensureSoupCliArtifact(options: {
     const { entry, absolutePath } = found
     const dir = join(options.dataDir, 'upgrade-artifacts')
     mkdirSync(dir, { recursive: true })
-    const outName = soupFleetMirrorFileName(options.tip.tag, options.platform, options.arch)
+    const outName = soupFleetMirrorFileName(
+        options.tip.tag,
+        options.platform,
+        options.arch,
+        entry.sha256,
+    )
     const outPath = join(dir, outName)
     const metaPath = `${outPath}.json`
 

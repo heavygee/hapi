@@ -511,6 +511,8 @@ export class SyncEngine {
         >
     >()
     private readonly fleetUpgradeAttemptAt = new Map<string, number>()
+    /** Last time a scheduled apply got runner status `started` (handoff still in flight). */
+    private readonly fleetUpgradeStartedAt = new Map<string, number>()
     private lastAutoUpgradeOfferKey: string | null = null
     private static readonly FLEET_UPGRADE_COOLDOWN_MS = 15 * 60_000
     private readonly getUpgradeOffer: ((platform?: string, arch?: string) => HubUpgradeOffer) | null
@@ -3077,6 +3079,7 @@ export class SyncEngine {
         const key = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
         if (this.lastAutoUpgradeOfferKey !== null && this.lastAutoUpgradeOfferKey !== key) {
             this.fleetUpgradeAttemptAt.clear()
+            this.fleetUpgradeStartedAt.clear()
             console.warn('[fleet-upgrade] target moved; cleared auto cooldown', {
                 from: this.lastAutoUpgradeOfferKey,
                 to: key,
@@ -3139,6 +3142,9 @@ export class SyncEngine {
             machine.metadata.cliArtifactGeneration,
         )
         const tipKey = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
+        if (!trailing) {
+            this.fleetUpgradeStartedAt.delete(machineId)
+        }
         const nowMs = Date.now()
         const workingIds = this.listWorkingSessionIdsOnMachine(machineId, machine.namespace)
         const isWorking = workingIds.length > 0
@@ -3156,6 +3162,21 @@ export class SyncEngine {
                 nowMs,
                 isWorking,
                 apply: async ({ bypassIdleGate, phase, reason }) => {
+                    // `started` leaves the machine trailing until the replacement
+                    // reports current. Do not re-RPC or abort while that handoff
+                    // is still inside the attempt window — including A6.5 force,
+                    // which ignores schedule cooldown.
+                    const startedAt = this.fleetUpgradeStartedAt.get(machineId) ?? 0
+                    if (
+                        startedAt > 0
+                        && nowMs - startedAt < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS
+                    ) {
+                        return {
+                            ok: false,
+                            transient: true,
+                            message: 'upgrade started; waiting for replacement to report current',
+                        }
+                    }
                     if (!options?.bypassCooldown) {
                         const last = this.fleetUpgradeAttemptAt.get(machineId) ?? 0
                         if (nowMs - last < SyncEngine.FLEET_UPGRADE_COOLDOWN_MS && phase !== 'force') {
@@ -3185,10 +3206,18 @@ export class SyncEngine {
                             `${host}: ${result.message}`,
                         )
                     }
-                    // Layer B: after a successful scheduled runner apply, tick the
+                    // `started` means the runner accepted the offer and is still
+                    // installing/handing off. Treating that as apply-ok cleared
+                    // trailing currency before the replacement reported current.
+                    const started = result.type === 'success'
+                        && result.response.status === 'started'
+                    if (started) {
+                        this.fleetUpgradeStartedAt.set(machineId, Date.now())
+                    }
+                    // Layer B: after a verified scheduled runner apply, tick the
                     // hub-local scheduler (WORKING / notice / cooldown / force) —
                     // never call armHubLayerBApply() directly (#360 P1).
-                    if (result.type === 'success') {
+                    if (result.type === 'success' && !started) {
                         try {
                             await tickHubLocalLayerBSchedule(Date.now(), {
                                 isWorking: this.hasAnyWorkingSessions(),
@@ -3201,11 +3230,12 @@ export class SyncEngine {
                         }
                     }
                     return {
-                        ok: result.type === 'success',
+                        ok: result.type === 'success' && !started,
+                        pending: started,
                         // upgrade_unavailable must not start abort cooldown —
                         // keepalive retries after runner re-registers RPC (#292).
                         transient: result.type === 'error' && result.code === 'upgrade_unavailable',
-                        message: result.type === 'success' ? result.message : result.message,
+                        message: result.message,
                     }
                 },
             })

@@ -305,6 +305,14 @@ describe('runnerArtifactCompileFeatures', () => {
         ])
         expect(runnerArtifactCompileFeatures('win32', 'x64')).toContain(HAPI_RUNNER_ONLY_FEATURE)
     })
+
+    it('hub embeddedAssets gates the generated import on HAPI_RUNNER_ONLY', async () => {
+        const { readFileSync } = await import('node:fs')
+        const { fileURLToPath } = await import('node:url')
+        const src = readFileSync(fileURLToPath(new URL('../web/embeddedAssets.ts', import.meta.url)), 'utf8')
+        expect(src).toContain("feature('HAPI_RUNNER_ONLY')")
+        expect(src).toMatch(/if\s*\(\s*feature\('HAPI_RUNNER_ONLY'\)\s*\)/)
+    })
 })
 
 describe('fingerprintArtifactInputs / isArtifactCacheFresh', () => {

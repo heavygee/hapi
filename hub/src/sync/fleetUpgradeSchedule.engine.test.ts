@@ -13,6 +13,7 @@ import {
     setFleetUpgradePolicy,
 } from '../upgrade/fleetUpgradePolicy'
 import {
+    getFleetUpgradeCurrency,
     initFleetUpgradeCurrency,
     resetFleetUpgradeCurrencyForTests,
 } from '../upgrade/fleetUpgradeCurrency'
@@ -236,6 +237,58 @@ describe('SyncEngine A6.5 schedule wiring', () => {
             expect(isFleetUpgradeDrainArmed()).toBe(false)
         } finally {
             engine.stop()
+        }
+    })
+
+    it('NEGATIVE: started RPC must not clear trailing currency before replacement reports current', async () => {
+        await setFleetUpgradePolicy('auto')
+        const prevIdle = process.env.HAPI_FLEET_UPGRADE_IDLE_MS
+        const prevNotice = process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
+        process.env.HAPI_FLEET_UPGRADE_IDLE_MS = '0'
+        process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = '0'
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => offer },
+        )
+        try {
+            const runnerSelfUpgrade = mock(async () => ({
+                status: 'started', message: 'ok', channel: 'npm',
+            }))
+            ;(engine as any).rpcGateway.runnerSelfUpgrade = runnerSelfUpgrade
+            engine.getOrCreateMachine('m-started', {
+                host: 'box', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['runner-self-upgrade'],
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'm-started')
+            engine.handleMachineAlive({ machineId: 'm-started', time: Date.now() })
+            const deadline = Date.now() + 500
+            while (runnerSelfUpgrade.mock.calls.length === 0 && Date.now() < deadline) {
+                await Bun.sleep(10)
+            }
+            expect(runnerSelfUpgrade).toHaveBeenCalled()
+            // Apply is fire-and-forget from handleMachineAlive; wait until the
+            // schedule tick finishes clearing-or-keeping currency.
+            await Bun.sleep(200)
+            const row = getFleetUpgradeCurrency('m-started')
+            expect(row).not.toBeNull()
+            expect(row?.newerAvailableSinceMs).toBeGreaterThan(0)
+            engine.handleMachineAlive({ machineId: 'm-started', time: Date.now() })
+            await Bun.sleep(80)
+            expect(runnerSelfUpgrade.mock.calls.length).toBe(1)
+            expect(getFleetUpgradeCurrency('m-started')).not.toBeNull()
+            // Legacy attempt cooldown after started must not abort the A6.5 clock.
+            expect(getFleetUpgradeCurrency('m-started')?.cooldownUntilMs ?? null).toBeNull()
+        } finally {
+            engine.stop()
+            if (prevIdle === undefined) delete process.env.HAPI_FLEET_UPGRADE_IDLE_MS
+            else process.env.HAPI_FLEET_UPGRADE_IDLE_MS = prevIdle
+            if (prevNotice === undefined) delete process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
+            else process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = prevNotice
         }
     })
 

@@ -629,8 +629,16 @@ do_finalize() {
     db="$(resolve_db_path)"
 
     if ! supervisor_stop; then
+        # armHubLayerBApply already put the candidate on INSTALL_BIN. A failed
+        # stop leaves the old process running; restore previous bytes so the
+        # next start does not boot the unapplied candidate.
         echo "ERROR: supervisor stop failed; refusing upgrade" >&2
-        notify upgrade-rollback "stop failed before snapshot" cooldown
+        if ! restore_previous; then
+            notify upgrade-rollback "stop failed before snapshot; previous restore also failed — left candidate on disk" cooldown
+            currency_cooldown
+            exit 1
+        fi
+        notify upgrade-rollback "stop failed before snapshot; restored previous binary" cooldown
         currency_cooldown
         exit 1
     fi

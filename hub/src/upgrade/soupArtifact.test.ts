@@ -19,6 +19,7 @@ import {
     soupTipToUpgradeOffer,
     isSoupTipOffer,
 } from './soupArtifact'
+import { findArtifactMetaBySha256 } from './cliArtifact'
 
 function writeTipFixture(root: string, tag: string, tipSha: string): string {
     const tipDir = join(root, tag)
@@ -298,6 +299,49 @@ describe('ensureSoupCliArtifact', () => {
             const onDisk = createHash('sha256').update(readFileSync(repaired.path)).digest('hex')
             expect(onDisk).toBe(found.entry.sha256.toLowerCase())
             expect(readFileSync(repaired.path, 'utf8')).toContain('soup-binary-')
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+            rmSync(dataDir, { recursive: true, force: true })
+        }
+    })
+
+    it('retains same-tag soup mirrors under digest-addressed paths', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-soup-digest-mirror-'))
+        const dataDir = mkdtempSync(join(tmpdir(), 'hapi-data-digest-mirror-'))
+        try {
+            const tag = 'hapi-soup-v2026.12.22-same-tag'
+            const tipDir = writeTipFixture(root, tag, 'same0000000001')
+            writeFileSync(join(root, 'latest-tag.txt'), `${tag}\n`)
+            const firstTip = readPublishedSoupTip(root)!
+            const first = ensureSoupCliArtifact({
+                tip: firstTip,
+                platform: 'linux',
+                arch: 'x64',
+                dataDir,
+            })
+            const firstBytes = readFileSync(first.path)
+
+            const nextBytes = `soup-binary-${tag}-gen2`
+            const nextSha = createHash('sha256').update(nextBytes).digest('hex')
+            writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), nextBytes)
+            const manifest = JSON.parse(readFileSync(join(tipDir, 'manifest.json'), 'utf8')) as {
+                binaries: Array<{ sha256: string; sizeBytes: number }>
+            }
+            manifest.binaries[0]!.sha256 = nextSha
+            manifest.binaries[0]!.sizeBytes = nextBytes.length
+            writeFileSync(join(tipDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+
+            const secondTip = readPublishedSoupTip(root)!
+            const second = ensureSoupCliArtifact({
+                tip: secondTip,
+                platform: 'linux',
+                arch: 'x64',
+                dataDir,
+            })
+            expect(second.path).not.toBe(first.path)
+            expect(readFileSync(first.path).equals(firstBytes)).toBe(true)
+            expect(findArtifactMetaBySha256(first.sha256, dataDir)?.path).toBe(first.path)
+            expect(findArtifactMetaBySha256(second.sha256, dataDir)?.path).toBe(second.path)
         } finally {
             rmSync(root, { recursive: true, force: true })
             rmSync(dataDir, { recursive: true, force: true })

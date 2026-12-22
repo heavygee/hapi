@@ -378,6 +378,19 @@ else
 fi
 rm -rf "$sim"
 
+# Initial stop failure must restore the candidate binary already put in place.
+if awk '
+    /supervisor stop failed; refusing upgrade/ { hit=1 }
+    hit && /restore_previous/ { found=1 }
+    hit && /exit 1/ { exit }
+    END { exit found ? 0 : 1 }
+' "$LAUNCHER"; then
+    echo "ok - initial stop failure restores previous binary"
+else
+    echo "not ok - initial stop failure restores previous binary"
+    fail=1
+fi
+
 if [[ "$fail" -ne 0 ]]; then
     echo "FAILED"
     exit 1
