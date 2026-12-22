@@ -1,3 +1,7 @@
+import {
+    findLiveProjectHapiMcpMailboxSession,
+    resolveCursorSpawnSessionType,
+} from './cursorMcpOverlay';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
@@ -772,5 +776,48 @@ describe('installCursorMcpOverlay', () => {
         expect(after.mcpServers[serverId]).toBeUndefined();
         expect(after.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toEqual(prior);
         expect(after.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
+    });
+
+    it('findLiveProjectHapiMcpMailboxSession reports the holding session', () => {
+        const cwd = makeProjectDir();
+        installCursorMcpOverlay(cwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:1111/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        });
+        expect(findLiveProjectHapiMcpMailboxSession(cwd, {
+            mcpConfigDir: join(cwd, '.cursor'),
+        })).toBe('session-a');
+    });
+
+    it('resolveCursorSpawnSessionType escalates simple→worktree when mailbox is held', () => {
+        expect(resolveCursorSpawnSessionType(
+            'cursor',
+            'simple',
+            '/tmp/project',
+            () => 'session-a',
+        )).toBe('worktree');
+        expect(resolveCursorSpawnSessionType(
+            'cursor',
+            'simple',
+            '/tmp/project',
+            () => null,
+        )).toBe('simple');
+        expect(resolveCursorSpawnSessionType(
+            'claude',
+            'simple',
+            '/tmp/project',
+            () => 'session-a',
+        )).toBe('simple');
+        expect(resolveCursorSpawnSessionType(
+            'cursor',
+            'worktree',
+            '/tmp/project',
+            () => 'session-a',
+        )).toBe('worktree');
     });
 });
