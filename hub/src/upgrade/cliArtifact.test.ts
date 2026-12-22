@@ -313,6 +313,39 @@ describe('runnerArtifactCompileFeatures', () => {
         expect(src).toContain("feature('HAPI_RUNNER_ONLY')")
         expect(src).toMatch(/if\s*\(\s*feature\('HAPI_RUNNER_ONLY'\)\s*\)/)
     })
+
+    it('HAPI_RUNNER_ONLY bun build DCEs hub embeddedAssets.generated when the manifest is absent', async () => {
+        const { existsSync, mkdtempSync, rmSync } = await import('node:fs')
+        const { tmpdir } = await import('node:os')
+        const { join } = await import('node:path')
+        const { fileURLToPath } = await import('node:url')
+        const entry = fileURLToPath(new URL('../web/embeddedAssets.ts', import.meta.url))
+        const generated = fileURLToPath(new URL('../web/embeddedAssets.generated.ts', import.meta.url))
+        const hidden = `${generated}.dce-hidden`
+        const { renameSync } = await import('node:fs')
+        const hadGenerated = existsSync(generated)
+        if (hadGenerated) {
+            renameSync(generated, hidden)
+        }
+        const outdir = mkdtempSync(join(tmpdir(), 'hapi-runner-only-dce-'))
+        try {
+            const proc = Bun.spawn([
+                'bun', 'build', entry,
+                '--feature=HAPI_RUNNER_ONLY',
+                `--outdir=${outdir}`,
+            ], { stdout: 'pipe', stderr: 'pipe' })
+            const [stderr, exitCode] = await Promise.all([
+                new Response(proc.stderr).text(),
+                proc.exited,
+            ])
+            expect(exitCode, stderr).toBe(0)
+        } finally {
+            rmSync(outdir, { recursive: true, force: true })
+            if (hadGenerated && existsSync(hidden)) {
+                renameSync(hidden, generated)
+            }
+        }
+    })
 })
 
 describe('fingerprintArtifactInputs / isArtifactCacheFresh', () => {

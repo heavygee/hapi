@@ -11,13 +11,14 @@ export async function loadEmbeddedAssetMap(): Promise<Map<string, EmbeddedWebAss
     }
 
     // Runner compiles pass --feature=HAPI_RUNNER_ONLY so this import is DCE'd.
-    // `feature()` must stay in an if/ternary or Bun will not dead-code-eliminate.
+    // The dynamic import MUST live on the eliminated branch: Bun does not drop
+    // a follow-on import after an early return from the feature() if.
     if (feature('HAPI_RUNNER_ONLY')) {
         embeddedAssetMap = new Map();
         return embeddedAssetMap;
+    } else {
+        const { embeddedAssets } = await import('./embeddedAssets.generated');
+        embeddedAssetMap = new Map(embeddedAssets.map((asset) => [asset.path, asset]));
+        return embeddedAssetMap;
     }
-
-    const { embeddedAssets } = await import('./embeddedAssets.generated');
-    embeddedAssetMap = new Map(embeddedAssets.map((asset) => [asset.path, asset]));
-    return embeddedAssetMap;
 }
