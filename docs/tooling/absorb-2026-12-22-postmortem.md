@@ -74,6 +74,47 @@ It exists only once the layer and heals compose. Therefore:
 
 Fixed as heals [130] (rewind fields) and [131] (`agentDirectories` row).
 
+### 2f. Silent excision: the deletion nobody is ever asked about
+
+**Added 2026-12-22 12:40Z, after the promote — it refines §2b and corrects an assumption made
+elsewhere in this document.**
+
+`SessionList.groups.test.tsx` (§1, §2b) kept resurfacing as a **modify/delete** conflict, so a
+human was asked every remat and kept answering "delete". That at least *asked*. The sharper
+variant does not:
+
+```
+merge-base (c89d36aed)  web/src/lib/chatShortcuts.ts   PRESENT
+driver tip 3c9d7f734                                   ABSENT
+--full-history --diff-filter=D                         NO COMMIT deletes it
+```
+
+> Because origin/main never **modified** `chatShortcuts.ts`, git saw base=present /
+> ours=deleted / theirs=unchanged and **silently kept our deletion**. No conflict, no re-add,
+> no prompt.
+
+**A modify/delete conflict only surfaces when the other side touches the file. A file the other
+side leaves alone stays deleted forever and nothing ever asks.** So the comforting assumption —
+"a silent drop will re-present itself at the next absorb" — holds *only for files upstream is
+actively editing*. For anything upstream has finished with, the drop is permanent and mute.
+
+Scope here is not one file: **11 consumer files plus the module**, i.e. upstream's entire
+configurable chat-shortcuts feature, absent from the serving tree. The soup carries its own
+narrower `composerDictateShortcut.ts` instead.
+
+**Why every gate missed it, including mine.** The soup dropped the module *and* all 11
+consumers' references, so the tree is **self-consistent without the feature** — no dangling
+import, nothing to typecheck against, no test to fail. That is the exact inverse of the
+dead-menu-item and dead-`#1856`-catch cases in §3: those left a consumer with no producer and
+were therefore detectable. This left neither half, and a self-consistent absence is invisible to
+every check that works by finding inconsistency.
+
+`config/soup-excision-allow.txt` has **0 entries**, so nothing records it as sanctioned.
+`hapi-soup-excision-check.sh` — written for precisely this class — reported "4 excised item(s)"
+on this compose and the promote proceeded. **Determine whether `chatShortcuts` is among those 4
+before trusting that check again: a census whose number nobody acts on is not a gate.** Tracked
+as [#420](https://github.com/heavygee/hapi/issues/420).
+
 **Related latent hole, deliberately not fixed:** `shared/src/agentConfig.ts:87` builds the
 same kind of table with `as Record<AgentFlavor, …>` — a **cast**, which silences
 exhaustiveness instead of enforcing it. It compiles clean today while museai would resolve
