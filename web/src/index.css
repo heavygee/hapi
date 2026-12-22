@@ -681,6 +681,37 @@ html:has(.chat-scroll-y) #root {
     padding-left: 8px;
 }
 
+/*
+ * Open-session position mark on the left scrollbar gutter.
+ * Visual-only: a tiny hover target for the native title tooltip, not a jump
+ * button — the scrollbar beside it stays the seek surface. Sits in the
+ * outer 3px of the 10px rail so it never hides under the thumb (left 3px, 4px
+ * wide). Sibling of the scroll container inside the relative session-list
+ * shell, so `top` maps onto the visible rail.
+ *
+ * RESTORED 2026-12-22 (fork-only). Upstream merged this as tiann/hapi#1733,
+ * then removed it 9 days later in a6f8639ad (#2643) in favour of highlighting
+ * the open session's ROW. Those are not substitutes: the row highlight tells
+ * you which VISIBLE row is open; this mark tells you WHERE the open session is
+ * when it is scrolled off screen, which is the case it exists for. #2643's
+ * removal landed in this file only — the JSX, locale key and test survived the
+ * absorb — so the mark rendered as an unstyled, invisible <span>. Keep the
+ * aria-current row highlight below as well; they are complementary.
+ */
+.session-list-open-tick {
+    position: absolute;
+    left: 0;
+    z-index: 10;
+    width: 3px;
+    height: 6px;
+    margin-top: -3px;
+    pointer-events: auto;
+    border-radius: 1px;
+    background: var(--app-link);
+    opacity: 0.9;
+    box-shadow: 0 0 0 1px var(--app-bg);
+}
+
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on
