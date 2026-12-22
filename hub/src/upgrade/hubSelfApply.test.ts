@@ -23,8 +23,15 @@ describe('parseExecStartBin / soup-primary detection', () => {
         expect(parseExecStartBin(raw)).toBe('/home/x/.local/bin/hapi')
     })
 
+    it('parses soup hub bash ExecStart as the shell path (caller must not treat it as install bin)', () => {
+        const raw =
+            '{ path=/bin/bash ; argv[]=/bin/bash -lc exec -a hapi-hub-oos /home/x/.bun/bin/bun run src/index.ts ; ignore_errors=no }'
+        expect(parseExecStartBin(raw)).toBe('/bin/bash')
+    })
+
     it('detects soup-primary entrypoints (Layer B skip)', () => {
         expect(isSoupPrimaryExecPath('/home/x/coding/hapi/driver/cli/...')).toBe(true)
+        expect(isSoupPrimaryExecPath('/home/x/coding/hapi/active/hub')).toBe(true)
         expect(isSoupPrimaryExecPath('/usr/local/bin/hapi-runner-from-active')).toBe(true)
         expect(isSoupPrimaryExecPath('/home/x/.local/bin/hapi')).toBe(false)
     })

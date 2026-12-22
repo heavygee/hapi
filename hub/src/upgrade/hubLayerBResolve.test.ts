@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
     resolveDefaultHubInstallBin,
+    resolveDefaultLayerBHubUnit,
     resolveLayerBSystemdScope,
     layerBSystemctlArgv,
 } from './hubLayerBRuntime'
@@ -72,5 +73,58 @@ describe('resolveDefaultHubInstallBin', () => {
                 exists: (p) => p === '/opt/hapi/hapi',
             },
         )).toBe('/opt/hapi/hapi')
+    })
+
+    it('does not treat bash ExecStart as the install binary; uses soup WorkingDirectory', () => {
+        expect(resolveDefaultHubInstallBin(
+            {},
+            {
+                scope: 'system',
+                hubUnit: 'hapi-hub-oos.service',
+                readExecStart: () => '/bin/bash',
+                readWorkingDirectory: () => '/home/x/coding/hapi/driver/hub',
+                exists: () => true,
+            },
+        )).toBe('/home/x/coding/hapi/driver/hub')
+    })
+
+    it('does not fall through to /opt/hapi/hapi when ExecStart is bash', () => {
+        expect(resolveDefaultHubInstallBin(
+            {},
+            {
+                scope: 'system',
+                hubUnit: 'hapi-hub-oos.service',
+                readExecStart: () => '/bin/bash',
+                readWorkingDirectory: () => null,
+                exists: (p) => p === '/opt/hapi/hapi' || p === '/bin/bash',
+            },
+        )).not.toBe('/opt/hapi/hapi')
+    })
+})
+
+describe('resolveDefaultLayerBHubUnit', () => {
+    it('honors HAPI_LAYER_B_HUB_UNIT without probing', () => {
+        expect(resolveDefaultLayerBHubUnit(
+            { HAPI_LAYER_B_HUB_UNIT: 'custom-hub.service' },
+            { probe: () => { throw new Error('should not probe') } },
+        )).toBe('custom-hub.service')
+    })
+
+    it('prefers a loaded hapi-hub-oos.service over default hapi-hub.service', () => {
+        expect(resolveDefaultLayerBHubUnit(
+            {},
+            {
+                probe: (_argv, unit) => (unit === 'hapi-hub-oos.service' ? 'loaded' : 'not-found'),
+            },
+        )).toBe('hapi-hub-oos.service')
+    })
+
+    it('keeps hapi-hub.service when the soup unit is not loaded', () => {
+        expect(resolveDefaultLayerBHubUnit(
+            {},
+            {
+                probe: (_argv, unit) => (unit === 'hapi-hub.service' ? 'loaded' : 'not-found'),
+            },
+        )).toBe('hapi-hub.service')
     })
 })

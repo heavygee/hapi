@@ -12,7 +12,7 @@
 
 | Profile | Units | Host type |
 |---------|-------|-----------|
-| `primary-soup` | `hapi-hub-oos.service`, `hapi-runner-oos.service` | oos-linux soup kitchen (bun driver under `~/coding/hapi/active`) |
+| `primary-soup` | `hapi-hub-oos.service`, `hapi-runner-oos.service` | oos-linux soup kitchen (bun driver under `~/coding/hapi/active`). Hub unit sets `HAPI_DISABLE_VERSION_HANDOFF=1` and `HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service` so Layer B cannot treat `/opt/hapi/hapi` as this host's install binary. |
 | `fleet-binary` | `hapi-hub.service`, `hapi-runner.service` | Fleet VM shards (single-exe `/opt/hapi/hapi`, dedicated `hapi` user) |
 | `user-pet` | user `hapi-hub.service`, `hapi-runner.service` | Standalone pet installs (`install-hapi-pet.sh --with-systemd`) |
 

@@ -218,6 +218,9 @@ bash "$RENDER" "$RESILIENCE" "$TD/fleet.conf" "RUNNER_STOP_CMD=-/opt/hapi/hapi r
 check "fleet resilience leaves version handoff enabled" 'grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=0$" "$TD/fleet.conf"'
 check "fleet resilience does not plant the soup opt-out" '! grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=1$" "$TD/fleet.conf"'
 check "fleet-binary installer passes handoff enabled" 'grep -q -- "--disable-version-handoff 0" "$ROOT/scripts/tooling/install-hapi-systemd-units.sh"'
+HUB_SOUP="$ROOT/scripts/tooling/systemd/units/primary-soup/hapi-hub-oos.service.in"
+check "primary-soup hub unit opts out of version handoff" 'grep -q "^Environment=HAPI_DISABLE_VERSION_HANDOFF=1$" "$HUB_SOUP"'
+check "primary-soup hub unit names the kitchen Layer B unit" 'grep -q "^Environment=HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service$" "$HUB_SOUP"'
 rm -rf "$TD"
 
 echo "# pass=$pass fail=$fail"

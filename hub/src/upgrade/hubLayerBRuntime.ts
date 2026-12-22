@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
     applyHubSelfUpgrade,
@@ -208,8 +208,8 @@ export function resolveLayerBSystemdScope(
     const forced = env.HAPI_LAYER_B_SYSTEMCTL?.trim()
     if (forced === 'system') return 'system'
     if (forced === 'user') return 'user'
-    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
     const probe = options?.probe ?? systemctlUnitLoadState
+    const hubUnit = options?.hubUnit?.trim() || resolveDefaultLayerBHubUnit(env, { probe })
     if (probe(['systemctl'], hubUnit) === 'loaded') return 'system'
     if (probe(['systemctl', '--user'], hubUnit) === 'loaded') return 'user'
     // Default pets historically used --user; fleet without a loaded unit falls here too.
@@ -238,27 +238,89 @@ export function readExecStartBinViaSystemctl(
     }
 }
 
+/** Read WorkingDirectory from `systemctl show -p WorkingDirectory --value`. */
+export function readWorkingDirectoryViaSystemctl(
+    systemctl: string[],
+    unit: string,
+): string | null {
+    try {
+        const result = spawnSync(
+            systemctl[0]!,
+            [...systemctl.slice(1), 'show', '-p', 'WorkingDirectory', '--value', '--no-pager', unit],
+            { encoding: 'utf8', timeout: 5_000 },
+        )
+        if (result.status !== 0) return null
+        const dir = (result.stdout ?? '').trim()
+        return dir || null
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Interpreter ExecStart (canonical soup hub is `bash -lc bun run`) is not a
+ * Layer B install binary. Fleet/pet units exec the hapi binary directly.
+ */
+export function isLayerBInterpreterExecPath(binPath: string): boolean {
+    const base = basename(binPath).toLowerCase()
+    return base === 'bash' || base === 'sh' || base === 'dash' || base === 'bun'
+}
+
+/**
+ * Prefer the running kitchen hub unit when env does not name one.
+ * Soup-primary hosts load `hapi-hub-oos.service`; fleet/pet load `hapi-hub.service`.
+ */
+export function resolveDefaultLayerBHubUnit(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: { probe?: typeof systemctlUnitLoadState },
+): string {
+    const forced = env.HAPI_LAYER_B_HUB_UNIT?.trim()
+    if (forced) return forced
+    const probe = options?.probe ?? systemctlUnitLoadState
+    for (const unit of ['hapi-hub-oos.service', 'hapi-hub.service']) {
+        if (probe(['systemctl'], unit) === 'loaded') return unit
+        if (probe(['systemctl', '--user'], unit) === 'loaded') return unit
+    }
+    return 'hapi-hub.service'
+}
+
+export type HubLayerBResolveOptions = {
+    scope?: LayerBSystemdScope
+    hubUnit?: string
+    readExecStart?: typeof readExecStartBinViaSystemctl
+    readWorkingDirectory?: typeof readWorkingDirectoryViaSystemctl
+    probe?: typeof systemctlUnitLoadState
+    exists?: (path: string) => boolean
+}
+
 /**
  * Resolve the binary systemd actually runs for the hub unit (#360 P1).
- * Order: HAPI_HUB_BIN → systemctl ExecStart → /opt/hapi/hapi (fleet) → ~/.local/bin/hapi.
+ * Order: HAPI_HUB_BIN → systemctl ExecStart (or soup WorkingDirectory when
+ * ExecStart is a shell) → /opt/hapi/hapi (fleet) → ~/.local/bin/hapi.
  */
 export function resolveDefaultHubInstallBin(
     env: NodeJS.ProcessEnv = process.env,
-    options?: {
-        scope?: LayerBSystemdScope
-        hubUnit?: string
-        readExecStart?: typeof readExecStartBinViaSystemctl
-        exists?: (path: string) => boolean
-    },
+    options?: HubLayerBResolveOptions,
 ): string {
     const override = env.HAPI_HUB_BIN?.trim()
     if (override) return override
-    const hubUnit = options?.hubUnit?.trim() || env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service'
-    const scope = options?.scope ?? resolveLayerBSystemdScope(env, { hubUnit })
+    const hubUnit = options?.hubUnit?.trim() || resolveDefaultLayerBHubUnit(env, { probe: options?.probe })
+    const scope = options?.scope ?? resolveLayerBSystemdScope(env, { hubUnit, probe: options?.probe })
     const systemctl = layerBSystemctlArgv(scope)
     const read = options?.readExecStart ?? readExecStartBinViaSystemctl
     const fromUnit = read(systemctl, hubUnit)
-    if (fromUnit) return fromUnit
+    if (fromUnit) {
+        if (isLayerBInterpreterExecPath(fromUnit)) {
+            const readWd = options?.readWorkingDirectory ?? readWorkingDirectoryViaSystemctl
+            const workingDirectory = readWd(systemctl, hubUnit)
+            // Soup WorkingDirectory is /…/driver/hub or installer-default
+            // /…/hapi/active/hub. Never treat /bin/bash as the install binary,
+            // and never fall through to /opt/hapi/hapi on an interpreter-shaped
+            // hub (2026-12-14 drain).
+            if (workingDirectory) return workingDirectory
+        }
+        return fromUnit
+    }
     const exists = options?.exists ?? existsSync
     if (exists('/opt/hapi/hapi')) return '/opt/hapi/hapi'
     return join(homedir(), '.local', 'bin', 'hapi')
@@ -323,12 +385,7 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
     return {
         resolveExecStartBin: () => resolveDefaultHubInstallBin(),
         resolveStagedBin: () => resolveStagedTipBinary(),
-        isSoupPrimaryEntrypoint: () => {
-            if (process.env.HAPI_LAYER_B_FORCE === '1') return false
-            const bin = resolveDefaultHubInstallBin()
-            return isSoupPrimaryExecPath(bin)
-                || (process.env.HAPI_DISABLE_VERSION_HANDOFF === '1')
-        },
+        isSoupPrimaryEntrypoint: () => isHubLocalLayerBExcluded(),
         // Stage under resolved HAPI data dir (not $HOME) so the privileged
         // finalize launcher allowlist accepts it (#360 P2).
         stageDir: process.env.HAPI_LAYER_B_STAGE_DIR?.trim() || defaultHubSelfApplyStageDir(dataDir),
@@ -337,7 +394,7 @@ export function buildLiveHubSelfApplyDeps(overrides?: Partial<HubSelfApplyDeps>)
         healthWaitMs: Number(process.env.HAPI_LAYER_B_HEALTH_WAIT_MS) || 90_000,
         healthPollMs: 2_000,
         systemctl,
-        hubUnit: process.env.HAPI_LAYER_B_HUB_UNIT?.trim() || 'hapi-hub.service',
+        hubUnit: resolveDefaultLayerBHubUnit(),
         runnerUnit: process.env.HAPI_LAYER_B_RUNNER_UNIT === 'none'
             ? null
             : (process.env.HAPI_LAYER_B_RUNNER_UNIT?.trim() || 'hapi-runner.service'),
@@ -395,7 +452,7 @@ export async function launchLayerBFinalizeOutsideCgroup(options: {
         // escalation if the caller could pick an arbitrary executable).
         const argv = [
             'sudo', '-n', launcher,
-            '--hub-unit', options.env.HAPI_LAYER_B_HUB_UNIT || 'hapi-hub.service',
+            '--hub-unit', resolveDefaultLayerBHubUnit(options.env),
             '--runner-unit', options.env.HAPI_LAYER_B_RUNNER_UNIT || 'hapi-runner.service',
             '--stage-dir', options.env.HAPI_LAYER_B_STAGE_DIR || '',
             '--health-url', options.env.HAPI_LAYER_B_HEALTH_URL || '',
@@ -636,10 +693,26 @@ export async function runHubLayerBFinalize(): Promise<HubSelfApplyResult> {
  * scheduler at all — otherwise pressure drain arms and sendMessage refuses
  * turns forever while apply returns skipped (#360 P1).
  */
-export function isHubLocalLayerBExcluded(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isHubLocalLayerBExcluded(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: HubLayerBResolveOptions,
+): boolean {
     if (env.HAPI_LAYER_B_FORCE === '1') return false
     if (env.HAPI_DISABLE_VERSION_HANDOFF === '1') return true
-    return isSoupPrimaryExecPath(resolveDefaultHubInstallBin(env))
+    // Canonical soup hub ExecStart is `bash -lc 'exec bun run …'`, so
+    // parseExecStartBin returns /bin/bash. cwd / WorkingDirectory is
+    // <driver>/hub or installer-default <hapi/active>/hub.
+    if (isSoupPrimaryExecPath(process.cwd())) return true
+    const hubUnit = options?.hubUnit?.trim() || resolveDefaultLayerBHubUnit(env, { probe: options?.probe })
+    const scope = options?.scope ?? resolveLayerBSystemdScope(env, { hubUnit, probe: options?.probe })
+    const read = options?.readExecStart ?? readExecStartBinViaSystemctl
+    const fromUnit = read(layerBSystemctlArgv(scope), hubUnit)
+    // Interpreter ExecStart is soup/foundry-shaped even when WorkingDirectory
+    // is the unresolved `…/hapi/active/hub` symlink path (finalize cwd is not
+    // the hub tree).
+    if (fromUnit && isLayerBInterpreterExecPath(fromUnit)) return true
+    const installBin = resolveDefaultHubInstallBin(env, options)
+    return isSoupPrimaryExecPath(installBin) || isLayerBInterpreterExecPath(installBin)
 }
 
 /**

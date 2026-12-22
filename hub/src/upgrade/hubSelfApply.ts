@@ -110,6 +110,7 @@ export function isSoupPrimaryExecPath(binPath: string): boolean {
     return (
         p.includes('hapi-runner-from-active')
         || p.includes('/driver/')
+        || p.includes('/hapi/active')
         || p.includes('from-active')
     )
 }

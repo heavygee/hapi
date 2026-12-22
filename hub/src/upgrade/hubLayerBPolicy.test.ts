@@ -231,6 +231,71 @@ describe('hub-local Layer B host exclusion before scheduler', () => {
         delete process.env.HAPI_LAYER_B_FORCE
     })
 
+    it('isHubLocalLayerBExcluded when the hub cwd is the soup driver tree', () => {
+        const root = mkdtempSync(join(tmpdir(), 'layerb-cwd-'))
+        const driverHub = join(root, 'driver', 'hub')
+        mkdirSync(driverHub, { recursive: true })
+        const previous = process.cwd()
+        process.chdir(driverHub)
+        try {
+            expect(isHubLocalLayerBExcluded({})).toBe(true)
+        } finally {
+            process.chdir(previous)
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('does not exclude a fleet hub whose cwd is HAPI_HOME', () => {
+        const root = mkdtempSync(join(tmpdir(), 'layerb-fleet-cwd-'))
+        const previous = process.cwd()
+        process.chdir(root)
+        try {
+            expect(isHubLocalLayerBExcluded({}, {
+                hubUnit: 'hapi-hub.service',
+                readExecStart: () => '/opt/hapi/hapi',
+                readWorkingDirectory: () => root,
+                probe: (_argv, unit) => (unit === 'hapi-hub.service' ? 'loaded' : 'not-found'),
+            })).toBe(false)
+        } finally {
+            process.chdir(previous)
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('excludes soup-primary from unit WorkingDirectory even when cwd is not the driver tree', () => {
+        const root = mkdtempSync(join(tmpdir(), 'layerb-finalize-cwd-'))
+        const previous = process.cwd()
+        process.chdir(root)
+        try {
+            expect(isHubLocalLayerBExcluded({}, {
+                hubUnit: 'hapi-hub-oos.service',
+                readExecStart: () => '/bin/bash',
+                readWorkingDirectory: () => '/home/x/coding/hapi/driver/hub',
+                probe: (_argv, unit) => (unit === 'hapi-hub-oos.service' ? 'loaded' : 'not-found'),
+            })).toBe(true)
+        } finally {
+            process.chdir(previous)
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('excludes soup-primary when WorkingDirectory is installer-default active/hub', () => {
+        const root = mkdtempSync(join(tmpdir(), 'layerb-active-wd-'))
+        const previous = process.cwd()
+        process.chdir(root)
+        try {
+            expect(isHubLocalLayerBExcluded({}, {
+                hubUnit: 'hapi-hub-oos.service',
+                readExecStart: () => '/bin/bash',
+                readWorkingDirectory: () => '/home/x/coding/hapi/active/hub',
+                probe: (_argv, unit) => (unit === 'hapi-hub-oos.service' ? 'loaded' : 'not-found'),
+            })).toBe(true)
+        } finally {
+            process.chdir(previous)
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('isHubLocalLayerBExcluded when handoff disabled', () => {
         expect(isHubLocalLayerBExcluded({ HAPI_DISABLE_VERSION_HANDOFF: '1' })).toBe(true)
         expect(isHubLocalLayerBExcluded({
