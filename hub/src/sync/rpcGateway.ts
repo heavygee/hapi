@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -622,8 +623,8 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListDirectory, { path }) as RpcListDirectoryResponse
     }
 
-    async statFiles(sessionId: string, paths: string[]): Promise<RpcStatFilesResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.StatFiles, { paths }) as RpcStatFilesResponse
+    async statFiles(sessionId: string, paths: string[], signal?: AbortSignal): Promise<RpcStatFilesResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.StatFiles, { paths }, DEFAULT_RPC_TIMEOUT_MS, signal) as RpcStatFilesResponse
     }
 
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<RpcUploadFileResponse> {
@@ -660,8 +661,36 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.DeleteUpload, { sessionId, path }) as RpcDeleteUploadResponse
     }
 
-    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions): Promise<RpcCommandResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.Ripgrep, { args, cwd, fileSearch }) as RpcCommandResponse
+    async readWorkspaceFile(machineId: string, request: WorkspaceReadFileRequest): Promise<RpcReadFileResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFile, request) as RpcReadFileResponse
+    }
+
+    async listWorkspaceDirectory(machineId: string, request: WorkspaceListDirectoryRequest): Promise<RpcListDirectoryResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceListDirectory, request) as RpcListDirectoryResponse
+    }
+
+    async statWorkspaceFiles(machineId: string, request: WorkspaceStatFilesRequest, signal?: AbortSignal): Promise<RpcStatFilesResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceStatFiles, request, DEFAULT_RPC_TIMEOUT_MS, signal) as RpcStatFilesResponse
+    }
+
+    async getWorkspaceGitStatus(machineId: string, request: WorkspaceGitStatusRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitStatus, request) as RpcCommandResponse
+    }
+
+    async getWorkspaceGitDiffNumstat(machineId: string, request: WorkspaceGitDiffNumstatRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffNumstat, request) as RpcCommandResponse
+    }
+
+    async getWorkspaceGitDiffFile(machineId: string, request: WorkspaceGitDiffFileRequest): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffFile, request) as RpcCommandResponse
+    }
+
+    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions, signal?: AbortSignal): Promise<RpcCommandResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.Ripgrep, { args, cwd, fileSearch }, DEFAULT_RPC_TIMEOUT_MS, signal) as RpcCommandResponse
+    }
+
+    async runWorkspaceRipgrep(machineId: string, request: WorkspaceRipgrepRequest, signal?: AbortSignal): Promise<RpcCommandResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceRipgrep, request, DEFAULT_RPC_TIMEOUT_MS, signal) as RpcCommandResponse
     }
 
     async listSlashCommands(sessionId: string, agent: string): Promise<SlashCommandsResponse> {
@@ -954,18 +983,20 @@ export class RpcGateway {
         sessionId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs, signal)
     }
 
     private async machineRpc(
         machineId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
     }
 
     /** True when a live /cli socket owns the RPC method (hub-side provenance signal). */
@@ -977,7 +1008,7 @@ export class RpcGateway {
         return this.io.of('/cli').sockets.has(socketId)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
@@ -988,10 +1019,45 @@ export class RpcGateway {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }
 
-        const response = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
+        if (signal?.aborted) {
+            throw createAbortError()
+        }
+
+        const requestId = signal ? randomUUID() : undefined
+        const responsePromise = socket.timeout(timeoutMs).emitWithAck('rpc-request', {
             method,
-            params: JSON.stringify(params)
-        }) as unknown
+            params: JSON.stringify(params),
+            ...(requestId ? { requestId } : {})
+        }) as Promise<unknown>
+
+        const response = requestId && signal
+            ? await new Promise<unknown>((resolve, reject) => {
+                let settled = false
+                const cleanup = () => signal.removeEventListener('abort', onAbort)
+                const onAbort = () => {
+                    if (settled) return
+                    settled = true
+                    socket.emit('rpc-cancel', { requestId })
+                    cleanup()
+                    reject(createAbortError())
+                }
+
+                signal.addEventListener('abort', onAbort, { once: true })
+                responsePromise.then((value) => {
+                    if (settled) return
+                    settled = true
+                    cleanup()
+                    resolve(value)
+                }, (error: unknown) => {
+                    if (settled) return
+                    settled = true
+                    cleanup()
+                    reject(error)
+                })
+
+                if (signal.aborted) onAbort()
+            })
+            : await responsePromise
 
         if (typeof response !== 'string') {
             return response
@@ -1009,36 +1075,10 @@ export class RpcGateway {
 
 
 
-    // Machine-scoped workspace RPC (upstream). The request types were already
-    // imported here and unused — the methods themselves were dropped, leaving
-    // syncEngine's inactive-session fallback with nothing to call.
+}
 
-    async readWorkspaceFile(machineId: string, request: WorkspaceReadFileRequest): Promise<RpcReadFileResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFile, request) as RpcReadFileResponse
-    }
-
-    async listWorkspaceDirectory(machineId: string, request: WorkspaceListDirectoryRequest): Promise<RpcListDirectoryResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceListDirectory, request) as RpcListDirectoryResponse
-    }
-
-    async statWorkspaceFiles(machineId: string, request: WorkspaceStatFilesRequest): Promise<RpcStatFilesResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceStatFiles, request) as RpcStatFilesResponse
-    }
-
-    async runWorkspaceRipgrep(machineId: string, request: WorkspaceRipgrepRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceRipgrep, request) as RpcCommandResponse
-    }
-
-    async getWorkspaceGitStatus(machineId: string, request: WorkspaceGitStatusRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitStatus, request) as RpcCommandResponse
-    }
-
-    async getWorkspaceGitDiffNumstat(machineId: string, request: WorkspaceGitDiffNumstatRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffNumstat, request) as RpcCommandResponse
-    }
-
-    async getWorkspaceGitDiffFile(machineId: string, request: WorkspaceGitDiffFileRequest): Promise<RpcCommandResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceGitDiffFile, request) as RpcCommandResponse
-    }
-
+function createAbortError(): Error {
+    const error = new Error('Request aborted')
+    error.name = 'AbortError'
+    return error
 }

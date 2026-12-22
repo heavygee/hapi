@@ -8,6 +8,9 @@ import {
     CREATABLE_AGENT_FLAVORS,
     Flavors,
     getFlavorForNativeIdField,
+    getRewindHistoryRestore,
+    getRewindProtocol,
+    getRewindStopPreparation,
     getFlavorLabel,
     getLaunchPermissionModesForFlavor,
     getLegacyNativeIdFieldsInDisplayOrder,
@@ -100,6 +103,23 @@ describe('capability queries', () => {
     test('agy supports model-change AND effort (upstream #2244)', () => {
         expect(hasCapability('agy', 'model-change')).toBe(true)
         expect(hasCapability('agy', 'effort-change')).toBe(true)
+    })
+})
+
+describe('rewind queries', () => {
+    test.each(UNREGISTERED)('%p declares no stop preparation and dispatches rewind natively', (flavor) => {
+        expect(getRewindProtocol(flavor)).toBe('native-rpc')
+        expect(getRewindStopPreparation(flavor)).toBeNull()
+    })
+
+    test.each(UNREGISTERED.filter((flavor) => flavor !== undefined))(
+        '%p declares no rewind history restore', (flavor) => {
+            expect(getRewindHistoryRestore(flavor)).toBeNull()
+        }
+    )
+
+    test('an absent flavor uses the Claude declaration for rewind history restore', () => {
+        expect(getRewindHistoryRestore(undefined)).toBe(getRewindHistoryRestore('claude'))
     })
 })
 

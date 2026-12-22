@@ -581,6 +581,22 @@ So if you need a re-judgement without a new commit, a deliberate body edit is th
 
 Credit: raised as a Promote candidate by [session-attached jobs + wake](/sessions/6e70f97b-24c6-49bd-907f-98ce9bfc8b8f) in `docs/plans/retros/2026-11-30-session-jobs-exit.md`; gap confirmed and mechanism corrected by the Meta PR watcher.
 
+### Upstream's real trigger is `workflow_run: Test completed`, not `synchronize` directly — `@codex review` is inert there
+
+A push to `tiann/hapi#2251` once sat ~90 minutes with no visible review, during which an `@codex review` comment was posted and a formal review landed ~26 minutes later — logged here at the time as evidence the comment re-fired the reviewer. **That conclusion was wrong, corrected by the Meta PR watcher with the actual workflow triggers:**
+
+```yaml
+workflow_run: {workflows: [Test], types: [completed]}   # the primary path
+schedule:     cron '*/10 * * * *'                        # sweep, skips codex-review:error
+workflow_dispatch: {inputs: {pr_number}}                 # manual, also retries codex-review:error
+```
+
+**None of these is `issue_comment`.** `@codex review` fires the separate `codex-mention-response.yml` workflow, which listens for `@tiann`, not `@codex review` — the mention workflow runs and is then *skipped* (corroborated independently from run logs by the `#2953` seat). So the ~26-minute review was very likely the 10-minute schedule sweep catching up, coincidentally close to the comment's timing, not caused by it.
+
+**This also means the reviewer *does* gate on CI, just not on CI passing.** `workflow_run: ... types: [completed]` fires on Test finishing either way (pass or fail), so a red Test run still produces a verdict — but no Test run yet means no verdict yet. Read `mergeStateStatus: UNSTABLE` as "Test is in flight, waiting is correct," not as a stall to work around.
+
+**If a review genuinely seems stuck** (Test has actually completed — check `gh pr checks` — and still nothing after a schedule-sweep interval or two): `gh workflow run "Codex PR Review" --repo tiann/hapi -f pr_number=<N>` is the real manual retrigger (`workflow_dispatch`). A comment is not.
+
 ---
 
 ## Finding thread / comment IDs

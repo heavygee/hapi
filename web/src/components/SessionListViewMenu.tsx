@@ -339,6 +339,14 @@ export function SessionListViewMenu(props: {
                                     onSelect={() => props.onScratchlistChange?.(!props.scratchlistOnly)}
                                 />
                             ) : null}
+                            {props.onBlockedChange ? (
+                                <MenuRow
+                                    role="menuitemcheckbox"
+                                    label={t('sessions.view.blockedOnly')}
+                                    checked={props.blockedOnly}
+                                    onSelect={() => props.onBlockedChange?.(!props.blockedOnly)}
+                                />
+                            ) : null}
                         </div>
                         {props.machines && props.onMachineChange ? (
                             <div role="group" aria-label={t('sessions.machineFilter.label')}>

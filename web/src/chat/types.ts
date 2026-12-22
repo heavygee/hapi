@@ -1,4 +1,5 @@
 import type { AttachmentMetadata, MessageStatus, ThreadGoal } from '@/types/api'
+import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 
 export type UsageData = {
@@ -90,6 +91,7 @@ export type ToolResult = {
     uuid: string
     parentUUID: string | null
     permissions?: ToolResultPermission
+    background?: BackgroundWorkRef
 }
 
 export type GeneratedImageContent = {
@@ -251,6 +253,7 @@ export type ChatToolCall = {
     nativeKind?: string | null
     result?: unknown
     permission?: ToolPermission
+    background?: BackgroundWorkRef
 }
 
 export type UserTextBlock = {

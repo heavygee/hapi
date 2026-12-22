@@ -66,7 +66,7 @@ import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename'
 import { applySessionVoiceMode } from '@/agent/sessionVoiceMode'
 import { ArchivePeerError, archivePeer } from '@/modules/archivePeer/archivePeer'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from '@/modules/pingPeer/pingPeer'
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode'
 import {
     SearchContentError,
@@ -687,15 +687,6 @@ function createHapiMcpServer(
         includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
     });
 
-    const searchPeersInputSchema: z.ZodTypeAny = z.object({
-        query: z.string().trim().min(1).max(256).describe(
-            'Keyword to match against session name, path, agentSessionId, or id.'
-        ),
-        limit: z.number().int().min(1).max(100).optional().describe(
-            'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
-        ),
-    });
-
     const searchContentInputSchema: z.ZodTypeAny = z.object({
         query: z.string().trim().min(2).max(200).describe(
             'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
@@ -705,6 +696,15 @@ function createHapiMcpServer(
         ),
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max matches to return (default 50, hub max 100).'
+        ),
+    });
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(1).max(256).describe(
+            'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
         ),
     });
 

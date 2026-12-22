@@ -10,6 +10,18 @@ import { ChevronRightIcon } from './SettingsPrimitives'
 
 const OWNER_ONLY_CATEGORIES = new Set(['storage', 'usage', 'github'])
 
+export function getNamespaceFromToken(token: string): string | null {
+    try {
+        const payload = token.split('.')[1]
+        if (!payload) return null
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '=')
+        const decoded = JSON.parse(atob(base64)) as { ns?: unknown }
+        return typeof decoded.ns === 'string' ? decoded.ns : null
+    } catch {
+        return null
+    }
+}
+
 export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
     const navigate = useNavigate()
     const { token } = useAppContext()

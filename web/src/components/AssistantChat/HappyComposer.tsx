@@ -34,7 +34,7 @@ import { useActiveSuggestions } from '@/hooks/useActiveSuggestions'
 import { applySuggestion } from '@/utils/applySuggestion'
 import { usePlatform } from '@/hooks/usePlatform'
 import { usePWAInstall } from '@/hooks/usePWAInstall'
-import type { PiThinkingLevel, MessageDeliveryMode } from '@hapi/protocol'
+import type { MessageDeliveryMode, PiThinkingLevel } from '@hapi/protocol'
 import { markSkillUsed } from '@/lib/recent-skills'
 import { useComposerDraft } from '@/hooks/useComposerDraft'
 import type { AttachmentDraftInput } from '@/lib/composer-attachment-drafts'
@@ -62,9 +62,10 @@ import { groupModelsByProvider } from './piModelGroups'
 import type { ApiClient } from '@/api/client'
 import { useVoiceInputPreferences } from '@/hooks/useVoiceInputPreferences'
 import { useDictation } from '@/hooks/useDictation'
-import type { ComposerSendIntent } from '@/lib/messageDelivery'
-import { resolveMessageDeliveryMode } from '@/lib/messageDelivery'
-import { moveAttachmentId, orderItemsById, reconcileAttachmentOrder, type AttachmentDropPosition } from '@/lib/attachmentOrder'
+import { resolveMessageDeliveryMode, type ComposerSendIntent } from '@/lib/messageDelivery'
+import { moveAttachmentId, orderItemsById, reconcileAttachmentOrder, replaceAttachmentId, type AttachmentDropPosition } from '@/lib/attachmentOrder'
+import type { AttachmentRetryHandler } from './AttachmentItem'
+import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
 
 export interface TextInputState {
     text: string
@@ -80,6 +81,31 @@ export function getComposerEscapeAction(input: {
     if (input.threadIsRunning) return 'abort'
     if (input.isExpanded) return 'collapse'
     return null
+}
+
+/**
+ * Enter key after IME / Shift+Enter / suggestions / Alt+Enter queue are handled.
+ *
+ * Expanded composer always uses newline semantics (long-form drafting) even when
+ * Settings → Chat → Enter behavior is `send`. Collapsed honors that setting.
+ * Ctrl/Cmd+Enter sends in newline (or expanded) mode; plain modifiers otherwise
+ * are ignored (and the caller still preventDefaults in send mode).
+ */
+export type ComposerEnterKeyAction = 'send' | 'newline' | 'ignore'
+
+export function resolveComposerEnterKeyAction(input: {
+    composerEnterBehavior: 'send' | 'newline'
+    isExpanded: boolean
+    ctrlOrMeta: boolean
+    altKey: boolean
+}): ComposerEnterKeyAction {
+    const insertNewline = input.isExpanded || input.composerEnterBehavior === 'newline'
+    if (insertNewline) {
+        if (input.ctrlOrMeta && !input.altKey) return 'send'
+        return 'newline'
+    }
+    if (!input.ctrlOrMeta && !input.altKey) return 'send'
+    return 'ignore'
 }
 
 /**
@@ -278,23 +304,6 @@ export function ModelEffortSettingsSection(props: {
             })}
         </div>
     )
-}
-
-export type ComposerEnterKeyAction = 'send' | 'newline' | 'ignore'
-
-export function resolveComposerEnterKeyAction(input: {
-    composerEnterBehavior: 'send' | 'newline'
-    isExpanded: boolean
-    ctrlOrMeta: boolean
-    altKey: boolean
-}): ComposerEnterKeyAction {
-    const insertNewline = input.isExpanded || input.composerEnterBehavior === 'newline'
-    if (insertNewline) {
-        if (input.ctrlOrMeta && !input.altKey) return 'send'
-        return 'newline'
-    }
-    if (!input.ctrlOrMeta && !input.altKey) return 'send'
-    return 'ignore'
 }
 
 export function HappyComposer(props: {
@@ -1024,7 +1033,11 @@ export function HappyComposer(props: {
         richInputRef.current?.insertSessionMention(mention, [])
     }, [handleUserEdit, sessionId])
 
-    const abortDisabled = controlsDisabled || isAborting || !threadIsRunning
+    const canAbortRun = threadIsRunning || (
+        active && agentFlavor === 'opencode'
+        && Object.values(agentState?.requests ?? {}).some(request => isAskUserQuestionToolName(request.tool))
+    )
+    const abortDisabled = controlsDisabled || isAborting || !canAbortRun
     const switchDisabled = controlsDisabled || isSwitching || !controlledByUser
     const showSwitchButton = Boolean(controlledByUser && onSwitchToRemote)
     const showTerminalButton = Boolean(onTerminal || terminalUnsupported)
@@ -1363,6 +1376,7 @@ export function HappyComposer(props: {
 
         // Collapsed: honor Settings Enter behavior. Expanded: always newline
         // (plain Enter inserts; Ctrl/Cmd+Enter or the send button submits).
+        // Chat shortcut send (above) still wins when configured.
         if (key === 'Enter') {
             const action = resolveComposerEnterKeyAction({
                 composerEnterBehavior,
@@ -1371,6 +1385,13 @@ export function HappyComposer(props: {
                 altKey: e.altKey,
             })
             if (action === 'newline') {
+                return
+            }
+            // Newline/expanded Ctrl/Cmd+Enter with canSend=false must not
+            // preventDefault — RichComposerInput inserts a <br> when the
+            // parent leaves Enter unhandled (pre-#1403 newline-mode behavior).
+            const newlineSemantics = isExpanded || composerEnterBehavior === 'newline'
+            if (action === 'send' && !canSend && newlineSemantics) {
                 return
             }
             e.preventDefault()
@@ -1411,7 +1432,7 @@ export function HappyComposer(props: {
             }
             const action = getComposerEscapeAction({
                 hasSuggestions: suggestions.length > 0,
-                threadIsRunning,
+                threadIsRunning: canAbortRun,
                 isExpanded,
             })
             if (action) {
@@ -1438,7 +1459,7 @@ export function HappyComposer(props: {
         moveDown,
         clearSuggestions,
         handleSuggestionSelect,
-        threadIsRunning,
+        canAbortRun,
         handleAbort,
         onPermissionModeChange,
         permissionMode,

@@ -166,4 +166,31 @@ describe('buildSessionStatusData', () => {
             possibleTerminalCommands: ['bun run dev', 'bun test --watch']
         })
     })
+
+    it('links a task to its card by call id without reading result text', () => {
+        const blocks: ChatBlock[] = [toolBlock({
+            name: 'Bash',
+            tool: {
+                id: 'call-1',
+                state: 'completed',
+                input: { command: 'bun run dev', cwd: '/repo/web' },
+                result: 'unrelated output',
+                startedAt: 555
+            }
+        })]
+
+        // Upstream drives terminals from an authoritative `backgroundTasks` list.
+        // The fork retains the inference model (derives them from tool blocks and
+        // scans messages for completions, hence its confirmed/uncertain split), so
+        // this upstream test is expressed against the fork's signature. If the fork
+        // ever adopts the task-driven model, restore `backgroundTasks` here.
+        expect(buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks,
+            messages: []
+        })?.terminals).toEqual([
+            { id: 'bash_1', command: 'bun run dev', cwd: '/repo/web', startedAt: 555 }
+        ])
+    })
 })

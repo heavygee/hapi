@@ -1,5 +1,6 @@
 export * from './agentBudget'
 export * from './peerSpawnDefaults'
+export * from './backgroundWork'
 export * from './scratchlistAttachments'
 export * from './workGraph'
 export * from './apiTypes'

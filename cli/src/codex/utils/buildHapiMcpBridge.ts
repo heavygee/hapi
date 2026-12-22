@@ -180,7 +180,6 @@ export async function buildHapiMcpBridge(
         }
     }
     // Transcript fleet search — read-only hub REST (kept under peer-tools disable).
-    // Transcript fleet search — read-only hub REST (kept under peer-tools disable).
     // Must honor enabledTools: AGY_SAFE_HAPI_MCP_TOOLS and similar allow-lists
     // deliberately omit search_content; an ungated write leaked it into
     // bridge.mcpServers.hapi.tools while --tools stayed correct.

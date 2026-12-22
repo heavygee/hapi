@@ -1,0 +1,3 @@
+# Deliberate divergences from origin/main. Format: <path>:<symbol>  # reason
+# An entry here is a decision, not a silencing — give the reason and the
+# issue/PR that will retire it.

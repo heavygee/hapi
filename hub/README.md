@@ -214,7 +214,7 @@ JWT lifetime is **4 hours** (`WEB_JWT_TTL`, `hub/src/web/authTokens.ts`); client
 - `GET /api/sessions/:id/git-status` - Git status.
 - `GET /api/sessions/:id/git-diff-numstat` - Diff summary.
 - `GET /api/sessions/:id/git-diff-file` - File-specific diff.
-- `GET /api/sessions/:id/file` - Read file content.
+- `GET /api/sessions/:id/file` - Read file content with an optional stable failure `reason`.
 - `GET /api/sessions/:id/files` - File search with ripgrep.
 
 ### Events (`src/web/routes/events.ts`)
@@ -279,7 +279,8 @@ Ordinary web/native session updates use SSE, not the CLI Socket.IO namespace.
 ### Hub events (hub to CLI clients, `/cli`)
 
 - `update` - Broadcast session/message updates.
-- `rpc-request` - Incoming RPC call.
+- `rpc-request` - Incoming RPC call; cancellable requests carry a `requestId`.
+- `rpc-cancel` - Cancel an in-flight RPC by `requestId`.
 
 See `src/socket/rpcRegistry.ts` for RPC routing.
 

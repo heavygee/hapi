@@ -8,13 +8,14 @@ import {
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
-import type { ResolvedPeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
+import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { isDefaultNamespaceToken } from '@/lib/tokenNamespace'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
+import { PeerDefaultModels } from '@/components/settings/PeerDefaultModels'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { disableAllFue, enableAllFue, isFueDisabledGlobally } from '@/lib/use-fue'
@@ -55,6 +56,8 @@ export default function SettingsGeneralPage() {
     })
 
     const hubSettingsMutation = useMutation({
+        // Each response is a full snapshot, so PUTs run one at a time in edit order.
+        scope: { id: 'hub-settings' },
         mutationFn: async (patch: UpdateHubSettingsRequest) => {
             if (!api) throw new Error('API unavailable')
             return await api.updateHubSettings(patch)
@@ -94,24 +97,19 @@ export default function SettingsGeneralPage() {
     const showOperatorDockSwitch = isOwner && inlineConfigQuery.data?.enabled === true
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
+    // Lost in the upstream absorb: the peer-spawn model picker below reads this,
+    // and main has no equivalent (0 references), so nothing re-supplied it.
+    const currentModel = peerDefaults?.models[peerDefaults.agent] ?? ''
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
     const permissionOptions = getPermissionModeOptionsForFlavor(peerDefaults?.agent).map((option) => ({
         value: option.mode,
         label: option.label
     }))
 
-    function updatePeerSpawnDefaults(next: ResolvedPeerSpawnDefaults) {
+    function updatePeerSpawnDefaults(patch: PeerSpawnDefaults) {
         if (hubSettingsMutation.isPending) return
-        hubSettingsMutation.mutate({
-            peerSpawnDefaults: {
-                agent: next.agent,
-                permissionMode: next.permissionMode,
-                models: next.models
-            }
-        })
+        hubSettingsMutation.mutate({ peerSpawnDefaults: patch })
     }
-
-    const currentModel = peerDefaults?.models[peerDefaults.agent] ?? ''
 
     return (
         <SettingsPageContent description={t('settings.general.description')}>
@@ -266,6 +264,28 @@ export default function SettingsGeneralPage() {
                                             className="w-full max-w-xs rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)]"
                                         />
                                     </SettingsRow>
+                            <SettingsChoiceGroup
+                                hideLabel
+                                label={t('settings.general.peerSpawn.agent')}
+                                description={t('settings.general.peerSpawn.agent.desc')}
+                                value={peerDefaults.agent}
+                                options={agentOptions}
+                                columns={5}
+                                onChange={(agent) => {
+                                    updatePeerSpawnDefaults({ agent: agent as AgentFlavor })
+                                }}
+                            />
+                            <SettingsChoiceGroup
+                                hideLabel
+                                label={t('settings.general.peerSpawn.permissionMode')}
+                                description={t('settings.general.peerSpawn.permissionMode.desc')}
+                                value={peerDefaults.permissionMode}
+                                options={permissionOptions}
+                                columns={4}
+                                onChange={(permissionMode) => {
+                                    updatePeerSpawnDefaults({ permissionMode: permissionMode as PermissionMode })
+                                }}
+                            />
                                 </>
                             ) : null}
                         </>
@@ -328,6 +348,21 @@ export default function SettingsGeneralPage() {
                             ) : null}
                         </>
                     ) : null}
+                </SettingsSection>
+            ) : null}
+            {isOwner && peerDefaults ? (
+                <SettingsSection
+                    title={t('settings.general.peerSpawn.model')}
+                >
+                    <PeerDefaultModels
+                        api={api}
+                        models={peerDefaults.models}
+                        // Not gated on isPending: each patch merges one flavor, and a
+                        // blur dropped mid-save would silently lose that row's edit.
+                        onChange={(flavor, model) => {
+                            hubSettingsMutation.mutate({ peerSpawnDefaults: { models: { [flavor]: model } } })
+                        }}
+                    />
                 </SettingsSection>
             ) : null}
             <SettingsSection title={t('settings.passkeys.title')}>

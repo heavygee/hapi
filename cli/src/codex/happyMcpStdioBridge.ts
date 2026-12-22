@@ -853,40 +853,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       );
     }
 
-    const searchPeersInputSchema: z.ZodTypeAny = z.object({
-      query: z.string().trim().min(1).max(256).describe(
-        'Keyword to match against session name, path, agentSessionId, or id.'
-      ),
-      limit: z.number().int().min(1).max(100).optional().describe(
-        'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
-      ),
-    });
-
-    if (toolNames.has('search_peers')) {
-      server.registerTool<any, any>(
-        'search_peers',
-        {
-          description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a|i flavor title` then one row per hit (full UUID; a=active i=idle; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
-          title: 'Search Peer Sessions',
-          inputSchema: searchPeersInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'search_peers', arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to search peers: ${error instanceof Error ? error.message : String(error)}` },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
     const searchContentInputSchema: z.ZodTypeAny = z.object({
       query: z.string().trim().min(2).max(200).describe(
         'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
@@ -917,6 +883,40 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             return {
               content: [
                 { type: 'text' as const, text: `Failed to search content: ${error instanceof Error ? error.message : String(error)}` },
+              ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+      query: z.string().trim().min(1).max(256).describe(
+        'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.'
+      ),
+      limit: z.number().int().min(1).max(100).optional().describe(
+        'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+      ),
+    });
+
+    if (toolNames.has('search_peers')) {
+      server.registerTool<any, any>(
+        'search_peers',
+        {
+          description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, promptTitle, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
+          title: 'Search Peer Sessions',
+          inputSchema: searchPeersInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            const response = await client.callTool({ name: 'search_peers', arguments: args });
+            return response as any;
+          } catch (error) {
+            return {
+              content: [
+                { type: 'text' as const, text: `Failed to search peers: ${error instanceof Error ? error.message : String(error)}` },
               ],
               isError: true,
             };

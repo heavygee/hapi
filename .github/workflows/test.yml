@@ -118,6 +118,8 @@ jobs:
             # Upstream/other forks: unchanged plain `bun run test`.
             - name: Run tests
             - run: bun run test:hub
+            - name: Test the usage summary over HTTP past the Bun idle timeout
+              run: bun run hub/src/web/routes/usageHttpTimeout.fixture.ts
             - run: bun run test:shared
             - run: bun run test:relay
 

@@ -36,6 +36,10 @@ const runtime = vi.hoisted(() => ({
     sentIntents: [] as ComposerSendIntent[],
     narrowViewport: false,
     toolbarLayout: null as ComposerToolbarLayout | null,
+    // Upstream's assertions read `runtime.cancelRun` directly; the fork's harness
+    // only exposed it nested under thread(). One hoisted mock serves both, so the
+    // component's call and the test's expectations observe the same instance.
+    cancelRun: vi.fn(),
 }))
 
 vi.mock('@assistant-ui/react', async () => {
@@ -60,7 +64,7 @@ vi.mock('@assistant-ui/react', async () => {
                 },
                 addAttachment: async () => {},
             }),
-            thread: () => ({ cancelRun: () => {} }),
+            thread: () => ({ cancelRun: runtime.cancelRun }),
         }),
         useAuiState: (selector: (state: typeof runtime.snapshot) => unknown) => selector(runtime.snapshot),
         ComposerPrimitive: {
@@ -462,4 +466,106 @@ describe('HappyComposer generic model/effort value buttons', () => {
         fireEvent.click(effortButton)
         expect(screen.queryByText('Effort')).toBeNull()
     })
+    it('first-use Escape dismisses FUE before settings and never aborts the running turn', () => {
+        localStorage.removeItem('hapi.fue.v1.rich-composer-mentions')
+        runtime.snapshot.thread.isRunning = true
+        runtime.cancelRun.mockClear()
+        renderComposer('claude')
+        expect(screen.getByRole('dialog')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Settings' }), { key: 'Escape' })
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(screen.getByText('Permission Mode')).toBeTruthy()
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Settings' }), { key: 'Escape' })
+        expect(screen.queryByText('Permission Mode')).toBeNull()
+        expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus()
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+    })
+
+    it('leaves another modal its Escape while settings are open', () => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('claude')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const modal = document.createElement('div')
+        modal.setAttribute('role', 'dialog')
+        modal.setAttribute('aria-modal', 'true')
+        document.body.appendChild(modal)
+        fireEvent.keyDown(modal, { key: 'Escape' })
+        expect(screen.getByText('Permission Mode')).toBeTruthy()
+        modal.remove()
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+        expect(screen.queryByText('Permission Mode')).toBeNull()
+    })
+
+    it.each(['trigger', 'menu', 'input'])('Escape closes settings from %s without aborting a running turn', origin => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        runtime.snapshot.thread.isRunning = true
+        runtime.cancelRun.mockClear()
+        renderComposer('claude')
+        const trigger = screen.getByRole('button', { name: 'Settings' })
+        trigger.focus()
+        fireEvent.click(trigger)
+        const target = origin === 'trigger' ? screen.getByRole('button', { name: 'Settings' })
+            : origin === 'menu' ? screen.getAllByRole('button', { name: 'Sonnet 4' }).at(-1)!
+            : screen.getByRole('textbox')
+        target.focus()
+        fireEvent.keyDown(target, { key: 'Escape' })
+        expect(screen.queryByText('Permission Mode')).toBeNull()
+        expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus()
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+        runtime.snapshot.thread.isRunning = false
+    })
+    it.each(['Sonnet 4', 'High'])('returns focus to the %s settings trigger', label => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('claude')
+        const trigger = screen.getByRole('button', { name: label })
+        fireEvent.click(trigger)
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+        expect(trigger).toHaveFocus()
+        expect(screen.queryByText(label === 'High' ? 'Effort' : 'Model')).toBeNull()
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+    })
+
+    it('disables Stop and Escape for an offline OpenCode session with a retained question', () => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('opencode', {
+            active: false,
+            allowSendWhenInactive: true,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } } }
+        })
+
+        const stop = screen.getByRole('button', { name: 'Abort' })
+        expect(stop).toBeDisabled()
+        fireEvent.click(stop)
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+    })
+
+    it('keeps settings and input focus during IME Escape', () => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        runtime.snapshot.thread.isRunning = true
+        renderComposer('claude')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('textbox')
+        input.focus()
+        fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+        expect(screen.getByText('Permission Mode')).toBeTruthy()
+        expect(input).toHaveFocus()
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'Escape' })
+        expect(screen.queryByText('Permission Mode')).toBeNull()
+    })
+
+})
+
+it('lets the user stop an OpenCode session that is waiting on an autonomous question', () => {
+    renderComposer('opencode', {
+        agentState: { requests: { question: { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } } }
+    })
+
+    const stop = screen.getByRole('button', { name: 'Abort' }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    fireEvent.click(stop)
+    expect(runtime.cancelRun).toHaveBeenCalledOnce()
 })

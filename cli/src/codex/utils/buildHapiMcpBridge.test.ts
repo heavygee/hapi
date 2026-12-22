@@ -31,6 +31,7 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
             'search_content',
             ...(cursorLinks ? [`hapi_hub_session_1_display_links`] as const : []),
             'list_peers',
+            'search_peers',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -105,19 +106,20 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,link_pr,link_issue,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting,skill_lookup',
+            'change_title,link_pr,link_issue,display_image,display_video,display_media,search_content,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting,skill_lookup',
             '--hapi-session-id',
             'hub-session-1',
         ])
         expect(bridge.mcpServers.hapi.tools).toEqual({
             link_pr: { approval_mode: 'prompt' },
-            link_issue: { approval_mode: 'prompt' },  // fork tool (buildHapiMcpBridge.ts:160)
+            link_issue: { approval_mode: 'prompt' },  // fork tool (see enabledTools.has('link_issue') in buildHapiMcpBridge.ts)
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
             search_content: { approval_mode: 'approve' },
+            search_peers: { approval_mode: 'approve' },
             session_job: { approval_mode: 'approve' },
             session_waiting: { approval_mode: 'approve' },
             skill_lookup: { approval_mode: 'approve' }
@@ -131,7 +133,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
 
         expect(tools).toMatchObject({
             link_pr: { approval_mode: 'prompt' },
-            link_issue: { approval_mode: 'prompt' },  // fork tool (buildHapiMcpBridge.ts:160)
+            link_issue: { approval_mode: 'prompt' },  // fork tool (see enabledTools.has('link_issue') in buildHapiMcpBridge.ts)
             change_title: { approval_mode: 'approve' },
         })
     })
@@ -144,19 +146,20 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--tools',
-            'change_title,link_pr,link_issue,display_image,display_video,display_media,search_content,list_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting',
+            'change_title,link_pr,link_issue,display_image,display_video,display_media,search_content,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting',
             '--hapi-session-id',
             'hub-session-1',
         ])
         expect(bridge.mcpServers.hapi.tools).toEqual({
             link_pr: { approval_mode: 'prompt' },
-            link_issue: { approval_mode: 'prompt' },  // fork tool (buildHapiMcpBridge.ts:160)
+            link_issue: { approval_mode: 'prompt' },  // fork tool (see enabledTools.has('link_issue') in buildHapiMcpBridge.ts)
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
             change_title: { approval_mode: 'approve' },
             list_peers: { approval_mode: 'approve' },
             search_content: { approval_mode: 'approve' },
+            search_peers: { approval_mode: 'approve' },
             session_job: { approval_mode: 'approve' },
             session_waiting: { approval_mode: 'approve' }
         })

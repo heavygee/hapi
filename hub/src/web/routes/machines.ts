@@ -13,7 +13,7 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { Flavors, getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -278,7 +278,7 @@ export function createMachinesRoutes(
         }
         if (
             parsed.data.permissionMode !== undefined
-            && !getLaunchPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
+            && !Flavors[effectiveAgent].allowsLaunchPermissionMode(parsed.data.permissionMode)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -296,15 +296,11 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Pi has an empty spawn catalog and must omit permissionMode.
-        // Launch-only flavors accept an explicit spawn-time mode. Muse.ai
-        // also keeps the resolved launch mode when the caller omitted one.
-        const runtimeModes = getPermissionModesForFlavor(resolved.agent)
-        const launchModes = getLaunchPermissionModesForFlavor(resolved.agent)
+        // Launch-only catalogs do not supply a runtime UI default.
         const permissionModeForSpawn =
-            parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
-                ? undefined
-                : getLaunchPermissionModesForFlavor(resolved.agent).length === 0
+            parsed.data.permissionMode !== undefined
+                ? parsed.data.permissionMode
+                : parsed.data.yolo !== undefined || getPermissionModesForFlavor(resolved.agent).length === 0
                     ? undefined
                     : resolved.permissionMode
 

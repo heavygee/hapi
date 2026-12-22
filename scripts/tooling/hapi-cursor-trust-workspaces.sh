@@ -13,6 +13,24 @@
 #   split: a machine on cursor < 2026.12.14 resumes fine while a machine on
 #   >= 2026.12.14 fails every time, with identical sessions and stores.
 #
+# THAT ERROR STRING HAS A SECOND, UNRELATED CAUSE — CHECK VERSION FIRST
+#   `-32602 … Session "<id>" not found` is ALSO what Cursor emits when the
+#   store simply is not under the config dir it was pointed at, because
+#   session/load gates on `existsSync(cfgDir/acp-sessions/<id>/store.db)` and
+#   rewraps the miss as invalidParams. The soup exports the PROJECT `.cursor`
+#   as CURSOR_CONFIG_DIR, which relocates Cursor's whole config root, so every
+#   session whose store is user-level reports "not found" with the data intact.
+#   Found on Teemo 2026-12-21: 25 of 29 sessions, on cursor 2026.10.22 — a
+#   build with no trust gate at all. Upstream: tiann/hapi#3027.
+#
+#   So the string alone identifies NOTHING. Discriminate before acting:
+#     cursor-agent --version  >= 2026.12.14  -> trust is possible; this script
+#     cursor-agent --version  <  2026.12.14  -> trust is EXCLUDED BY VERSION
+#   and in either case confirm with
+#     hapi-cursor-store-visibility-audit.sh --host NAME [--stat-via SSH]
+#   which checks where the store actually is. Version excludes a cause; a
+#   matching message never establishes one.
+#
 #   Credit: diagnosed on the gift hub by the JessicaN DM mouth session; the
 #   marker format here matches server-setup's ninjacow-gift-hapi-resume-heal.sh
 #   (PR 588) so the two stay interchangeable.

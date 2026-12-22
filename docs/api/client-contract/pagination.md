@@ -209,3 +209,6 @@ is user-initiated only. `retried` or `already-queued` means normal queue deliver
 `invoked` carries the authoritative message; `not-found` means the row is gone.
 `retry-unavailable` leaves the row unresolved: the hub could not prove that
 retrying would avoid duplicate work. Reconcile instead of automatically retrying.
+
+
+OpenCode, Claude, and Grok confirmation ownership ends when the worker exits, expires, or is replaced (machine/PID/process-start marker). The hub moves only that session's uninvoked dispatching rows to unknown delivery; queued and consumed rows remain unchanged. Closing Steer admission alone does not end an existing delivery. After a hub restart, stale persisted `steeringActive` is not sufficient to show a live confirmation wait. Unknown rows are never automatically replayed or stamped invoked; later positive consumption may still reconcile them.
