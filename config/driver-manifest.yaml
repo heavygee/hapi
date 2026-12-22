@@ -2639,11 +2639,35 @@ layers:
   # no key may sit in BOTH lists, so these five cannot shadow a real setting
   # later — if anyone marks one transferable, line 94 reddens.
   #
-  # Sentinel is 0 on origin/main and 1 in the layer, so it is discriminating
-  # rather than base-satisfiable today. Tip: d272052a1 (upstream pull/3018/head).
-  - branch: driver/3018-share-key-classify
-    sentinel: hapi-share-preview-fullscreen
-    sentinel_path: web/src/lib/settingsTransfer.test.ts
+  # RETIRED 2026-12-22 05:30Z — base now satisfies it. Upstream CLOSED #3018
+  # unmerged and landed the SAME CLASSIFICATION via #3032 (merged 04:38:18Z)
+  # under a DIFFERENT commit. Fork main absorbed it at 52122594d, so
+  # `hapi-share-preview-fullscreen` in web/src/lib/settingsTransfer.test.ts is
+  # now 1 on origin/main (was 0) — the sentinel stopped discriminating, which
+  # is precisely the droppability signal the note below predicted.
+  #
+  # CORRECTION TO THAT NOTE, worth keeping: it claimed a layer "retires
+  # MECHANICALLY — once upstream carries it, hapi-sentinel-check reports this
+  # layer base-satisfiable". That holds when upstream merges THE SAME COMMIT.
+  # It does not when upstream merges an EQUIVALENT commit under a different
+  # SHA: the layer then CONFLICTS on comment order instead of no-opping. It
+  # did exactly that during the 2026-12-22 compose — "CONFLICT (content):
+  # web/src/lib/settingsTransfer.test.ts ... Staged using previous resolution"
+  # — and `rerere` silently replayed an old resolution over it. So the
+  # self-announcing property is real but narrower than stated: it announces on
+  # COMMIT identity, and upstream reserves the right to land equivalent
+  # content under a different SHA. Found by the PR-watcher seat, 05:21:34Z.
+  #
+  # ORDER MATTERED: dropping this before the absorb would have REMOVED the
+  # classification from the composed tree (fork main carried 0 occurrences at
+  # the time; the layer was the soup's only source) and tripped the
+  # required-surface check on its own sentinel. Absorb first, then retire.
+  #
+  # Retired entry was:
+  #   - branch: driver/3018-share-key-classify
+  #     sentinel: hapi-share-preview-fullscreen
+  #     sentinel_path: web/src/lib/settingsTransfer.test.ts
+  #   Tip was d272052a1 (upstream pull/3018/head, now closed unmerged).
 
   # WITHDRAWN 2026-12-22 before composing: driver/403-fork-tool-gates
   # (branch origin/driver/403-fork-tool-gates @ ba5900342, worktree
