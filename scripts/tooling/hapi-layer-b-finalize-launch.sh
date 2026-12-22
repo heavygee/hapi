@@ -327,6 +327,13 @@ if "__hub__" in machines:
 PY
 }
 
+# Rollback/recovery finished with previous bytes restored. Drop the pending
+# marker so armHubLayerBApply can retry after cooldown; keep the currency clock.
+resolved_rollback() {
+    pending_clear
+    currency_cooldown
+}
+
 currency_cooldown() {
     local home="${HAPI_HOME_DIR:-/var/lib/hapi}"
     local file="$home/fleet-upgrade-currency.json"
@@ -646,7 +653,7 @@ do_finalize() {
             exit 1
         fi
         notify upgrade-rollback "stop failed before snapshot; restored previous binary" cooldown
-        currency_cooldown
+        resolved_rollback
         exit 1
     fi
 
@@ -666,7 +673,7 @@ do_finalize() {
             exit 1
         fi
         notify upgrade-rollback "pre-migrate snapshot failed; deferred with previous binary" cooldown
-        currency_cooldown
+        resolved_rollback
         exit 1
     fi
     echo "Layer B finalize: pre-migrate snapshot at $snap"
@@ -695,7 +702,7 @@ do_finalize() {
             exit 1
         fi
         notify upgrade-rollback "start failed; restored previous+DB" cooldown
-        currency_cooldown
+        resolved_rollback
         exit 0
     fi
 
@@ -728,7 +735,7 @@ do_finalize() {
         exit 1
     fi
     notify upgrade-rollback "unhealthy; restored previous+DB" cooldown
-    currency_cooldown
+    resolved_rollback
     echo "Layer B finalize: rolled back (binary+DB)"
     exit 0
 }

@@ -391,6 +391,34 @@ else
     fail=1
 fi
 
+# After serialize, pending is a hard apply gate. Successful rollback must
+# drop the marker or later ticks return armed forever.
+if awk '
+    /unhealthy; restored previous\+DB/ { hit=1 }
+    hit && /pending_clear|currency_clear|resolved_rollback/ { found=1 }
+    hit && /exit 0/ { exit }
+    END { exit found ? 0 : 1 }
+' "$LAUNCHER"; then
+    echo "ok - successful rollback clears Layer B finalize pending"
+else
+    echo "not ok - successful rollback clears Layer B finalize pending"
+    fail=1
+fi
+
+# Unresolved recovery that left the candidate installed must keep the marker
+# so a second put-in-place cannot overwrite hapi.previous.
+if awk '
+    /previous restore also failed — left candidate on disk/ { hit=1 }
+    hit && /pending_clear|currency_clear/ { leaked=1 }
+    hit && /exit 1/ { exit }
+    END { exit leaked ? 1 : 0 }
+' "$LAUNCHER"; then
+    echo "ok - unresolved candidate restore keeps Layer B finalize pending"
+else
+    echo "not ok - unresolved candidate restore keeps Layer B finalize pending"
+    fail=1
+fi
+
 if [[ "$fail" -ne 0 ]]; then
     echo "FAILED"
     exit 1
