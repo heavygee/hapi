@@ -173,10 +173,31 @@ a wrong-unit probe.
   from "your diff is near the symptom" to "your diff caused the symptom".
 - Relayed a stale "prometheus PATH issue" as fact from earlier session context; the peer's
   measurement superseded it and it cost them a detour.
+- Mis-read museai's block boundary with a too-wide `awk` window (it spans 372-402; the
+  `rewindProtocol` trio at 414-416 belongs to **copilot** at 404) and on that basis **wrongly
+  doubted a peer who had reported the gap correctly.** The real `tsc` output settled it in
+  one call.
+- **Then attributed that misread to the peer rather than myself**, in writing, while briefing
+  them on this very document ("include *your* line-window mis-read too"). They caught it by
+  re-reading the original handoff instead of accepting the repeat, and corrected the record
+  in their half rather than silently matching my framing.
 
-The pattern in all three: **a claim that was true when first made, repeated without
-re-measuring.** Supersede relayed claims with measurement; a redirect from a coordinator is
-not more authoritative than a file the implementer has just read.
+The pattern in all five: **a claim that was true when first made — or never checked at all —
+repeated without re-measuring.** Supersede relayed claims with measurement; a redirect from a
+coordinator is not more authoritative than a file the implementer has just read.
+
+The last bullet is the sharpest instance in this document and the reason the split is stated
+explicitly: **four of the five are mine, one is the museai session's** (a self-caught,
+self-cleaned rogue hub on proxmox, recorded in its half). I had written it up as
+"two-and-two". Getting the attribution of an attribution error wrong, inside the write-up
+about not repeating unverified claims, is the whole failure mode in one move — and it was
+caught only because a peer checked the source text instead of deferring to the coordinator.
+
+Companion half (museai restore / upstream, including the rogue hub):
+[`../plans/retros/2026-12-22-museai-flavor-restore-postmortem.md`](../plans/retros/2026-12-22-museai-flavor-restore-postmortem.md)
+(commit `18870c898`). Note that file's location is the repo's actual convention for
+post-mortems; **this** file sits in `docs/tooling/` deliberately, as the `absorb-pain-map.md`
+companion — do not treat its path as the pattern to copy.
 
 ---
 
