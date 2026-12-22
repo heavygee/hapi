@@ -6,6 +6,86 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$DIR/hapi-meta-daily.sh"
+SELF="${BASH_SOURCE[0]}"
+
+# --- --section: run a subset, for iterating ---------------------------------
+# The whole suite is 6-10 min of CPU but 11-27 min of wall clock depending on fleet
+# load (641s, 982s, 1362s, 1583s, 1593s and 1616s all observed on this host). That is
+# too slow to hypothesis-test against: triaging the 13 failures on 2026-12-11 took
+# ~20 runs, and at full length that is most of a day.
+#
+#   hapi-meta-daily.test.sh --list-sections
+#   hapi-meta-daily.test.sh --section wave-clear            # 15 checks, 1 of 27 blocks
+#   hapi-meta-daily.test.sh --section wave-clear,blockedUpstream
+#
+# Quote CPU, not wall clock, if you time any of this: one block measured 11s wall
+# on an idle box and 3m13 wall / 1m09 CPU at load 16, same work. Wall clock here
+# reports fleet contention, not the suite.
+#
+# It re-emits the preamble plus each matching `# ==== N. title ====` block into a
+# temp script and runs that. Matching is a case-insensitive substring of the
+# marker line, so `--section wave` takes every block with wave in its title.
+#
+# SECTIONS ARE NOT ALL INDEPENDENT. Most of 1-17 inherit state and mocks from
+# their predecessors; run one of those alone and it can fail with nothing wrong.
+# Only the blocks named below are verified green in isolation — everything else
+# warns before it runs, because a subset harness that emits silent false reds is
+# worse than no harness: a red that reads as noise is exactly how the "known
+# hang" label survived two months. A --section red is a hypothesis; the full
+# suite is the verdict.
+SECTION_STANDALONE='wave-clear|blockedUpstream|Sparling|Empty metadata|Display-title|operator hold|fork chip'
+
+if [[ "${1:-}" == "--list-sections" ]]; then
+    grep -n '^# =\+ ' "$SELF" | sed -E 's/^([0-9]+):# =+ (.*[^ =]) =+$/\1\t\2/'
+    exit 0
+fi
+if [[ "${1:-}" == "--section" ]]; then
+    _spec="${2:-}"
+    [[ -n "$_spec" ]] || { echo "--section needs a comma-separated list; see --list-sections" >&2; exit 2; }
+    mapfile -t _mk < <(grep -n '^# ============' "$SELF" | cut -d: -f1)
+    _tail_at="$(grep -n '^echo "hapi-meta-daily.test.sh:' "$SELF" | cut -d: -f1)"
+    _gen="$(mktemp -t meta-daily-section.XXXXXX.sh)"
+    sed -n "1,$(( ${_mk[0]} - 1 ))p" "$SELF" >"$_gen"
+    # The copy lives in /tmp, so its own BASH_SOURCE would point DIR/SCRIPT at a
+    # daily that does not exist there — and the suite would fail fast with every
+    # mock intact, which looks like a real red. Pin them to this checkout.
+    printf 'DIR=%q\nSCRIPT=%q\nSELF=%q\n' "$DIR" "$SCRIPT" "$SELF" >>"$_gen"
+    _hits=0
+    IFS=',' read -r -a _want <<<"$_spec"
+    for _i in "${!_mk[@]}"; do
+        _start="${_mk[$_i]}"
+        if (( _i + 1 < ${#_mk[@]} )); then _end=$(( ${_mk[$((_i + 1))]} - 1 )); else _end=$(( _tail_at - 2 )); fi
+        (( _end < _tail_at )) || _end=$(( _tail_at - 2 ))
+        _title="$(sed -n "${_start}p" "$SELF")"
+        for _w in "${_want[@]}"; do
+            [[ -n "$_w" ]] || continue
+            if [[ "${_title,,}" == *"${_w,,}"* ]]; then
+                sed -n "${_start},${_end}p" "$SELF" >>"$_gen"
+                _hits=$(( _hits + 1 ))
+                if [[ ! "$_title" =~ $SECTION_STANDALONE ]]; then
+                    echo "warn: '$(sed -E 's/^# =+ (.*[^ =]) =+$/\1/' <<<"$_title")'" >&2
+                    echo "warn:   is not verified standalone — it may inherit state/mocks from earlier" >&2
+                    echo "warn:   sections. Confirm any failure against the full suite before acting." >&2
+                fi
+                break
+            fi
+        done
+    done
+    if (( _hits == 0 )); then
+        echo "--section '$_spec' matched no section; see --list-sections" >&2
+        rm -f "$_gen"
+        exit 2
+    fi
+    {
+        echo 'echo ""'
+        echo "echo \"hapi-meta-daily.test.sh [--section $_spec; $_hits of ${#_mk[@]} blocks]: \$PASS passed, \$FAIL failed\""
+        echo '[[ "$FAIL" -eq 0 ]] || exit 1'
+    } >>"$_gen"
+    bash "$_gen"
+    _rc=$?
+    rm -f "$_gen"
+    exit "$_rc"
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
