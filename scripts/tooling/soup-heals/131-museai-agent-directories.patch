@@ -1,0 +1,46 @@
+# 131-museai-agent-directories.patch
+#
+# Third instance of one recurring shape (after heals 126 and 130): museai is a
+# FORK-ONLY flavor that exists only in the soup — `git show
+# origin/main:shared/src/flavors.ts | grep -c museai` is 0 — so every upstream
+# table keyed exhaustively on AgentFlavor goes non-exhaustive the moment the
+# museai layer widens that union during a compose. Upstream has no museai and
+# cannot know to add a row.
+#
+# This absorb brought in cli/src/modules/common/agentDirectories.ts (new
+# upstream file: skill and slash-command filesystem layout per flavor). It ends
+# with `} satisfies Record<AgentFlavor, AgentDirectoryTraits>;`, so the missing
+# museai row is a hard compile error, not a latent gap:
+#   agentDirectories.ts(126,3): error TS1360 ... does not satisfy ...
+#   agentDirectories.ts(130,36): error TS7053 ... can't be used to index ...
+#
+# Value: `defaultTraits('museai')` — the file's own documented convention,
+# "`~/.<flavor>` with no extra roots", already used verbatim for cursor,
+# gemini, kimi and pi. museai-acp ships no skills or slash-command layout of
+# its own, so it gets the convention rather than a row copied off whichever
+# sibling was nearest. Note `getAgentDirectoryTraits` ALREADY falls back to
+# `defaultTraits(flavor)` for unknown ids, so runtime behaviour is unchanged by
+# this heal; it only restores compile-time exhaustiveness.
+#
+# Anchored after `kimi: defaultTraits('kimi'),` — matches museai's position in
+# the AgentFlavor union (…kimi, museai, opencode…) and touches no line any
+# other heal depends on.
+#
+# RELATED LATENT GAP, deliberately not fixed here: shared/src/agentConfig.ts:87
+# builds the same kind of table but with `as Record<AgentFlavor, ...>` — a type
+# ASSERTION, which silences exhaustiveness instead of enforcing it. It compiles
+# clean today while museai resolves to `undefined` if ever indexed. A cast
+# reads exactly like a passing check. Tracked separately; do not "fix" it by
+# adding a cast here.
+diff --git a/cli/src/modules/common/agentDirectories.ts b/cli/src/modules/common/agentDirectories.ts
+index ac2074f6f..63ae5b86a 100644
+--- a/cli/src/modules/common/agentDirectories.ts
++++ b/cli/src/modules/common/agentDirectories.ts
+@@ -120,6 +120,7 @@ const AGENT_DIRECTORIES = {
+         supportsCommandPlugins: false,
+     },
+     kimi: defaultTraits('kimi'),
++    museai: defaultTraits('museai'),
+     // opencode resolves its user commands from the XDG config home in slashCommands.ts.
+     opencode: { ...defaultTraits('opencode'), projectCommandsDirSegments: ['.opencode', 'command'] },
+     pi: defaultTraits('pi'),
