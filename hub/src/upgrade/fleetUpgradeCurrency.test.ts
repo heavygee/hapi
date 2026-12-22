@@ -12,6 +12,7 @@ import {
     continuousIdleMsFromCurrency,
     touchFleetUpgradeWorkingState,
     fleetUpgradeHubLocalMachineId,
+    clearFleetUpgradeCurrency,
 } from './fleetUpgradeCurrency'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -149,5 +150,36 @@ describe('fleetUpgradeCurrency', () => {
             machines: Record<string, { cooldownUntilMs: number | null }>
         }
         expect(after.machines[hub].cooldownUntilMs).toBe(9_999_999)
+    })
+
+    it('keeps runner clocks written after this process loaded currency (#375)', () => {
+        const hub = fleetUpgradeHubLocalMachineId()
+        observeFleetUpgradeCurrency({
+            machineId: hub, tipKey: 'seal-a', trailing: true, nowMs: 1, isWorking: false,
+        })
+        const path = join(dataDir, 'fleet-upgrade-currency.json')
+        const disk = JSON.parse(readFileSync(path, 'utf8')) as {
+            machines: Record<string, unknown>
+        }
+        disk.machines.runner = {
+            machineId: 'runner',
+            tipKey: 'seal-a',
+            newerAvailableSinceMs: 42,
+            noticeArmedAtMs: null,
+            cooldownUntilMs: null,
+            lastWorkingAtMs: null,
+            idleSinceMs: 42,
+        }
+        writeFileSync(path, `${JSON.stringify(disk, null, 2)}\n`)
+        // User-scope Layer B finalize loaded currency before hub restart, then
+        // clears only the hub-local row after health. A stale in-memory snapshot
+        // must not drop the runner clock the replacement hub just persisted.
+        clearFleetUpgradeCurrency(hub)
+        const after = JSON.parse(readFileSync(path, 'utf8')) as {
+            machines: Record<string, { newerAvailableSinceMs?: number }>
+        }
+        expect(after.machines[hub]).toBeUndefined()
+        expect(after.machines.runner?.newerAvailableSinceMs).toBe(42)
+        expect(getFleetUpgradeCurrency('runner')?.newerAvailableSinceMs).toBe(42)
     })
 })

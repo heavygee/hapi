@@ -41,6 +41,8 @@ const HUB_LOCAL_MACHINE_ID = '__hub__'
 
 let dataDir: string | null = null
 let cached: FleetUpgradeCurrencyFile = { version: 1, machines: {} }
+/** Rows this process deleted since the last persist. Disk copies must not return. */
+const pendingClears = new Set<string>()
 
 export function fleetUpgradeHubLocalMachineId(): string {
     return HUB_LOCAL_MACHINE_ID
@@ -49,11 +51,13 @@ export function fleetUpgradeHubLocalMachineId(): string {
 export function initFleetUpgradeCurrency(options: { dataDir: string }): void {
     dataDir = options.dataDir
     cached = loadCurrencyFile(currencyPath(dataDir))
+    pendingClears.clear()
 }
 
 export function resetFleetUpgradeCurrencyForTests(): void {
     dataDir = null
     cached = { version: 1, machines: {} }
+    pendingClears.clear()
 }
 
 /** Currency/pending files live here after init; null before hub startup. */
@@ -90,9 +94,14 @@ function reconcileFromDisk(): void {
     const disk = loadCurrencyFile(currencyPath(dataDir))
     for (const [id, diskRow] of Object.entries(disk.machines)) {
         const mem = cached.machines[id]
-        // Only merge into rows we already hold — do not resurrect cleared clocks
-        // (handoff-disabled / current tip) from a stale on-disk snapshot.
-        if (!mem) continue
+        if (!mem) {
+            // Another process (restarted hub) may have written a runner clock
+            // after this process loaded currency. Keep it unless we cleared it.
+            if (!pendingClears.has(id)) {
+                cached.machines[id] = { ...diskRow }
+            }
+            continue
+        }
         if (
             diskRow.cooldownUntilMs != null
             && (mem.cooldownUntilMs == null || diskRow.cooldownUntilMs > mem.cooldownUntilMs)
@@ -108,6 +117,7 @@ function persist(): void {
     const path = currencyPath(dataDir)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, `${JSON.stringify(cached, null, 2)}\n`, 'utf8')
+    pendingClears.clear()
 }
 
 /**
@@ -127,6 +137,7 @@ export function observeFleetUpgradeCurrency(options: {
     if (!options.trailing) {
         if (cached.machines[id]) {
             delete cached.machines[id]
+            pendingClears.add(id)
             persist()
         }
         return null
@@ -137,6 +148,7 @@ export function observeFleetUpgradeCurrency(options: {
         // Trailing without an identity — refuse to invent a "current" clock.
         throw new Error('observeFleetUpgradeCurrency: trailing=true requires tipKey')
     }
+    pendingClears.delete(id)
 
     let row = cached.machines[id]
     if (!row) {
@@ -219,6 +231,7 @@ export function clearFleetUpgradeCurrency(machineId: string): void {
     const id = machineId.trim()
     if (!id || !cached.machines[id]) return
     delete cached.machines[id]
+    pendingClears.add(id)
     persist()
 }
 
