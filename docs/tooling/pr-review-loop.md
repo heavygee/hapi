@@ -581,11 +581,21 @@ So if you need a re-judgement without a new commit, a deliberate body edit is th
 
 Credit: raised as a Promote candidate by [session-attached jobs + wake](/sessions/6e70f97b-24c6-49bd-907f-98ce9bfc8b8f) in `docs/plans/retros/2026-11-30-session-jobs-exit.md`; gap confirmed and mechanism corrected by the Meta PR watcher.
 
-### A `synchronize` push sat unanswered ~90 minutes on tiann/hapi#2251 (2026-12-21) — `@codex review` is what actually re-fired it
+### Upstream's real trigger is `workflow_run: Test completed`, not `synchronize` directly — `@codex review` is inert there
 
-This contradicts "Rule 3 above covers `synchronize` (every tip push)" closely enough to record rather than assume away. Two consecutive pushes to `tiann/hapi#2251` (`c5b699d65`, then `6d216826c`) each sat with **zero** `gh api repos/tiann/hapi/actions/runs` / `.../check-runs` activity for the pushed SHA — not queued, not `action_required`, not completed, nothing — for roughly 30 and 60 minutes respectively, while other workflows on the same repo (`Codex Mention Response`, `Issue Auto Response`) ran normally in that same window on `main`. An explicit `@codex review` PR comment produced a tip-matched formal review **~26 minutes later**, with the review body itself noting `"GitHub reported no checks, commit statuses, or Actions runs for 6d216826c40d at review time"` — so the reviewer's own report confirms the absence, this was not a query-side miss.
+A push to `tiann/hapi#2251` once sat ~90 minutes with no visible review, during which an `@codex review` comment was posted and a formal review landed ~26 minutes later — logged here at the time as evidence the comment re-fired the reviewer. **That conclusion was wrong, corrected by the Meta PR watcher with the actual workflow triggers:**
 
-**Do not conclude from this that comments now trigger `codex-pr-review.yml`'s `synchronize`/`edited` path** — the doc's existing claim that bare comments fire nothing may still be correct for *that* workflow; `@codex review` more plausibly rides the same mention-listening mechanism as `Codex Mention Response` (a different workflow, observed running on `main` in the same window) rather than `codex-pr-review.yml` itself. What's solid: on this PR, on this day, `synchronize` alone did not produce a review inside ~90 minutes of combined waiting, and an `@codex review` comment did inside ~26. If a push-triggered review seems stuck, don't wait on CI as the diagnostic (this reviewer doesn't gate on it either way) — post `@codex review` and give it under half an hour before escalating further.
+```yaml
+workflow_run: {workflows: [Test], types: [completed]}   # the primary path
+schedule:     cron '*/10 * * * *'                        # sweep, skips codex-review:error
+workflow_dispatch: {inputs: {pr_number}}                 # manual, also retries codex-review:error
+```
+
+**None of these is `issue_comment`.** `@codex review` fires the separate `codex-mention-response.yml` workflow, which listens for `@tiann`, not `@codex review` — the mention workflow runs and is then *skipped* (corroborated independently from run logs by the `#2953` seat). So the ~26-minute review was very likely the 10-minute schedule sweep catching up, coincidentally close to the comment's timing, not caused by it.
+
+**This also means the reviewer *does* gate on CI, just not on CI passing.** `workflow_run: ... types: [completed]` fires on Test finishing either way (pass or fail), so a red Test run still produces a verdict — but no Test run yet means no verdict yet. Read `mergeStateStatus: UNSTABLE` as "Test is in flight, waiting is correct," not as a stall to work around.
+
+**If a review genuinely seems stuck** (Test has actually completed — check `gh pr checks` — and still nothing after a schedule-sweep interval or two): `gh workflow run "Codex PR Review" --repo tiann/hapi -f pr_number=<N>` is the real manual retrigger (`workflow_dispatch`). A comment is not.
 
 ---
 
