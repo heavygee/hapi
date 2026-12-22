@@ -79,7 +79,21 @@ pmp_product_files() {
             continue
         fi
         printf '%s\n' "$line"
-    done < <(printf '%s' "$files")
+    # `printf '%s'` (no \n) leaves the LAST path unterminated, so `read` returns
+    # non-zero and the loop body never runs for it — the final path was silently
+    # dropped. Always exactly one, always the last, so every internal consumer
+    # looked right and only a boundary case changed an outcome.
+    #
+    # It shifts the effective file cap by one, and the first WRONG LANE is at
+    # cap+2, not cap+1: 9 product files counted as 8 would have passed anyway via
+    # the max+1 fringe below, but 10 counted as 9 reads as within-fringe and
+    # returns self_merge where the truth is too_many_files:10>8 → maintainer.
+    #
+    # The existing 10-file boundary test did not catch it because its fixture ends
+    # with `a.test.ts` — the dropped last path was a test path, which
+    # pmp_is_test_path filters regardless. A fixture whose last element is a
+    # PRODUCT path is the one that discriminates.
+    done < <(printf '%s\n' "$files")
 }
 
 # pmp_classify POLICY_JSON PR_NUMBER FILES_NL ADDITIONS DELETIONS LABELS_CSV
@@ -173,7 +187,23 @@ pmp_action_for_lane() {
             if [[ "$fork" -eq 1 ]]; then
                 echo "full green - Meta/operator may merge (fork)"
             else
-                echo "full green - self-merge eligible (low-impact/dogfooded)"
+                # This function classifies SHAPE, not AUTHORITY, and must stop
+                # saying otherwise. Under the operator ruling of 2026-12-17 there
+                # are exactly two authorised paths and this file checks neither: a
+                # Lane B grant (hapi-laneb-authorise — "no grant, no merge"), or
+                # the `dogfooded` label plus an ELAPSED 48h countdown standing in
+                # lieu of it. The self_merge lane is reached by size heuristics
+                # (auto_tests_only / auto_size) that establish neither of those.
+                # It used to emit "self-merge eligible (low-impact/dogfooded)" for
+                # every reason, and a peer read that off a Meta daily chip as
+                # authorisation for tiann/hapi#2971 — a PR 96 minutes old with no
+                # `dogfooded` label and no grant. Green is the precondition, not
+                # the authorisation (#1096: write access is not authority).
+                # Eligibility has a legitimate emitter — the dogfood countdown
+                # renderer, which checks the real window — so this one names the
+                # shape plus the outstanding requirement rather than duplicating a
+                # claim it cannot substantiate.
+                echo "full green - low-impact shape; needs lane-B grant or dogfooded+48h"
             fi
             ;;
         *)

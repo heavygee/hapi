@@ -583,12 +583,63 @@ layer_is_ancestor() {
     return 0   # branch not resolvable here — cannot disprove, so keep asserting
 }
 
+# layer_composed_then_retipped <branch>
+# Exit 0 when the branch is NOT an ancestor of HEAD but its content DID compose —
+# i.e. the remat merged it and the owner then moved the branch.
+#
+# Our remat always records the merge with a fixed subject, so the merge commit is
+# the durable evidence that the layer composed even though the branch has since
+# moved out from under it.
+layer_composed_then_retipped() {
+    local branch="$1" subjects=""
+    [[ -n "$branch" ]] || return 1
+    # No pipeline into `grep -q`. Under this script's `set -euo pipefail`, grep -q
+    # exits on its first match, the writer upstream of it takes SIGPIPE and
+    # returns 141, and pipefail propagates that as FAILURE — so the predicate
+    # returns false on a successful match. Measured: 2842 subjects captured,
+    # match count 3, predicate rc=141.
+    # Worse, it is a race on how fast the writer finishes: `git log | grep -q`
+    # returned true standalone and false in-script with identical arguments, and
+    # the function silently fell back to the "queued" behaviour it exists to
+    # replace. Capturing first does NOT fix it — the SIGPIPE just moves to
+    # printf. Bash pattern matching has no pipeline and no subprocess, so it is
+    # deterministic.
+    subjects="$(git -C "$TREE" log --format='%s' HEAD --not origin/main 2>/dev/null || true)"
+    [[ -n "$subjects" ]] || return 1
+    [[ "$subjects" == *"Merge branch '$branch'"* ]]
+}
+
 check_one() {
     local layer="$1" sym="$2" path="$3"
     if ! layer_is_ancestor "$layer"; then
-        say "queued   $layer  ($sym not expected yet — branch is not an ancestor of HEAD)"
-        queued=$((queued+1))
-        return
+        # RETIP BLINDNESS (fixed 2026-12-09). "queued" conflates two states that
+        # look identical to layer_is_ancestor:
+        #   (a) the branch has not composed yet            -> correct to skip
+        #   (b) it composed, then the owner RETIPPED it     -> content IS in the
+        #       tree and skipping means the sentinel is never evaluated
+        # In (b) this function used to return early, so `checked` never
+        # incremented and `missing` could not fire: a genuine loss in that layer
+        # would pass the gate reporting the word "queued", which reads as
+        # expected rather than as "I could not check this".
+        # Observed the same night, same tree, same content:
+        #   remat84  ok      driver/hub-backed-cold-resume (ensureClaudeTranscriptFromHub in ...)
+        #   remat85  queued  driver/hub-backed-cold-resume (not expected yet ...)
+        # The owner force-pushed between composition and the sweep. Nothing was
+        # wrong, and nothing would have been reported if something had been.
+        # So in (b) we now CHECK ANYWAY — the content is present, which makes the
+        # symbol test meaningful — and label it so a false MISSING is diagnosable
+        # as "manifest symbol describes the new tip, not the composed one".
+        if layer_composed_then_retipped "$layer"; then
+            echo "RETIPPED $layer" >&2
+            echo "         branch moved after it composed — checking the COMPOSED content anyway." >&2
+            echo "         If this reports MISSING, confirm the manifest sentinel still matches the" >&2
+            echo "         composed tip rather than the new one, and ask the owner to hold the branch" >&2
+            echo "         still during a remat." >&2
+        else
+            say "queued   $layer  ($sym not expected yet — branch is not an ancestor of HEAD)"
+            queued=$((queued+1))
+            return
+        fi
     fi
     checked=$((checked+1))
     if [[ -n "$path" ]]; then

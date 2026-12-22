@@ -25,9 +25,51 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # does not guarantee (cold review, 2026-10-15).
 BUN="${BUN:-bun}"
 
+# WATCHDOG. Every suite runs under a timeout, because the hold/lease mechanism is
+# built around failures that RETURN and has no answer for one that never does.
+#
+# 2026-12-08: a vitest worker fork deadlocked in the cli suite and the whole tree
+# sat with CPU time 00:00:00 for TWELVE HOURS — rebuild, `bun x`, node and the
+# worker — holding the remat single-writer lease the entire time and blocking
+# another session's CI. Nothing noticed: hapi-driver-status reports a hung lease
+# (75 busy) identically to a working one, and `--heal` only helps a DEAD pid,
+# whereas this pid was alive throughout. A peer had to be sent to wake the owner.
+#
+# `--kill-after` is load-bearing and was learned the hard way during that abort:
+# SIGTERM cleared the parent, `bun x` and the node process, but the deadlocked
+# worker fork survived it and needed SIGKILL. A plain `timeout` would have left
+# the same orphan behind.
+#
+# Generous on purpose — the slowest suite here is cli at ~60s and web at ~50s, so
+# 30 minutes is 30x headroom. This is not a performance budget; it is the
+# difference between a suite that fails and a stack that is wedged until a human
+# intervenes.
+SUITE_TIMEOUT="${HAPI_SUITE_TIMEOUT:-1800}"
+SUITE_KILL_AFTER="${HAPI_SUITE_KILL_AFTER:-60}"
+
+# Exit 124 is timeout(1)'s own signal that the deadline fired. Reported distinctly
+# so a wedged suite is never mistaken for a failing assertion — they want opposite
+# responses (investigate a hang vs fix a test).
+suite_timeout_note() {
+    local pkg="$1" rc="$2"
+    if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+        echo "" >&2
+        echo "ERROR: $pkg suite HUNG — killed after ${SUITE_TIMEOUT}s (rc=$rc)." >&2
+        echo "       This is a hang, not a test failure. Nothing asserted false;" >&2
+        echo "       the suite stopped making progress. Check for a deadlocked" >&2
+        echo "       worker: a live process with CPU time 00:00:00 is hung, not slow." >&2
+        echo "       Raise the budget with HAPI_SUITE_TIMEOUT if the suite genuinely" >&2
+        echo "       grew, but prefer finding the deadlock." >&2
+        echo "" >&2
+    fi
+}
+
 run_plain() {
     echo "Running $1 tests..."
-    (cd "$REPO_ROOT/$1" && "$BUN" run test)
+    local rc=0
+    (cd "$REPO_ROOT/$1" && timeout --kill-after="$SUITE_KILL_AFTER" "$SUITE_TIMEOUT" "$BUN" run test) || rc=$?
+    suite_timeout_note "$1" "$rc"
+    return "$rc"
 }
 
 # web is vitest, like cli, so it inherited the same one-worker-per-CPU default —
@@ -51,8 +93,12 @@ run_plain() {
 # package's own test script remains the single definition of how web is tested.
 run_vitest_capped() {
     local pkg="$1" workers="$2"
-    echo "Running $pkg tests (--maxWorkers=$workers)..."
-    (cd "$REPO_ROOT/$pkg" && "$BUN" run test -- --maxWorkers="$workers")
+    echo "Running $pkg tests (--maxWorkers=$workers, timeout ${SUITE_TIMEOUT}s)..."
+    local rc=0
+    (cd "$REPO_ROOT/$pkg" && timeout --kill-after="$SUITE_KILL_AFTER" "$SUITE_TIMEOUT" \
+        "$BUN" run test -- --maxWorkers="$workers") || rc=$?
+    suite_timeout_note "$pkg" "$rc"
+    return "$rc"
 }
 
 # 50% was not enough. Lowered to 25% after a third rollback, this one with TWO
@@ -132,9 +178,24 @@ trap cleanup EXIT
 CLI_MAX_WORKERS="${HAPI_CLI_TEST_MAX_WORKERS:-25%}"
 echo "  cli vitest --maxWorkers=$CLI_MAX_WORKERS (override: HAPI_CLI_TEST_MAX_WORKERS)"
 set +e
-(cd "$REPO_ROOT/cli" && "$BUN" run tools:unpack && "$BUN" x vitest run --maxWorkers="$CLI_MAX_WORKERS" --reporter=default --reporter=json --outputFile.json="$CLI_JSON")
+# Under the same watchdog as the other suites. THIS is the invocation that
+# deadlocked for 12 hours on 2026-12-08 — a worker fork stopped making progress
+# and `bun x` waited on it forever, holding the remat lease. --kill-after is
+# required: during that abort SIGTERM cleared `bun x` and the node process but the
+# worker fork survived and needed SIGKILL.
+(cd "$REPO_ROOT/cli" && "$BUN" run tools:unpack \
+    && timeout --kill-after="$SUITE_KILL_AFTER" "$SUITE_TIMEOUT" \
+        "$BUN" x vitest run --maxWorkers="$CLI_MAX_WORKERS" --reporter=default --reporter=json --outputFile.json="$CLI_JSON")
 VITEST_RC=$?
 set -e
+suite_timeout_note cli "$VITEST_RC"
+# A hang must not fall through to quarantine adjudication. The empty-JSON branch
+# below would otherwise report "a setup step likely failed before vitest ran",
+# which is the wrong diagnosis for a deadlock and sends the reader to the wrong
+# place — the same misreporting class as the rollback that blamed the layer owner.
+if [[ "$VITEST_RC" -eq 124 || "$VITEST_RC" -eq 137 ]]; then
+    exit 1
+fi
 
 if [[ ! -s "$CLI_JSON" ]]; then
     echo "ERROR: cli test run produced no JSON report (a setup step likely failed before vitest ran, exit $VITEST_RC) — hard failure, not quarantine-eligible" >&2

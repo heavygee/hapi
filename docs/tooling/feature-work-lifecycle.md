@@ -151,6 +151,18 @@ Watch-activate: operator external shell only — [`watch-activate-driver.md`](./
 | **`hapi-verify-web-dist`** | after every `--build-web` | Merged `web/src` strings in live `web/dist` |
 | **`hapi-restart-hub`** | after hub/cli/shared rebuild | Live processes loaded new code |
 | Operator proof | feature-specific | Works on `:3006` |
+| **Merged-tree verify** | PR tip far behind its base, before dogfood / self-merge | The **landable artefact** builds — a clean trial merge proves no *textual* conflict, never that the result compiles |
+
+**Merged-tree verify (promoted 2026-12-17 from [#2735 exit reflection](../plans/retros/2026-12-17-open-loops-detector-2735-exit.md)):** when a PR tip is well behind its base, the dogfood evidence and CI were earned against a tree that is **not** the one the merge creates. `git merge-tree --write-tree` exiting 0 means no conflict markers; it says nothing about whether the merged result typechecks or passes. So before merging on an elapsed `dogfooded` grant:
+
+```bash
+git merge <base> --no-edit          # in the worktree, absorb the gap locally
+bun install && bun run typecheck    # then the suites for the packages the PR touches,
+                                    # per-package — the root `bun run test` &&-chains
+git reset --hard <pr-tip>           # discard the local absorb; merge the PR tip untouched
+```
+
+This keeps the **tip-matched review** intact *and* proves the landable artefact. A non-green merged tree is a finding about **decayed dogfood evidence**, not an obstacle to route around. Precedent: #2735 (121 behind, typecheck + 35 tests green) and #2741 (35 behind, typecheck + 319 tests green, hub suite skipped on the stated and verified basis that the diff touches zero `hub/src` files).
 
 **Split ownership (operator 2026-10-13):** feature peer owns the **layer tip + manifest edit**; **Meta tooling** owns **compose** (`hapi-driver-rebuild`). Peers do not self-serve remat — they ping Meta (see § Soup promotion).
 
@@ -176,7 +188,7 @@ Manifest format, atomic swap mechanics, DB jiu-jitsu: [`driver-soup.md`](./drive
 | Stage | Meaning |
 |-------|---------|
 | **Ready for operator** | Peer gates passed; links + inline proof delivered |
-| **Operator dogfood OK / fleet seal** | **Operator-spoken only** (not agent-proposed). Phrases: `fleet seal`, `good enough for fleet`, `seal tip <soupTag>`. Means: retarget sealed `fleet-latest` / GH `hapi-fleet` so subscribers **pull** new digests; #258 may still deliberate-**push** alert estate hosts. **And** open the upstream PR if that code is destined upstream. Fork-only tooling gets the fleet half only. Dogfood remat / tip thrash ≠ seal. Agents must ask if unclear; never invent seal. |
+| **Operator dogfood OK / fleet seal** | **Operator-spoken only** (not agent-proposed). Phrases: `fleet seal`, `good enough for fleet`, `seal tip <soupTag>`. Means: retarget sealed `fleet-latest` / GH `hapi-fleet`, then **forceAlert push** on that hub (#258 / `hapi-fleet-push-at-safe-idle`); Layer A subscribers materialize then push **their** runners (#383). Soft keepalive = reconnect backup. **And** open the upstream PR if destined upstream. Dogfood remat / tip thrash ≠ seal (kitchen tip lane is automatic remat tooling - see [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md)). Agents must ask if unclear; never invent seal. |
 | **Operator approved** | Legacy alias for the upstream-PR half of fleet seal (explicit OK to open upstream PR). Prefer the fleet-seal phrases above when both apply. |
 | **Shipped upstream** | PR merged on `tiann/hapi` — **not** the fleet gate (upstream is slow; do not wait on merge to push fleet) |
 | **Post-merge cleanup done** | Session notified; peer dropped soup layer(s); worktree + branch gone (or audit-clean) |
@@ -184,9 +196,9 @@ Manifest format, atomic swap mechanics, DB jiu-jitsu: [`driver-soup.md`](./drive
 | **Done on soup (web-only)** | Manifest layer + rebuild/build-web + **`hapi-verify-web-dist` OK** + operator hard-reload |
 | **Done on soup (hub/cli)** | Rebuild `--verify` + verify-web-dist (if web touched) + **`hapi-restart-hub`** + operator proof on `:3006` |
 
-**Fleet upgrade rule (#247 / #251 / #270):** `latest` / soup tip is dogfood. Steady state is a **pull** - the box watches the sealed pointer / local offer and decides to take it. Hub-wide policy stays `alert` (banner, no keepalive apply). **Per-machine `auto`** means pull-apply when you can: keepalive retries once the live self-upgrade RPC is registered; transient RPC gaps are not sticky errors. Deliberate `POST /fleet/push-upgrade` is the genuine **push** path (alert hosts / explicit waves) - do not call watcher/keepalive paths "push." Idle-gate: mid-turn (`thinking`) defers; idle sessions are terminated by the restart. Do not gate fleet on upstream merge. Standalone personal hubs are self-contained Layer A pullers - not in oos deliberate push unless named.
+**Fleet upgrade rule:** living canon is [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md) (#247 / #251 / #270 / fork #382 / #383). Short form: discovery may be pull; **apply at tip remat or seal adoption is deliberate `push-upgrade` + `forceAlert` on that hub**. Soft A6.5 / keepalive = reconnect backup. Bare hub restart does not fan out. Remat ≠ seal. Idle-gate: `thinking` defers. Do not gate fleet on upstream merge.
 
-**Fleet seal contract (standalone watchers):** operator seal must retarget `soup-artifacts/fleet-latest` (not dogfood `latest`). Watchers **pull** via that pointer or GH `manifest.json`; **newness = platform binary sha256 ≠ on-disk** (tag/date/NOTES alone are insufficient — `44ef482d2`). Canon: [`docs/plans/2026-10-13-fleet-seal-contract.md`](../plans/2026-10-13-fleet-seal-contract.md).
+**Fleet seal contract:** [`2026-10-13-fleet-seal-contract.md`](../plans/2026-10-13-fleet-seal-contract.md) — retarget `fleet-latest` / GH `hapi-fleet` (not dogfood `latest`); newness = platform sha256 ≠ on-disk.
 
 **Ship After Fix (fork):** when your branch is already in the manifest and you pushed **`web/` only**, retip the layer + ping **Meta tooling** to `hapi-driver-rebuild --build-web` — not "wait for the human operator," and not a peer self-serve remat.
 
@@ -250,9 +262,28 @@ When a PR merges on `tiann/hapi`, do **not** stop at "congrats, archive yourself
 | **1. Notify** | Meta / orchestrator on sweep | Reopen named PR session if archived; post MERGED brief (chip already shows `merged` / 🔧). Keep workstream title — **do not** rename to `🔧PR #N MERGED: …`. Classifier action string encodes the cleanup checklist. |
 | **2. Drop soup layer(s)** | **Feature peer** (owner of the layer) | Edit **repo** `config/driver-manifest.yaml`: remove the `- branch:` entry (leave a `# DROPPED YYYY-MM-DD: … MERGED as #N` comment). Mirror to ~/.config with `scripts/tooling/hapi-manifest-mirror-to-config.sh` if your workflow reads ~/.config. Pre-commit runs `hapi-manifest-drop-gate.sh` — refuses dropping layers whose `heavygee/hapi` PR is still OPEN unless operator names the branch (`HAPI_MANIFEST_DROP_OPEN_PR=1` + TTY). If remat SKIP forced a **rescue thin** layer (`driver/<feature>-delta` beside fat `driver/<feature>`), drop **both** when the upstream PR merges. Do **not** hand-edit `~/coding/hapi/driver`. Do **not** each fire a full rebuild during a multi-PR merge wave. |
 | **3. Exit reflection** | **Feature peer** (while cwd still alive) | See **§ Exit reflection** below — write retro (or honest `skip:`) **before** removing the worktree. Same turn as the rest of cleanup when possible. |
-| **4. Clean worktree + branch** | **Feature peer** | From mirror: `git worktree remove ~/coding/hapi/worktrees/<name>` (or `--force` if dirty junk only); delete local branch; `git push origin --delete <branch>` when the remote tip is fully in `upstream/main`. Confirm with `hapi-branch-audit --quiet` (expect no `MERGED` row for that branch). **Leave an empty cwd husk** (directory, no `.git`) at the old session path until Meta archives — a missing cwd makes the next Claude spawn fail with a misleading `posix_spawn '…/claude' ENOENT`. Gate A (`mw_worktree_present`) requires `.git`, so husks stay clean. |
+| **4. Clean worktree + branch** | **Feature peer** | **BEFORE deleting any branch, check for an open PR on it: `gh pr list --repo heavygee/hapi --head <branch>`.** GitHub **auto-closes** a PR when its head ref is deleted — silently, with no closing comment and nobody notified. A PR closed that way reads later as *abandoned* rather than *superseded*, and any dogfood proof it carried becomes unattributable. If one is open, close it deliberately with a reason first. (Near-miss 2026-12-20: the `#2973` cleanup was one command from deleting a branch carrying open fork PR `heavygee/hapi#392`; the seat caught it and closed `#392` as superseded at 05:21:42Z.) Then, from mirror: `git worktree remove ~/coding/hapi/worktrees/<name>` (or `--force` if dirty junk only); delete local branch; `git push origin --delete <branch>` when the remote tip is fully in `upstream/main`. Confirm with `hapi-branch-audit --quiet` (expect no `MERGED` row for that branch). **"Is this branch gone" must be scoped to origin + local** — `git ls-remote --heads origin <branch>` plus `git branch --list <branch>`, **not** `git branch -a \| grep`, which counts tracking refs from *every* configured remote (this estate has several; a stale `remotes/driver-soup/<branch>` makes a finished cleanup look unfinished). **Whether the branch may be deleted at all depends on what your drop note cites:** if the note cites a SHA, check `git for-each-ref --contains <sha>` first — a thin that composed stays reachable from hundreds of refs and is safe to delete, but an *empty* thin that contributed nothing is reachable from **0** refs, so deleting the branch orphans the citation and the SHA is gc-able. Prefer re-citing such a commit **by content** (e.g. "0 files vs parent") rather than keeping a ref alive to anchor it — a content description cannot be garbage-collected. **Leave an empty cwd husk** (directory, no `.git`) at the old session path until Meta archives — a missing cwd makes the next Claude spawn fail with a misleading `posix_spawn '…/claude' ENOENT`. Gate A (`mw_worktree_present`) requires `.git`, so husks stay clean. **"Until Meta archives" is the whole contract, and step 6 is the only thing enforcing it** — see the note below. |
 | **5. Rematerialize soup** | Meta tooling bot (unlocked by Meta daily) **or** operator — **once per wave** | Gate A: owned peers only (layer gone + worktree gone). Orphans never block. Meta daily collects ~30m then unlock-pings Meta tooling on the hourly Europe/London ping windows. Manual mid-window rebuilds are fine — unlock defers while `hapi-driver-status --quiet` is busy (75). Then: `hapi-sync-fork-main` + `git push origin main` → `hapi-driver-status --quiet` → `hapi-driver-rebuild --build-web --verify` → `hapi-verify-web-dist` → `hapi-restart-hub` if hub/cli changed. Meta CLI never rebuilds itself. |
-| **6. Archive / idle the peer session** | Prefer **meta** after peer acks idle; peer only if turn is already done | See **Stand down without self-immolation** below. |
+| **6. Archive / idle the peer session** | Prefer **meta** after peer acks idle; peer only if turn is already done | See **Stand down without self-immolation** below. **Audit gate:** `hapi-session-cwd-audit.sh` — a session left non-archived on a removed worktree is the defect this step exists to prevent. |
+
+#### Removing a worktree is a session migration (2026-12-15)
+
+`git worktree remove` orphans **every** session whose `metadata.path` is under it. Step 4's "leave a husk until Meta archives" had no gate behind it, and on 2026-12-15 an audit found **335 sessions** across two hosts sitting on removed worktrees — 299 gone outright, 36 husks. 334 were repaired by re-pointing to a live repo root.
+
+Two things make this worse than it sounds, both verified by reproduction rather than reading:
+
+- **Resume does not fail.** The runner defaults `approvedNewDirectoryCreation` to `true` and the hub never sends the field, so a missing cwd is **created**, not refused: the agent launches in an empty non-git directory with no repo, branch or history, and the only message says *"The path … did not exist. We created a new folder and spawned a new session there"* — written for a new spawn, actively wrong on a resume. The session looks like it works and is inert.
+- **HAPI builds the husk, not the IDE.** The Cursor MCP + notify-rule overlays `mkdir -p` the dead path and write `.cursor/` into it. `meta-wave.sh` blamed "Cursor/IDE" from August until this was traced, which is why the producer was never fixed.
+
+So, in the same cleanup turn as step 4:
+
+```bash
+scripts/tooling/hapi-session-cwd-audit.sh                      # this host
+scripts/tooling/hapi-session-cwd-audit.sh --host <other> --stat-via <ssh>
+scripts/tooling/hapi-session-cwd-repair.mjs --from-audit <json> [--apply]
+```
+
+Repair is path-only and writes through the hub's `/cli` `update-metadata`, never the DB directly — **a direct `UPDATE sessions` is invisible to the running hub and can be overwritten by its cached copy.** Same rule family as [ADR-003](../adr/0003-session-metadata-schema-changes-are-migrations.md): a change to what a session *points at* is a data migration, with the same silent, unbounded discovery delay ending at the operator clicking a dead session.
 
 ### Exit reflection (Gate A' — knowledge cleanup)
 
@@ -407,12 +438,48 @@ Peer stack and soup are **both** required for normal feature work. They solve di
 
 ---
 
+## A test that looks like a guard and isn't
+
+> **Revert the fix and confirm THIS assertion reddens, for the stated reason.**
+
+Three variants of the same failure surfaced in a single day (2026-12-19), all in work by the same seat, and **every one survived because nobody ran the revert arm**. Position is what a reviewer checks; data is what decides.
+
+| # | shape | how it presented |
+|---|---|---|
+| 1 | **A boundary fixture whose last element is filtered anyway** | `pr-merge-policy.test.sh:44` tested the 10-product-file cap and ended its list with `a.test.ts`. The defect dropped the *last* path — which `pmp_is_test_path` discards regardless. A test aimed exactly at the boundary could not see the bug at the boundary. |
+| 2 | **A red/green run against data that cannot trigger the defect** | Comparing an old and new `jq` expression returned `old 0 / new 0`. Both were correct: all 11 affected threads were on page 2 and the probe ran against page 1. `0/0` does not read as *untested* — it reads as *equivalent*, which is the most dangerous shape a green result can take. |
+| 3 | **Two assertions where only one discriminates** | The chip fix asserted "the two actions must differ" and "the no-threads one must not read as open work". The first passes even with the fix reverted, because the open-threads branch carries its own extra part. **The pair implies coverage that one of them does not provide** — worse than a single honest assertion. |
+
+### The check that catches all three
+
+Running the suite proves nothing about a *new* assertion. Revert the change, run again, and confirm **that specific assertion** fails **with the message you expect**:
+
+```bash
+cp lib/thing.sh /tmp/thing.bak          # never `git stash` — the stack is shared
+#   ... revert the one line ...
+bash lib/thing.test.sh                  # expect THIS case to fail, and read the text
+cp /tmp/thing.bak lib/thing.sh
+bash lib/thing.test.sh                  # expect green again
+```
+
+On variant 1 that turned 23 passing tests into 27. On variant 3 it showed only one of two new assertions was load-bearing, which then got stated in the commit message rather than left for a reader to assume.
+
+### Related: say which assertions are load-bearing
+
+A count of assertions is not a measure of coverage. When some cases are positive controls or cheap invariants rather than guards, **say so where the next person will read it** — the commit message or the test comment. Otherwise the number itself becomes the false signal.
+
 ## Proof tiers (images and video)
 
 **Estate default (all repos on this machine):** 
 `~/coding/server-setup/docs/operator-visible-proof.md` — inline into HAPI while developing,
 then `pr-attach-proof` at PR time. This section is the HAPI product-workflow
 deep dive of the same contract.
+
+**Dark mode:** capture operator-facing PNG and MP4 proof in dark mode. Set
+`localStorage` `hapi-appearance` to `dark` before load, and Playwright
+`colorScheme: 'dark'`. Headless Chromium defaults to light. Light-mode proof
+is a failed snapshot unless the change under review is itself a light-mode
+behavior.
 
 **Soup dogfood after web remat:** `hapi-session-open-smoke` (mount) **and**
 `hapi-session-send-smoke` (type + Send/Enter; message POSTs aborted). Mount-only

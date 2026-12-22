@@ -10,6 +10,8 @@ set -euo pipefail
 
 # shellcheck source=operator-tty-gate.sh
 source "${LIB_DIR}/operator-tty-gate.sh"
+# shellcheck source=driver-remat-exit.sh
+source "${LIB_DIR}/driver-remat-exit.sh"
 
 driver_rebuild_agent_guard() {
     local build_web="${1:-0}"
@@ -51,5 +53,6 @@ Emergency TTY bypass: HAPI_OPERATOR_DRIVER_REBUILD_OVERRIDE=1
 
 See docs/tooling/driver-soup.md
 EOF
-    return 1
+    driver_remat_refuse manifest_only_agent "need --build-web from agent / non-tty shell"
+    return $?
 }

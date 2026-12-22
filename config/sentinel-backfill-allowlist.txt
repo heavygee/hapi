@@ -80,7 +80,6 @@ fix/doctor-cursor-mcp-path
 driver/211-unexpected-stop-notify
 driver/223-voice-mode-turn-shape
 driver/cursor-resource-exhausted-blocked
-driver/238-carry
 driver/247-deliberate-fleet-push
 driver/248-upgrade-release-notes
 driver/250-dark-variant-data-theme

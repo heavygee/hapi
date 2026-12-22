@@ -308,6 +308,154 @@ Unsolicited top-level comments on **someone else's** upstream PR are an **operat
 
 ---
 
+## Round control — read the verdict STAGE, not the headline
+
+Added 2026-12-08 after **23 Approach rejections across 29 verdicts in six days** on
+`tiann/hapi#2740` / `#2839`, in 23 of which the code was **never reviewed**. Full analysis:
+[`docs/plans/retros/2026-12-08-archive-peer-23-round-postmortem.md`](../plans/retros/2026-12-08-archive-peer-23-round-postmortem.md).
+
+Every upstream verdict reports three stages. **`⚠️ Needs changes` is not one situation** — the stage
+that failed decides the remedy, and getting this wrong is what burns rounds:
+
+| Verdict stage | Remedy | Expected rounds |
+|---|---|---|
+| `Code — Reviewed` + findings | **auto-fix** — concrete, file:line, converges | 1–2 |
+| `Approach — Needs changes` | **no auto-fix.** Redesign once against *every* prior objection, or re-scope | 1 |
+| `Code — Not reviewed` **twice running** | **stop and re-scope.** The reviewer refuses to look at the code; every further line is unreviewed | — |
+
+An auto-fix loop against an Approach rejection re-presents a variant of the same design and draws a
+variant of the same objection. Eleven rounds of `#2740` were exactly that.
+
+### Before building a guard or invariant (pre-round-0, costs minutes)
+
+1. **Enumerate the writers.** `git grep -lE "<the field>" -- hub/src cli/src | grep -v '\.test\.'`
+   More than one component → it is a **prerequisite PR**, not part of the feature. On `#2740` this
+   was 5 files across 3 components and would have produced the right plan on day one.
+2. **For any "prove X" requirement, read the signature of whatever must supply the proof.** If it
+   cannot carry the evidence, the requirement needs a **protocol change** — say so immediately
+   rather than designing around it. `stopRunnerSession(): Promise<'stopped'|'already_gone'|'still_alive'|'unknown'>`
+   returns a bare status and can never identify the generation it stopped; two mechanisms were
+   designed and rejected before anyone read that line.
+3. **A required-evidence parameter proves presence, not truth.** Mint evidence at the point of
+   observation (branded witness), never let the caller assemble the label.
+
+### On every tightening
+
+4. **Name the currently-working case it now refuses.** If you cannot, you have not finished
+   designing it. Tightening removed working behaviour twice on `#2740`, once leaving sessions
+   killed by a hub restart archived by **nothing**.
+5. **A failing golden/snapshot is a question, not a chore.** Only re-record when you can state the
+   behaviour change in **one sentence** and defend it. *"Sessions killed by a hub restart are no
+   longer archived"* fails instantly. Check the fixture-vs-production ratio on every red→green flip:
+   ```bash
+   git diff --name-only <red> <green> \
+     | awk '{ if ($0 ~ /corpus|golden|\.test\.|fixture|snapshot/) t++; else p++ }
+            END { print "test/fixture: " t+0 "  production: " p+0 }'
+   ```
+   Mostly-fixture-deletions with little production change is a **lowered bar, not a fix** — on
+   `#2839` one round went green via 1,940 golden deletions and 3 lines of harness code.
+6. **Name tests for the behaviour, not the function.** Both capability regressions were caught only
+   because a test was called *"keeps an unconfirmed resume fenced until archive proves Runner
+   termination"*. A vaguely named test gets edited away.
+
+### Directing another session
+
+7. **A correction that reverses an instruction must be steered, not queued.** If the target is idle
+   and cannot be steered, assume the prior instruction is already executing and plan the revert.
+   Two rounds were lost this way.
+8. **Test your prescription against the full list of prior rejections before issuing it.** Four
+   rounds came from watcher-seat prescriptions that reintroduced an earlier-rejected inference in a
+   narrower form.
+9. **Set a round limit up front and honour it.** Two consecutive Approach rejections after a
+   re-scope → **maintainer judgement, not another tip.** The seat set a limit at ~round 19 and
+   over-ran it once by authorising a "narrowing" that was really another design round.
+
+### Classifying findings (measurement traps)
+
+10. **Inline threads attach *after* the verdict body posts.** A thread count of zero taken at the
+    verdict's timestamp is not yet zero — wait ~45s, or match threads by the verdict's timestamp.
+    Freeze-vs-push turns entirely on this, and it has been misread in both directions.
+11. **Tip-matched pass + gate 3 genuinely clean + Minors body-only → FREEZE and report.** You are
+    Ready; another tip is pure downside. Open threads → fix and push.
+
+---
+
+## Counts are for description; verdicts are for decisions
+
+> **Any gate keyed on a finding COUNT is non-deterministic across resamples. Key on the reviewer's stated verdict instead.**
+
+A resample of `tiann/hapi#2967` moved the finding count **9 Minor → 10 Minor on byte-identical code**. No commit, no edit — the reviewer simply looked again. So a predicate of the form "findings > 0 ⇒ not clean" can flip between two reads of the same tree, which is the definition of a gate you cannot trust.
+
+This is why `**✅ All stages passed** (9 Minor)` is a pass and `**⚠️ Needs changes** (1 Major)` is not, *regardless of either number*. The verdict is the reviewer's judgement; the counts describe what they saw while forming it.
+
+Two consequences already realised:
+
+- `hapi-pr-status` gate 3 keyed on findings-count and reported a Ready PR as ❌ — fixed 2026-12-19 (`247fb7253`) by asking the structured parser for `verdict`/`clean` instead. That fix was made because the predicate was wrong on its own terms, and is **incidentally immune** to the drift above.
+- The PR chip carried findings without saying what happened to them — see `heavygee/hapi#398`.
+
+Generalisation credited to the PR watcher.
+
+## `codex-review:pass` is eventually consistent — read the verdict, not the label
+
+**The authoritative source is the tip-matched verdict. The label is a snapshot and has a recurring false-negative window.** The connector removes `codex-review:pass` when a resample starts and restores it when the resample finishes, so a passing PR carries no pass label for the duration — with no code change anywhere.
+
+Measured on `tiann/hapi#2967` (2026-12-19):
+
+```
+13:44:19Z  review posted    "✅ All stages passed" (9 Minor, 1 Nit)   mode: follow-up after new commits
+13:44:22Z  labeled          codex-review:pass
+14:24:17Z  referenced       (PR cross-referenced from elsewhere)
+14:33:54Z  unlabeled        codex-review:pass        <- label OFF
+14:40:16Z  review posted    "✅ All stages passed" (10 Minor)         mode: follow-up after CONTEXT CHANGES
+14:40:19Z  labeled          codex-review:pass        <- label back ON
+```
+
+**A 6m25s window with no pass label on a passing PR**, and the resample drifted the finding count (9 Minor → 10 Minor) on byte-identical code.
+
+**The trigger appears to be a `ReferencedEvent` — a COMMIT whose message names the PR**, not a push to it and not a body edit.
+
+> REST's timeline calls two different things `referenced`. GraphQL separates them: **`ReferencedEvent`** is a *commit* naming the issue/PR; **`CrossReferencedEvent`** is an *issue or PR* linking it. Reading the shared REST label and assuming the second is the same text-vs-target error as counting a symbol in prose — an API event name that covers two causes.
+
+Verified on `#2967` (GraphQL `timelineItems`, 2026-12-19):
+
+```
+00:50:29Z  ReferencedEvent       25bc4b33c
+01:28:54Z  ReferencedEvent       fe9663f37
+12:18:50Z  ReferencedEvent       45c8c027f
+13:34:56Z  CrossReferencedEvent  #3003
+14:24:17Z  ReferencedEvent       247fb7253   <- preceded the 14:40 resample
+16:20:09Z  ReferencedEvent       0be1befb9
+```
+
+**So a fork commit message citing an upstream PR creates a `ReferencedEvent` on it.** Five of the entries above are fork commits from one session's tooling work.
+
+**Causation is NOT established, and a controlled check weakened it further.** The `0be1befb9` reference at `16:20:09Z` was followed by **no resample at all** — checked 23 minutes later, against observed lags of 7 minutes to workflow start and 16 to review on the `14:24` reference, with no confounding references in between (the commits after it deliberately cite no PR number):
+
+```
+16:20:09Z  ReferencedEvent 0be1befb9
+16:43Z     newest review still 14:40:16Z · codex-review:pass on continuously since 14:40:19Z
+```
+
+So **a `ReferencedEvent` is not sufficient to trigger a resample.** Two of three correlated (`12:18` → review at `12:36`; `14:24` → review at `14:40`), one did not. The `CrossReferencedEvent` from `#3003` predates the earlier verdict, so it is not the cause either. Something else gates it — a schedule, a debounce, or a condition not visible from the timeline. Treat a reference as a cost that **may** land, not a mechanism.
+
+> Note the near-miss in measuring this: the first check ran **1 minute** after the reference and showed no resample. That is not evidence — it is an input that has not had time to produce the effect, and it reads exactly like a negative result. Size the observation window against the known lag *before* believing an absence.
+
+### The practice cost, and who pays it
+
+Citing the PR where a defect was found is good provenance — it is how someone later finds *why* a tool changed. But the cost lands on a **different seat**: a resample makes the owning seat reply to and resolve display-only threads, and on `#2967` the count drifted 9 Minor → 10 Minor on byte-identical code.
+
+**Cheaper habit with the same provenance: cite the ISSUE rather than the PR.** `heavygee/hapi#395` records the same finding without poking a PR under active review. Reserve the PR citation for when the PR genuinely is the record a reader needs.
+
+### What this does and does not affect
+
+Swept every label read in `scripts/` (2026-12-19). **No tooling keys on `codex-review:*`** — the only match in the tree is a comment in `pr-emoji-core.sh`. The label reads that do exist target `cold-review-clean` and `dogfooded`, neither of which the connector removes, and `hapi-pr-status` reads the verdict text rather than the label.
+
+So the window does **not** currently produce a wrong automated verdict. It misleads a **person or agent reading labels by eye**, which is the common case during a promote decision. If anything new keys on `codex-review:*`, it inherits this defect — check the verdict instead.
+
+### Keep this separate from the findings-vs-clean defect
+
+`hapi-pr-status` separately reported *findings present* as *not clean*, so a verdict whose own headline was "✅ All stages passed" rendered the PR ❌ (fixed 2026-12-19, `247fb7253`). **These are two independent defects and fixing one does not touch the other** — one is a label-consistency window, the other was a predicate choice. Filing them as a single "review status is unreliable" item loses both.
+
 ## What `cold-review-clean` means (and what it doesn't)
 
 The `cold-review-clean` label on a fork PR is the operator's explicit signal that the **fork-side bot pass is satisfactory** - either the bot found nothing actionable, or the operator explicitly accepts/defers what it did find. `hapi-pr-create` requires this signal (or `--skip-fork-stage`) before opening the upstream PR.
@@ -433,6 +581,22 @@ So if you need a re-judgement without a new commit, a deliberate body edit is th
 
 Credit: raised as a Promote candidate by [session-attached jobs + wake](/sessions/6e70f97b-24c6-49bd-907f-98ce9bfc8b8f) in `docs/plans/retros/2026-11-30-session-jobs-exit.md`; gap confirmed and mechanism corrected by the Meta PR watcher.
 
+### Upstream's real trigger is `workflow_run: Test completed`, not `synchronize` directly — `@codex review` is inert there
+
+A push to `tiann/hapi#2251` once sat ~90 minutes with no visible review, during which an `@codex review` comment was posted and a formal review landed ~26 minutes later — logged here at the time as evidence the comment re-fired the reviewer. **That conclusion was wrong, corrected by the Meta PR watcher with the actual workflow triggers:**
+
+```yaml
+workflow_run: {workflows: [Test], types: [completed]}   # the primary path
+schedule:     cron '*/10 * * * *'                        # sweep, skips codex-review:error
+workflow_dispatch: {inputs: {pr_number}}                 # manual, also retries codex-review:error
+```
+
+**None of these is `issue_comment`.** `@codex review` fires the separate `codex-mention-response.yml` workflow, which listens for `@tiann`, not `@codex review` — the mention workflow runs and is then *skipped* (corroborated independently from run logs by the `#2953` seat). So the ~26-minute review was very likely the 10-minute schedule sweep catching up, coincidentally close to the comment's timing, not caused by it.
+
+**This also means the reviewer *does* gate on CI, just not on CI passing.** `workflow_run: ... types: [completed]` fires on Test finishing either way (pass or fail), so a red Test run still produces a verdict — but no Test run yet means no verdict yet. Read `mergeStateStatus: UNSTABLE` as "Test is in flight, waiting is correct," not as a stall to work around.
+
+**If a review genuinely seems stuck** (Test has actually completed — check `gh pr checks` — and still nothing after a schedule-sweep interval or two): `gh workflow run "Codex PR Review" --repo tiann/hapi -f pr_number=<N>` is the real manual retrigger (`workflow_dispatch`). A comment is not.
+
 ---
 
 ## Finding thread / comment IDs
@@ -465,3 +629,50 @@ gh api graphql -f query='{
   | select(.isResolved == false)
   | {threadId: .id, commentId: .comments.nodes[0].databaseId, body: .comments.nodes[0].body[:80]}'
 ```
+
+## KNOWN GAP (logged 2026-12-09, not yet fixed): the gate's word for inherited red
+
+The **chip** excuses inherited-red CI; the **merge gate** does not, and that is
+deliberate — but the gate's *message* names the wrong condition.
+
+Verified citations, not recalled:
+
+- chip HAS it — `hapi-pr-emoji-batch.sh:293-295`: *"Is the `test` gate already red
+  on the PR's OWN base tip? Then a red head is inherited and the branch cannot fix
+  it"*, with `_base_checks_failing` printing **0 on any uncertainty**.
+- gate has NONE — `hapi-pr-merge-gate.sh:165` is
+  `|| fail "checks not green on head ${HEAD:0:9}: …"`. Zero references to base or
+  inherited anywhere in its green logic (`grep -ciE 'base_check|inherited|base tip'`
+  → 0).
+
+Live case when logged: `tiann/hapi#2741`. `ios-simulator` red, and the sole failing
+assertion
+(`ComposerMentionPresentationTests.testProgrammaticPrefillAndSlashCommandKeepTheCaretAtTheEnd`)
+also fails on `upstream/main`'s own run at `2b625d3bc`; `app-build` is red purely
+as the cascade from "require both platform jobs to succeed".
+
+**Do NOT copy the chip's excusal into the gate.** Same verifier-vs-gate distinction
+that produced the `pec_bot_body_findings_clean` veto scoping (6412c6ce1):
+
+- the chip answers *"what should this session do?"* — excusing inherited red is
+  right, because sending someone to fix the unfixable is pure waste
+- the gate answers *"may this merge?"* — inherited red still means **this merge
+  ships with red CI**. That is a real risk and an operator's call to accept.
+  Auto-excusing it would quietly convert a human judgement into a tool's
+  assumption, which is worse than a block.
+
+**Keep the verdict, change the word.** `checks not green on head …` reads as a
+fixable defect. It should distinguish red-on-head-AND-red-on-base as *inherited,
+not fixable on this branch; accepting it is an operator judgement* and still BLOCK.
+Same failure shape as the sentinel's `queued`-vs-`unknown` bug fixed in
+`a882c64b4`: a truthful-sounding word naming the wrong condition is more dangerous
+than a wrong answer, because nobody re-reads it.
+
+Must inherit the chip's uncertainty discipline: if the base state cannot be
+established, say "not green" and nothing more — never imply inherited without
+evidence.
+
+Priority when logged: below the chip rejection counters and below `clarify`
+handling. It costs a sharper message, not a changed decision, and no PR was held
+up by it. Credit: PR watcher session, who recommended against their own first
+instinct.

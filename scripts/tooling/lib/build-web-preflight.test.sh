@@ -18,17 +18,19 @@ run_case() {
         export "$1"
         shift
     done
-    if build_web_preflight >/tmp/build-web-preflight-test.out 2>&1; then
-        rc=0
-    else
-        rc=1
-    fi
+    set +e
+    build_web_preflight >/tmp/build-web-preflight-test.out 2>&1
+    rc=$?
+    set -e
     if [[ "$expect" == pass && "$rc" -eq 0 ]]; then
         echo "OK: $label"
         return 0
     fi
-    if [[ "$expect" == fail && "$rc" -ne 0 ]]; then
-        echo "OK: $label"
+    # Refuse contract: precondition → 75 (not a collapsed 1).
+    if [[ "$expect" == fail && "$rc" -eq 75 ]]; then
+        grep -q 'REMAT_EXIT=75 reason=' /tmp/build-web-preflight-test.out \
+            || { echo "FAIL: $label missing REMAT_EXIT" >&2; cat /tmp/build-web-preflight-test.out >&2; exit 1; }
+        echo "OK: $label (rc=75)"
         return 0
     fi
     echo "FAIL: $label (expected $expect, rc=$rc)" >&2

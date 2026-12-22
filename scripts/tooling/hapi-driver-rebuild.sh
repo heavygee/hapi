@@ -30,6 +30,14 @@
 # Inside `hapi job run`: skip in-tree exec (kills supervisor). Run
 # hapi-restart-hub after the job exits (heavygee/hapi#205).
 #
+# Exit contract (lib/driver-remat-exit.sh):
+#   0  = did the work
+#  75 = refused / incomplete (REMAT_EXIT reason=… on stderr) — NOT success
+#  76 = remat hold / lease
+#  other non-zero = tried and failed
+# Fat-tip SKIP still promotes other layers (tip-forward / WAVE CLEAR) but the
+# script exits 75 so automation cannot call a partial recipe "done".
+#
 set -euo pipefail
 
 PRIMARY="${HAPI_PRIMARY:-$HOME/coding/hapi}"
@@ -39,6 +47,8 @@ LIB_DIR="$(dirname "$(readlink -f "$0")")/lib"
 source "$LIB_DIR/hapi-manifest-path.sh"
 # shellcheck source=lib/hapi-feature-peer-reminders.sh
 source "$LIB_DIR/hapi-feature-peer-reminders.sh"
+# shellcheck source=lib/driver-remat-exit.sh
+source "$LIB_DIR/driver-remat-exit.sh"
 MANIFEST="$(hapi_manifest_path "$PRIMARY")"
 PARSE="$PRIMARY/scripts/tooling/parse-driver-manifest.mjs"
 DRIVER_BRANCH="${HAPI_DRIVER_BRANCH:-driver/integration}"
@@ -97,7 +107,12 @@ fi
 source "$LIB_DIR/driver-rebuild-agent-guard.sh"
 # shellcheck source=lib/driver-remat-atomic.sh
 source "$LIB_DIR/driver-remat-atomic.sh"
-driver_rebuild_agent_guard "$BUILD_WEB" || exit 1
+# Capture without `if !` (collapses $?) and without toggling set -e
+# (shell-global — re-arming before a non-zero return aborts the caller;
+# see build-web-atomic.sh 2026-12-09 remat-queue-4 incident).
+_guard_rc=0
+driver_rebuild_agent_guard "$BUILD_WEB" || _guard_rc=$?
+[[ "$_guard_rc" -eq 0 ]] || exit "$_guard_rc"
 
 if [[ ! -f "$MANIFEST" ]]; then
     echo "ERROR: manifest not found: $MANIFEST" >&2
@@ -190,9 +205,9 @@ fi
 
 # shellcheck source=lib/driver-remat-compose-base.sh
 source "$LIB_DIR/driver-remat-compose-base.sh"
-if ! driver_remat_validate_compose_base "$PRIMARY" "$base_ref"; then
-    exit 1
-fi
+_base_rc=0
+driver_remat_validate_compose_base "$PRIMARY" "$base_ref" || _base_rc=$?
+[[ "$_base_rc" -eq 0 ]] || exit "$_base_rc"
 
 # Atomic remat: merge layers on WIP in a side worktree; only move live tip on success.
 # Failed remat must leave driver/integration (= dogfood source) unchanged (2026-07-29).
@@ -328,6 +343,11 @@ resolve_merge_ref() {
     esac
 }
 
+# Fat-tip skips: tip-forward still promotes other layers (WAVE CLEAR), but the
+# remat must not exit 0 — callers treated that as "composed" while the claimed
+# layer never absorbed. Track refs; terminal exit 75 after post-remat work.
+FAT_SKIPPED_LAYERS=()
+
 for i in $(seq 0 $((layer_count - 1))); do
     type="$(echo "$manifest_json" | jq -r ".layers[$i].type")"
     ref="$(echo "$manifest_json" | jq -r ".layers[$i].ref")"
@@ -343,9 +363,12 @@ for i in $(seq 0 $((layer_count - 1))); do
         # Refuse absorb ≠ abort remat. Tip already carries prior union content;
         # skip fat/moved tips so upstream tip-forward can still promote (WAVE CLEAR).
         # Layer owner must re-thin; Meta may HAPI_REMAT_ABSORB_FAT=1 to force.
+        # Exit code: remat ends 75 (fat_tip_skip) so automation cannot claim done.
         if ! driver_remat_layer_gate "$REMAT" HEAD "$merge_ref"; then
             echo "Layer $((i + 1))/$layer_count: SKIP $merge_ref (fat tip; tip-forward refuse absorb)"
             echo "       Re-thin onto current soup tip, then remat again to refresh this layer."
+            echo "       Remat will exit 75 (REMAT_EXIT reason=fat_tip_skip) — not success."
+            FAT_SKIPPED_LAYERS+=("$merge_ref")
             continue
         fi
     fi
@@ -475,7 +498,20 @@ if [[ -d "$HEAL_DIR" ]]; then
                 # 109/111/112 were applied and then reverted on every remat, which
                 # is why the Garden/XR chip stayed missing from promoted tips while
                 # its heal looked healthy (2026-11-24).
-                heal_files=$(grep -E '^\+\+\+ b/' "$patch" | sed 's|^+++ b/||')
+                # `|| heal_files=''` is load-bearing, not defensive noise. A heal
+                # that DELETES a file has `+++ /dev/null` and no `+++ b/` line at
+                # all, so this grep matches nothing and returns 1 — and under the
+                # `set -euo pipefail` at the top of this script that status
+                # propagates out of the command substitution to the assignment and
+                # kills the whole rebuild. Silently: no message, no rollback, the
+                # log simply stops mid-loop with earlier heals already committed to
+                # the WIP. That is how heal 122 — the first heal to delete a file —
+                # ended run 17 on 2026-12-17, and the symptom read as a crash in
+                # git rather than a shell-option interaction. Empty heal_files is
+                # the right answer for a pure deletion: the `-n` guard below then
+                # skips the marker check, because a file that is gone cannot carry
+                # markers.
+                heal_files=$(grep -E '^\+\+\+ b/' "$patch" | sed 's|^+++ b/||') || heal_files=''
                 if [[ -n "$heal_files" ]] && git -C "$REMAT" grep -lE '^<<<<<<< |^>>>>>>> ' -- $heal_files >/dev/null 2>&1; then
                     if [[ "$REMAT_MODE" == "tip-forward" ]]; then
                         echo "  WARN: skip $(basename "$patch") (left conflict markers; tip-forward)"
@@ -590,11 +626,50 @@ if [[ -f "$DEPENDENCY_CHECK" ]]; then
     fi
 fi
 
+# #402: spawnPeer.ts auto-merge drops origin/main's cross-host path helpers on
+# every remat. Survival currently depends on driver/402-soup-spawn-path being
+# last. Assert the helper in the composed tree BEFORE promote so a reorder or
+# a later spawnPeer layer cannot ship the silent regression. Always — not only
+# --verify. Layer sentinel + required-surface still run post-promote on --verify.
+SPAWN_PATH_CHECK="$PRIMARY/scripts/tooling/hapi-402-spawn-path-promote-check.sh"
+if [[ -f "$SPAWN_PATH_CHECK" ]]; then
+    echo "Checking #402 cross-host spawn-peer path helper in composed tree..."
+    if ! bash "$SPAWN_PATH_CHECK" "$REMAT"; then
+        heal_fail "#402 isCrossPlatformAbsolutePath missing from composed spawnPeer.ts"
+    fi
+fi
+
 WIP_SHA="$(git -C "$REMAT" rev-parse HEAD)"
 echo "Promoting live tip $DRIVER_BRANCH → ${WIP_SHA:0:12} (layers+heals OK)..."
 driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"
 PROMOTED=1
 echo "Driver HEAD: $(git -C "$DRIVER" log -1 --oneline)"
+
+# UNVERIFIED PROMOTE WARNING (2026-12-18). The promote above is already live. The
+# typecheck/suite gates are behind `if [[ "$VERIFY" -eq 1 ]]` further down, and
+# VERIFY defaults to 0 — so `hapi-driver-rebuild --build-web` (the form the
+# production-mutation guard advertises to feature peers) promotes a tip that has
+# NEVER been typechecked, and says nothing about it.
+#
+# Measured cost, 2026-12-18: tip 18f582597 was promoted this way carrying ELEVEN
+# web typecheck errors (showIssueChip, TFunc and formatRelativeTime buckets
+# reverted by a thin tip cut against an older base). For ~2 hours every
+# subsequent `--verify` rebuild failed on those inherited errors, rolled back to
+# that same broken tip, and set a remat hold naming whoever tried — four holds,
+# none caused by the sessions they named. Nothing in the output said the base was
+# unverified, so each diagnosis started from "what did I break".
+#
+# Warn rather than block: blocking would refuse the guard's own sanctioned
+# command, and a loud line is enough to stop the next person treating an
+# unverified tip as a known-good base.
+if [[ "$VERIFY" -ne 1 ]]; then
+    echo "" >&2
+    echo "WARNING: promoted WITHOUT --verify — this tip has not been typechecked and no suites ran." >&2
+    echo "         It is now live. Do NOT treat it as a known-good base for other work." >&2
+    echo "         Verify it with: hapi-driver-rebuild --build-web --verify" >&2
+    echo "         (or at minimum: cd \"$DRIVER\" && bun run --cwd web typecheck)" >&2
+    echo "" >&2
+fi
 
 VERIFY_SCRIPT="$PRIMARY/scripts/tooling/verify-soup-web-dist.mjs"
 
@@ -630,9 +705,48 @@ remat_rollback_live_tip() {
     # assumption rather than a check.
     if [[ -n "${REMAT:-}" && -n "${WIP_BRANCH:-}" && -n "${PREV_TIP:-}" ]] \
         && [[ "${REMAT_MODE:-}" == "tip-forward" ]]; then
+        # DO NOT reset when the soup seat has hand-resolved work on the WIP.
+        #
+        # 2026-12-08, same night this reset shipped: it threw away two hand-resolved
+        # commits (a 30-file take-ours sync resolution and a symbol rename) because
+        # a LATER gate failed. The reset was written for a rejected LAYER's merge
+        # residue, but it fires on post-promote failures — tests, typecheck,
+        # sentinel — which are precisely the runs where the WIP carries valid
+        # resolution work that cost real judgement to produce. Resetting there
+        # recreates the "WIP commits evaporate" hazard that soup-heals exist to
+        # work around, with me as the author.
+        #
+        # Heuristic, and deliberately conservative: the seat's resolution commits
+        # are subject-prefixed merge(soup)/fix(soup)/chore(soup). If any exist on
+        # the WIP since the previous tip, the reset is SKIPPED and the residue
+        # hazard is reported instead. Losing an owner's amended-tip collision is
+        # recoverable by one hand-resolve; losing a 30-file resolution is not.
+        # The discriminator has to exclude two things that would otherwise match
+        # every run and disable this guard entirely: the rebuild's OWN automatic
+        # "apply heal" commits, and commits that merely arrived via origin/main
+        # (`--not origin/main`). What remains is work authored on the WIP itself.
+        # Verified against the two commits this reset destroyed — both matched —
+        # and against the current WIP, where it correctly returns 0.
+        local _seat_work=0
+        if [[ -n "${PREV_TIP:-}" ]]; then
+            _seat_work="$(git -C "$REMAT" log --no-merges --format='%s' "${PREV_TIP}..HEAD" \
+                    --not origin/main 2>/dev/null \
+                | grep -vE 'apply heal' \
+                | grep -cE '^(merge|fix|chore)\(soup\)' || true)"
+        fi
+        if [[ "${_seat_work:-0}" -gt 0 ]]; then
+            echo "       NOT resetting $WIP_BRANCH — it carries $_seat_work hand-resolved" >&2
+            echo "       soup commit(s) since ${PREV_TIP:0:12} that a reset would destroy." >&2
+            echo "       If a layer owner's amended tip now collides, hand-resolve that one" >&2
+            echo "       file rather than resetting, or use HAPI_REMAT_RESUME=0 deliberately." >&2
+            return_after_hold=1
+        fi
+
         local _wip_head
         _wip_head="$(git -C "$REMAT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
-        if [[ "$_wip_head" != "$WIP_BRANCH" ]]; then
+        if [[ "${return_after_hold:-0}" -eq 1 ]]; then
+            : # skip the reset; the warning above already explained why
+        elif [[ "$_wip_head" != "$WIP_BRANCH" ]]; then
             echo "WARN: $REMAT has '${_wip_head:-<detached>}' checked out, not $WIP_BRANCH —" >&2
             echo "      NOT resetting. Next run may need HAPI_REMAT_RESUME=0 to clear the" >&2
             echo "      rejected layer merge." >&2
@@ -677,7 +791,17 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
     # shellcheck source=lib/driver-remat-auto-restart.sh
     source "$LIB_DIR/driver-remat-auto-restart.sh"
     if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
-        if driver_remat_needs_hub_restart "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
+        if [[ "${HAPI_DRIVER_NO_RESTART:-}" == "1" ]]; then
+            # Deferring is only coherent when a restart is actually coming. With
+            # HAPI_DRIVER_NO_RESTART=1 it never is, so a defer would park
+            # web/dist.next forever: the bundle stays stale, and the three gates
+            # the defer SKIPS include verify-soup-web-dist — the one that detects
+            # that staleness. Measured 2026-12-08: swap deferred under
+            # NO_RESTART=1, dist kept a bundle with none of the tip's web
+            # changes, and nothing reported it. Swap inline instead so the gates
+            # run against what will actually be served.
+            echo "post-remat: HAPI_DRIVER_NO_RESTART=1 — swapping web/dist inline (no restart is coming to finish a deferred swap)" >&2
+        elif driver_remat_needs_hub_restart "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
             export HAPI_WEB_SWAP_DEFER=1
             WEB_SWAP_DEFERRED=1
             echo "post-remat: hub restart pending — deferring web/dist swap until hub is live" >&2
@@ -687,7 +811,17 @@ if [[ "$BUILD_WEB" -eq 1 ]] || [[ ! -f "$DRIVER/web/dist/index.html" ]]; then
     echo "Building web (atomic swap + stamp)..."
     # shellcheck source=lib/build-web-atomic.sh
     source "$LIB_DIR/build-web-atomic.sh"
-    if ! build_web_atomic "$DRIVER"; then
+    # Explicit contract (2026-12-09): post-promote web precondition refuse
+    # (memory_pressure) ROLLS THE TIP BACK. Incomplete fat-tip skip keeps the
+    # tip (exit 75 later). Do not let "refuse" mean keep-tip by accident —
+    # remat-queue-4 did that when set -e leaked out of build_web_atomic.
+    _web_rc=0
+    build_web_atomic "$DRIVER" || _web_rc=$?
+    if [[ "$_web_rc" -ne 0 ]]; then
+        if [[ "$_web_rc" -eq "${HAPI_REMAT_EXIT_REFUSED:-75}" ]]; then
+            remat_rollback_live_tip "web build refused (precondition)"
+            exit "$_web_rc"
+        fi
         remat_rollback_live_tip "web build failed"
         exit 1
     fi
@@ -940,7 +1074,29 @@ hapi_print_feature_peer_reminders "driver rebuild @ $(git -C "$DRIVER" rev-parse
 if [[ "${PROMOTED:-0}" -eq 1 && -n "${PREV_TIP:-}" && -n "${WIP_SHA:-}" ]]; then
     # shellcheck source=lib/driver-remat-auto-restart.sh
     source "$LIB_DIR/driver-remat-auto-restart.sh"
-    driver_remat_auto_restart_hub "$DRIVER" "$PREV_TIP" "$WIP_SHA"
+    # Soup-kitchen tip lane (#382): remat restart arms HAPI_FLEET_PUSH_AFTER_RESTART
+    # (exec path). When restart is skipped, push here if idle. Not a fleet seal.
+    if ! driver_remat_auto_restart_hub "$DRIVER" "$PREV_TIP" "$WIP_SHA"; then
+        echo "ERROR: post-remat auto-restart failed" >&2
+        exit 1
+    fi
+    FLEET_PUSH_BIN="$(dirname "$(readlink -f "$0")")/hapi-fleet-push-at-safe-idle.sh"
+    if [[ -x "$FLEET_PUSH_BIN" ]]; then
+        echo ""
+        echo "post-remat: soup tip published without hub restart — try kitchen push at safe idle (#382)"
+        "$FLEET_PUSH_BIN" || {
+            echo "WARN: post-remat kitchen push skipped or failed (soft keepalive remains)" >&2
+        }
+    fi
+fi
+
+# Fat-tip SKIP: tip may have promoted; recipe is still incomplete. Exit 75 after
+# the #382 push block so kitchen push still runs when restart was skipped.
+if (( ${#FAT_SKIPPED_LAYERS[@]} > 0 )); then
+    echo "" >&2
+    echo "ERROR: tip-forward skipped ${#FAT_SKIPPED_LAYERS[@]} fat layer(s) — recipe incomplete." >&2
+    echo "       Ping each layer owner to re-thin; do not call this remat green." >&2
+    driver_remat_exit_refuse fat_tip_skip "skipped ${#FAT_SKIPPED_LAYERS[@]}: ${FAT_SKIPPED_LAYERS[*]}"
 fi
 
 if [[ "$ACTIVATE" -eq 1 ]]; then

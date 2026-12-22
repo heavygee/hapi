@@ -16,6 +16,7 @@
 #
 # Spoken gate (lifecycle): only after operator says fleet seal /
 # good enough for fleet / seal tip <tag>. Agents must not invent seal.
+# Apply lanes: docs/tooling/fleet-upgrade-lanes.md (seal ≠ kitchen tip remat).
 #
 set -euo pipefail
 

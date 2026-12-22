@@ -4,9 +4,18 @@
 # Public process: tiann/hapi discussions #2083 (General). Announcements create is
 # maintainer-restricted for write collaborators.
 #
-# Sourced by hapi-pr-merge-gate.sh and hapi-pr-emoji-batch.sh.
+# Sourced by hapi-pr-merge-gate.sh, hapi-pr-emoji-batch.sh, hapi-meta-daily.sh
+# and hapi-dogfood-fit-weekly.sh.
 # Window length: 48 calendar hours from the GitHub "labeled" event timestamp
 # (fallback: parse "dogfooded since <ISO>" from PR comments).
+#
+# THIS FILE IS THE ONLY PLACE THAT STATES WHAT AN ELAPSED WINDOW MEANS.
+# Render dogfood_authorisation_note / dogfood_chip_action; do not re-word them.
+# The rule had been restated freehand at five sites and three had drifted — the
+# worst (emoji-batch "window elapsed — needs laneb auth") said the opposite of
+# the gate it was describing, and fired *exactly* when merging became allowed.
+# Fixing those as five string edits is what produced the drift; a renderer is
+# the fix. See dogfood-countdown.test.sh, which fails if a caller restates it.
 
 DOGFOOD_WINDOW_SECS="${DOGFOOD_WINDOW_SECS:-$((48 * 3600))}"
 
@@ -98,4 +107,47 @@ dogfood_status_for_pr() {
     else
         printf 'ready\t0\tready\n'
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Human-facing renderers — the single source for what the window authorises.
+#
+# The rule, as hapi-pr-merge-gate.sh actually enforces it (check 7 + lane B):
+#   label + stamp IS merge intent; the gate blocks until 48h UTC elapses; once
+#   elapsed and still labeled, that IS the lane-B authorisation. There is no
+#   second step. `hapi-laneb-authorise` is the *alternative* path, for
+#   low-impact/allowlist/immediate merges that run no dogfood window.
+# ---------------------------------------------------------------------------
+
+# dogfood_authorisation_note → one line, for legends and prompts
+dogfood_authorisation_note() {
+    echo "elapsed 48h dogfooded window IS lane-B auth (no hapi-laneb-authorise — that is the alternative path, not a second step; discussions/2083)"
+}
+
+# dogfood_window_note → one clause, for section headers
+dogfood_window_note() {
+    echo "48h UTC opt-out; elapsed window IS lane-B auth — discussions/2083"
+}
+
+# dogfood_chip_action STATUS [HUMAN] → chip action text for a dogfooded PR
+#
+# The leading phrases are load-bearing: hapi-meta-daily.sh greps `dogfooded
+# countdown` and `self-merge eligible` to split its queue (lines ~1351/1353,
+# ~1709). Keep them verbatim; vary only the parenthetical.
+dogfood_chip_action() {
+    local status="${1:-}" human="${2:-}"
+    case "$status" in
+        waiting)
+            echo "full green - dogfooded countdown (${human} left; gate blocks until the window elapses)"
+            ;;
+        ready)
+            echo "full green - self-merge eligible (dogfooded window elapsed — this IS lane-B auth, no grant needed)"
+            ;;
+        unknown)
+            echo "full green - dogfooded countdown (stamp unknown — check label events / PR comment)"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }

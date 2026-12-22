@@ -54,9 +54,35 @@ driver_session_open_smoke_gate() {
     # script. Set the reason at every failing return.
     _HAPI_SMOKE_GATE_REASON=""
 
-    if ! curl -sf --max-time 5 "$hub/health" >/dev/null 2>&1; then
-        echo "ERROR: hub health failed at $hub — cannot session-open-smoke; refusing to leave unverified dist" >&2
-        _HAPI_SMOKE_GATE_REASON="hub health failed at $hub (no smoke ran)"
+    # RETRY, added 2026-12-09. A SINGLE 5s probe used to decide this, and on a
+    # loaded box that is a measurement taken at the wrong moment rather than a
+    # sick hub. Measured case: this gate rolled back a promoted, web-verified tip
+    # (7c8ec1cd8b49) at 14:11 while loadavg was 101/157/82 on 8 cores. Six probes
+    # immediately afterwards returned HTTP 200 in ~10ms each, and the hub's
+    # ActiveEnterTimestamp was unchanged — it never restarted and was never
+    # unhealthy. One timed-out curl discarded a run that had passed every other
+    # gate, and the old message ("hub health failed") reads as an outage to
+    # whoever sees it.
+    # 4 attempts with growing timeout and backoff; a hub that is genuinely down
+    # still fails, just not in under six seconds.
+    local _hc_try _hc_ok=0 _hc_timeout
+    for _hc_try in 1 2 3 4; do
+        _hc_timeout=$(( 5 + _hc_try * 5 ))
+        if curl -sf --max-time "$_hc_timeout" "$hub/health" >/dev/null 2>&1; then
+            _hc_ok=1
+            if [[ "$_hc_try" -gt 1 ]]; then
+                echo "hub health OK on attempt $_hc_try (earlier probes timed out — box under load, not a sick hub)" >&2
+            fi
+            break
+        fi
+        if [[ "$_hc_try" -lt 4 ]]; then
+            sleep $(( _hc_try * 5 ))
+        fi
+    done
+    if [[ "$_hc_ok" -ne 1 ]]; then
+        echo "ERROR: hub health unreachable at $hub after 4 attempts (timeouts 10/15/20/25s) — cannot session-open-smoke; refusing to leave unverified dist" >&2
+        echo "       loadavg $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null) — under high load this can be probe starvation rather than a down hub; check 'systemctl is-active hapi-hub-oos.service' before assuming an outage" >&2
+        _HAPI_SMOKE_GATE_REASON="hub health unreachable at $hub after 4 probes (no smoke ran)"
         driver_rollback_web_dist "$driver" || true
         return 1
     fi

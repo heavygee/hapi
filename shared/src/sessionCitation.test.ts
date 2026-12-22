@@ -129,6 +129,33 @@ describe('buildSessionCitationSteerInstruction', () => {
         expect(SESSION_CITATION_DISABLED_STEER).toContain('are disabled on this machine')
         expect(SESSION_CITATION_DISABLED_STEER).not.toContain(PEER_CONTACT_SUMMARY)
     })
+
+    it('keeps inspect-only output identical when optional fields are omitted', () => {
+        expect(text).toBe(
+            '/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file: ' +
+                'read it with mcp__hapi__inspect_peer. ' +
+                PEER_CONTACT_SUMMARY
+        )
+    })
+
+    it('appends short pointers only for optional tools that are passed', () => {
+        const rich = buildSessionCitationSteerInstruction({
+            inspectTool: 'mcp__hapi__inspect_peer',
+            pingTool: 'mcp__hapi__ping_peer',
+            listPeersTool: 'mcp__hapi__list_peers',
+            spawnTool: 'mcp__hapi__spawn_peer',
+            searchPeersTool: 'mcp__hapi__search_peers',
+            searchContentTool: 'mcp__hapi__search_content',
+        })
+        expect(rich.startsWith(text)).toBe(true)
+        expect(rich).toContain('mcp__hapi__ping_peer')
+        expect(rich).toContain('mcp__hapi__list_peers')
+        expect(rich).toContain('mcp__hapi__spawn_peer')
+        expect(rich).toContain('mcp__hapi__search_peers')
+        expect(rich).toContain('mcp__hapi__search_content')
+        expect(rich).not.toContain('deliveryMode')
+        expect(rich).not.toContain(PEER_CONTACT_RULE)
+    })
 })
 
 describe('peer tool contracts', () => {
@@ -144,7 +171,9 @@ describe('peer tool contracts', () => {
         expect(PEER_CONTACT_RULE).toContain(PEER_CONTACT_SUMMARY)
         expect(PEER_CONTACT_RULE).toContain('Never broadcast')
         expect(PING_PEER_TOOL_DESCRIPTION).toContain('refused unless wake=true')
-        expect(PEER_WAKE_PARAM_DESCRIPTION).toContain('Set true only when the user asked')
+        expect(PING_PEER_TOOL_DESCRIPTION).toContain('Archived or inactive is not a skip')
+        expect(PEER_WAKE_PARAM_DESCRIPTION).toContain('Set true whenever you intend to talk')
+        expect(PEER_CONTACT_RULE).toContain('archived or inactive is not a skip')
         expect(SPAWN_PEER_TOOL_DESCRIPTION).toContain('POST /api/machines/.../spawn')
         expect(INSPECT_PEER_TOOL_DESCRIPTION).toContain('hapi inspect-peer')
         expect(PING_PEER_TOOL_DESCRIPTION).toContain('hapi ping-peer')

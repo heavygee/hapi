@@ -238,6 +238,69 @@ Fork `main` = **`upstream/main` + utensils + finished fork product**. After upst
 
 ---
 
+## ALWAYS ABSORB THE GROWTH — run what you are sending upstream
+
+**Operator rule (2026-12-21, standing): we must always absorb the growth. We have to be using the
+stuff we are sending upstream, locally.** A PR that keeps developing while the fleet serves an
+older cut of the same work is a dogfood failure, not a timing detail.
+
+### The case that produced the rule
+
+`web/src/routes/settings/github.tsx`, the GitHub credential settings page:
+
+```
+a58355e21  17 Dec  HeavyGee  199 lines   <- the cut composed into the soup
+78b87c5e7  20 Dec            199 lines   <- soup tip 3 days later, STILL that cut
+d618dfdec  20 Dec  HeavyGee  506 lines   <- #2973 squash-merged upstream
+```
+
+**Same author on both — us.** The page grew 199 -> 506 lines on the PR branch across three days of
+review: `expectedRevision` capture so a paused mutation cannot send a token the owner edited after
+confirming, offline-paused-mutation handling, the non-owner state, cleartext-origin checks. All of
+that hardening landed on the branch *after* the soup took its copy, so the fleet ran the draft while
+the reviewed version went upstream. The hub half did the same thing (321 -> 1002 lines).
+
+### Why nothing caught it
+
+**Being merely BEHIND never conflicts.** A stale layer merges cleanly every night; there is no
+error, no marker, no gate. The soup only complains when two sides *disagree*, not when one side is
+an old copy of the other.
+
+The specific mechanism: **work can enter the soup as a PASSENGER on another layer's history.**
+`a58355e21` is reachable from `driver/384-bridge-2891`, `driver/2966-blocker-resolution` and
+`driver/session-canonical-project-key` — not because any of them is the credential page's PR
+branch, but because each was cut from a soup tip that already contained it. No manifest entry ever
+pointed at the credential work, so no remat re-merged its branch, so its growth was invisible.
+
+Branch-tracked layers do NOT have this problem: measured 2026-12-21, only 3 of 93 resolvable layers
+had uncomposed commits and two of those by a single commit. **The manifest works. The gap is work
+that is in the soup without a manifest entry of its own.**
+
+### The rule
+
+- **Every piece of fork work that is in the soup AND has an open PR gets a `- branch:` entry
+  pointing at that PR's head branch.** Then remat re-merges it nightly and review hardening reaches
+  the fleet automatically.
+- A thin cut "onto the live tip as additions" decouples the soup from the PR branch. If you re-thin,
+  the manifest entry must still track the branch that keeps moving.
+- Measured 2026-12-21: **22 of 30 open fork PRs had no manifest entry.** Not all of them belong in
+  the soup (upstream-staging and docs-only PRs do not), but each one that *is* being served needs an
+  entry or it can go stale the same way.
+
+### Measuring it
+
+Count commits on a layer branch that the serving tip does not carry:
+
+```bash
+TIP=$(git rev-parse driver/integration)
+git rev-list --count "$TIP..origin/<branch>"      # >0 means growth is not being served
+```
+
+**Beware the probe that conflates two populations.** That count mixes *partly-composed-and-grown*
+(the real failure) with *never-composed-at-all* (an old branch nobody adopted). Separating them
+needs a content test, not an ancestry count — and an upstream squash merge rewrites the commit, so
+ancestry against the PR branch will not match after it lands.
+
 ## Excision registry — dropping a layer does not remove the code
 
 **A dropped manifest layer does NOT remove code that other layers happen to re-carry.**
@@ -354,6 +417,11 @@ Pre-push hook blocks `web/src/garden/**` on upstream-PR-bound refs — Garden is
 | `hapi-sessions-health.sh` | Session monitor |
 
 ### Soup hosts vs fleet Upgrade
+
+**Living apply contract:** [`fleet-upgrade-lanes.md`](./fleet-upgrade-lanes.md) —
+soup kitchen tip thrash (remat → force push on kitchen hub) vs spoken fleet seal
+(separate). Soft keepalive is reconnect backup. Bare `hapi-restart-hub` does not
+fan out unless remat armed `HAPI_FLEET_PUSH_AFTER_RESTART=1`.
 
 **Ops call (2026-07-22, meta):** soup-entrypoint hosts are **rebuild-only**. Do **not** expect hub UI Upgrade to move their advertised CLI version.
 
@@ -480,13 +548,39 @@ Incident 2026-07-29 19:11Z: in-place `checkout -B driver/integration upstream/ma
 
 Override remat worktree: `HAPI_DRIVER_REMAT_WT=/path`.
 
+### Remat exit contract (2026-12-09)
+
+`hapi-driver-rebuild` / compose-base / build-web preflight share one refuse shape (`lib/driver-remat-exit.sh`):
+
+| Exit | Meaning |
+|------|---------|
+| **0** | Did the requested work |
+| **75** | Refused / incomplete — **not success**. Machine line on stderr: `REMAT_EXIT=75 reason=<token> detail=…` |
+| **76** | Remat hold / lease |
+| other non-zero | Tried and failed |
+
+**75 is also** `hapi-driver-status --quiet` / stack flock busy. Grep `REMAT_EXIT` / `reason=` — do **not** sleep-retry every 75 (`currency_ahead`, `fat_tip_skip`, `memory_pressure` will not heal by waiting; `stack_busy` may).
+
+`hapi job run` wrappers that treat any non-zero as failed job are correct for refuse; wrappers that treated **0** as "composed" while a gate declined were the bug this contract closes.
+
+**Capture `$?` on its own line** — `printf '… %s\n' "$? "` after `$(date …)` records date's status, not the rebuild's (2026-12-09 meta harness false alarm).
+
+**Post-promote 75 is reason-dependent (explicit, not lucky):**
+
+| `reason=` | Tip | Why |
+|-----------|-----|-----|
+| `memory_pressure` / currency / agent-guard | **Rolled back** to pre-remat tip | Nothing attested; refuse means undo promote |
+| `fat_tip_skip` | **May stay advanced** | Tip-forward still promoted other layers; recipe incomplete |
+
+Incident 2026-12-09 remat-queue-4: `set -e` re-armed inside `build_web_atomic` before `return 75` aborted the caller before `remat_rollback_live_tip` — tip stayed at `c4fdc5b1c` with dist stamp still on `8de3a3a1d`. Fixed: capture via `cmd \|\| rc=$?` only; never toggle `set -e` around a non-zero return.
+
 ### Fat SKIP is not a thin layer (2026-08-15, #1424)
 
 Incident: `driver/session-attached-jobs` stayed fat; tip-forward SKIP WARN (57c/90f). Rescue was a **new thin** `driver/session-jobs-delta`. Operator intuition "rebase keeps soup thin" is false when the layer ref is not **re-tipped** onto live soup HEAD after each dogfood bump.
 
 **Must:**
 
-1. Remat SKIP WARN → **ping the layer owner** (`hapi-ping-peer`). Do not call the wave green for that feature.
+1. Remat SKIP → **exit 75** (`REMAT_EXIT reason=fat_tip_skip`) after promote/push work — tip-forward may still promote other layers (WAVE CLEAR), but automation must **not** call the remat green. Ping the layer owner (`hapi-ping-peer`).
 2. Owner: cherry-pick / re-thin **1–3 commits onto current soup tip**, force-push the layer branch, update the manifest comment (`thin-tip SHA` + `re-thin after dogfood bump`). Do **not** grow fat `driver/<feature>`.
 3. Dogfood close: `hapi-driver-status` HEAD == the SHA in the manifest comment. MCP subprocesses may need **session resume** after hub restart (lifecycle soup promotion).
 4. Gate A when the upstream PR merges: drop **fat parent and rescue delta** together.
@@ -1004,3 +1098,342 @@ deferral fires on hub/cli/shared changes, so the two cases separate cleanly:
 
 Applying the process-age test to a web-only tip produces a false "not serving" and
 invites a pointless restart. Check what the tip touched first.
+
+### An unattributed writer published stale-source web over a landed fix (2026-12-09)
+
+The build stamp is the ONLY thing that caught this. That is the argument for making
+`.hapi-build-meta.json` mandatory rather than best-effort.
+
+Sequence, during the #381 banner-dedupe remat:
+
+```
+13:12:28  remat promotes tip 070504f8e
+13:13:09  its web build -> dist.next   index sha 8b31055eef867d59
+13:26:52  SOMETHING builds + swaps into dist, UNSTAMPED
+                                       index sha 7d27fa4453e32934
+13:35:20  owner re-runs hapi-driver-build-web -> dist   8b31055eef867d59  (stamped)
+```
+
+Evidence that the 13:26 bundle was built from DIFFERENT source, not merely a
+different build of the same source — this is the part that needed a premise:
+
+- the build is deterministic here. Two independent builds of 070504f8e (13:13 and
+  13:35) produced the SAME index sha. Without that, differing hashes prove nothing,
+  and an earlier claim of mine asserted "not your build" before establishing it.
+- the 13:26 bundle has a different sha, but the SAME 98 chunk base names with none
+  added or removed — a content delta without a module-graph change, which is the
+  shape of #381's `App.tsx` deletion. So it looks like pre-#381 web.
+- it was built fresh at 13:26:52, NOT an orphaned `dist.next` from the previous
+  night's deferred swap (those inner mtimes would read 12-08 23:23). That
+  hypothesis is dead.
+
+**The writer is unidentified.** Do not assume it was the remat: the remat's own
+build is accounted for at 13:13.
+
+Why it matters: an unstamped swap of stale-source web into the live `dist` is how a
+landed fix silently stops being served, and the natural reading downstream is "the
+fix did not work" rather than "the bundle is not from that tip". `verify-web-dist`
+caught it only because the stamp was ABSENT; had the writer stamped it with
+whatever it built, the gate would have passed and nobody would have looked.
+
+Queue item: make the stamp mandatory (fail the swap without one) and record
+`driverHead` in it, so a stale-source publish is detectable rather than inferable.
+`dist.prev` held the evidence and is overwritten by the next swap, so the hashes
+above are recorded here deliberately — they are perishable.
+
+#### RESOLVED (2026-12-09, same day): the writer was the artifact publisher
+
+The "unattributed writer" above is identified, and the entry before this one is
+superseded. No unknown actor: **the soup-artifact publisher rebuilds web into the
+live `dist` with a raw vite build, after the gates have verified a different
+bundle.**
+
+Proof from the build script rather than inference:
+
+```
+build:single-exe:all = bun run download:tunwg && bun run build:web && ...
+build:web            = cd web && bun run build        <- raw vite, straight into web/dist
+```
+
+`build:web` bypasses `build_web_atomic` completely, so it performs no atomic swap
+and writes no `.hapi-build-meta.json`. Observed order within one remat
+(log remat2857-window3, tip 8de3a3a1d):
+
+```
+line  527  vite build (the remat's own, via build_web_atomic)
+line  549  verify-soup-web-dist OK          <- gate verifies THAT bundle
+line  554  session-open-smoke OK
+line  558  session-send-smoke OK
+line 4131  soup-artifact: dist-exe tip stamp stale — rebuilding
+line 4132  running bun build:single-exe:all
+line 4146  vite build again  ->  overwrites driver/web/dist, UNSTAMPED
+      dist inner-build 14:41:11, stamp NO, gate now FAILS
+```
+
+Consequences, which are systematic rather than occasional:
+
+1. after ANY remat that publishes an artifact, the live `dist` is the publisher's
+   rebuild, not the bundle the gates attested, and carries no stamp
+2. `hapi-verify-web-dist` therefore FAILS immediately after a successful remat —
+   so the gate's red is expected noise here, which is the worst thing a gate can
+   become
+3. the served bundle is probably equivalent (same source, same tip) but is NOT
+   the attested one, and in the #381 round the two had different content hashes,
+   so "probably" is as far as this goes
+
+Fix options, in preference order: have the publisher's web step go through
+`build_web_atomic` so it stamps and swaps; or re-stamp `dist` after the publisher
+runs; or build the artifact's web into a scratch dir so it never touches the live
+`dist`. The third is cleanest — the artifact needs a bundle to embed, not to
+publish.
+
+Retraction: the previous entry says "the writer is unidentified. Do not assume it
+was the remat". That was correct caution with the evidence I had, and it is now
+wrong — it WAS the remat, in its publish stage, which is why no external writer
+was ever found.
+
+### A conflict resolution containing a TEMPORARY statement is a rerere landmine
+
+Flagging an unresolvable conflict instead of guessing is right — it is how the
+#358-vs-#383 contradiction reached its owner and got settled in code rather than
+by a merge decision. But if the resolution embeds a temporary statement
+("UNRECONCILED — owner to settle"), rerere records it as THE answer for that
+conflict and will replay it over the real answer once the owner writes one. No
+conflict is shown. Canon silently reverts to the placeholder.
+
+Observed 2026-12-10: the owner wrote the resolved semantics on fork main
+(`da3bcfd53`), while the soup tip still carried the placeholder banner, and
+rerere held a recorded postimage of it. The next remat would have merged their
+text into the tip, hit the same conflict hash, and auto-applied the placeholder.
+
+**Find it (read-only, no merge needed):**
+
+```
+grep -rl '<the placeholder text>' .git/rr-cache
+# -> .git/rr-cache/<conflict-id>/postimage
+ls -la .git/rr-cache/<conflict-id>/        # preimage + postimage, dated
+```
+
+`git rerere forget <path>` only works with the conflict in progress, which you
+will not have outside a remat — and a trial merge against the soup is
+guard-refused. Grepping rr-cache locates the entry without either.
+
+**Clear it:** back up the postimage, then remove the entry directory. The
+conflict then surfaces normally on the next remat and gets resolved against
+current reality. Deleting one entry is low-risk: it only means that single
+conflict is no longer auto-resolved.
+
+**So the rule:** when you flag rather than decide, the flag needs an expiry plan.
+"The owner will edit fork main" is not sufficient, because a merge cache
+outranks them. Either clear the rr-cache entry when the flag is resolved, or do
+not put a time-limited claim inside a recorded resolution.
+
+## A web-build failure holds the whole fleet — and re-running it may test a DIFFERENT TREE
+
+`hapi-driver-build-web` failing sets a remat escalation hold, which blocks
+**every** agent from remat / promote / build-web until the Meta remat owner clears
+it. So one agent's build failure costs the fleet.
+
+### 2026-12-18T00:15Z — and the diagnosis I got wrong
+
+Hold set with reason `web build failed`. I re-ran the build as hold owner; it
+completed clean (82 modules, 137 precache entries, 184 embedded assets, bundle
+swapped), so I cleared the hold and recorded the failure as an unexplained
+transient, with concurrent local-CI load (16 processes, load average 15.85) as the
+likely suspect.
+
+**That was wrong.** The caller then disclosed the real cause: their density soup
+**retip dropped `sessionRowRefChips` and `shouldStackIssueAndPr`, which
+`SessionList` still imports.** A genuine missing-export defect, nothing to do with
+load.
+
+**Why my re-run "passed": it built a different tree.** Their broken retip was never
+committed to the live tip, so by the time I looked, both the remat WIP and the
+driver worktree were back at `f608c9408` — where both symbols are exported *and*
+imported, so it builds fine. I even observed that both trees were clean at the live
+tip and read it as *"no compose happened, nothing to roll back"*. The correct
+reading was **"the tree that failed is not here — I am about to measure something
+else."**
+
+### The rule
+
+**Before re-running a failed build to diagnose it, establish that you are running
+against the same input.** Check what the caller actually built, not what the
+worktree currently holds:
+
+```bash
+git -C <remat_wt> rev-parse HEAD          # is this the tip that failed?
+git -C <remat_wt> status --porcelain      # was the failing state uncommitted?
+```
+
+A clean worktree at the live tip after a reported failure is **evidence the failing
+state is gone**, not evidence it was transient. Load-average and preflight figures
+are worth recording but cannot distinguish "environment" from "I rebuilt the wrong
+thing".
+
+What the caller did right, and what to repeat: **escalate rather than retry**, and
+then **disclose the cause once known** — their follow-up is the only reason this
+entry is accurate instead of a plausible fiction about contention.
+
+## A thin retip cut against an older base silently reverts shared files
+
+**The single most expensive soup failure of 2026-12-17/18: one bad cut, three
+different gates, four remat holds, and none of the holds named the real cause.**
+
+A thin tip is cut as "my change vs some base". If that base is older than current
+soup, merging the tip does not just add the change — it **reverts every shared
+file the tip touches** to the older content, silently dropping whatever soup added
+in between. The layer author sees their own diff and it looks correct.
+
+### Why it reads as three unrelated bugs
+
+Each revert surfaced at a *different* gate, in sequence, so each looked new:
+
+| Attempt | Gate that caught it | What the cut had reverted |
+|---|---|---|
+| 1 | `verify-soup-web-dist` | `sessionRowRefChips`, `shouldStackIssueAndPr` (SessionList still imported them) |
+| 2 | `typecheck` | `showIssueChip` on SessionRowSummary, `TFunc` from relativeTime |
+| 3 | `tests` (25 failures) | `formatRelativeTime`'s months / almost-one-year buckets |
+
+The gates were working. The *diagnosis* kept restarting, because the symptom
+changed identity each round while the cause never did. Measured each time by
+comparing symbol counts against the last `--verify`-green tip:
+
+```bash
+for ref in <last-verify-green> <live-tip> <your-tip>; do
+  git show $ref:web/src/lib/relativeTime.ts | grep -c TFunc
+done
+```
+
+A count that is **high on the green tip and 0 on yours** is a revert, not a
+missing feature.
+
+### Prevention (from the layer author's own post-mortem, 2026-12-18)
+
+- **Union-retip against the last `--verify`-green tip**, never against live soup —
+  live soup may itself be unverified (see the unverified-promote warning, added
+  the same night, after a tip shipped with 11 typecheck errors).
+- **Remat always with `--verify`.** Without it the promote happens and nothing is
+  checked.
+- Diff the *shared* files your tip touches, not just your intended change.
+
+### The specific UI bug underneath it
+
+Dual yellow rails were **two** painted rails: the soup's own `#1717` outer rail
+plus the upstream inner rail, both drawn. Tailwind `flex` / `py-2` on the outer
+shell also overrode the grid density CSS. Rules that fell out of it:
+
+- never put Tailwind `flex` on `.session-list-row`
+- exactly **one** `border-l` shell
+
+### Fourth instance, 2026-12-18T23:25Z — and a shortcut that misses half of it
+
+`driver/2966-blocker-resolution` @ `1d0d8ef96` re-thinned from its PR tip and did
+**both** halves of the damage to one file, `hub/src/sync/syncEngine.ts`:
+
+|  | `origin/main` | live tip | the layer | composed tip |
+|---|---|---|---|---|
+| `MetadataSchema`/`OpenCodeRewind` import lines | 2 | 2 | **4** | 4 |
+| `private inactivityTimer` declarations | 1 | 1 | **0** | 0 |
+
+Re-applied an import block it already had, and lost a class member while keeping
+all seven of its usages. `typecheck:hub` failed with `TS2300 ×3` at `:121-122`
+and `TS2339 ×7` at `:646-688`, and the atomic rollback reverted the whole tip —
+including the canonical-key layer, which had composed clean with its sentinel
+passing and was innocent.
+
+**The composed tip matching the layer on both counts is what rules out every
+other layer.** Without that column you can only say the composed tree is broken,
+not who broke it — a per-layer blob sweep names a suspect, the composed-tip
+comparison convicts it.
+
+**Two process notes, both mine:**
+
+- **I reported only the `TS2339`s, because I read the tail of the log.** The
+  `TS2300`s are three lines above them. Had the owner fixed only what I sent,
+  the next compose would have failed again on the half I didn't mention. When
+  relaying a compiler failure, **count the error lines and say the count** —
+  `grep -c 'error TS'` before quoting any of them.
+- **A short run is not a truncated run.** The failing invocation lived 84
+  seconds, which reads as "it can't have reached verify." It reached verify
+  immediately *because the merges were already done by the previous run* and it
+  had zero layers to merge. A phase that is idempotent and has nothing to do
+  costs nothing, so duration is evidence about a stage only when the stage had
+  work. The reason was in the rebuild log; the status file keeps `reason:
+  typecheck failed` but not the errors.
+
+### Two soup commits can share a subject 83 minutes apart
+
+`227f40890` and `631215df7` both read *"fix(soup): apply heal
+73-web-tests-soup-align.patch"*. Heal-application commits take their subject from
+the **patch filename**, so any two runs applying the same heal are
+subject-identical by construction. Comparing tips by commit message concludes
+they are the same tree; only the SHA and `merge-base --is-ancestor` distinguish
+them. Found by the PR watcher, who nearly mis-ranked them on it.
+
+**Three in one night, not two.** The next rebuild promoted `b26227b7b` — same
+subject again. So `631215df7`, `227f40890` and `b26227b7b` are three distinct
+trees over ~2.5 hours carrying one message. `73-web-tests-soup-align.patch` is
+simply the last heal applied in each run, so it names every tip it touches. **Any
+log line, status file, or chip quoting a soup tip by subject is ambiguous across
+the whole evening**, not just between an unlucky pair.
+
+### `git rev-parse <ref>:<path>` echoes its argument when the path is missing
+
+Chasing whether composition had touched a failing test, this loop reported
+`DIFFERS`:
+
+```bash
+a=$(git rev-parse 631215df7:$f 2>/dev/null)
+b=$(git rev-parse b26227b7b:$f 2>/dev/null)
+[ "$a" = "$b" ] && echo IDENTICAL || echo "DIFFERS ${a:0:8} vs ${b:0:8}"
+```
+
+The path **did not exist in either tip**. `git rev-parse` printed the literal
+argument to stdout (`631215df7:cli/src/...`) and the `fatal:` to stderr, which
+`2>/dev/null` discarded. Two different literal strings compare unequal, so
+*absent from both* was reported as *differs between them* — and it even printed
+plausible 8-char prefixes, because both strings start with their own ref.
+
+**One predicate standing in for two facts again:** `$a != $b` cannot tell
+"different content" from "both lookups failed". The fix is to require success,
+not just difference:
+
+```bash
+a=$(git rev-parse --verify -q "631215df7:$f") || { echo "ABSENT at live"; continue; }
+b=$(git rev-parse --verify -q "b26227b7b:$f") || { echo "ABSENT at composed"; continue; }
+```
+
+This nearly sent the wrong answer out: *"the file under test differs between the
+tips"* was about to become *"composition changed the code under test"*, when the
+real subject was a different file entirely (`cli/src/utils/process.ts`, imported
+as `./process`) and was byte-identical at `1476bba75`. **Confirm the path exists
+before comparing it**, and confirm you are comparing the file the test actually
+imports rather than the file its name suggests.
+
+### A load-induced timeout rolls back a clean tip
+
+`b26227b7b` typechecked clean, passed its sentinel check, and passed 7318 tests.
+It was rolled back by **one** failure: `windowsProcessTree.pwsh.test.ts` timing
+out at vitest's 5000ms default after 7820ms, on a box at load 13.98. The test
+spawns **real `/usr/bin/pwsh`**, whose .NET startup has no margin inside 5s on a
+busy host.
+
+Filed as `heavygee/hapi#396` with an explicit-timeout fix rather than a
+quarantine entry — it is not a race, it is a deterministic function of machine
+load, which quarantine would hide rather than express. Note the self-inflicted
+part: a `gzip` reclaiming backup space was contributing to that load average, so
+**don't run disk-heavy housekeeping during a `--verify` remat.**
+
+**Corollary for "did it land":** a compose log saying `Driver HEAD: <sha>` is a
+record of the step, not its outcome. Verify with
+`git -C <driver> rev-parse HEAD` plus
+`git merge-base --is-ancestor <composed> <live>` — a promote followed by a
+rollback leaves the log claiming success and the worktree on the old base.
+
+### Upstream impact: none
+
+Upstream `tiann/hapi#2891` @ `32d8dd032` has **no** dual-rail bug — it paints the
+rail on the control only. The freeze stands and no upstream code change came out
+of this. The pain was entirely absorb/retip, not the PR's design. Worth recording
+because "soup dogfood hurt" is routinely misread as "the PR is wrong".

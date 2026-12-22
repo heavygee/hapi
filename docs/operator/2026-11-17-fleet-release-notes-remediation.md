@@ -4,6 +4,11 @@
 **Symptom:** the update banner shows *"No release notes published for this tip yet."*
 **Reported on:** an externally-managed instrument hub (versions owned by a
 config-management layer, hub-driven upgrades deliberately disabled)
+
+> **2026-12 apply lanes:** binary apply paths live in
+> [`docs/tooling/fleet-upgrade-lanes.md`](../tooling/fleet-upgrade-lanes.md).
+> This note is about missing release-notes overlay on opted-out hosts.
+
 **Status of the cause:** **confirmed by reading both sides**, not inferred.
 
 > **Shareable version:** [`docs/tooling/fleet-release-notes-missing.md`](../tooling/fleet-release-notes-missing.md)

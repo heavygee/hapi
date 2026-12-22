@@ -46,6 +46,23 @@ cli/src/codex/utils/codexVersion.test.ts
 # calls it "the same function with identical behavior". 0 consumers left.
 hub/src/sync/forkTranscript.test.ts
 
+# The fork relocated the tunwg pin OUT of hub/scripts/download-tunwg.ts into
+# hub/src/upgrade/tunwgPin.ts, which is live and consumed by
+# hub/src/upgrade/cliArtifact.ts for compile-time binary fetch. Upstream's
+# script-local TUNWG_ASSETS therefore does not exist here and this test fails to
+# load outright: "Export named 'TUNWG_ASSETS' not found in module
+# .../hub/scripts/download-tunwg.ts". The IMPLEMENTATION is present, not
+# vanished — only this test is absent; the relocated API has its own covering
+# test at hub/src/upgrade/tunwgPin.test.ts. Removed by soup-heals/122.
+# COVERAGE DEBT, deliberately accepted rather than hidden: upstream's 7 cases
+# drive ensureVerifiedFile({url,destPath,sha256,fetchImpl}) with a fake fetch,
+# and ensurePinnedTunwgBinary({toolsDir,platformKey}) has no such seam — it
+# derives its own destination and fetches for real — so 5 of the 7 cannot be
+# ported without adding injection to a runtime upgrade path. Tracked in
+# docs/operator/absorb-decision-ledger.md § tunwg, with the pin-version
+# divergence noted there too.
+hub/scripts/download-tunwg.test.ts
+
 # Upstream 01dabad20 "fix(sessions): stabilize ordering by latest user input"
 # deleted BOTH of these across web, iOS and Android, replacing the fixed-order
 # setting with lastUserMessageAt ordering plus the per-list view sort. The
@@ -111,3 +128,13 @@ web/src/lib/chatShortcuts.ts
 web/src/lib/sessionGroups.test.ts
 web/src/lib/sessionGroups.ts
 web/src/routes/settings/shortcuts.tsx
+
+# 2026-12-20 — driver/2966-blocker-resolution, the #2967 DISPLAY-ONLY re-thin.
+# Deliberate layer deletion, not a graft casualty. The bulk-dismiss ACTUATOR was
+# removed from the PR upstream; the soup's live tip still carried it only because
+# an older auto-ack cut of the same feature added it. Verified: the layer deletes
+# both paths (git diff --name-status reports D), and both are absent from
+# origin/main as well — they exist nowhere but the live tip.
+# Re-add these paths to the soup only if the PR restores the actuator.
+web/src/components/BulkDismissResolvedDialog.tsx
+web/src/components/BulkDismissResolvedDialog.test.tsx
