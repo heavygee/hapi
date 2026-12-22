@@ -620,6 +620,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const upstreamSealConfig = resolveUpstreamSealConfig(process.env, {
         execPath: process.execPath,
         policy: getFleetUpgradePolicy(),
+        dataDir: config.dataDir,
     })
     if (upstreamSealConfig) {
         console.log(

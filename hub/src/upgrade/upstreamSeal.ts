@@ -31,14 +31,23 @@ import {
     createReadStream,
     createWriteStream,
     existsSync,
+    lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
+    readlinkSync,
     renameSync,
     rmSync,
     symlinkSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import {
+    isArtifactOfferRetained,
+    RETAINED_ARTIFACT_GENERATIONS,
+    type ArtifactMeta,
+} from './cliArtifact'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -68,6 +77,8 @@ export type UpstreamSealConfig = {
     policy: FleetUpgradePolicy
     /** Human-readable why apply is true/false (logs / tick reason). */
     applyReason: string
+    /** Hub data dir that holds upgrade-artifacts mirrors; omit to skip mirror GC. */
+    dataDir?: string
 }
 
 export type UpstreamSealApplyDecision = {
@@ -156,6 +167,7 @@ export function resolveUpstreamSealConfig(
         execPath?: string
         /** Hub-default policy; required for apply decision (#358). */
         policy?: FleetUpgradePolicy
+        dataDir?: string
     } = {},
 ): UpstreamSealConfig | null {
     const explicit = env.HAPI_UPSTREAM_SEAL_URL?.trim()
@@ -202,6 +214,7 @@ export function resolveUpstreamSealConfig(
         apply: applyDecision.apply,
         policy: applyDecision.policy,
         applyReason: applyDecision.reason,
+        dataDir: options.dataDir,
     }
 }
 
@@ -493,6 +506,7 @@ export async function materializeUpstreamSeal(options: {
     manifest: SoupManifest
     binary: SoupBinaryEntry
     artifactsRoot: string
+    dataDir?: string
 }): Promise<{ tipDir: string; onDiskSha256: string }> {
     const tag = options.manifest.tag
     const tipDir = join(options.artifactsRoot, tag)
@@ -567,7 +581,118 @@ export async function materializeUpstreamSeal(options: {
     writeFileSync(join(options.artifactsRoot, 'latest-tag.txt'), `${tag}\n`)
     writeFileSync(join(options.artifactsRoot, 'fleet-latest-tag.txt'), `${tag}\n`)
 
+    pruneMaterializedSealGenerations({
+        artifactsRoot: options.artifactsRoot,
+        dataDir: options.dataDir,
+        preserveSha256: got,
+    })
+
     return { tipDir, onDiskSha256: got }
+}
+
+function pointerTargetTag(artifactsRoot: string, name: string): string | null {
+    const link = join(artifactsRoot, name)
+    try {
+        const st = lstatSync(link)
+        if (!st.isSymbolicLink()) return null
+        const target = readlinkSync(link).replace(/\/+$/, '')
+        const tag = target.includes('/') ? target.slice(target.lastIndexOf('/') + 1) : target
+        return tag || null
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Reclaim older materialized seal generations after a successful publish.
+ * Keeps the current pointers, a bounded set of recent tag directories, and
+ * digest-pinned mirrors still inside the offer retention window.
+ */
+export function pruneMaterializedSealGenerations(options: {
+    artifactsRoot: string
+    dataDir?: string
+    keepGenerations?: number
+    preserveSha256?: string
+    now?: number
+}): { removedDirs: string[]; removedMirrors: string[] } {
+    const keep = options.keepGenerations ?? RETAINED_ARTIFACT_GENERATIONS
+    const now = options.now ?? Date.now()
+    const preserveSha = options.preserveSha256?.trim().toLowerCase() ?? ''
+    const removedDirs: string[] = []
+    const removedMirrors: string[] = []
+    const keepTags = new Set<string>()
+    for (const name of ['fleet-latest', 'latest']) {
+        const tag = pointerTargetTag(options.artifactsRoot, name)
+        if (tag) keepTags.add(tag)
+    }
+
+    type TagDir = { tag: string; path: string; mtimeMs: number }
+    const tagDirs: TagDir[] = []
+    let entries: string[] = []
+    try {
+        entries = readdirSync(options.artifactsRoot)
+    } catch {
+        return { removedDirs, removedMirrors }
+    }
+    for (const name of entries) {
+        if (name === 'latest' || name === 'fleet-latest' || name.endsWith('.txt')) continue
+        const path = join(options.artifactsRoot, name)
+        try {
+            const st = lstatSync(path)
+            if (!st.isDirectory()) continue
+            tagDirs.push({ tag: name, path, mtimeMs: st.mtimeMs })
+        } catch {
+            // skip unreadable
+        }
+    }
+    tagDirs.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const dir of tagDirs) {
+        if (keepTags.has(dir.tag)) continue
+        if (keepTags.size < keep) {
+            keepTags.add(dir.tag)
+            continue
+        }
+        try {
+            rmSync(dir.path, { recursive: true, force: true })
+            removedDirs.push(dir.path)
+        } catch {
+            // best-effort GC
+        }
+    }
+
+    if (options.dataDir) {
+        const mirrorRoot = join(options.dataDir, 'upgrade-artifacts')
+        if (existsSync(mirrorRoot)) {
+            let mirrorEntries: string[] = []
+            try {
+                mirrorEntries = readdirSync(mirrorRoot)
+            } catch {
+                mirrorEntries = []
+            }
+            for (const name of mirrorEntries) {
+                if (!name.endsWith('.json')) continue
+                const metaPath = join(mirrorRoot, name)
+                try {
+                    const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as ArtifactMeta
+                    const tag = typeof meta.sourceFingerprint === 'string' ? meta.sourceFingerprint : meta.version
+                    if (typeof tag !== 'string' || !tag.startsWith('hapi-soup-v')) continue
+                    const sha = typeof meta.sha256 === 'string' ? meta.sha256.toLowerCase() : ''
+                    if (keepTags.has(tag) || sha === preserveSha || isArtifactOfferRetained(sha, now)) {
+                        continue
+                    }
+                    if (typeof meta.path === 'string' && existsSync(meta.path)) {
+                        unlinkSync(meta.path)
+                    }
+                    unlinkSync(metaPath)
+                    removedMirrors.push(meta.path)
+                } catch {
+                    // skip corrupt
+                }
+            }
+        }
+    }
+
+    return { removedDirs, removedMirrors }
 }
 
 /**
@@ -789,6 +914,7 @@ export async function runUpstreamSealTick(options: {
                     manifest,
                     binary: decision.binary,
                     artifactsRoot: config.artifactsRoot,
+                    dataDir: config.dataDir,
                 })
                 return {
                     action: 'current',
@@ -854,6 +980,7 @@ export async function runUpstreamSealTick(options: {
         manifest,
         binary: decision.binary,
         artifactsRoot: config.artifactsRoot,
+        dataDir: config.dataDir,
     })
 
     return {

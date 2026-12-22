@@ -701,7 +701,7 @@ export function resetArtifactOfferRetentionForTests(): void {
     offeredUntilBySha.clear()
 }
 
-function isArtifactOfferRetained(sha256: string, now: number = Date.now()): boolean {
+export function isArtifactOfferRetained(sha256: string, now: number = Date.now()): boolean {
     const until = offeredUntilBySha.get(sha256.trim().toLowerCase())
     return typeof until === 'number' && until > now
 }

@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -14,6 +14,7 @@ import {
     ghAssetNameForBinaryPath,
     listMissingSealBinaryEntries,
     materializeUpstreamSeal,
+    pruneMaterializedSealGenerations,
     sealedTipNeedsTagPromote,
     resolveBinaryDownloadUrl,
     resolveFleetNotesUrl,
@@ -25,7 +26,8 @@ import {
     tipHasReleaseNotes,
     type UpstreamSealConfig,
 } from './upstreamSeal'
-import { readSealedFleetSoupTip, soupTipToUpgradeOffer, type SoupManifest } from './soupArtifact'
+import { readSealedFleetSoupTip, soupFleetMirrorFileName, soupTipToUpgradeOffer, type SoupManifest } from './soupArtifact'
+import { resetArtifactOfferRetentionForTests, retainArtifactOffer } from './cliArtifact'
 import { clearFleetUpgradeAlertNotifiersForTests } from './fleetUpgradeNotify'
 
 const tipSha = 'a'.repeat(64)
@@ -1081,6 +1083,100 @@ describe('startUpstreamSealSubscriber alert notify', () => {
         await new Promise((r) => setTimeout(r, 30))
         sub2.stop()
         expect(seen2[0]).toBe(true)
+    })
+})
+
+describe('pruneMaterializedSealGenerations', () => {
+    it('keeps the current seal and a bounded set of older tag directories', () => {
+        const root = mkdtempSync(join(tmpdir(), 'seal-prune-'))
+        try {
+            const tags = [1, 2, 3, 4, 5].map((n) => `hapi-soup-v2026.12.0${n}-gen`)
+            for (const [index, tag] of tags.entries()) {
+                mkdirSync(join(root, tag), { recursive: true })
+                writeFileSync(join(root, tag, 'manifest.json'), JSON.stringify({ tag }))
+                const when = new Date(Date.now() - (tags.length - index) * 60_000)
+                utimesSync(join(root, tag), when, when)
+            }
+            symlinkSync(tags[4]!, join(root, 'fleet-latest'))
+            symlinkSync(tags[4]!, join(root, 'latest'))
+            writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tags[4]}\n`)
+
+            pruneMaterializedSealGenerations({
+                artifactsRoot: root,
+                keepGenerations: 3,
+            })
+
+            expect(existsSync(join(root, tags[0]!))).toBe(false)
+            expect(existsSync(join(root, tags[1]!))).toBe(false)
+            expect(existsSync(join(root, tags[2]!))).toBe(true)
+            expect(existsSync(join(root, tags[3]!))).toBe(true)
+            expect(existsSync(join(root, tags[4]!))).toBe(true)
+            expect(existsSync(join(root, 'fleet-latest'))).toBe(true)
+            expect(existsSync(join(root, 'latest'))).toBe(true)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('prunes soup upgrade-artifact mirrors except current, offered, and retained generations', () => {
+        const root = mkdtempSync(join(tmpdir(), 'seal-mirror-prune-'))
+        const dataDir = mkdtempSync(join(tmpdir(), 'seal-mirror-data-'))
+        resetArtifactOfferRetentionForTests()
+        try {
+            const current = 'hapi-soup-v2026.12.05-gen'
+            const kept = 'hapi-soup-v2026.12.04-gen'
+            const stale = 'hapi-soup-v2026.12.01-gen'
+            mkdirSync(join(root, current), { recursive: true })
+            mkdirSync(join(root, kept), { recursive: true })
+            symlinkSync(current, join(root, 'fleet-latest'))
+            const mirrors = join(dataDir, 'upgrade-artifacts')
+            mkdirSync(mirrors, { recursive: true })
+
+            const writeMirror = (tag: string, sha: string, mtimeOffsetMin: number) => {
+                const name = soupFleetMirrorFileName(tag, 'linux', 'x64', sha)
+                const path = join(mirrors, name)
+                writeFileSync(path, tag)
+                writeFileSync(`${path}.json`, JSON.stringify({
+                    version: tag,
+                    platform: 'linux',
+                    arch: 'x64',
+                    path,
+                    sha256: sha,
+                    sizeBytes: tag.length,
+                    sourceFingerprint: tag,
+                }))
+                const when = new Date(Date.now() - mtimeOffsetMin * 60_000)
+                utimesSync(path, when, when)
+                utimesSync(`${path}.json`, when, when)
+                return path
+            }
+
+            const currentSha = `${'a'.repeat(64)}`
+            const keptSha = `${'b'.repeat(64)}`
+            const offeredSha = `${'c'.repeat(64)}`
+            const staleSha = `${'d'.repeat(64)}`
+            const currentPath = writeMirror(current, currentSha, 1)
+            const keptPath = writeMirror(kept, keptSha, 2)
+            const offeredPath = writeMirror(stale, offeredSha, 10)
+            const stalePath = writeMirror(stale, staleSha, 11)
+            retainArtifactOffer(offeredSha)
+
+            pruneMaterializedSealGenerations({
+                artifactsRoot: root,
+                dataDir,
+                keepGenerations: 2,
+                preserveSha256: currentSha,
+            })
+
+            expect(existsSync(currentPath)).toBe(true)
+            expect(existsSync(keptPath)).toBe(true)
+            expect(existsSync(offeredPath)).toBe(true)
+            expect(existsSync(stalePath)).toBe(false)
+        } finally {
+            resetArtifactOfferRetentionForTests()
+            rmSync(root, { recursive: true, force: true })
+            rmSync(dataDir, { recursive: true, force: true })
+        }
     })
 })
 
