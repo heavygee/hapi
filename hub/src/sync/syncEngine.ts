@@ -3132,6 +3132,9 @@ export class SyncEngine {
             && !offer.artifact?.sha256
             && (Boolean(offer.soupTag) || offer.targetVersion.startsWith('hapi-soup-v'))
         ) {
+            // Seal can advance before this platform's bytes land. A leftover
+            // pressure drain would refuse hub-wide turns with no upgrade path.
+            clearFleetUpgradeDrain(machineId)
             return
         }
         this.clearFleetUpgradeCooldownIfTargetMoved(offer)

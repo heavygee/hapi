@@ -223,5 +223,10 @@ check "primary-soup hub unit opts out of version handoff" 'grep -q "^Environment
 check "primary-soup hub unit names the kitchen Layer B unit" 'grep -q "^Environment=HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service$" "$HUB_SOUP"'
 rm -rf "$TD"
 
+# Layer B launcher allowlists LISTEN_HOST from conf. settings.json listenHost
+# must be persisted when the installer env omits HAPI_LISTEN_HOST.
+check "tier1 persists settings.json listenHost into layer-b.conf" \
+    'grep -q "settings.json" "$TIER1" && grep -q "listenHost" "$TIER1" && grep -q "LISTEN_HOST=" "$TIER1"'
+
 echo "# pass=$pass fail=$fail"
 [[ "$fail" -eq 0 ]]

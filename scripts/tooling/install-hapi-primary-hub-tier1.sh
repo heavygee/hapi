@@ -323,8 +323,22 @@ LAYER_B_CONF_TMP="$(mktemp)"
     if [[ -n "${DB_PATH:-${HAPI_DB_PATH:-}}" ]]; then
         printf 'DB_PATH=%s\n' "${DB_PATH:-$HAPI_DB_PATH}"
     fi
-    if [[ -n "${HAPI_LISTEN_HOST:-}" ]]; then
-        printf 'LISTEN_HOST=%s\n' "$HAPI_LISTEN_HOST"
+    LAYER_B_LISTEN_HOST="${HAPI_LISTEN_HOST:-}"
+    if [[ -z "$LAYER_B_LISTEN_HOST" && -f "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}/settings.json" ]]; then
+        LAYER_B_LISTEN_HOST="$(python3 - "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}/settings.json" <<'PY'
+import json, sys
+try:
+    raw = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(0)
+host = raw.get("listenHost")
+if isinstance(host, str) and host.strip():
+    print(host.strip())
+PY
+)"
+    fi
+    if [[ -n "$LAYER_B_LISTEN_HOST" ]]; then
+        printf 'LISTEN_HOST=%s\n' "$LAYER_B_LISTEN_HOST"
     fi
 } >"$LAYER_B_CONF_TMP"
 install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf

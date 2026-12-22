@@ -424,6 +424,52 @@ describe('SyncEngine A6.5 schedule wiring', () => {
         }
     })
 
+    it('NEGATIVE: soup tip with no platform artifact must release leftover pressure drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const missingArtifactOffer: HubUpgradeOffer = {
+            channel: 'hub-artifact',
+            targetVersion: 'hapi-soup-v2026.12.22-seal',
+            soupTag: 'hapi-soup-v2026.12.22-seal',
+            targetCapabilities: ['cursor-chat-store-status', 'runner-self-upgrade'],
+        }
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => missingArtifactOffer },
+        )
+        try {
+            engine.getOrCreateMachine('win-box', {
+                host: 'win', platform: 'win32', arch: 'x64', happyCliVersion: '0.20.0',
+                capabilities: ['cursor-chat-store-status', 'runner-self-upgrade'],
+                supervisedRestart: true,
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'win-box')
+            const since = Date.now() - (10 * 24 * 60 * 60_000 - 60 * 60_000)
+            observeFleetUpgradeCurrency({
+                machineId: 'win-box',
+                tipKey: 'hub-artifact:hapi-soup-v2026.12.22-seal:',
+                trailing: true,
+                nowMs: since,
+                isWorking: false,
+            })
+            armFleetUpgradeDrain('leftover pressure', Date.now(), 'win-box')
+            expect(isFleetUpgradeDrainArmed()).toBe(true)
+
+            engine.handleMachineAlive({ machineId: 'win-box', time: Date.now() })
+            await Bun.sleep(80)
+
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
+            expect(getFleetUpgradeCurrency('win-box')).not.toBeNull()
+            expect(getFleetUpgradeCurrency('win-box')?.newerAvailableSinceMs).toBe(since)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('sendMessage allows mid-turn (thinking) while upgrade-drain armed', async () => {
         const store = new Store(':memory:')
         const registry = new RpcRegistry()

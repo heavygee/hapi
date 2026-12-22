@@ -365,10 +365,28 @@ export function decideUpstreamSealNewness(options: {
     }
 }
 
+const DEFAULT_UPSTREAM_SEAL_FETCH_TIMEOUT_MS = 300_000
+
+/** Abort covering headers and body so a hung seal poll cannot pin inFlight. */
+export function resolveUpstreamSealFetchTimeoutMs(
+    env: NodeJS.ProcessEnv = process.env,
+): number {
+    const raw = env.HAPI_UPSTREAM_SEAL_FETCH_TIMEOUT_MS?.trim()
+    const parsed = raw ? Number(raw) : DEFAULT_UPSTREAM_SEAL_FETCH_TIMEOUT_MS
+    return Number.isFinite(parsed) && parsed > 0
+        ? parsed
+        : DEFAULT_UPSTREAM_SEAL_FETCH_TIMEOUT_MS
+}
+
+function upstreamSealFetchSignal(): AbortSignal {
+    return AbortSignal.timeout(resolveUpstreamSealFetchTimeoutMs())
+}
+
 export async function fetchUpstreamManifest(url: string): Promise<SoupManifest> {
     const res = await fetch(url, {
         headers: { 'User-Agent': 'hapi-hub-upstream-seal' },
         redirect: 'follow',
+        signal: upstreamSealFetchSignal(),
     })
     if (!res.ok) {
         throw new Error(`upstream seal manifest fetch failed: HTTP ${res.status}`)
@@ -385,6 +403,7 @@ async function downloadToFile(
     const res = await fetch(url, {
         headers: { 'User-Agent': 'hapi-hub-upstream-seal' },
         redirect: 'follow',
+        signal: upstreamSealFetchSignal(),
     })
     if (!res.ok || !res.body) {
         throw new Error(`upstream download failed: HTTP ${res.status} ${url}`)

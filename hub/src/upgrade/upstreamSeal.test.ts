@@ -17,6 +17,7 @@ import {
     sealedTipNeedsTagPromote,
     resolveBinaryDownloadUrl,
     resolveFleetNotesUrl,
+    fetchUpstreamManifest,
     resolveUpstreamSealApplyDecision,
     resolveUpstreamSealConfig,
     runUpstreamSealTick,
@@ -861,5 +862,32 @@ describe('startUpstreamSealSubscriber alert notify', () => {
         await new Promise((r) => setTimeout(r, 30))
         sub2.stop()
         expect(seen2[0]).toBe(true)
+    })
+})
+
+describe('upstream seal fetch deadline', () => {
+    it('NEGATIVE: a hung manifest body must abort so polling can recover', async () => {
+        const prev = process.env.HAPI_UPSTREAM_SEAL_FETCH_TIMEOUT_MS
+        process.env.HAPI_UPSTREAM_SEAL_FETCH_TIMEOUT_MS = '200'
+        const server = Bun.serve({
+            port: 0,
+            fetch() {
+                return new Response(new ReadableStream({
+                    start() {
+                        // Headers go out; the body never completes.
+                    },
+                }), { headers: { 'content-type': 'application/json' } })
+            },
+        })
+        try {
+            const started = Date.now()
+            await expect(fetchUpstreamManifest(`http://127.0.0.1:${server.port}/manifest.json`))
+                .rejects.toThrow()
+            expect(Date.now() - started).toBeLessThan(2_000)
+        } finally {
+            server.stop(true)
+            if (prev === undefined) delete process.env.HAPI_UPSTREAM_SEAL_FETCH_TIMEOUT_MS
+            else process.env.HAPI_UPSTREAM_SEAL_FETCH_TIMEOUT_MS = prev
+        }
     })
 })
