@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     SpawnPeerError,
     exitCodeForSpawnPeerError,
+    isCrossPlatformAbsolutePath,
+    resolveSpawnPeerDirectory,
     spawnPeer
 } from './spawnPeer'
 
@@ -77,6 +79,50 @@ function userMessageRow(text: string) {
         content: { role: 'user', content: { text } }
     }
 }
+
+describe('resolveSpawnPeerDirectory', () => {
+    it('detects POSIX and Windows absolute paths on either host OS', () => {
+        expect(isCrossPlatformAbsolutePath('/srv/repo')).toBe(true)
+        expect(isCrossPlatformAbsolutePath('C:\\Users\\ops\\repo')).toBe(true)
+        expect(isCrossPlatformAbsolutePath('C:/Users/ops/repo')).toBe(true)
+        expect(isCrossPlatformAbsolutePath('\\\\server\\share')).toBe(true)
+        expect(isCrossPlatformAbsolutePath('\\repo')).toBe(true)
+        expect(isCrossPlatformAbsolutePath('relative/dir')).toBe(false)
+        expect(isCrossPlatformAbsolutePath('.')).toBe(false)
+    })
+
+    it('preserves foreign absolute roots for cross-host; resolves relative against cwd', () => {
+        expect(resolveSpawnPeerDirectory('C:\\Users\\ops\\repo', {
+            cwd: '/home/agent',
+            crossHost: true,
+        })).toBe('C:\\Users\\ops\\repo')
+        expect(resolveSpawnPeerDirectory('/srv/repo', {
+            cwd: 'C:\\Users\\ops\\session',
+            crossHost: true,
+        })).toBe('/srv/repo')
+        expect(resolveSpawnPeerDirectory('peer-dir', {
+            cwd: '/repo-b',
+            crossHost: true,
+        })).toBe(resolve('/repo-b', 'peer-dir'))
+        expect(resolveSpawnPeerDirectory('.', {
+            cwd: '/repo-b',
+            crossHost: false,
+        })).toBe(resolve('/repo-b', '.'))
+    })
+
+    it('uses native resolve for local spawn so Windows drive-less rooted paths bind to cwd drive', () => {
+        // On any host OS, native path.resolve against a Windows cwd drive-prefixes `\repo`.
+        expect(resolveSpawnPeerDirectory('\\repo', {
+            cwd: 'D:\\work\\session',
+            crossHost: false,
+        })).toBe(resolve('D:\\work\\session', '\\repo'))
+        // Cross-host keeps the drive-less root for the target Windows runner.
+        expect(resolveSpawnPeerDirectory('\\repo', {
+            cwd: 'D:\\work\\session',
+            crossHost: true,
+        })).toBe('\\repo')
+    })
+})
 
 describe('spawnPeer', () => {
     let nowMs: number
@@ -508,6 +554,127 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         })
 
         expect(spawnedBody?.directory).toBe('/repo-b')
+    })
+
+    it('preserves a Windows absolute directory for cross-host spawn (no Linux resolve)', async () => {
+        const REMOTE_ID = 'win-runner-1'
+        const LOCAL_ID = 'linux-local'
+        const winDir = 'C:\\Users\\ops\\coding\\hapi'
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/machines/${REMOTE_ID}/spawn`)) {
+                    spawnedBody = body as Record<string, unknown>
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/machines')) {
+                    return {
+                        status: 200,
+                        data: {
+                            machines: [{ id: REMOTE_ID, hostname: 'teemo-win', metadata: { host: 'teemo-win' } }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: SESSION_ID,
+                                active: true,
+                                metadata: { name: 'WinPeer', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.includes(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return {
+                        status: 200,
+                        data: { messages: [userMessageRow('brief')] }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await spawnPeer({
+            directory: winDir,
+            message: 'brief',
+            machine: 'teemo-win',
+            localMachineId: LOCAL_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null,
+            cwd: '/home/agent/session',
+        })
+
+        expect(spawnedBody?.directory).toBe(winDir)
+        expect(String(spawnedBody?.directory)).not.toContain('/home/agent/session')
+    })
+
+    it('preserves a POSIX absolute directory even when cwd is set (Windows-caller case)', async () => {
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
+                    spawnedBody = body as Record<string, unknown>
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith(`/api/sessions/${SESSION_ID}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: SESSION_ID,
+                                active: true,
+                                metadata: { name: 'PosixPeer', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.includes(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return {
+                        status: 200,
+                        data: { messages: [userMessageRow('brief')] }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await spawnPeer({
+            directory: '/srv/repo',
+            message: 'brief',
+            machineId: MACHINE_ID,
+            // Pretend local machine differs so we skip local existsSync
+            localMachineId: 'other-machine',
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null,
+            cwd: 'C:\\Users\\ops\\session',
+        })
+
+        expect(spawnedBody?.directory).toBe('/srv/repo')
     })
 
     it('rejects a Claude-illegal permissionMode when agent is omitted (hub default Claude)', async () => {

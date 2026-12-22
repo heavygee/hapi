@@ -13,8 +13,9 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { resolve as resolvePath } from 'node:path'
+import { posix, resolve as resolvePath, win32 } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
+import { RunnerStateSchema } from '@hapi/protocol/schemas'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
@@ -38,6 +39,7 @@ import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
+import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
     PingPeerError,
     extractInspectMessageSnippet,
@@ -232,6 +234,29 @@ async function exchangeJwt(
     }
 }
 
+const RPC_TIMEOUT_MESSAGE = 'operation has timed out'
+
+const spawnDiagnosticsSchema = RunnerStateSchema.pick({ lastSpawnError: true })
+
+async function withRunnerDiagnostic(
+    message: string,
+    apiUrl: string,
+    jwt: string,
+    http: AxiosInstance,
+    machineId: string
+): Promise<string> {
+    const machines = await fetchHubMachines(apiUrl, jwt, http).catch(() => [])
+    const machine = machines.find(entry => entry?.id === machineId)
+    if (!machine || !('runnerState' in machine)) return message
+
+    const state = spawnDiagnosticsSchema.safeParse(machine.runnerState)
+    const failure = state.success ? state.data.lastSpawnError : undefined
+    if (!failure) return message
+
+    // The runner stores captured child stderr; strip VT/control sequences before it reaches a terminal.
+    return `${message} (runner's latest spawn error on this machine, may be unrelated to this request: ${terminalText(failure.message)})`
+}
+
 async function fetchHubMachines(
     apiUrl: string,
     jwt: string,
@@ -334,6 +359,43 @@ function assertLocalSpawnDirectory(directory: string): void {
             `directory not found on this host: ${directory}`
         )
     }
+}
+
+/**
+ * True when `value` is absolute on POSIX or Windows.
+ * Used for remote spawns so caller-platform `path.resolve` does not rewrite
+ * foreign absolute roots (Linux→`C:\repo`, Windows→`/srv/repo`).
+ */
+export function isCrossPlatformAbsolutePath(value: string): boolean {
+    return posix.isAbsolute(value) || win32.isAbsolute(value)
+}
+
+export type ResolveSpawnPeerDirectoryOptions = {
+    cwd?: string
+    /**
+     * When true, preserve POSIX/Windows absolute roots for the target host.
+     * When false (local spawn), use native `path.resolve` so Windows drive-less
+     * rooted paths like `\repo` bind to the caller's current drive.
+     */
+    crossHost: boolean
+}
+
+/**
+ * Resolve spawn `directory` for CLI/MCP after the target machine is known.
+ */
+export function resolveSpawnPeerDirectory(
+    rawDirectory: string,
+    options: ResolveSpawnPeerDirectoryOptions
+): string {
+    const trimmed = rawDirectory.trim()
+    if (!trimmed) {
+        return trimmed
+    }
+    const cwd = options.cwd
+    if (options.crossHost && isCrossPlatformAbsolutePath(trimmed)) {
+        return trimmed
+    }
+    return cwd ? resolvePath(cwd, trimmed) : resolvePath(trimmed)
 }
 
 async function fetchHubPeerSpawnDefaults(
@@ -455,12 +517,6 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     if (!rawDirectory) {
         throw new SpawnPeerError('bad_args', 'directory is required')
     }
-    // Runner RPC resolves relative paths against the long-lived runner cwd
-    // (`hapi runner start`), not the calling CLI/MCP process. Anchor here.
-    // MCP callers pass cwd=session workingDirectory so "." is the session tree.
-    const directory = options.cwd
-        ? resolvePath(options.cwd, rawDirectory)
-        : resolvePath(rawDirectory)
 
     const parent = options.parent !== undefined
         ? options.parent
@@ -535,6 +591,14 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // settings.machineId still counts as not-equal, so explicit remote targets
     // skip the local dir check.
     const crossHost = machineId !== localMachineId
+    // Resolve directory only after local vs remote is known:
+    // - remote: preserve foreign absolute roots (mixed-OS --machine)
+    // - local: native path.resolve so Windows `\repo` binds to caller drive
+    // Relative paths always anchor here (MCP cwd / process.cwd), not runner cwd.
+    const directory = resolveSpawnPeerDirectory(rawDirectory, {
+        cwd: options.cwd,
+        crossHost,
+    })
     // Local spawn requires the dir here; cross-machine dirs must exist on TARGET.
     if (crossHost) {
         onProgress?.(
@@ -605,7 +669,18 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             timeout: 60_000,
             validateStatus: () => true
         }
-    )
+    ).catch(async (error: unknown) => {
+        // Append the runner diagnostic but rethrow the original transport error, so the CLI keeps
+        // its generic-handler exit status (1) for a spawn POST timeout.
+        if (
+            error instanceof Error
+            && isObject(error)
+            && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+        ) {
+            error.message = await withRunnerDiagnostic(error.message, apiUrl, jwt, http, machineId)
+        }
+        throw error
+    })
     const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
     const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
     if (
@@ -614,9 +689,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         || spawnData?.type === 'error'
         || !sessionId
     ) {
-        const detail = spawnData?.message
-            || spawnData?.error
-            || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
+        // The hub reports its own 30 s RPC timeout as a 200 `error` reply with a bare transport message.
+        const detail = spawnData?.type === 'error' && spawnData.message === RPC_TIMEOUT_MESSAGE
+            ? await withRunnerDiagnostic(RPC_TIMEOUT_MESSAGE, apiUrl, jwt, http, machineId)
+            : spawnData?.message
+                || spawnData?.error
+                || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
         throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
     onProgress?.(`spawned ${sessionId}`)
