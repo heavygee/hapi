@@ -240,6 +240,11 @@ export function addMessage(
         }
 
         const positionAt = invokedAt ?? stampedAt
+        // Restored: upstream's side of this hunk carried only the epoch bump, so
+        // taking it drops the recordUserMessage call that persists the
+        // last-user-message clock. That is what reddens sessionUserActivity.test.ts
+        // and the user-activity ordering SSE test. See soup-heals/132.
+        recordUserMessage(db, sessionId, content, stampedAt)
         if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
