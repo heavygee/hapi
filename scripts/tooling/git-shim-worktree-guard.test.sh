@@ -162,6 +162,19 @@ else
     ok "remove-guard: user-root symlink pointing back into the target correctly treated as NOT rescued"
 fi
 
+t "the self-link block message must NOT print a blind 'cp -a' recipe onto the live symlink (#3027 copy-recipe trap)"
+if grep -q "DO NOT COPY" "$WORK/rm-selflink.out" 2>/dev/null; then
+    if grep -qE 'cp -a "[^"]*sess-live-rescue/\." "[^"]*sess-live-rescue/"' "$WORK/rm-selflink.out"; then
+        bad "remove-guard: message recommends cp -a directly onto the live self-referential symlink"
+        cat "$WORK/rm-selflink.out"
+    else
+        ok "remove-guard: self-link message warns against copying and avoids the blind recipe"
+    fi
+else
+    bad "remove-guard: self-link case did not produce the expected 'DO NOT COPY' warning"
+    cat "$WORK/rm-selflink.out"
+fi
+
 t "operator bypass env var must still work"
 WT2="$WORK/proj-wt2"
 git -C "$PROJ" worktree add -q "$WT2" -b wt-branch-2 >/dev/null 2>&1
