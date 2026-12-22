@@ -1,3 +1,7 @@
+import {
+    findLiveProjectHapiMcpMailboxSession,
+    resolveCursorSpawnSessionType,
+} from './cursorMcpOverlay';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
@@ -30,10 +34,6 @@ import {
     resolveCursorMcpConfigDir,
     withMcpJsonLock,
     writeMcpJsonAtomic,
-} from './cursorMcpOverlay';
-import {
-    findLiveProjectHapiMcpMailboxSession,
-    resolveCursorSpawnSessionType,
 } from './cursorMcpOverlay';
 
 describe('installCursorMcpOverlay', () => {
