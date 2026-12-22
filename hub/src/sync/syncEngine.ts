@@ -513,7 +513,8 @@ export class SyncEngine {
     private readonly fleetUpgradeAttemptAt = new Map<string, number>()
     /** Last time a scheduled apply got runner status `started` (handoff still in flight). */
     private readonly fleetUpgradeStartedAt = new Map<string, number>()
-    private lastAutoUpgradeOfferKey: string | null = null
+    /** Last auto-upgrade target key observed for each machine. */
+    private readonly lastAutoUpgradeOfferKeyByMachine = new Map<string, string>()
     private static readonly FLEET_UPGRADE_COOLDOWN_MS = 15 * 60_000
     private readonly getUpgradeOffer: ((platform?: string, arch?: string) => HubUpgradeOffer) | null
     private readonly prepareArtifactOffer: SyncEngineOptions['prepareArtifactOffer']
@@ -3075,17 +3076,19 @@ export class SyncEngine {
     }
 
 
-    private clearFleetUpgradeCooldownIfTargetMoved(offer: HubUpgradeOffer): void {
+    private clearFleetUpgradeCooldownIfTargetMoved(machineId: string, offer: HubUpgradeOffer): void {
         const key = `${offer.channel}:${offer.targetVersion}:${offer.targetGeneration ?? ''}`
-        if (this.lastAutoUpgradeOfferKey !== null && this.lastAutoUpgradeOfferKey !== key) {
-            this.fleetUpgradeAttemptAt.clear()
-            this.fleetUpgradeStartedAt.clear()
+        const previous = this.lastAutoUpgradeOfferKeyByMachine.get(machineId)
+        if (previous !== undefined && previous !== key) {
+            this.fleetUpgradeAttemptAt.delete(machineId)
+            this.fleetUpgradeStartedAt.delete(machineId)
             console.warn('[fleet-upgrade] target moved; cleared auto cooldown', {
-                from: this.lastAutoUpgradeOfferKey,
+                machineId,
+                from: previous,
                 to: key,
             })
         }
-        this.lastAutoUpgradeOfferKey = key
+        this.lastAutoUpgradeOfferKeyByMachine.set(machineId, key)
     }
 
     private async maybeFleetUpgradeMachine(
@@ -3137,7 +3140,7 @@ export class SyncEngine {
             clearFleetUpgradeDrain(machineId)
             return
         }
-        this.clearFleetUpgradeCooldownIfTargetMoved(offer)
+        this.clearFleetUpgradeCooldownIfTargetMoved(machineId, offer)
         const trailing = machineTrailsUpgradeOffer(
             offer,
             machine.metadata.happyCliVersion,

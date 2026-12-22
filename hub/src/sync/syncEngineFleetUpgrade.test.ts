@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -23,42 +23,62 @@ const TEST_OFFER: HubUpgradeOffer = {
 
 type UpgradeRunner = SyncEngine['upgradeMachineRunner']
 
+function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+    registry.register(
+        { id: `sock-${machineId}` } as never,
+        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
+    )
+}
+
 function makeEngine(options?: {
     offer?: HubUpgradeOffer | null
+    getUpgradeOffer?: (platform?: string, arch?: string) => HubUpgradeOffer
 }) {
     const store = new Store(':memory:')
+    const registry = new RpcRegistry()
     const engine = new SyncEngine(
         store,
         {} as never,
-        new RpcRegistry(),
+        registry,
         { broadcast() {} } as never,
         {
             getUpgradeOffer: options?.offer === null
                 ? undefined
-                : () => options?.offer ?? TEST_OFFER,
+                : options?.getUpgradeOffer
+                    ?? (() => options?.offer ?? TEST_OFFER),
         },
     )
-    return { store, engine }
+    return { store, engine, registry }
 }
 
 function registerSkewedRunner(
     engine: SyncEngine,
+    registry: RpcRegistry,
     id: string,
-    overrides?: { generation?: string; versionHandoffDisabled?: boolean },
+    overrides?: {
+        generation?: string
+        versionHandoffDisabled?: boolean
+        platform?: string
+        arch?: string
+        supervisedRestart?: boolean
+    },
 ) {
     engine.getOrCreateMachine(
         id,
         {
             host: id,
-            platform: 'linux',
+            platform: overrides?.platform ?? 'linux',
+            arch: overrides?.arch ?? 'x64',
             happyCliVersion: TEST_OFFER.targetVersion,
             capabilities: [...CURRENT_MACHINE_CAPABILITIES],
             cliArtifactGeneration: overrides?.generation ?? 'runner-generation-old',
             versionHandoffDisabled: overrides?.versionHandoffDisabled,
+            supervisedRestart: overrides?.supervisedRestart ?? true,
         },
         null,
         'default',
     )
+    registerLiveSelfUpgrade(registry, id)
     engine.handleMachineAlive({ machineId: id, time: Date.now() })
 }
 
@@ -86,7 +106,7 @@ describe('SyncEngine deliberate fleet push', () => {
         // a keepalive must NOT call upgradeMachineRunner immediately.
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('auto')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         const upgrade = mock(async () => ({
             type: 'success' as const,
             message: 'ok',
@@ -95,7 +115,7 @@ describe('SyncEngine deliberate fleet push', () => {
         engine.upgradeMachineRunner = upgrade as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'homelab')
+            registerSkewedRunner(engine, registry, 'homelab')
             await Bun.sleep(40)
             expect(upgrade).not.toHaveBeenCalled()
             const row = getFleetUpgradeCurrency('homelab')
@@ -112,7 +132,7 @@ describe('SyncEngine deliberate fleet push', () => {
     it('keepalive under per-machine auto arms schedule (not instant apply)', async () => {
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         const upgrade = mock(async () => ({
             type: 'success' as const,
             message: 'ok',
@@ -121,7 +141,7 @@ describe('SyncEngine deliberate fleet push', () => {
         engine.upgradeMachineRunner = upgrade as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'homelab')
+            registerSkewedRunner(engine, registry, 'homelab')
             await Bun.sleep(20)
             expect(upgrade).not.toHaveBeenCalled()
             expect(getFleetUpgradeCurrency('homelab')).toBeNull()
@@ -147,7 +167,7 @@ describe('SyncEngine deliberate fleet push', () => {
         process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = '0'
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         let calls = 0
         engine.upgradeMachineRunner = mock(async () => {
             calls += 1
@@ -166,7 +186,7 @@ describe('SyncEngine deliberate fleet push', () => {
         }) as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'homelab')
+            registerSkewedRunner(engine, registry, 'homelab')
             await setFleetUpgradeMachinePolicy('homelab', 'auto')
             engine.handleMachineAlive({ machineId: 'homelab', time: Date.now() })
             await Bun.sleep(40)
@@ -182,7 +202,7 @@ describe('SyncEngine deliberate fleet push', () => {
     it('push upgrades only machines with effective auto policy', async () => {
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         const upgraded: string[] = []
         engine.upgradeMachineRunner = mock(async (machineId: string) => {
             upgraded.push(machineId)
@@ -194,8 +214,8 @@ describe('SyncEngine deliberate fleet push', () => {
         }) as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'ninja')
-            registerSkewedRunner(engine, 'homelab')
+            registerSkewedRunner(engine, registry, 'ninja')
+            registerSkewedRunner(engine, registry, 'homelab')
             await setFleetUpgradeMachinePolicy('ninja', 'auto')
 
             const { results } = await engine.pushFleetUpgrade({
@@ -214,7 +234,7 @@ describe('SyncEngine deliberate fleet push', () => {
     it('push skips silent machines', async () => {
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         const upgrade = mock(async () => ({
             type: 'success' as const,
             message: 'ok',
@@ -223,7 +243,7 @@ describe('SyncEngine deliberate fleet push', () => {
         engine.upgradeMachineRunner = upgrade as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'ian')
+            registerSkewedRunner(engine, registry, 'ian')
             await setFleetUpgradeMachinePolicy('ian', 'silent')
             const { results } = await engine.pushFleetUpgrade({
                 namespace: 'default',
@@ -237,10 +257,93 @@ describe('SyncEngine deliberate fleet push', () => {
         }
     })
 
+    it('NEGATIVE: mixed-platform keepalives must not clear another machine started guard', async () => {
+        // Soup offers stamp targetGeneration as tag:digest, so Linux and
+        // Windows keepalives naturally alternate two keys. A global last-key
+        // treats that as a target move and wipes every runner's started guard.
+        process.env.HAPI_FLEET_UPGRADE_IDLE_MS = '0'
+        process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = '0'
+        resetFleetUpgradePolicyForTests()
+        await setFleetUpgradePolicy('auto')
+        const linuxOffer: HubUpgradeOffer = {
+            ...TEST_OFFER,
+            targetGeneration: 'hapi-soup:linuxdigest',
+        }
+        const windowsOffer: HubUpgradeOffer = {
+            ...TEST_OFFER,
+            targetGeneration: 'hapi-soup:windowsdigest',
+        }
+        const { engine, registry } = makeEngine({
+            getUpgradeOffer: (platform) => (
+                platform === 'win32' || platform === 'windows' ? windowsOffer : linuxOffer
+            ),
+        })
+        const calls: string[] = []
+        engine.upgradeMachineRunner = mock(async (machineId: string) => {
+            calls.push(machineId)
+            return {
+                type: 'success' as const,
+                message: 'ok',
+                response: { status: 'started' as const, message: 'ok' },
+            }
+        }) as unknown as UpgradeRunner
+
+        try {
+            registerSkewedRunner(engine, registry, 'linux-box', { platform: 'linux', arch: 'x64' })
+            await Bun.sleep(50)
+            expect(calls.filter((id) => id === 'linux-box')).toHaveLength(1)
+
+            registerSkewedRunner(engine, registry, 'win-box', { platform: 'win32', arch: 'x64' })
+            await Bun.sleep(50)
+            expect(calls.filter((id) => id === 'win-box')).toHaveLength(1)
+
+            engine.handleMachineAlive({ machineId: 'linux-box', time: Date.now() })
+            await Bun.sleep(50)
+            expect(calls.filter((id) => id === 'linux-box')).toHaveLength(1)
+        } finally {
+            engine.stop()
+            resetFleetUpgradePolicyForTests()
+        }
+    })
+
+    it('clears a machine started guard when that machine target generation actually moves', async () => {
+        process.env.HAPI_FLEET_UPGRADE_IDLE_MS = '0'
+        process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = '0'
+        resetFleetUpgradePolicyForTests()
+        await setFleetUpgradePolicy('auto')
+        let generation = 'hapi-soup:gen-a'
+        const { engine, registry } = makeEngine({
+            getUpgradeOffer: () => ({ ...TEST_OFFER, targetGeneration: generation }),
+        })
+        const calls: string[] = []
+        engine.upgradeMachineRunner = mock(async (machineId: string) => {
+            calls.push(machineId)
+            return {
+                type: 'success' as const,
+                message: 'ok',
+                response: { status: 'started' as const, message: 'ok' },
+            }
+        }) as unknown as UpgradeRunner
+
+        try {
+            registerSkewedRunner(engine, registry, 'linux-box')
+            await Bun.sleep(50)
+            expect(calls).toEqual(['linux-box'])
+
+            generation = 'hapi-soup:gen-b'
+            engine.handleMachineAlive({ machineId: 'linux-box', time: Date.now() })
+            await Bun.sleep(50)
+            expect(calls).toEqual(['linux-box', 'linux-box'])
+        } finally {
+            engine.stop()
+            resetFleetUpgradePolicyForTests()
+        }
+    })
+
     it('forceAlert applies to alert machines on deliberate push', async () => {
         resetFleetUpgradePolicyForTests()
         await setFleetUpgradePolicy('alert')
-        const { engine } = makeEngine()
+        const { engine, registry } = makeEngine()
         const upgraded: string[] = []
         engine.upgradeMachineRunner = mock(async (machineId: string) => {
             upgraded.push(machineId)
@@ -252,7 +355,7 @@ describe('SyncEngine deliberate fleet push', () => {
         }) as unknown as UpgradeRunner
 
         try {
-            registerSkewedRunner(engine, 'homelab')
+            registerSkewedRunner(engine, registry, 'homelab')
             const { results } = await engine.pushFleetUpgrade({
                 namespace: 'default',
                 machineIds: ['homelab'],
