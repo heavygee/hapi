@@ -522,9 +522,10 @@ export async function materializeUpstreamSeal(options: {
     // artifacts — otherwise arm64 offers have no digest and never upgrade (#360 P2).
     // Transient secondary failures are swallowed here so the hub platform can
     // still seal; {@link refillMissingSealBinaries} retries on later ticks.
-    // Skip its tip-manifest rewrite — we publish the refreshed manifest below
-    // once staging is done (secondaries may still be incomplete; refill ticks
-    // finish them without advertising early hub-platform digests).
+    // Skip its tip-manifest rewrite — we publish a disk-consistent manifest
+    // below once staging is done. Incomplete secondaries keep their previous
+    // bytes+digest rather than advertising a remote digest the file cannot
+    // satisfy.
     await refillMissingSealBinaries({
         manifestUrl: options.manifestUrl,
         manifest: options.manifest,
@@ -552,7 +553,7 @@ export async function materializeUpstreamSeal(options: {
         await downloadFleetNotesToTip(options.manifestUrl, tipDir)
     }
 
-    writeFileSync(join(tipDir, 'manifest.json'), `${JSON.stringify(options.manifest, null, 2)}\n`)
+    publishConsistentSealManifest(tipDir, options.manifest)
 
     for (const name of ['latest', 'fleet-latest']) {
         const link = join(options.artifactsRoot, name)
@@ -654,38 +655,80 @@ async function refillMissingSealBinaries(options: {
             )
         }
     }
-    // When disk matches the remote seal, tipDir/manifest.json must too —
-    // otherwise soupTipToUpgradeOffer keeps advertising stale secondary digests
-    // after a same-tag binary refill (#360 P2).
+    // Advertise each on-disk binary with the digest that actually matches those
+    // bytes. A same-tag refill can succeed for Windows while ARM64 still 404s;
+    // waiting for every platform leaves the new Windows file under the old
+    // advertised digest. Failed platforms keep their previous bytes+digest.
     let manifestUpdated = false
     if (options.deferManifestWrite) {
         return { attempted: missing.length, filled, manifestUpdated }
     }
-    const diskComplete = listMissingSealBinaryEntries(options.tipDir, options.manifest).length === 0
-    if (diskComplete && (filled > 0 || tipManifestOutOfDate(options.tipDir, options.manifest))) {
-        writeFileSync(
-            join(options.tipDir, 'manifest.json'),
-            `${JSON.stringify(options.manifest, null, 2)}\n`,
-        )
-        manifestUpdated = true
-    }
+    manifestUpdated = publishConsistentSealManifest(options.tipDir, options.manifest)
     return { attempted: missing.length, filled, manifestUpdated }
 }
 
-/** True when tipDir/manifest.json is missing or its binary digests disagree with remote. */
-function tipManifestOutOfDate(tipDir: string, remote: SoupManifest): boolean {
+function readTipManifest(tipDir: string): SoupManifest | null {
     const path = join(tipDir, 'manifest.json')
-    if (!existsSync(path)) return true
+    if (!existsSync(path)) return null
     try {
-        const local = JSON.parse(readFileSync(path, 'utf8')) as SoupManifest
-        const digestKey = (m: SoupManifest) => (m.binaries ?? [])
-            .map((b) => `${b.path}:${b.sha256.toLowerCase()}`)
-            .sort()
-            .join('|')
-        return local.tag !== remote.tag || digestKey(local) !== digestKey(remote)
+        return JSON.parse(readFileSync(path, 'utf8')) as SoupManifest
     } catch {
-        return true
+        return null
     }
+}
+
+function diskSha256(path: string): string | null {
+    if (!existsSync(path)) return null
+    try {
+        return createHash('sha256').update(readFileSync(path)).digest('hex')
+    } catch {
+        return null
+    }
+}
+
+/** Publish a tip manifest whose binary digests match the bytes currently on disk. */
+function publishConsistentSealManifest(tipDir: string, remote: SoupManifest): boolean {
+    const local = readTipManifest(tipDir)
+    const localByPath = new Map(
+        (local?.binaries ?? [])
+            .filter((entry) => entry?.path)
+            .map((entry) => [entry.path, entry]),
+    )
+    const binaries: SoupBinaryEntry[] = []
+    let allMatchRemote = true
+    for (const remoteEntry of remote.binaries ?? []) {
+        if (!remoteEntry?.path || !remoteEntry.sha256) continue
+        const got = diskSha256(join(tipDir, remoteEntry.path))
+        if (got && got === remoteEntry.sha256.toLowerCase()) {
+            binaries.push(remoteEntry)
+            continue
+        }
+        allMatchRemote = false
+        const localEntry = localByPath.get(remoteEntry.path)
+        if (localEntry?.sha256 && got && got === localEntry.sha256.toLowerCase()) {
+            binaries.push(localEntry)
+        }
+        // Missing or corrupt bytes: omit rather than advertise a digest the
+        // file cannot satisfy. Later refill ticks put the platform back.
+    }
+    const published: SoupManifest = {
+        ...(local ?? remote),
+        schema: remote.schema,
+        tag: remote.tag,
+        composedTipSha: allMatchRemote
+            ? remote.composedTipSha
+            : (local?.composedTipSha ?? remote.composedTipSha),
+        binaries,
+        ...(allMatchRemote && remote.releaseNotes !== undefined
+            ? { releaseNotes: remote.releaseNotes }
+            : {}),
+    }
+    const next = `${JSON.stringify(published, null, 2)}\n`
+    const path = join(tipDir, 'manifest.json')
+    const prev = existsSync(path) ? readFileSync(path, 'utf8') : ''
+    if (prev === next) return false
+    writeFileSync(path, next)
+    return true
 }
 
 /**

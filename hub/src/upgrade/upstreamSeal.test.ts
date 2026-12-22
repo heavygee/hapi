@@ -656,6 +656,136 @@ describe('runUpstreamSealTick', () => {
             globalThis.fetch = originalFetch
         }
     })
+
+    it('NEGATIVE: a successful secondary refill must not leave new bytes under a stale digest', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-partial-refill-'))
+        const x64Bytes = Buffer.from('hub-platform-bytes')
+        const oldWin = Buffer.from('windows-old-bytes')
+        const newWin = Buffer.from('windows-new-bytes')
+        const oldArm = Buffer.from('arm64-old-bytes')
+        const newArm = Buffer.from('arm64-new-bytes')
+        const x64Sha = createHash('sha256').update(x64Bytes).digest('hex')
+        const oldWinSha = createHash('sha256').update(oldWin).digest('hex')
+        const newWinSha = createHash('sha256').update(newWin).digest('hex')
+        const oldArmSha = createHash('sha256').update(oldArm).digest('hex')
+        const newArmSha = createHash('sha256').update(newArm).digest('hex')
+        const tag = 'hapi-soup-v2026.12.22-partial-refill'
+        const staleManifest: SoupManifest = {
+            schema: 1,
+            tag,
+            composedTipSha: 'stale-partial',
+            binaries: [
+                {
+                    target: 'bun-linux-x64-baseline',
+                    platform: 'linux',
+                    arch: 'x64',
+                    variant: 'baseline',
+                    path: 'linux-x64-baseline/hapi',
+                    sha256: x64Sha,
+                    sizeBytes: x64Bytes.length,
+                },
+                {
+                    target: 'bun-windows-x64',
+                    platform: 'windows',
+                    arch: 'x64',
+                    variant: 'baseline',
+                    path: 'windows-x64/hapi.exe',
+                    sha256: oldWinSha,
+                    sizeBytes: oldWin.length,
+                },
+                {
+                    target: 'bun-linux-arm64',
+                    platform: 'linux',
+                    arch: 'arm64',
+                    variant: 'baseline',
+                    path: 'linux-arm64/hapi',
+                    sha256: oldArmSha,
+                    sizeBytes: oldArm.length,
+                },
+            ],
+        }
+        const remoteManifest: SoupManifest = {
+            ...staleManifest,
+            composedTipSha: 'new-partial',
+            binaries: [
+                staleManifest.binaries![0]!,
+                {
+                    ...staleManifest.binaries![1]!,
+                    sha256: newWinSha,
+                    sizeBytes: newWin.length,
+                },
+                {
+                    ...staleManifest.binaries![2]!,
+                    sha256: newArmSha,
+                    sizeBytes: newArm.length,
+                },
+            ],
+        }
+
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        mkdirSync(join(tipDir, 'windows-x64'), { recursive: true })
+        mkdirSync(join(tipDir, 'linux-arm64'), { recursive: true })
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), x64Bytes)
+        writeFileSync(join(tipDir, 'windows-x64', 'hapi.exe'), oldWin)
+        writeFileSync(join(tipDir, 'linux-arm64', 'hapi'), oldArm)
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(staleManifest))
+        writeFileSync(join(tipDir, 'NOTES.md'), '# already present\n')
+        symlinkSync(tag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tag}\n`)
+
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+            const url = String(input)
+            if (url.includes('windows-x64')) {
+                return new Response(newWin, { status: 200 })
+            }
+            return new Response('not found', { status: 404 })
+        }) as unknown as typeof fetch
+
+        try {
+            const config: UpstreamSealConfig = {
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                pollIntervalMs: 60_000,
+                artifactsRoot: root,
+                platform: 'linux',
+                arch: 'x64',
+                publicUrl: null,
+                apply: true,
+                policy: 'auto',
+                applyReason: 'fleetUpgradePolicy=auto',
+            }
+
+            const tick = await runUpstreamSealTick({
+                config,
+                fetchManifest: async () => remoteManifest,
+                materialize: async () => {
+                    throw new Error('must not re-materialize whole tip')
+                },
+            })
+            expect(tick.action).toBe('current')
+
+            const winDiskSha = createHash('sha256')
+                .update(readFileSync(join(tipDir, 'windows-x64', 'hapi.exe')))
+                .digest('hex')
+            const armDiskSha = createHash('sha256')
+                .update(readFileSync(join(tipDir, 'linux-arm64', 'hapi')))
+                .digest('hex')
+            expect(winDiskSha).toBe(newWinSha)
+            expect(armDiskSha).toBe(oldArmSha)
+
+            const tipManifest = JSON.parse(readFileSync(join(tipDir, 'manifest.json'), 'utf8')) as SoupManifest
+            expect(tipManifest.binaries?.find((b) => b.path === 'windows-x64/hapi.exe')?.sha256).toBe(winDiskSha)
+            expect(tipManifest.binaries?.find((b) => b.path === 'linux-arm64/hapi')?.sha256).toBe(armDiskSha)
+
+            const tip = readSealedFleetSoupTip(root)
+            expect(tip).not.toBeNull()
+            expect(soupTipToUpgradeOffer(tip!, 'win32', 'x64')?.artifact?.sha256).toBe(winDiskSha)
+            expect(soupTipToUpgradeOffer(tip!, 'linux', 'arm64')?.artifact?.sha256).toBe(armDiskSha)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
 })
 
 describe('materializeUpstreamSeal publish order (#360 P2)', () => {
@@ -724,6 +854,95 @@ describe('materializeUpstreamSeal publish order (#360 P2)', () => {
             expect(published.binaries![0]!.sha256).toBe(newSha)
             expect(createHash('sha256').update(readFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'))).digest('hex'))
                 .toBe(newSha)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('NEGATIVE: materialize must not advertise a secondary digest whose bytes did not land', async () => {
+        root = mkdtempSync(join(tmpdir(), 'upstream-seal-materialize-partial-'))
+        const oldHub = Buffer.from('old-hub-bytes')
+        const newHub = Buffer.from('new-hub-bytes')
+        const oldArm = Buffer.from('old-arm-bytes')
+        const newArm = Buffer.from('new-arm-bytes')
+        const oldHubSha = createHash('sha256').update(oldHub).digest('hex')
+        const newHubSha = createHash('sha256').update(newHub).digest('hex')
+        const oldArmSha = createHash('sha256').update(oldArm).digest('hex')
+        const newArmSha = createHash('sha256').update(newArm).digest('hex')
+        const tag = 'hapi-soup-v2026.12.22-materialize-partial'
+        const tipDir = join(root, tag)
+        mkdirSync(join(tipDir, 'linux-x64-baseline'), { recursive: true })
+        mkdirSync(join(tipDir, 'linux-arm64'), { recursive: true })
+        writeFileSync(join(tipDir, 'linux-x64-baseline', 'hapi'), oldHub)
+        writeFileSync(join(tipDir, 'linux-arm64', 'hapi'), oldArm)
+        const staleManifest: SoupManifest = {
+            schema: 1,
+            tag,
+            composedTipSha: 'old',
+            binaries: [
+                {
+                    target: 'bun-linux-x64-baseline',
+                    platform: 'linux',
+                    arch: 'x64',
+                    variant: 'baseline',
+                    path: 'linux-x64-baseline/hapi',
+                    sha256: oldHubSha,
+                    sizeBytes: oldHub.length,
+                },
+                {
+                    target: 'bun-linux-arm64',
+                    platform: 'linux',
+                    arch: 'arm64',
+                    variant: 'baseline',
+                    path: 'linux-arm64/hapi',
+                    sha256: oldArmSha,
+                    sizeBytes: oldArm.length,
+                },
+            ],
+            releaseNotes: 'stale notes',
+        }
+        writeFileSync(join(tipDir, 'manifest.json'), JSON.stringify(staleManifest))
+        writeFileSync(join(tipDir, 'NOTES.md'), 'stale notes\n')
+        symlinkSync(tag, join(root, 'fleet-latest'))
+        writeFileSync(join(root, 'fleet-latest-tag.txt'), `${tag}\n`)
+
+        const remote: SoupManifest = {
+            ...staleManifest,
+            composedTipSha: 'new',
+            releaseNotes: 'fresh notes',
+            binaries: [
+                { ...staleManifest.binaries![0]!, sha256: newHubSha, sizeBytes: newHub.length },
+                { ...staleManifest.binaries![1]!, sha256: newArmSha, sizeBytes: newArm.length },
+            ],
+        }
+
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+            const url = String(input)
+            if (url.includes('linux-x64-baseline')) {
+                return new Response(newHub, { status: 200 })
+            }
+            return new Response('not found', { status: 404 })
+        }) as unknown as typeof fetch
+
+        try {
+            await materializeUpstreamSeal({
+                manifestUrl: 'https://example.test/fleet-latest/manifest.json',
+                manifest: remote,
+                binary: remote.binaries![0]!,
+                artifactsRoot: root,
+            })
+            const hubDisk = createHash('sha256')
+                .update(readFileSync(join(tipDir, 'linux-x64-baseline', 'hapi')))
+                .digest('hex')
+            const armDisk = createHash('sha256')
+                .update(readFileSync(join(tipDir, 'linux-arm64', 'hapi')))
+                .digest('hex')
+            expect(hubDisk).toBe(newHubSha)
+            expect(armDisk).toBe(oldArmSha)
+            const published = JSON.parse(readFileSync(join(tipDir, 'manifest.json'), 'utf8')) as SoupManifest
+            expect(published.binaries?.find((b) => b.path === 'linux-x64-baseline/hapi')?.sha256).toBe(hubDisk)
+            expect(published.binaries?.find((b) => b.path === 'linux-arm64/hapi')?.sha256).toBe(armDisk)
         } finally {
             globalThis.fetch = originalFetch
         }
