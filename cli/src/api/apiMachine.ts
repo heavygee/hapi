@@ -32,6 +32,7 @@ import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
 import { RunnerStateSchema, MachineMetadataSchema } from './types'
 import { getInstalledCliMtimeMs } from '@/runner/controlClient'
+import { stampRunnerHubReadyAt } from '@/persistence'
 import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
@@ -889,6 +890,9 @@ export class ApiMachineClient {
             this.connectFailureStreak = 0
             this.schedulePrimaryEntryRetry()
             this.rpcHandlerManager.onSocketConnect(this.socket)
+            if (configuration.isRunnerProcess) {
+                stampRunnerHubReadyAt()
+            }
             this.updateRunnerState((state) => ({
                 ...(state ?? {}),
                 status: 'running',

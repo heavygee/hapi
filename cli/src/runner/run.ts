@@ -2301,8 +2301,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       try {
         const updatedState: RunnerLocallyPersistedState = {
           ...fileState,
+          ...(typeof runnerState?.hubReadyAt === 'number' && runnerState.pid === process.pid
+            ? { hubReadyAt: runnerState.hubReadyAt }
+            : {}),
           lastHeartbeat: new Date().toLocaleString()
         };
+        if (typeof updatedState.hubReadyAt === 'number') {
+          fileState.hubReadyAt = updatedState.hubReadyAt
+        }
         writeRunnerState(updatedState);
         if (process.env.DEBUG) {
           logger.debug(`[RUNNER RUN] Health check completed at ${updatedState.lastHeartbeat}`);

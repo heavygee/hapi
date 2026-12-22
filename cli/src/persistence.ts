@@ -191,6 +191,28 @@ export function writeRunnerState(state: RunnerLocallyPersistedState): void {
 }
 
 /**
+ * Stamp hubReadyAt on the live runner state after the machine socket connects.
+ * Parent handoff waits require this field; heartbeat must preserve it.
+ */
+export function stampRunnerHubReadyAt(pid: number = process.pid): void {
+  try {
+    if (!existsSync(configuration.runnerStateFile)) {
+      return
+    }
+    const state = JSON.parse(readFileSync(configuration.runnerStateFile, 'utf-8')) as RunnerLocallyPersistedState
+    if (state.pid !== pid) {
+      return
+    }
+    if (typeof state.hubReadyAt === 'number' && state.hubReadyAt > 0) {
+      return
+    }
+    writeRunnerState({ ...state, hubReadyAt: Date.now() })
+  } catch {
+    // best-effort; handoff wait will time out if the stamp never lands
+  }
+}
+
+/**
  * Clean up runner state file and lock file
  */
 export async function clearRunnerState(): Promise<void> {
