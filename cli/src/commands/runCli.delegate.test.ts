@@ -1,10 +1,19 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+    maybeDelegateRunnerStart,
     settleDurableDelegate,
     spawnDurableUpgradeDelegate,
     waitForDelegatedRunner,
 } from './runCli'
+import {
+    __setUpgradeTargetBaseDirForTests,
+    readUpgradeTarget,
+    writeUpgradeTarget,
+} from '@/upgrade/upgradeTarget'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 
 describe('waitForDelegatedRunner', () => {
@@ -282,5 +291,59 @@ describe('spawnDurableUpgradeDelegate', () => {
         expect(spawnImpl).toHaveBeenCalledTimes(1)
         const [, , options] = spawnImpl.mock.calls[0]!
         expect(options.shell).toBeUndefined()
+    })
+})
+
+describe('maybeDelegateRunnerStart shutdown', () => {
+    let home: string
+    const prevHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+
+    beforeEach(() => {
+        home = mkdtempSync(join(tmpdir(), 'hapi-delegate-stop-'))
+        __setUpgradeTargetBaseDirForTests(home)
+        delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+    })
+
+    afterEach(() => {
+        __setUpgradeTargetBaseDirForTests(null)
+        rmSync(home, { recursive: true, force: true })
+        vi.restoreAllMocks()
+        if (prevHandoff === undefined) delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+        else process.env.HAPI_DISABLE_VERSION_HANDOFF = prevHandoff
+    })
+
+    it('NEGATIVE: SIGTERM during durable handoff must not clear the marker or fall back', async () => {
+        const target = join(home, 'hapi-candidate')
+        writeFileSync(target, '#!/bin/sh\ntrap "exit 0" TERM INT\nsleep 30\n')
+        chmodSync(target, 0o755)
+        writeUpgradeTarget({
+            path: target,
+            targetVersion: '99.0.0',
+            targetCapabilities: ['runner-self-upgrade'],
+        })
+
+        const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+        const captured: Partial<Record<'SIGTERM' | 'SIGINT', NodeJS.SignalsListener>> = {}
+        const originalOn = process.on.bind(process)
+        vi.spyOn(process, 'on').mockImplementation(((event: string, listener: NodeJS.SignalsListener) => {
+            if (event === 'SIGTERM' || event === 'SIGINT') {
+                captured[event] = listener
+                return process
+            }
+            return originalOn(event, listener)
+        }) as typeof process.on)
+
+        const pending = maybeDelegateRunnerStart(['runner', 'start-sync'])
+        const deadline = Date.now() + 2_000
+        while (!captured.SIGTERM && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        expect(captured.SIGTERM).toBeTypeOf('function')
+        captured.SIGTERM?.('SIGTERM')
+
+        await expect(pending).resolves.toBe(true)
+        expect(exit).toHaveBeenCalledWith(0)
+        expect(readUpgradeTarget()?.path).toBe(target)
+        expect(existsSync(join(home, 'bin', '.hapi-upgrade-target'))).toBe(true)
     })
 })

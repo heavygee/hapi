@@ -3157,7 +3157,10 @@ export class SyncEngine {
             machineId,
             MACHINE_CAPABILITIES.RunnerSelfUpgrade,
         )
-        if (trailing && !liveSelfUpgrade) {
+        // Unsupervised runners still register the RPC, then return unsupported
+        // until #288. Auto drain must require the advertised supervisor.
+        const supervised = machine.metadata.supervisedRestart === true
+        if (trailing && (!liveSelfUpgrade || !supervised)) {
             observeFleetUpgradeCurrency({
                 machineId,
                 tipKey,

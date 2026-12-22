@@ -3,7 +3,7 @@
  * Run: cd hub && bun test src/upgrade/hubLayerBPolicy.test.ts
  */
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -430,6 +430,20 @@ describe('Layer B pending finalize currency', () => {
 
         expect(getFleetUpgradeCurrency(hub)).not.toBeNull()
         expect(getFleetUpgradeCurrency(hub)?.newerAvailableSinceMs).toBe(1_000)
+    })
+
+    it('NEGATIVE: pending finalize must not put a newer seal in place', async () => {
+        const { soupPlatformDir } = await import('./soupArtifact')
+        const platDir = soupPlatformDir(process.platform, process.arch)
+        writeFileSync(join(currencyDir, 'layer-b-finalize-pending'), 'pending\n')
+        // A newer seal arrives while the first candidate is still unverified.
+        writeFileSync(join(root, 'artifacts', 'hapi-soup-v2026.12.22-seal', platDir, 'hapi'), 'NEWER')
+
+        const result = await armHubLayerBApply()
+
+        expect(result.status).toBe('armed')
+        expect(readFileSync(process.env.HAPI_HUB_BIN!, 'utf8')).toBe('NEW')
+        expect(readFileSync(join(root, 'stage', 'hapi.previous'), 'utf8')).toBe('OLD')
     })
 
     it('matching install without pending finalize clears hub currency', async () => {

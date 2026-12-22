@@ -617,15 +617,18 @@ export async function armHubLayerBApply(): Promise<
     if (isSoupPrimaryExecPath(installBin)) {
         return { status: 'skipped', reason: `ExecStart ${installBin} is soup-primary shaped` }
     }
+    // Serialize the whole finalize window, including a newer seal arriving
+    // before the first candidate is verified. A second put-in-place would
+    // overwrite hapi.previous with the unverified first candidate.
+    if (isHubLayerBFinalizePending()) {
+        return {
+            status: 'armed',
+            reason: 'Layer B finalize already pending',
+        }
+    }
     const installSha = fileSha256(installBin)
     const stagedSha = fileSha256(stagedBin)
     if (installSha && stagedSha && installSha === stagedSha) {
-        if (isHubLayerBFinalizePending()) {
-            return {
-                status: 'armed',
-                reason: 'Layer B finalize already pending; install matches sealed tip',
-            }
-        }
         return { status: 'already-current', reason: 'ExecStart binary matches sealed tip digest' }
     }
     let previousPath: string

@@ -264,6 +264,7 @@ describe('SyncEngine A6.5 schedule wiring', () => {
             engine.getOrCreateMachine('m-started', {
                 host: 'box', platform: 'linux', happyCliVersion: '0.20.0',
                 capabilities: ['runner-self-upgrade'],
+                supervisedRestart: true,
             }, null, 'default')
             registerLiveSelfUpgrade(registry, 'm-started')
             engine.handleMachineAlive({ machineId: 'm-started', time: Date.now() })
@@ -290,6 +291,68 @@ describe('SyncEngine A6.5 schedule wiring', () => {
             else process.env.HAPI_FLEET_UPGRADE_IDLE_MS = prevIdle
             if (prevNotice === undefined) delete process.env.HAPI_FLEET_UPGRADE_NOTICE_MS
             else process.env.HAPI_FLEET_UPGRADE_NOTICE_MS = prevNotice
+        }
+    })
+
+    it('NEGATIVE: unsupervised runner with live self-upgrade RPC must not arm hub-wide drain', async () => {
+        await setFleetUpgradePolicy('auto')
+        const prevPressure = process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS
+        process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS = String(24 * 60 * 60_000)
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const unsupervisedOffer: HubUpgradeOffer = {
+            channel: 'npm',
+            targetVersion: '0.24.0',
+            targetCapabilities: ['cursor-chat-store-status', 'runner-self-upgrade'],
+            npmPackage: '@twsxtd/hapi',
+        }
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            registry,
+            { broadcast() {} } as never,
+            { getUpgradeOffer: () => unsupervisedOffer },
+        )
+        try {
+            const runnerSelfUpgrade = mock(async () => ({
+                status: 'unsupported',
+                message: 'Unsupervised runner self-upgrade is deferred; set HAPI_RUNNER_SUPERVISED=1',
+                channel: 'npm',
+            }))
+            ;(engine as any).rpcGateway.runnerSelfUpgrade = runnerSelfUpgrade
+            engine.getOrCreateMachine('unsup', {
+                host: 'laptop', platform: 'linux', happyCliVersion: '0.20.0',
+                capabilities: ['cursor-chat-store-status', 'runner-self-upgrade'],
+                supervisedRestart: false,
+            }, null, 'default')
+            registerLiveSelfUpgrade(registry, 'unsup')
+            const session = engine.getOrCreateSession('unsup-s', {
+                path: '/tmp', host: 'laptop', flavor: 'cursor', machineId: 'unsup',
+            }, null, 'default')
+            ;(engine as any).sessionCache.getSession(session.id).thinking = true
+
+            const since = Date.now() - (10 * 24 * 60 * 60_000 - 60 * 60_000)
+            observeFleetUpgradeCurrency({
+                machineId: 'unsup',
+                tipKey: 'npm:0.24.0:',
+                trailing: true,
+                nowMs: since,
+                isWorking: true,
+            })
+            armFleetUpgradeDrain('leftover pressure', Date.now(), 'unsup')
+            expect(isFleetUpgradeDrainArmed()).toBe(true)
+
+            engine.handleMachineAlive({ machineId: 'unsup', time: Date.now() })
+            await Bun.sleep(80)
+
+            expect(isFleetUpgradeDrainArmed()).toBe(false)
+            expect(getFleetUpgradeCurrency('unsup')).not.toBeNull()
+            expect(getFleetUpgradeCurrency('unsup')?.newerAvailableSinceMs).toBe(since)
+            expect(runnerSelfUpgrade).not.toHaveBeenCalled()
+        } finally {
+            engine.stop()
+            if (prevPressure === undefined) delete process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS
+            else process.env.HAPI_FLEET_UPGRADE_PRESSURE_MS = prevPressure
         }
     })
 

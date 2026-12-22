@@ -179,7 +179,7 @@ export function spawnDurableUpgradeDelegate(
     ) as ChildProcess
 }
 
-async function maybeDelegateRunnerStart(args: string[]): Promise<boolean> {
+export async function maybeDelegateRunnerStart(args: string[]): Promise<boolean> {
     // Cheap argv gate first so ordinary `hapi claude` never loads upgradeTarget
     // (Configuration mkdirSync). --help/--version already returned above.
     if (!(args[0] === 'runner' && (args[1] === 'start' || args[1] === 'start-sync'))) {
@@ -235,7 +235,9 @@ async function maybeDelegateRunnerStart(args: string[]): Promise<boolean> {
     // npm shim AND its execFileSync grandchild runner, not just the shim PID.
     const useProcessGroup = process.platform !== 'win32'
     const child = spawnDurableUpgradeDelegate(upgradeTarget.path, args)
+    let shutdownRequested = false
     const forward = (signal: NodeJS.Signals): void => {
+        shutdownRequested = true
         try {
             if (useProcessGroup && child.pid) {
                 process.kill(-child.pid, signal)
@@ -258,6 +260,13 @@ async function maybeDelegateRunnerStart(args: string[]): Promise<boolean> {
             detachedLauncher: args[0] === 'runner' && args[1] === 'start',
         })
         if (!settled.ready) {
+            if (shutdownRequested) {
+                // Stop was requested while the candidate was still connecting.
+                // Do not clear the durable marker or relaunch the old runner.
+                logger.debug('[UPGRADE] Shutdown during durable handoff; exiting without fallback')
+                process.exit(0)
+                return true
+            }
             if (!settled.safeToFallback) {
                 // Candidate may still hold or acquire the runner lock —
                 // wait it out; do not clear the marker and start a second runner.
@@ -270,7 +279,15 @@ async function maybeDelegateRunnerStart(args: string[]): Promise<boolean> {
             return false
         }
         process.exit(settled.exitCode)
+        return true
     } catch (error) {
+        if (shutdownRequested) {
+            // Exit may not terminate (or may throw). Keep the durable marker
+            // and do not relaunch the current CLI.
+            logger.debug('[UPGRADE] Shutdown during durable handoff; exiting without fallback', error)
+            process.exit(0)
+            return true
+        }
         clearUpgradeTarget()
         logger.debug('[UPGRADE] Durable target failed to spawn; using current CLI', error)
         return false
