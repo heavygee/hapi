@@ -2280,6 +2280,67 @@ layers:
     sentinel: ACK_BLOCKED_TOOL_NAME
     sentinel_path: cli/src/modules/ackBlocked/ackBlockedMcp.ts
 
+  # 2026-12-21/22 tiann/hapi#2730 amendment (heavygee/hapi#386, operator remit
+  # via Overseer) — the sidebar's "Blocked" affordance becomes an opt-in INDEX
+  # of lightweight references, not a container sessions relocate into. Off by
+  # default (`blockedSectionEnabled`, owner-level hub setting): with it off, a
+  # blocked session carries no sidebar chrome beyond its own row — no section,
+  # no jump pill, no menu lens filtering anything out. With it on, the index
+  # only points at a session's one real row, which never moves out of its
+  # group/project/pin — including a globally pinned blocker, which the old
+  # #1717 relocation model excluded to avoid a double render; a reference is
+  # not a render, so it is included here too. `blockedOnlyActive =
+  # blockedSectionEnabled && showBlockedOnly` gates every filtering read site
+  # directly (not just a reset effect), so the list cannot stay narrowed for
+  # even one render after the setting flips off. Keyboard-unpin of a blocked
+  # folded member reveals through its leader like any other member (removed a
+  # leftover `!targetIsBlocked` exception, stale since `renderGroupMembers`
+  # dropped its own blocked-exclusion under this same amendment).
+  # THIN UNION, not a history merge of the fat PR branch (190+ commits of
+  # absorb/cold-review unrelated to this feature): cut as a single diff
+  # between #386's own fork-main merge-base (8464530d6) and its tip (b305b7da1
+  # at cut time), applied against live soup content directly. `rg
+  # blockedSectionIds` (the old exclusion-set artifact) is 0 hits, including
+  # one dead, pre-existing soup declaration this cut found and removed.
+  # Grafted around soup's independent evolution rather than reverting it:
+  # driver/2966-blocker-resolution's `resolvedHintCount` / resolved-hint
+  # banner / `session-resolved-hint-chip` all preserved — only the Blocked
+  # section's own reference-row render (relocation-era SessionItem +
+  # renderGroupMembers -> lightweight BlockedReferenceRow) was replaced.
+  # Upstream #238's row-shell/control split (rail on the outer
+  # `[data-session-row-id]` shell, not the inner `[data-session-id]` control)
+  # predates this fork branch; only test assertions were adapted to it, not
+  # the split itself. A collapsed directory group's attention dot (the only
+  # blocked/pending signal when the index is off) is new to soup's richer
+  # `ProjectGroupHeader` (added `hasAttention`/`hasUnread` props) rather than
+  # reverting to this fork's older, simpler `ProjectGroupRow`.
+  # Multiple silent duplicate-declaration artifacts from 3-way patch context
+  # drift (not real conflicts — unmatched context, both sides emitted) found
+  # and resolved by diffing against soup's actual pre-existing content, not
+  # by trusting the absence of conflict markers: blockedSectionCollapsed /
+  # pendingBlockedScrollId, blockedSessions / blockedCount / blockedAlerting /
+  # blockedSectionSessions (also reverted an unneeded unpinnedMachineSessions
+  # split, now dead), showBlockedOnly, and one duplicate test case each in
+  # hub's hubSettings.test.ts and web's SessionList.machine-filter.test.tsx.
+  # ORDER MATTERS: composes AFTER driver/2888-ack-blocked (comment there cross-
+  # references this layer by name).
+  # Verified: typecheck clean (cli/web/hub/relay/shared). hub 4122/4122;
+  # shared 1013/1013; web targeted (SessionList blocked/quick-unpin/machine-
+  # filter/unread-visibility/groups/alert/directory-action/blockerResolution,
+  # sessionAttention, test.ts) 503/503; full web suite 6456/6459 (+2 expected-
+  # fail, +1 unrelated flake, shiki-loader tokenization under parallel load,
+  # passes in isolation — zero related failures). Trial-merge onto live soup
+  # tip 0d74ee052 (`git merge-tree --write-tree`): exit 0, clean. Silent-
+  # revert symbol check (renderGroupMembers/getGroupRowProps bodies, not just
+  # grep counts) confirms soup's own blocked-exclusion there was replaced by
+  # this amendment's no-exclusion contract, not reverted by it.
+  # Worktree: ~/coding/hapi/worktrees/blocked-reference-index (fork PR #386,
+  #           tip at cut time b305b7da1), ~/coding/hapi/worktrees/blocked-
+  #           reference-index-soup (this thin layer).
+  - branch: driver/blocked-reference-index-2730
+    sentinel: blockedSectionEnabled
+    sentinel_path: shared/src/apiTypes.ts
+
   # 2026-11-26 blocked-signal census — nothing notifies a session when its blocker
   # clears. THIS LAYER IS NOT THAT FIX, and the distinction is the point: measured
   # before composing, its 7 commits touch ZERO product files (hub/web/cli/shared/
