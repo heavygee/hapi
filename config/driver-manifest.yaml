@@ -2771,3 +2771,34 @@ layers:
   - branch: driver/grouping-parity-test
     sentinel: folds members under their leader and opens them on request
     sentinel_path: web/src/components/SessionList.groups.test.tsx
+
+  # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
+  # Operator-reported as "broken / not present"; it was in the DOM the whole
+  # time, as an UNSTYLED <span>.
+  #
+  # Read the DROPPED note at ~line 1550 with this entry. That drop was correct
+  # when made: upstream merged the feature as tiann/hapi#1733 (ac54c76a7,
+  # 2026-11-19), so carrying our own layer would have been redundant. What the
+  # drop could not anticipate is that upstream REMOVED it nine days later in
+  # a6f8639ad (#2643), replacing the rail mark with a highlight on the open
+  # session's row. Only the index.css half of that removal landed in the soup —
+  # the JSX, the locale key and the 215-line test all survived — so the fork was
+  # left holding three quarters of a feature and no way to see it.
+  #
+  # THE GENERAL LESSON, worth more than this layer: "upstream merged it" is a
+  # safe reason to drop a layer only for as long as upstream keeps it. Dropping
+  # on merge leaves nothing watching for a later removal, and a partial removal
+  # is silent in both directions.
+  #
+  # Deliberately keeps upstream's replacement too. They are not substitutes:
+  # the row highlight says which VISIBLE row is open; this mark says WHERE the
+  # open session is when it is scrolled off screen.
+  #
+  # Thin: one commit on driver tip 0d74ee052, supplying only the missing CSS
+  # plus a guard. Sentinel is the CSS class in the stylesheet — the exact half
+  # that went missing, and 0 on the driver tip vs 1 in the layer.
+  # Worktree: ~/coding/hapi/worktrees/open-tick-restore
+  # Tip: a88be8997 (origin/driver/open-tick-restore)
+  - branch: driver/open-tick-restore
+    sentinel: session-list-open-tick
+    sentinel_path: web/src/index.css
