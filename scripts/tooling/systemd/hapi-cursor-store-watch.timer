@@ -1,0 +1,14 @@
+[Unit]
+Description=Poll for returning hosts with stranded Cursor conversation stores
+Requires=hapi-cursor-store-watch.service
+
+[Timer]
+# 15 minutes matches hapi-session-metadata-monitor. The thing being waited on is
+# a machine being powered on, which changes on human timescales, so tighter
+# polling buys nothing. OnBootSec catches a host that returned while we were down.
+OnBootSec=4min
+OnUnitActiveSec=15min
+Unit=hapi-cursor-store-watch.service
+
+[Install]
+WantedBy=timers.target
