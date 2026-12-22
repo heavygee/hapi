@@ -237,7 +237,8 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         sessionStartTimeoutMs: 60_000,
         // Arrived with upstream's follow-up delivery setting. Named here because
         // this guard demands a sample for every declared field — see above.
-        followUpDefault: 'steer'
+        followUpDefault: 'steer',
+        blockedSectionEnabled: true
     }
 
     it('rejects an empty patch', () => {

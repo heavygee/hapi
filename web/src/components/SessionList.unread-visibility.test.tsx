@@ -128,15 +128,43 @@ describe('SessionList unread visibility', () => {
         expect(screen.queryByTestId('project-group-attention-dot')).toBeNull()
     })
 
-    // HELD OUT with the rest of the session-group member-list UI. This test
-    // arrived with the #2520 adoption and exercises upstream's leader-row
-    // member list, which this tree does not render: the grouping deferral in
-    // config/soup-base-completeness-allow.txt holds that UI out because
-    // adopting it against the fork-shaped web/src breaks the build (measured,
-    // not assumed). The adoption took the parts grouping needs to COMPILE
-    // (layoutSessionGroups, renderGroupMembers, GroupSummaryLine) but not the
-    // leader-row wiring that passes groupSummary through. Restore this test in
-    // the same change that finishes that wiring and clears the deferral.
+    // Same name as the upstream #2520 version soup still holds out (see
+    // config/soup-base-completeness-allow.txt — that one exercises leader-row
+    // member-list wiring this tree does not render). This cut, from the
+    // #1717/#2730 opt-in-index amendment, asserts only plain, non-grouped
+    // sessions — no groupLeaderId, no member list — so it does not depend on
+    // the deferred UI and is safe to compose ahead of that wiring landing.
+    it('shows an unread or attention indicator dot on collapsed project headers only', () => {
+        seedReads({ read: 1000, unread: 1000 })
+        renderSessionList([
+            makeSession({ id: 'unread', updatedAt: 2000, metadata: { path: '/work/unread-proj', name: 'Unread row' } }),
+            makeSession({
+                id: 'pending',
+                active: true,
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                updatedAt: 2000,
+                metadata: { path: '/work/pending-proj', name: 'Pending row' }
+            })
+        ])
+
+        const unreadHeader = screen.getByTitle('/work/unread-proj')
+        expect(unreadHeader).toHaveAttribute('aria-expanded', 'false')
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).not.toBeNull()
+        fireEvent.click(unreadHeader)
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).toBeNull()
+
+        // A lone session with a pending permission request stays in its own
+        // directory group (tiann/hapi#2730 amendment reverted the #1717
+        // relocation into Blocked). It's active, which already keeps the
+        // group open by default — so there's no dot to show (dots are a
+        // collapsed-only cue) and the row is directly visible, unchanged
+        // from pre-#1717 behaviour.
+        const pendingHeader = screen.getByTitle('/work/pending-proj')
+        expect(pendingHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).toBeNull()
+        expect(screen.getByRole('button', { name: /Pending row/ })).toBeInTheDocument()
+    })
 })
 
 describe('SessionList unread visibility setting off', () => {

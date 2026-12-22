@@ -126,6 +126,14 @@ export const HubSettingsResponseSchema = z.object({
     sessionStartTimeoutMs: z.number().int().positive().nullable(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
+    /**
+     * Opt-in Blocked index (tiann/hapi#2730 amendment) — default OFF. When
+     * on, the sidebar shows a section of REFERENCES into blocked sessions
+     * that stay exactly where they already render; this never relocates a
+     * session out of its group or project. Owner-level like the rest of
+     * this response, not per-device like `pinInProgressMode`.
+     */
+    blockedSectionEnabled: z.boolean()
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -147,6 +155,7 @@ export const UpdateHubSettingsRequestSchema = z
             .nullable()
             .optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
+        blockedSectionEnabled: z.boolean().optional()
     })
     .refine(
         (data) =>
@@ -157,7 +166,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.agentTitlePolicy !== undefined
             || data.peerSpawnDefaults !== undefined
             || data.sessionStartTimeoutMs !== undefined
-            || data.followUpDefault !== undefined,
+            || data.followUpDefault !== undefined
+            || data.blockedSectionEnabled !== undefined,
         { message: 'At least one hub setting field is required' }
     )
 

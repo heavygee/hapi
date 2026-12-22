@@ -32,7 +32,8 @@ function serializeHubSettings(settings: Settings): HubSettingsResponse {
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
         // Fork field: HubSettingsResponse requires it (our apiTypes is a
         // superset of upstream's), so upstream's serializer is incomplete here.
-        sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs)
+        sessionStartTimeoutMs: clampSessionStartTimeoutMs(settings.sessionStartTimeoutMs),
+        blockedSectionEnabled: settings.blockedSectionEnabled === true
     }
 }
 
@@ -72,7 +73,8 @@ export function createHubSettingsRoutes(
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
             parsed.data.followUpDefault,
-            parsed.data.agentTitlePolicy
+            parsed.data.agentTitlePolicy,
+            parsed.data.blockedSectionEnabled
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -134,6 +136,9 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.agentTitlePolicy !== undefined) {
                 settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
+            }
+            if (parsed.data.blockedSectionEnabled !== undefined) {
+                settings.blockedSectionEnabled = parsed.data.blockedSectionEnabled
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(

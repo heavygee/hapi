@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
@@ -82,6 +82,7 @@ function renderList(sessions: SessionSummary[]) {
                                 prChipDisplay: undefined
                             })
                         } as never}
+                        blockedSectionEnabled
                     />
                 </I18nProvider>
             </ToastProvider>
@@ -93,6 +94,11 @@ describe('SessionList resolution hint is display-only (#2967)', () => {
     it('shows the chip and Blocked-section count without offering bulk dismiss', () => {
         renderList([hintedBlocked('stuck-one', '11111111-1111-4111-8111-111111111111')])
 
+        // The chip lives on the session's one real row, which sits in its
+        // own (collapsed-by-default, inactive) directory group — the
+        // Blocked section only holds a lightweight reference pointer, not a
+        // second copy of the row (tiann/hapi#2730 amendment).
+        fireEvent.click(screen.getByTitle('/home/ubuntu'))
         expect(screen.getByTestId('session-resolved-hint-chip')).toBeTruthy()
         const banner = screen.getByTestId('blocked-resolved-hint-banner')
         expect(banner.textContent).toMatch(/appear/i)
