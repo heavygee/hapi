@@ -337,9 +337,19 @@ printf '%s\n' "$FOUND" | while IFS=$'\t' read -r entry id reason; do
     echo "  process is still writing it. A copy would freeze: the process keeps the original" >&2
     echo "  inode, so writes after the copy land on the renamed/removed original while your" >&2
     echo "  promoted copy sits stale (confirmed by heavygee/hapi#412's #3027 revert of exactly" >&2
-    echo "  this mistake). REAL copy only after the process exits -- kill/wait, THEN:" >&2
+    echo "  this mistake)." >&2
+    echo "" >&2
+    echo "  \"The process exited\" means PROCESS ABSENCE -- checked with ps/pgrep for the ACP" >&2
+    echo "  pid, not a quiet WAL and not thinking:false. An empty lsof/fuser on this estate is" >&2
+    echo "  UNMEASURABLE, not negative: lsof -p <cursor-agent> returns ~5 lines where a live" >&2
+    echo "  node process has hundreds, and /proc/<pid>/fd is Permission denied. That misread cost" >&2
+    echo "  three live stores a forced revert tonight (5225a255 / #3027, heavygee/hapi#412)." >&2
+    echo "" >&2
+    echo "  Once the pid is confirmed gone:" >&2
     echo "    mkdir -p \"$USER_ROOT_REAL/$id.real\" && cp -a \"$entry/.\" \"$USER_ROOT_REAL/$id.real/\" &&" >&2
     echo "    rm \"$USER_ROOT_REAL/$id\" && mv \"$USER_ROOT_REAL/$id.real\" \"$USER_ROOT_REAL/$id\"" >&2
+    echo "  Then verify by ROW COUNT through sqlite3 (mode=ro, never immutable=1) on BOTH the" >&2
+    echo "  worktree's original and the new user-root copy -- not size, not mere existence." >&2
     echo "" >&2
 done
 
