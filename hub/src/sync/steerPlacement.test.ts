@@ -8,6 +8,16 @@ import type { CliSocketWithData } from '../socket/socketTypes'
 import { registerSessionHandlers } from '../socket/handlers/cli/sessionHandlers'
 
 /**
+ * FORK DIVERGENCE (soup): the `!` on every `engine.getMessagesPage(...)` call below
+ * is required here and NOT upstream, and it is not papering over a bug. Upstream's
+ * `getMessagesPage` returns `MessagesResponse`; the fork's returns
+ * `MessagesResponse | null`, because the fork added an `aroundId` option that
+ * delegates to `getMessagesAround`, which returns null for an unknown message id.
+ * None of these calls pass `aroundId`, so null is unreachable at these sites.
+ * If the fork ever drops `aroundId`, delete the assertions rather than keeping them.
+ */
+
+/**
  * Hub-side steer placement: the moment `steerQueuedMessage` answers
  * `{ steered: true }` is the earliest hub-observable "the request was written"
  * moment. For agy, whose runtime never echoes steers, a later
@@ -152,7 +162,7 @@ describe('hub steer placement', () => {
                 const reply = store.messages.addMessage(session.id, { text: 'reply' })
 
                 // A client reads through the reply, then polls again later.
-                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })!
                 expect(page.page.epoch).toBe(0)
                 const cursor = { at: page.page.snapshotHeadAt!, seq: page.page.snapshotHeadSeq! }
                 expect(cursor).toEqual({ at: REPLY_TIME, seq: reply.seq })
@@ -162,7 +172,7 @@ describe('hub steer placement', () => {
                 socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
                 expect(store.messages.getMessageEpoch(session.id)).toBe(1)
 
-                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })
+                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })!
                 expect(catchUp.page.direction).toBe('latest')
                 expect(catchUp.page.reset).toBe(true)
                 expect(catchUp.page.epoch).toBe(1)
@@ -186,7 +196,7 @@ describe('hub steer placement', () => {
                 const reply = store.messages.addMessage(session.id, { text: 'reply' })
                 expect(reply.createdAt).toBe(SEND_TIME)
 
-                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })!
                 const cursor = { at: page.page.snapshotHeadAt!, seq: page.page.snapshotHeadSeq! }
                 expect(cursor).toEqual({ at: SEND_TIME, seq: reply.seq })
 
@@ -194,7 +204,7 @@ describe('hub steer placement', () => {
                 socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
                 expect(store.messages.getMessageEpoch(session.id)).toBe(1)
 
-                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })
+                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })!
                 expect(catchUp.page.reset).toBe(true)
             } finally {
                 engine.stop()
@@ -214,7 +224,7 @@ describe('hub steer placement', () => {
                 setNow(REPLY_TIME)
                 const queued = store.messages.addMessage(session.id, { text: 'queued' }, 'queued-1')
                 expect(queued.invokedAt).toBeNull()
-                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })!
                 expect({ at: page.page.snapshotHeadAt, seq: page.page.snapshotHeadSeq }).toEqual({
                     at: REPLY_TIME,
                     seq: queued.seq
