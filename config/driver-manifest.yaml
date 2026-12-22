@@ -2612,8 +2612,31 @@ layers:
   # the `dogfooded` 48h-countdown note above: ancestry against the
   # ACTUAL serving tip, with no rebuild in flight, and the sentinel
   # actually present in the serving tree).
+  # Re-cut again on 2026-12-22 (layer tip 49a1bd224, cut from PR head
+  # e386f00ae, onto soup/driver tip 3c9d7f734 — confirmed via
+  # `git diff 8ffe56cd9..3c9d7f734 -- cli/src/utils/worktreeEnv.ts
+  # cli/src/parity/run.ts` returning empty, so again a direct content
+  # swap). Material this time: a tooling ruling (heavygee/hapi#398)
+  # requires a greppable marker at the site of each bot finding a
+  # dispositioned verdict declines, not just a resolved review-thread
+  # reply — added `// ACCEPTED RESIDUAL (declined on #2983)` at both
+  # accepted-residual sites and `// KNOWN GAP (tiann/hapi#3043,
+  # declined on #2983)` at the deferred one, alongside the existing
+  # prose, not replacing it. The PR head also merged upstream/main (50
+  # commits, clean, no overlap with these two files) and refreshed one
+  # unrelated parity golden fixture for upstream drift — neither
+  # affects what this layer serves.
+  # `function looksLikeBareRepository` (the previous sentinel) no
+  # longer discriminates, since it already existed in the prior cut's
+  # content. New sentinel is the literal comment text `ACCEPTED
+  # RESIDUAL (declined on #2983)`, confirmed absent (0 occurrences) in
+  # the pre-swap driver content and present twice in the PR head's
+  # content before swapping. Tip not yet verified served from the live
+  # driver worktree as of this edit — same caveat as every prior round
+  # here: verification happens at rebuild time, against the ACTUAL
+  # serving tree, not this comment.
   - branch: driver/session-canonical-project-key
-    sentinel: function looksLikeBareRepository
+    sentinel: ACCEPTED RESIDUAL (declined on #2983)
     sentinel_path: cli/src/utils/worktreeEnv.ts
 
   # tiann/hapi#3018 — classify the five hapi-share-* strings in the settings key
