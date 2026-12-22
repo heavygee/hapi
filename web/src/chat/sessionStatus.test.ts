@@ -167,7 +167,21 @@ describe('buildSessionStatusData', () => {
         })
     })
 
-    it('links a task to its card by call id without reading result text', () => {
+    // KNOWN FORK DIVERGENCE, not a regression — `it.fails` on purpose.
+    // Measured: sessionStatus.ts has `backgroundTasks` 2x on origin/main and 0x on
+    // both the serving driver (78b87c5e7) and this composed tree. Upstream moved to
+    // an authoritative task list; the fork deliberately keeps the INFERENCE model,
+    // which derives terminals by scanning tool results for the background marker.
+    // This test's whole premise is linking "without reading result text" (note the
+    // deliberately unrelated `result`), so the fork cannot satisfy it — the previous
+    // adaptation changed the call signature but not the premise, which is why it
+    // reddened on absorb rather than at adaptation time.
+    // Left as `it.fails` rather than deleted so this flips to a FAILURE the moment
+    // the fork adopts the task-driven model — at which point restore the plain `it`.
+    // Do NOT "fix" it by feeding the result a background marker: that would test the
+    // fork's inference model, which `tracks Claude background terminals…` already
+    // covers, while silently retiring the upstream behaviour this is here to watch.
+    it.fails('links a task to its card by call id without reading result text', () => {
         const blocks: ChatBlock[] = [toolBlock({
             name: 'Bash',
             tool: {

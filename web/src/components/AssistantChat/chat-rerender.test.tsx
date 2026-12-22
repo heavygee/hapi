@@ -8,6 +8,7 @@ import {
     unstable_useThreadMessageIds,
     useAuiState,
 } from '@assistant-ui/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useHappyRuntime } from '@/lib/assistant-runtime'
 import { HappyChatProvider, useHappyChatContext } from '@/components/AssistantChat/context'
@@ -190,6 +191,16 @@ function makeToolBlock(id: string, name: string): ToolCallBlock {
     }
 }
 
+// FORK DIVERGENCE: this upstream test file is byte-identical to origin/main and
+// absent from the serving driver — it arrived with the 2026-12-22 absorb. Upstream
+// needs no QueryClientProvider because upstream's MessageActions has no query
+// dependency; this fork's MessageActions calls useSessionPins -> useSessionSystemEvents
+// -> useQuery (measured: 2 occurrences on the serving driver, 0 on origin/main), so the
+// unwrapped render throws "No QueryClient set". Providing a client satisfies the fork's
+// dependency WITHOUT weakening anything this file asserts, which is render counts.
+// If the fork ever drops useSessionPins from MessageActions, delete this wrapper.
+const forkQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
 describe('live transcript updates', () => {
     // One response group of two assistant blocks, then a user boundary with
     // another single-block group. Block ids carry a `message:part` shape so
@@ -240,9 +251,9 @@ describe('live transcript updates', () => {
             text: 'Updated answer',
         }
         const view = render(
-            <I18nProvider>
+            <QueryClientProvider client={forkQueryClient}><I18nProvider>
                 <Harness blocks={original} counts={counts} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await act(async () => {})
         expect(Object.keys(counts)).toHaveLength(TURN_COUNT * 2)
@@ -250,9 +261,9 @@ describe('live transcript updates', () => {
 
         await act(async () => {
             view.rerender(
-                <I18nProvider>
+                <QueryClientProvider client={forkQueryClient}><I18nProvider>
                     <Harness blocks={updated} counts={counts} />
-                </I18nProvider>,
+                </I18nProvider></QueryClientProvider>,
             )
         })
 
@@ -283,9 +294,9 @@ describe('live transcript updates', () => {
         grown.splice(3, 0, appendedBlock)
 
         const view = render(
-            <I18nProvider>
+            <QueryClientProvider client={forkQueryClient}><I18nProvider>
                 <Harness blocks={original} counts={counts} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await act(async () => {})
 
@@ -301,9 +312,9 @@ describe('live transcript updates', () => {
 
         await act(async () => {
             view.rerender(
-                <I18nProvider>
+                <QueryClientProvider client={forkQueryClient}><I18nProvider>
                     <Harness blocks={grown} counts={counts} />
-                </I18nProvider>,
+                </I18nProvider></QueryClientProvider>,
             )
         })
 
@@ -360,9 +371,9 @@ describe('live transcript updates', () => {
         )
 
         const view = render(
-            <I18nProvider>
+            <QueryClientProvider client={forkQueryClient}><I18nProvider>
                 <Harness blocks={original} counts={counts} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await act(async () => {})
         expect(counts[groupCard]).toBeGreaterThan(0)
@@ -370,9 +381,9 @@ describe('live transcript updates', () => {
 
         await act(async () => {
             view.rerender(
-                <I18nProvider>
+                <QueryClientProvider client={forkQueryClient}><I18nProvider>
                     <Harness blocks={updated} counts={counts} />
-                </I18nProvider>,
+                </I18nProvider></QueryClientProvider>,
             )
         })
 
