@@ -825,14 +825,25 @@ layers:
 
   # tiann/hapi#1613 — Cursor MCP overlay isolation: project `.cursor/mcp.json`
   # single `hapi` key + dead-PID prune (fixes live multiplex N hapi-<uuid> user keys).
-  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-isolation @ fix/cursor-mcp-overlay-isolation
-  # Tip: 957a3d00a — rebase+fold #1951 ACP cwd + #1856 hard-fail collision (was 4b2fa0f5c;
-  # soup tip had unique hapi-<uuid> regression from #1909 thin — remat restores stable `hapi`)
-  - branch: fix/cursor-mcp-overlay-isolation
+  # PR branch (upstream/main-based, for review): fix/cursor-mcp-overlay-isolation @ 10ef694b6
+  # Worktree: ~/coding/hapi/worktrees/cursor-mcp-isolation (PR branch),
+  #           ~/coding/hapi/worktrees/cursor-mcp-isolation-rethin (this layer, re-cut).
+  # Thin onto driver tip 3c9d7f734 @ 60c602d96. The fat PR tip carries an
+  # upstream/main merge and is un-composable (21 hunks / 5 files). This layer
+  # keeps the isolation mailbox, fail-closed second live session, git shield,
+  # and the lexical project `.cursor` symlink refusal. User-root resolver still
+  # follows relocated homes.
+  - branch: driver/cursor-mcp-overlay-isolation
+    sentinel: lstat the lexical path
+    sentinel_path: cli/src/cursor/utils/cursorMcpOverlay.ts
 
   # Stacked on isolation: auto-worktree when Cursor mailbox held (dock spawn) — #195
-  # Worktree: ~/coding/hapi/worktrees/cursor-spawn-mailbox-worktree
-  - branch: fix/cursor-spawn-auto-worktree
+  # PR/fork branch: fix/cursor-spawn-auto-worktree @ c9d4eaa18 (contains fat isolation
+  # merge 10ef694b6 — do not remat). Feature already lives on driver tip 3c9d7f734
+  # and is preserved on the isolation rethin. Thin layer is the same SHA 60c602d96
+  # so remat merge is contained instead of colliding with the fat stacked tip.
+  # Worktree: ~/coding/hapi/worktrees/cursor-spawn-auto-worktree (PR branch)
+  - branch: driver/cursor-spawn-auto-worktree
 
   # Steer + CLI help for search_content discoverability (#197 / PR #198)
   # Worktree: ~/coding/hapi/worktrees/search-content-mcp-steer
