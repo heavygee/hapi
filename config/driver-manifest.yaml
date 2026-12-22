@@ -2645,32 +2645,41 @@ layers:
     sentinel: hapi-share-preview-fullscreen
     sentinel_path: web/src/lib/settingsTransfer.test.ts
 
-  # heavygee/hapi#403 — fork MCP tool gates. Cut from origin/main (NOT a
-  # soup tip), per #405's own rule: a layer cut from a fat soup tip inherits
-  # every other layer already composed at cut time, making its true footprint
-  # uncomputable. Measured on the serving tip, the gap this layer must close:
-  #   link_issue       enabledTools gate YES   kill-switch NO
-  #   ack_blocked      enabledTools gate YES   kill-switch NO
-  #   search_content   enabledTools gate YES   kill-switch NO  (documented
-  #                     carve-out, peerTools.ts:4 -- intentional, not a gap)
-  #   archive_peer     enabledTools gate NO    kill-switch YES (hole: cannot
-  #                     be excluded individually via --tools /
-  #                     AGY_SAFE_HAPI_MCP_TOOLS)
-  #   set_voice_mode   enabledTools gate NO    kill-switch NO  UNGATED
-  #   ferry_list       enabledTools gate NO    kill-switch NO  UNGATED
-  #   ferry_export     enabledTools gate NO    kill-switch NO  UNGATED
-  #   ferry_import     enabledTools gate NO    kill-switch NO  UNGATED
-  # Two independent mechanisms, not interchangeable: enabledTools.has(...) is
-  # the per-tool allow-list (--tools / AGY_SAFE_HAPI_MCP_TOOLS); PEER_TOOL_NAMES
-  # + isPeerToolsDisabled() is the category kill switch (cli/src/modules/
-  # common/peerTools.ts). archive_peer sits in the second with none of the
-  # first; the four ferry_* tools and set_voice_mode sit in neither.
-  # Content (the actual gates) is authored by the pain-killer seat (22daa4d8),
-  # which owns the upstream shape and defends it in review -- this entry and
-  # the branch are infrastructure only.
-  # Sentinel is a bootstrap placeholder (no call path exists yet -- the gate
-  # logic this layer exists to hold hasn't landed): 0 on origin/main, 1 once
-  # this layer's first commit composes in. Discriminating, not base-satisfiable.
-  - branch: driver/403-fork-tool-gates
-    sentinel: FORK_TOOL_GATES_LAYER_SENTINEL
-    sentinel_path: cli/src/modules/common/forkToolGatesLayerSentinel.ts
+  # WITHDRAWN 2026-12-22 before composing: driver/403-fork-tool-gates
+  # (branch origin/driver/403-fork-tool-gates @ ba5900342, worktree
+  # ~/coding/hapi/worktrees/403-fork-tool-gates) — the layer was cut for
+  # heavygee/hapi#403's "gate every fork tool" half, which turned out to have
+  # NO WORK IN IT. The entry is removed rather than corrected because an empty
+  # layer carrying a placeholder sentinel composes nothing and is pure noise.
+  #
+  # WHY IT WAS CUT AT ALL — a measurement error worth not repeating. The gap it
+  # was meant to close was derived by grepping ONE file
+  # (cli/src/codex/utils/buildHapiMcpBridge.ts) for `enabledTools.has('<tool>')`
+  # and reporting the result as "has a gate / ungated". That file does NOT gate
+  # registration — it builds Codex's approval-mode map. Absence from it means a
+  # tool gets no approval_mode entry, so Codex does not auto-approve it: it
+  # PROMPTS. The MORE restrictive state, read as a hole.
+  #
+  # Measured properly across all three registration surfaces:
+  #   TOOL             codexApprovalMap   stdioBridge   claudeHttp
+  #   link_issue              1                4            4
+  #   ack_blocked             1                0            1
+  #   archive_peer            0                4            4
+  #   set_voice_mode          0                0            3
+  #   ferry_list              0                2            2
+  #   search_content          1                4            3
+  # archive_peer (happyMcpStdioBridge.ts:767), ack_blocked (:645), link_issue
+  # (:331) and the ferry_* loop (:948) are ALL genuinely toolNames.has()-gated.
+  # set_voice_mode is Claude-HTTP-only, never plumbed through the stdio bridge
+  # (a cross-surface availability gap, not a missing security gate). So
+  # "archive_peer is a hole" and "ferry_*/set_voice_mode are ungated" were both
+  # FALSE — a reviewer could falsify either with one grep of their own file.
+  # Caught by the pain-killer seat reading the registration code rather than
+  # trusting the matrix it was handed.
+  #
+  # What survives of #403 needs no fork layer: the search_content kill-switch
+  # carve-out (real, documented at peerTools.ts:4 and buildHapiMcpBridge.ts:182,
+  # already surfaced on tiann/hapi#3028), the context-burn numbers (23 advertised
+  # names vs upstream's 15, ~2.2x description payload), and an upstream-side
+  # default-tool-budget test. De-MCPing set_voice_mode/ferry_* is fork-internal
+  # and tracked separately.
