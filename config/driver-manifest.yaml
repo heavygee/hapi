@@ -2799,6 +2799,36 @@ layers:
   # that went missing, and 0 on the driver tip vs 1 in the layer.
   # Worktree: ~/coding/hapi/worktrees/open-tick-restore
   # Tip: a88be8997 (origin/driver/open-tick-restore)
-  - branch: driver/open-tick-restore
-    sentinel: session-list-open-tick
-    sentinel_path: web/src/index.css
+  #
+  # 2026-12-22: layer DISABLED — upstream merged the complete, corrected feature
+  # as 01510db5f (#3049), which supersedes this layer on both halves.
+  #
+  # Dropping this one is safe in a way the #1733 drop was not, and the reason is
+  # the whole point: this layer NEVER COMPOSED. `git show 0d74ee052:web/src/index.css`
+  # has no `.session-list-open-tick` rule at all, so the soup has been serving the
+  # invisible tick throughout. There is therefore no window in which disabling it
+  # loses something — we go from "no rule" straight to upstream's rule.
+  #
+  # It is also actively WORSE than upstream's version, which is the part that would
+  # have bitten a later absorb. This layer restored the rule VERBATIM from a6f8639ad,
+  # including `pointer-events: auto`; upstream's review found that the mark then
+  # swallows clicks and drags meant for the native scrollbar underneath it, and
+  # shipped `pointer-events: none`. Had this layer been composed ON TOP of an absorb
+  # carrying 01510db5f, our `auto` would have won and silently reintroduced the exact
+  # bug ten review rounds removed. A layer whose content is a verbatim restore is not
+  # automatically a safe layer once upstream re-does the work properly.
+  #
+  # The tooltip is gone upstream BY DESIGN (it generated five rounds of scrollbar
+  # hit-area and font-scale edge cases), so `sessions.openTick.tooltip` no longer
+  # exists. The fork copy of sessionListOpenTickGuard.test.ts still asserts that
+  # locale key and would go red on absorb — take upstream's copy of that file
+  # wholesale, not ours: it drops the dead tooltip assertion and ADDS two we lack,
+  # `pointer-events: none` and a negative lock that the hover-hint element never
+  # returns.
+  #
+  # KEEP THE GENERAL LESSON ABOVE. It is still true, and this disposition does not
+  # refute it: the lesson says do not stop watching after upstream merges. The watch
+  # here transfers to upstream's own guard test, which travelled with the PR.
+  # - branch: driver/open-tick-restore
+  #   sentinel: session-list-open-tick
+  #   sentinel_path: web/src/index.css
