@@ -295,7 +295,13 @@ printf '%s\n' "$VERDICTS"
 # separate wrong answers on this estate on 2026-12-21 (a `find` on a symlinked
 # start path, a regex missing re.MULTILINE, a watchdog whose every fire exited
 # 2 into /dev/null, and sizing a store.db while its content sat in the -wal).
-emitted="$(printf '%s\n' "$VERDICTS" | grep -c . || true)"
+# Count DISTINCT SESSION IDS, not rows. With --use-git-exclude a single session
+# legitimately emits two rows (EXCLUDED then LINKED), so a row count reports
+# "11 of 9" and cries INCOMPLETE on a perfectly complete run. A check that fires
+# falsely is as useless as one that stays silent wrongly — it just teaches the
+# reader to ignore it. The invariant is coverage: every planned session came
+# back with at least one verdict.
+emitted="$(printf '%s\n' "$VERDICTS" | awk -F'\t' 'NF>=2 && $2!="" {print $2}' | sort -u | grep -c . || true)"
 if [[ "$rc" -ne 0 ]]; then
     err "remote leg exited $rc — verdicts below are INCOMPLETE, do not read as a pass"
     exit 2
