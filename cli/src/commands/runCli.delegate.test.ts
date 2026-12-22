@@ -241,7 +241,7 @@ describe('settleDurableDelegate', () => {
 })
 
 describe('spawnDurableUpgradeDelegate', () => {
-    it('routes Windows .cmd durable targets through cross-spawn without shell:true', () => {
+    it('routes Windows .cmd durable targets through cross-spawn without shell:true', async () => {
         const spawnImpl = vi.fn(
             (_command: string, _args: string[], _options: SpawnOptions) =>
                 ({ pid: 1 }) as ChildProcess,
@@ -254,7 +254,7 @@ describe('spawnDurableUpgradeDelegate', () => {
         const workspaceRoot = 'C:\\work\\A & B'
         const args = ['runner', 'start-sync', '--workspace-root', workspaceRoot]
 
-        spawnDurableUpgradeDelegate(upgradePath, args, {
+        await spawnDurableUpgradeDelegate(upgradePath, args, {
             platform: 'win32',
             spawnImpl: spawnImpl as never,
             crossSpawnImpl: crossSpawnImpl as never,
@@ -270,7 +270,7 @@ describe('spawnDurableUpgradeDelegate', () => {
         expect(options.env?.HAPI_CLI_EXECUTABLE).toBe(upgradePath)
     })
 
-    it('uses plain spawn for non-shim Windows executables', () => {
+    it('uses plain spawn for non-shim Windows executables', async () => {
         const spawnImpl = vi.fn(
             (_command: string, _args: string[], _options: SpawnOptions) =>
                 ({ pid: 42 }) as ChildProcess,
@@ -281,7 +281,7 @@ describe('spawnDurableUpgradeDelegate', () => {
         )
         const upgradePath = 'C:\\Users\\me\\.hapi\\artifacts\\hapi.exe'
 
-        spawnDurableUpgradeDelegate(upgradePath, ['runner', 'start'], {
+        await spawnDurableUpgradeDelegate(upgradePath, ['runner', 'start'], {
             platform: 'win32',
             spawnImpl: spawnImpl as never,
             crossSpawnImpl: crossSpawnImpl as never,
@@ -291,6 +291,71 @@ describe('spawnDurableUpgradeDelegate', () => {
         expect(spawnImpl).toHaveBeenCalledTimes(1)
         const [, , options] = spawnImpl.mock.calls[0]!
         expect(options.shell).toBeUndefined()
+    })
+
+    it('asks a detached macOS durable runner to disclaim wrapper responsibility', async () => {
+        const spawnImpl = vi.fn(
+            (_command: string, _args: string[], _options: SpawnOptions) =>
+                ({ pid: 7 }) as ChildProcess,
+        )
+        const upgradePath = '/Users/me/.hapi/bin/hapi-0.27.3-deadbeefdeadbeef'
+
+        await spawnDurableUpgradeDelegate(upgradePath, ['runner', 'start-sync'], {
+            platform: 'darwin',
+            spawnImpl: spawnImpl as never,
+            canDisclaimForChildren: () => true,
+            env: { PATH: '/usr/bin' },
+        })
+
+        expect(spawnImpl).toHaveBeenCalledTimes(1)
+        const [, , options] = spawnImpl.mock.calls[0]!
+        expect(options.detached).toBe(true)
+        expect(options.env?.HAPI_DISCLAIM_RESPONSIBILITY).toBe(String(process.pid))
+        expect(options.env?.HAPI_CLI_EXECUTABLE).toBe(upgradePath)
+    })
+
+    it('does not leak an inherited macOS disclaim request when the wrapper cannot hand responsibility on', async () => {
+        const spawnImpl = vi.fn(
+            (_command: string, _args: string[], _options: SpawnOptions) =>
+                ({ pid: 8 }) as ChildProcess,
+        )
+
+        await spawnDurableUpgradeDelegate('/Users/me/.hapi/bin/hapi', ['runner', 'start'], {
+            platform: 'darwin',
+            spawnImpl: spawnImpl as never,
+            canDisclaimForChildren: () => false,
+            env: {
+                PATH: '/usr/bin',
+                HAPI_DISCLAIM_RESPONSIBILITY: '1',
+            },
+        })
+
+        const [, , options] = spawnImpl.mock.calls[0]!
+        expect(options.env && 'HAPI_DISCLAIM_RESPONSIBILITY' in options.env).toBe(false)
+    })
+
+    it('raises RLIMIT_NOFILE before launching a compiled durable target from a low-limit wrapper', async () => {
+        const spawnImpl = vi.fn(
+            (_command: string, _args: string[], _options: SpawnOptions) =>
+                ({ pid: 9 }) as ChildProcess,
+        )
+        const upgradePath = '/home/me/.hapi/bin/hapi-0.27.3-cafebabecafebabe'
+        const args = ['runner', 'start-sync']
+
+        await spawnDurableUpgradeDelegate(upgradePath, args, {
+            platform: 'linux',
+            spawnImpl: spawnImpl as never,
+            canDisclaimForChildren: () => false,
+            softLimit: 2560,
+            hardLimit: 1048576,
+        })
+
+        expect(spawnImpl).toHaveBeenCalledTimes(1)
+        const [command, passedArgs] = spawnImpl.mock.calls[0]!
+        expect(command).toBe('/bin/sh')
+        expect(passedArgs[0]).toBe('-c')
+        expect(passedArgs[1]).toContain('ulimit -n')
+        expect(passedArgs.slice(3)).toEqual([upgradePath, ...args])
     })
 })
 

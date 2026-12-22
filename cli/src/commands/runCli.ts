@@ -148,7 +148,7 @@ export async function settleDurableDelegate(options: {
  * Windows npm shims (.cmd/.bat) use cross-spawn — never shell:true — so
  * preserved argv (e.g. --workspace-root with cmd metacharacters) stays one arg.
  */
-export function spawnDurableUpgradeDelegate(
+export async function spawnDurableUpgradeDelegate(
     upgradePath: string,
     args: readonly string[],
     options: {
@@ -156,25 +156,56 @@ export function spawnDurableUpgradeDelegate(
         env?: NodeJS.ProcessEnv
         spawnImpl?: typeof spawn
         crossSpawnImpl?: typeof crossSpawn
+        canDisclaimForChildren?: () => boolean
+        softLimit?: number
+        hardLimit?: number
     } = {},
-): ChildProcess {
+): Promise<ChildProcess> {
+    // Lazy: spawnHappyCLI / responsibility pull Configuration via logger and
+    // projectPath. --help/--version must stay loadable when HAPI_HOME is unwritable.
+    const { applyNofileBump } = await import('@/utils/spawnHappyCLI')
+    const { DISCLAIM_RESPONSIBILITY_ENV, shouldDisclaimResponsibility } = await import('@/runtime/disclaimExec')
+    const { canDisclaimForChildren } = await import('@/runtime/responsibility')
     const platform = options.platform ?? process.platform
     const env = options.env ?? process.env
     const spawnImpl = options.spawnImpl ?? spawn
     const crossSpawnImpl = options.crossSpawnImpl ?? crossSpawn
     const useProcessGroup = platform !== 'win32'
     const isWindowsShim = platform === 'win32' && /\.(cmd|bat)$/i.test(upgradePath)
+    // Same detached macOS handoff as spawnHappyCLI: the wrapper exits after
+    // readiness, so the durable runner must become its own responsible process.
+    const disclaimResponsibility = shouldDisclaimResponsibility(
+        platform,
+        useProcessGroup,
+        options.canDisclaimForChildren ?? canDisclaimForChildren,
+    )
+    const childEnv: NodeJS.ProcessEnv = {
+        ...env,
+        HAPI_CLI_EXECUTABLE: upgradePath,
+    }
+    if (disclaimResponsibility) {
+        childEnv[DISCLAIM_RESPONSIBILITY_ENV] = String(process.pid)
+    } else {
+        delete childEnv[DISCLAIM_RESPONSIBILITY_ENV]
+    }
     const spawnOptions: SpawnOptions = {
         stdio: 'inherit',
-        env: {
-            ...env,
-            HAPI_CLI_EXECUTABLE: upgradePath,
-        },
+        env: childEnv,
         detached: useProcessGroup,
     }
+    // Hub-artifact targets are compiled binaries. A source/Bun wrapper can
+    // survive launchd's low RLIMIT_NOFILE, then the compiled child dies at
+    // init unless we raise the limit in-process the same way spawnHappyCLI does.
+    const bumped = isWindowsShim
+        ? { command: upgradePath, args: [...args] }
+        : applyNofileBump(upgradePath, [...args], {
+            platform,
+            softLimit: options.softLimit,
+            hardLimit: options.hardLimit,
+        })
     return (isWindowsShim ? crossSpawnImpl : spawnImpl)(
-        upgradePath,
-        [...args],
+        bumped.command,
+        bumped.args,
         spawnOptions,
     ) as ChildProcess
 }
@@ -234,7 +265,7 @@ export async function maybeDelegateRunnerStart(args: string[]): Promise<boolean>
     // Unix: new process group so SIGTERM under KillMode=process reaches the
     // npm shim AND its execFileSync grandchild runner, not just the shim PID.
     const useProcessGroup = process.platform !== 'win32'
-    const child = spawnDurableUpgradeDelegate(upgradeTarget.path, args)
+    const child = await spawnDurableUpgradeDelegate(upgradeTarget.path, args)
     let shutdownRequested = false
     const forward = (signal: NodeJS.Signals): void => {
         shutdownRequested = true
