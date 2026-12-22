@@ -108,6 +108,52 @@ case "$abs" in
     /tmp/*|"$HOME/tmp/"*) exit 0 ;;
 esac
 
+# RUNNER-ORIGIN EXEMPTION (2026-12-22) — blocking a SPAWN is policy; blocking a
+# RESUME is a denial of service on existing data.
+#
+#   HAPI's own runner mints a worktree on every resume of a session that carries
+#   worktree metadata, and it hardcodes the LEGACY sibling root
+#   (cli/src/runner/worktree.ts: join(repoParent, `${repoName}-worktrees`)).
+#   So this guard was refusing to let HAPI reach its own sessions: 237 sessions
+#   and 878,167 messages on this host could not be resumed at all, including
+#   7,558- and 1,804-message threads. Upstream fix: tiann/hapi#3036 (layout) and
+#   tiann/hapi#2946 (reuse the recorded worktree instead of minting a new one).
+#   Until #3036 lands, refusing the runner only breaks recovery.
+#
+#   Refusing NEW legacy paths while tolerating the ~34 existing ones is coherent;
+#   refusing to REACH existing sessions is not.
+#
+# WHY ANCESTRY AND NOT A FLAG. An exemption the caller asserts is an escape
+# hatch: an agent blocked mid-task reads it as the instruction for getting past
+# the block (heavygee/hapi#415). Process ancestry is a system fact the caller
+# cannot claim. It FAILS CLOSED — if origin cannot be positively established we
+# deny exactly as before, so the exemption needs proof rather than absence of
+# contradiction.
+hapi_runner_in_ancestry() {
+    local pid="${PPID:-0}" hops=0 cmd
+    while [[ "$pid" -gt 1 && "$hops" -lt 12 ]]; do
+        cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" || return 1
+        [[ -z "$cmd" ]] && return 1
+        case "$cmd" in
+            *"runner start-sync"*|*" cursor --resume "*|*"/hapi cursor "*|*"hapi.exe"*)
+                return 0 ;;
+        esac
+        pid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)" || return 1
+        [[ -n "$pid" ]] || return 1
+        hops=$((hops + 1))
+    done
+    return 1
+}
+
+case "$abs" in
+    "$HAPI_ROOT"-worktrees/*)
+        if hapi_runner_in_ancestry; then
+            echo "git: worktree guard — allowing legacy sibling path for HAPI runner resume (tiann/hapi#3036): $abs" >&2
+            exit 0
+        fi
+        ;;
+esac
+
 case "$abs" in
     "$HOME_CODING_REAL/"*)
         cat <<EOF >&2
