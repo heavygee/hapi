@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
-import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import type {
@@ -132,9 +132,96 @@ export function artifactInstallFileName(
 /** Content-addressed install names only — never `hapi` / `hapi.exe` / marker. */
 const VERSIONED_ARTIFACT_NAME_RE = /^hapi-.+-[0-9a-f]{16}(?:\.exe)?$/i
 
+function artifactPathKeys(path: string): string[] {
+    const keys = [path]
+    try {
+        const resolved = realpathSync(path)
+        if (resolved !== path) {
+            keys.push(resolved)
+        }
+    } catch {
+        // Path may already be gone; callers still compare the raw string.
+    }
+    return keys
+}
+
+function rememberLiveArtifactPath(retained: Set<string>, raw: string | undefined, binReal: string): void {
+    if (!raw) {
+        return
+    }
+    const cleaned = raw.endsWith(' (deleted)') ? raw.slice(0, -' (deleted)'.length) : raw
+    for (const key of artifactPathKeys(cleaned)) {
+        if (!VERSIONED_ARTIFACT_NAME_RE.test(basename(key))) {
+            continue
+        }
+        if (key === binReal || key.startsWith(`${binReal}${sep}`)) {
+            retained.add(key)
+            retained.add(cleaned)
+        }
+    }
+}
+
+/**
+ * Versioned artifacts still executed by this process or a surviving session.
+ * Detached agent children keep running the pre-upgrade binary after a
+ * supervised restart (`KillMode=process`), and Claude hook settings bake
+ * that absolute path.
+ */
+function collectLiveVersionedArtifactPaths(binDir: string): Set<string> {
+    const retained = new Set<string>()
+    let binReal: string
+    try {
+        binReal = realpathSync(binDir)
+    } catch {
+        return retained
+    }
+    rememberLiveArtifactPath(retained, process.execPath, binReal)
+    rememberLiveArtifactPath(retained, process.argv[0], binReal)
+    rememberLiveArtifactPath(retained, process.env.HAPI_CLI_EXECUTABLE, binReal)
+    if (process.platform === 'linux') {
+        let pids: string[]
+        try {
+            pids = readdirSync('/proc')
+        } catch {
+            return retained
+        }
+        for (const pid of pids) {
+            if (!/^\d+$/.test(pid)) {
+                continue
+            }
+            try {
+                rememberLiveArtifactPath(retained, readlinkSync(`/proc/${pid}/exe`), binReal)
+            } catch {
+                // Process exited, or ptrace policy hid another user's exe.
+            }
+        }
+        return retained
+    }
+    if (process.platform === 'darwin') {
+        // lsof +D exits 1 when any file in the tree is not open, even if it
+        // listed the binaries that are. execFileSync would throw and drop
+        // that stdout. -Q asks for exit 0 on partial matches; still parse
+        // stdout when status is 1.
+        const listed = spawnSync('lsof', ['-nP', '-Q', '-w', '-Fn', '+D', binDir], {
+            encoding: 'utf8',
+            timeout: 2_000,
+        })
+        if (!listed.error && typeof listed.stdout === 'string') {
+            for (const line of listed.stdout.split('\n')) {
+                if (line.startsWith('n')) {
+                    rememberLiveArtifactPath(retained, line.slice(1), binReal)
+                }
+            }
+        }
+    }
+    return retained
+}
+
 /**
  * Drop superseded hub-artifact binaries under ~/.hapi/bin after a durable
  * upgrade. Same-version soup rebuilds would otherwise grow disk without bound.
+ * Keep any versioned binary a live process still executes: detached sessions
+ * and their hook-forwarders outlive the runner that launched them.
  * Best-effort: a mapped Windows PE may refuse unlink until the next cycle.
  */
 export function pruneSupersededArtifacts(
@@ -147,12 +234,17 @@ export function pruneSupersededArtifacts(
     } catch {
         return
     }
+    const retained = collectLiveVersionedArtifactPaths(binDir)
+    for (const key of artifactPathKeys(keepPath)) {
+        retained.add(key)
+    }
+    retained.add(keepPath)
     for (const name of names) {
         if (!VERSIONED_ARTIFACT_NAME_RE.test(name)) {
             continue
         }
         const candidate = join(binDir, name)
-        if (candidate === keepPath) {
+        if (artifactPathKeys(candidate).some((key) => retained.has(key)) || retained.has(candidate)) {
             continue
         }
         try {

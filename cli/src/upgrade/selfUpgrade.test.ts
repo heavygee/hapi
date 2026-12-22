@@ -28,7 +28,8 @@ import {
 } from './selfUpgrade'
 import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -689,6 +690,54 @@ describe('pruneSupersededArtifacts', () => {
             expect(existsSync(prior)).toBe(false)
             expect(existsSync(keep)).toBe(true)
         } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('NEGATIVE: prune must keep a versioned binary still executed by a live session', async () => {
+        if (process.platform !== 'linux') {
+            return
+        }
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-bin-prune-live-'))
+        const keep = join(dir, 'hapi-0.25.1-bbbbbbbbbbbbbbbb')
+        const liveOld = join(dir, 'hapi-0.25.1-aaaaaaaaaaaaaaaa')
+        const stale = join(dir, 'hapi-0.24.0-cccccccccccccccc')
+        const sleepBin = existsSync('/bin/sleep') ? '/bin/sleep' : '/usr/bin/sleep'
+        copyFileSync(sleepBin, liveOld)
+        chmodSync(liveOld, 0o755)
+        writeFileSync(keep, 'keep')
+        writeFileSync(stale, 'stale')
+        const child = spawn(liveOld, ['30'], { stdio: 'ignore' })
+        try {
+            const deadline = Date.now() + 2_000
+            while (Date.now() < deadline) {
+                if (child.pid) {
+                    try {
+                        if (readlinkSync(`/proc/${child.pid}/exe`).includes('hapi-0.25.1-aaaaaaaaaaaaaaaa')) {
+                            break
+                        }
+                    } catch {
+                        // Child has not exec'd yet.
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 10))
+            }
+            expect(child.pid).toBeTruthy()
+            pruneSupersededArtifacts(keep, dir)
+            expect(existsSync(keep)).toBe(true)
+            expect(existsSync(liveOld)).toBe(true)
+            expect(existsSync(stale)).toBe(false)
+            child.kill('SIGKILL')
+            const exitDeadline = Date.now() + 2_000
+            while (child.exitCode === null && child.signalCode === null && Date.now() < exitDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 10))
+            }
+            pruneSupersededArtifacts(keep, dir)
+            expect(existsSync(liveOld)).toBe(false)
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGKILL')
+            }
             rmSync(dir, { recursive: true, force: true })
         }
     })
