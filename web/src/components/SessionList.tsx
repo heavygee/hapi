@@ -4619,7 +4619,7 @@ export function SessionList(props: {
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
     // Folds made while filtering last only as long as the filter, matching
     // group headers. Persistent section collapse must not move underneath a
-    // click that isFiltering currently forces open.
+    // temporary filter fold.
     const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
     const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
     const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
@@ -4824,7 +4824,7 @@ export function SessionList(props: {
                     }}
                     title={t(titleKey)}
                 >
-                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed && !isFiltering} />
+                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed} />
                     <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                         <LowRatePulseDot
                             pulse={pulse}
@@ -4838,7 +4838,7 @@ export function SessionList(props: {
                         ({count})
                     </span>
                 </div>
-                <CollapsiblePanel open={!collapsed || isFiltering}>
+                <CollapsiblePanel open={!collapsed}>
                     <div className="flex flex-col gap-0.5 py-1">
                         {bucketKeys.map((bucketKey) => {
                             const bucket = RUNNING_BUCKETS.find((b) => b.key === bucketKey)
@@ -5293,7 +5293,7 @@ export function SessionList(props: {
         }
 
         const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
-            .some((session) => session.id === target.sessionId)
+            .some((session) => session.id === revealId)
         if (inRunning) {
             if (runningSectionCollapsedNow) {
                 if (isFiltering) setFilterRunningSectionCollapsed(false)
@@ -5305,7 +5305,7 @@ export function SessionList(props: {
             // effect does not rerun and focus would otherwise stay on body.
             if (revealId !== target.sessionId) {
                 const row = scrollContainerRef.current?.querySelector<HTMLElement>(
-                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                    `[data-session-id="${CSS.escape(target.sessionId)}"]`
                 )
                 if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
                     row.focus({ preventScroll: true })
@@ -5339,7 +5339,7 @@ export function SessionList(props: {
             // open, the same way the generic fallback below finds a row.
             if (revealId !== target.sessionId) {
                 const row = scrollContainerRef.current?.querySelector<HTMLElement>(
-                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                    `[data-session-id="${CSS.escape(target.sessionId)}"]`
                 )
                 if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
                     row.focus({ preventScroll: true })
@@ -5350,7 +5350,7 @@ export function SessionList(props: {
         }
 
         const targetGroup = groups.find((group) =>
-            group.sessions.some((session) => session.id === target.sessionId)
+            group.sessions.some((session) => session.id === revealId)
         )
         if (targetGroup) {
             const collapsed = isGroupCollapsed(targetGroup)
@@ -5407,6 +5407,7 @@ export function SessionList(props: {
         collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
         isFiltering, ephemeralFilter, selectedSessionId, keepUnreadSessionsVisible,
         isSessionUnread, sessionPreviewLimit, previewIsUnread,
+        sessionGroupLayout, memberListOverrides, filterMemberListOverrides, savedOpenMemberLists,
     ])
 
     // Clean up stale collapse overrides
@@ -6448,7 +6449,7 @@ export function SessionList(props: {
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsedNow && !isFiltering} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsedNow} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -6457,7 +6458,7 @@ export function SessionList(props: {
                                 ({globalPinnedSessions.length})
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsedNow || isFiltering}>
+                        <CollapsiblePanel open={!pinnedSectionCollapsedNow}>
                                 <div className="flex flex-col gap-0.5 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
@@ -6530,7 +6531,7 @@ export function SessionList(props: {
                             buttons mounted and focusable, so a keyboard user tabbing
                             out of a collapsed header landed on invisible rows — one
                             dead tab stop per blocker. */}
-                        <CollapsiblePanel open={!blockedSectionCollapsedNow || isFiltering}>
+                        <CollapsiblePanel open={!blockedSectionCollapsedNow}>
                                 {githubPrAwarenessEnabled && resolvedHintCount > 0 ? (
                                     <div
                                         data-testid="blocked-resolved-hint-banner"
