@@ -2691,6 +2691,9 @@ layers:
   # modes. Worktree: ~/coding/hapi/worktrees/fix-402-spawn-path
   # Tip: de6da1cd6 (origin/driver/402-soup-spawn-path)
   # CLI-only; remat still needs --build-web from an agent shell.
+  # Promote also greps isCrossPlatformAbsolutePath (hapi-402-spawn-path-promote-check)
+  # and soup-required-surface.yaml lists the same symbol, so a later layer or a
+  # reorder cannot silently drop the helper.
   - branch: driver/402-soup-spawn-path
     sentinel: isCrossPlatformAbsolutePath
     sentinel_path: cli/src/modules/spawnPeer/spawnPeer.ts
