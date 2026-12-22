@@ -13,7 +13,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { resolve as resolvePath } from 'node:path'
+import { posix, resolve as resolvePath, win32 } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
 import { RunnerStateSchema } from '@hapi/protocol/schemas'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
@@ -361,6 +361,43 @@ function assertLocalSpawnDirectory(directory: string): void {
     }
 }
 
+/**
+ * True when `value` is absolute on POSIX or Windows.
+ * Used for remote spawns so caller-platform `path.resolve` does not rewrite
+ * foreign absolute roots (Linux→`C:\repo`, Windows→`/srv/repo`).
+ */
+export function isCrossPlatformAbsolutePath(value: string): boolean {
+    return posix.isAbsolute(value) || win32.isAbsolute(value)
+}
+
+export type ResolveSpawnPeerDirectoryOptions = {
+    cwd?: string
+    /**
+     * When true, preserve POSIX/Windows absolute roots for the target host.
+     * When false (local spawn), use native `path.resolve` so Windows drive-less
+     * rooted paths like `\repo` bind to the caller's current drive.
+     */
+    crossHost: boolean
+}
+
+/**
+ * Resolve spawn `directory` for CLI/MCP after the target machine is known.
+ */
+export function resolveSpawnPeerDirectory(
+    rawDirectory: string,
+    options: ResolveSpawnPeerDirectoryOptions
+): string {
+    const trimmed = rawDirectory.trim()
+    if (!trimmed) {
+        return trimmed
+    }
+    const cwd = options.cwd
+    if (options.crossHost && isCrossPlatformAbsolutePath(trimmed)) {
+        return trimmed
+    }
+    return cwd ? resolvePath(cwd, trimmed) : resolvePath(trimmed)
+}
+
 async function fetchHubPeerSpawnDefaults(
     apiUrl: string,
     jwt: string,
@@ -480,12 +517,6 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     if (!rawDirectory) {
         throw new SpawnPeerError('bad_args', 'directory is required')
     }
-    // Runner RPC resolves relative paths against the long-lived runner cwd
-    // (`hapi runner start`), not the calling CLI/MCP process. Anchor here.
-    // MCP callers pass cwd=session workingDirectory so "." is the session tree.
-    const directory = options.cwd
-        ? resolvePath(options.cwd, rawDirectory)
-        : resolvePath(rawDirectory)
 
     const parent = options.parent !== undefined
         ? options.parent
@@ -560,6 +591,14 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // settings.machineId still counts as not-equal, so explicit remote targets
     // skip the local dir check.
     const crossHost = machineId !== localMachineId
+    // Resolve directory only after local vs remote is known:
+    // - remote: preserve foreign absolute roots (mixed-OS --machine)
+    // - local: native path.resolve so Windows `\repo` binds to caller drive
+    // Relative paths always anchor here (MCP cwd / process.cwd), not runner cwd.
+    const directory = resolveSpawnPeerDirectory(rawDirectory, {
+        cwd: options.cwd,
+        crossHost,
+    })
     // Local spawn requires the dir here; cross-machine dirs must exist on TARGET.
     if (crossHost) {
         onProgress?.(
