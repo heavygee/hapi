@@ -2644,3 +2644,33 @@ layers:
   - branch: driver/3018-share-key-classify
     sentinel: hapi-share-preview-fullscreen
     sentinel_path: web/src/lib/settingsTransfer.test.ts
+
+  # heavygee/hapi#403 — fork MCP tool gates. Cut from origin/main (NOT a
+  # soup tip), per #405's own rule: a layer cut from a fat soup tip inherits
+  # every other layer already composed at cut time, making its true footprint
+  # uncomputable. Measured on the serving tip, the gap this layer must close:
+  #   link_issue       enabledTools gate YES   kill-switch NO
+  #   ack_blocked      enabledTools gate YES   kill-switch NO
+  #   search_content   enabledTools gate YES   kill-switch NO  (documented
+  #                     carve-out, peerTools.ts:4 -- intentional, not a gap)
+  #   archive_peer     enabledTools gate NO    kill-switch YES (hole: cannot
+  #                     be excluded individually via --tools /
+  #                     AGY_SAFE_HAPI_MCP_TOOLS)
+  #   set_voice_mode   enabledTools gate NO    kill-switch NO  UNGATED
+  #   ferry_list       enabledTools gate NO    kill-switch NO  UNGATED
+  #   ferry_export     enabledTools gate NO    kill-switch NO  UNGATED
+  #   ferry_import     enabledTools gate NO    kill-switch NO  UNGATED
+  # Two independent mechanisms, not interchangeable: enabledTools.has(...) is
+  # the per-tool allow-list (--tools / AGY_SAFE_HAPI_MCP_TOOLS); PEER_TOOL_NAMES
+  # + isPeerToolsDisabled() is the category kill switch (cli/src/modules/
+  # common/peerTools.ts). archive_peer sits in the second with none of the
+  # first; the four ferry_* tools and set_voice_mode sit in neither.
+  # Content (the actual gates) is authored by the pain-killer seat (22daa4d8),
+  # which owns the upstream shape and defends it in review -- this entry and
+  # the branch are infrastructure only.
+  # Sentinel is a bootstrap placeholder (no call path exists yet -- the gate
+  # logic this layer exists to hold hasn't landed): 0 on origin/main, 1 once
+  # this layer's first commit composes in. Discriminating, not base-satisfiable.
+  - branch: driver/403-fork-tool-gates
+    sentinel: FORK_TOOL_GATES_LAYER_SENTINEL
+    sentinel_path: cli/src/modules/common/forkToolGatesLayerSentinel.ts
