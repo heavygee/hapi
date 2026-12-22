@@ -1,7 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 
 function getHapiHomeDir(): string {
     return resolveHapiHomeDir();
@@ -11,11 +15,24 @@ function getSharedCachePath(): string {
     return join(getHapiHomeDir(), 'cache', 'cursor-models.json');
 }
 
+function hasUsableModelId(entry: unknown): boolean {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+    const modelId = (entry as { modelId?: unknown }).modelId;
+    return typeof modelId === 'string' && modelId.trim().length > 0;
+}
+
 function isUsableModelsResponse(response: CursorModelsResponse | null): response is CursorModelsResponse {
-    return Boolean(
-        response?.success
-        && (response.availableModels?.length ?? 0) > 0
-    );
+    const models = response?.availableModels;
+    if (!response?.success || !Array.isArray(models) || models.length === 0) {
+        return false;
+    }
+    if (!models.every(hasUsableModelId)) {
+        return false;
+    }
+    const skus = response.cliModelSkus;
+    return skus === undefined || (Array.isArray(skus) && skus.every(hasUsableModelId));
 }
 
 /**
@@ -25,13 +42,51 @@ function isUsableModelsResponse(response: CursorModelsResponse | null): response
  */
 const SHARED_CACHE_VERSION = 2;
 
+export type CursorExecutableIdentity = {
+    path: string;
+    realPath: string;
+    mtimeMs: number;
+    size: number;
+    ino: number;
+};
+
 type SharedCacheEnvelope = {
     version: number;
+    capturedAt?: number;
+    revision?: number;
+    cursorExecutable?: CursorExecutableIdentity | null;
+    cursorProfile?: string | null;
     response: CursorModelsResponse;
 };
 
-/** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
-export function readSharedCursorModelsCache(): CursorModelsResponse | null {
+export type WriteSharedCursorModelsCacheOptions = {
+    /** Keep the original ACP/probe capture time and executable identity. */
+    preserveCapture?: boolean;
+    /** Skip the write when the on-disk snapshot is no longer this capture. */
+    expectedCapturedAt?: number;
+    /** Skip the write when a later live publication reused the same capture time. */
+    expectedRevision?: number;
+    /** Used when a legacy envelope has no capture timestamp. */
+    expectedAvailableModelIds?: string;
+};
+
+export type SharedCursorModelsCacheEnvelope = {
+    capturedAt?: number;
+    revision?: number;
+    cursorExecutable: CursorExecutableIdentity | null;
+    cursorProfile: string | null;
+    response: CursorModelsResponse;
+};
+
+/**
+ * Executable identity of the Cursor binary that produced the in-flight catalog.
+ * Captured when an ACP backend or model probe starts so a later republish cannot
+ * stamp a newer on-disk binary onto a catalog from the old process.
+ */
+let catalogOriginExecutable: CursorExecutableIdentity | null | undefined;
+let catalogCapturedAt: number | undefined;
+
+function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
     if (!existsSync(path)) {
         return null;
@@ -43,30 +98,361 @@ export function readSharedCursorModelsCache(): CursorModelsResponse | null {
             return null;
         }
         const response = parsed.response ?? null;
-        return isUsableModelsResponse(response) ? response : null;
+        if (!isUsableModelsResponse(response)) {
+            return null;
+        }
+        const envelope: SharedCacheEnvelope = {
+            version: SHARED_CACHE_VERSION,
+            capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : undefined,
+            revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
+            cursorExecutable: parsed.cursorExecutable ?? null,
+            cursorProfile: typeof parsed.cursorProfile === 'string' ? parsed.cursorProfile : null,
+            response
+        };
+        onSharedCacheReadForTests?.();
+        return envelope;
     } catch {
         return null;
     }
 }
 
-export function writeSharedCursorModelsCache(response: CursorModelsResponse): void {
+/** Resolved Cursor binary identity, or null when it cannot be verified. */
+export function getResolvedCursorExecutableIdentity(
+    options: { cwd?: string } = {}
+): CursorExecutableIdentity | null {
+    const cwd = options.cwd ?? getInvokedCwd();
+    const resolved = resolveExecutable(getAgentLaunchCommand('cursor'), { cwd });
+    if (!resolved) {
+        return null;
+    }
+    try {
+        const path = resolve(cwd, resolved);
+        const realPath = realpathSync(path);
+        const stats = statSync(realPath);
+        return {
+            path,
+            realPath,
+            mtimeMs: stats.mtimeMs,
+            size: stats.size,
+            ino: stats.ino
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutableIdentity | null {
+    const identity = readSharedCacheEnvelope()?.cursorExecutable;
+    if (
+        !identity
+        || typeof identity.path !== 'string'
+        || typeof identity.realPath !== 'string'
+        || typeof identity.mtimeMs !== 'number'
+        || typeof identity.size !== 'number'
+        || typeof identity.ino !== 'number'
+    ) {
+        return null;
+    }
+    return identity;
+}
+
+/** Effective Cursor profile directory used for catalog provenance. */
+export function getCursorCatalogProfileDir(): string {
+    const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
+        && process.env.CURSOR_CONFIG_DIR.length > 0
+        ? process.env.CURSOR_CONFIG_DIR
+        : undefined)
+        ?? (typeof process.env.HAPI_CURSOR_MCP_CONFIG_DIR === 'string'
+            && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
+            ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            : undefined);
+    return resolve(getInvokedCwd(), fromEnv ?? join(homedir(), '.cursor'));
+}
+
+/** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
+export function readSharedCursorModelsCache(): CursorModelsResponse | null {
+    return readSharedCacheEnvelope()?.response ?? null;
+}
+
+export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEnvelope | null {
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return null;
+    }
+    return {
+        capturedAt: envelope.capturedAt,
+        revision: envelope.revision,
+        cursorExecutable: envelope.cursorExecutable ?? null,
+        cursorProfile: envelope.cursorProfile ?? null,
+        response: envelope.response
+    };
+}
+
+/** Record the Cursor binary that is about to produce a catalog. */
+export function captureCursorCatalogOriginIdentity(
+    options: { replace?: boolean; cwd?: string } = {}
+): CursorExecutableIdentity | null {
+    if (options.replace !== false || catalogOriginExecutable === undefined) {
+        catalogOriginExecutable = getResolvedCursorExecutableIdentity(
+            options.cwd ? { cwd: options.cwd } : {}
+        );
+        catalogCapturedAt = Date.now();
+        catalogOriginProfile = getCursorCatalogProfileDir();
+    }
+    return catalogOriginExecutable;
+}
+
+let catalogOriginProfile: string | null | undefined;
+
+function liveCatalogCapture(): {
+    capturedAt: number;
+    cursorExecutable: CursorExecutableIdentity | null;
+    cursorProfile: string | null;
+} {
+    if (catalogOriginExecutable === undefined || catalogCapturedAt === undefined) {
+        catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+        catalogCapturedAt = Date.now();
+        catalogOriginProfile = getCursorCatalogProfileDir();
+    }
+    return {
+        capturedAt: catalogCapturedAt,
+        cursorExecutable: catalogOriginExecutable,
+        cursorProfile: catalogOriginProfile ?? getCursorCatalogProfileDir()
+    };
+}
+
+/** Age of the on-disk catalog in ms, or null when there is no cache file. */
+export function getSharedCursorModelsCacheAgeMs(): number | null {
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return null;
+    }
+    if (typeof envelope.capturedAt === 'number') {
+        return Math.max(0, Date.now() - envelope.capturedAt);
+    }
+    try {
+        return Math.max(0, Date.now() - statSync(getSharedCachePath()).mtimeMs);
+    } catch {
+        return null;
+    }
+}
+
+function availableModelIds(response: CursorModelsResponse): string {
+    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
+}
+
+function snapshotMatchesExpected(
+    existing: SharedCacheEnvelope | null,
+    options: WriteSharedCursorModelsCacheOptions
+): boolean {
+    if (options.expectedRevision !== undefined) {
+        return Boolean(existing && (existing.revision ?? 0) === options.expectedRevision);
+    }
+    if (options.expectedCapturedAt !== undefined) {
+        return Boolean(existing && existing.capturedAt === options.expectedCapturedAt);
+    }
+    if (options.expectedAvailableModelIds !== undefined) {
+        return Boolean(existing && availableModelIds(existing.response) === options.expectedAvailableModelIds);
+    }
+    return true;
+}
+
+function getSharedCacheLockPath(): string {
+    return `${getSharedCachePath()}.lock`;
+}
+
+function sleepMs(ms: number): void {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+const SHARED_CACHE_LOCK_STALE_MS = 10_000;
+const SHARED_CACHE_LOCK_UPDATE_MS = 5_000;
+
+function clearLegacyPidLockFile(lockPath: string): void {
+    try {
+        if (existsSync(lockPath) && statSync(lockPath).isFile()) {
+            unlinkSync(lockPath);
+        }
+    } catch {
+        // Best effort migration from the pid-file lock.
+    }
+}
+
+let sharedCacheLockDepth = 0;
+let sharedCacheLockRelease: (() => void) | null = null;
+
+function withSharedCursorModelsCacheLock(fn: () => void): void {
+    if (sharedCacheLockDepth > 0) {
+        sharedCacheLockDepth += 1;
+        try {
+            fn();
+        } finally {
+            sharedCacheLockDepth -= 1;
+        }
+        return;
+    }
+
+    const path = getSharedCachePath();
+    const lockPath = getSharedCacheLockPath();
+    mkdirSync(dirname(path), { recursive: true });
+    if (!existsSync(path)) {
+        writeFileSync(path, '', { flag: 'a' });
+    }
+    clearLegacyPidLockFile(lockPath);
+
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+        try {
+            sharedCacheLockRelease = lockfile.lockSync(path, {
+                realpath: false,
+                lockfilePath: lockPath,
+                stale: SHARED_CACHE_LOCK_STALE_MS,
+                update: SHARED_CACHE_LOCK_UPDATE_MS,
+                retries: 0
+            });
+            break;
+        } catch {
+            sleepMs(10);
+        }
+    }
+    if (!sharedCacheLockRelease) {
+        return;
+    }
+    sharedCacheLockDepth = 1;
+    try {
+        fn();
+    } finally {
+        sharedCacheLockDepth = 0;
+        try {
+            sharedCacheLockRelease();
+        } catch {
+            // Best effort unlock.
+        }
+        sharedCacheLockRelease = null;
+    }
+}
+
+export function writeSharedCursorModelsCache(
+    response: CursorModelsResponse,
+    options: WriteSharedCursorModelsCacheOptions = {}
+): void {
     if (!isUsableModelsResponse(response)) {
         return;
     }
 
     const path = getSharedCachePath();
     try {
-        mkdirSync(dirname(path), { recursive: true });
-        const envelope: SharedCacheEnvelope = { version: SHARED_CACHE_VERSION, response };
-        writeFileSync(path, JSON.stringify(envelope), 'utf8');
+        withSharedCursorModelsCacheLock(() => {
+            mkdirSync(dirname(path), { recursive: true });
+            const existing = readSharedCacheEnvelope();
+            if (!snapshotMatchesExpected(existing, options)) {
+                return;
+            }
+            const live = liveCatalogCapture();
+            const capturedAt = options.preserveCapture
+                ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))
+                : live.capturedAt;
+            if (
+                !options.preserveCapture
+                && typeof existing?.capturedAt === 'number'
+                && existing.capturedAt > capturedAt
+            ) {
+                // An older session must not replace a newer live capture.
+                return;
+            }
+            const revision = options.preserveCapture
+                ? (existing?.revision ?? 0)
+                : ((existing?.revision ?? 0) + 1);
+            const envelope: SharedCacheEnvelope = {
+                version: SHARED_CACHE_VERSION,
+                capturedAt,
+                revision,
+                cursorExecutable: options.preserveCapture
+                    ? (existing?.cursorExecutable ?? null)
+                    : live.cursorExecutable,
+                cursorProfile: options.preserveCapture
+                    ? (existing?.cursorProfile ?? null)
+                    : live.cursorProfile,
+                response
+            };
+            const tmp = `${path}.${process.pid}.tmp`;
+            writeFileSync(tmp, JSON.stringify(envelope), 'utf8');
+            onBeforeSharedCacheRenameForTests?.();
+            const latest = readSharedCacheEnvelope();
+            if (!snapshotMatchesExpected(latest, options)) {
+                rmSync(tmp, { force: true });
+                return;
+            }
+            if (
+                !options.preserveCapture
+                && typeof latest?.capturedAt === 'number'
+                && latest.capturedAt > capturedAt
+            ) {
+                rmSync(tmp, { force: true });
+                return;
+            }
+            renameSync(tmp, path);
+        });
     } catch {
         // Best effort — in-process cache still works in the session child.
     }
 }
 
+export function _resetCursorCatalogCaptureForTests(): void {
+    catalogOriginExecutable = undefined;
+    catalogCapturedAt = undefined;
+    catalogOriginProfile = undefined;
+}
+
+export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): void {
+    catalogCapturedAt = capturedAt;
+}
+
 export function _resetSharedCursorModelsCacheForTests(): void {
+    catalogOriginExecutable = undefined;
+    catalogCapturedAt = undefined;
+    catalogOriginProfile = undefined;
+    onSharedCacheReadForTests = null;
+    onBeforeSharedCacheRenameForTests = null;
     const path = getSharedCachePath();
     if (existsSync(path)) {
         rmSync(path, { force: true });
     }
+    const lockPath = `${path}.lock`;
+    if (existsSync(lockPath)) {
+        rmSync(lockPath, { force: true, recursive: true });
+    }
+    if (sharedCacheLockRelease) {
+        try {
+            sharedCacheLockRelease();
+        } catch {
+            // Ignore a leftover test lock.
+        }
+        sharedCacheLockRelease = null;
+        sharedCacheLockDepth = 0;
+    }
+}
+
+let onSharedCacheReadForTests: (() => void) | null = null;
+
+export function _setOnSharedCursorModelsCacheReadForTests(hook: (() => void) | null): void {
+    onSharedCacheReadForTests = hook;
+}
+
+let onBeforeSharedCacheRenameForTests: (() => void) | null = null;
+
+export function _setOnBeforeSharedCursorModelsCacheRenameForTests(hook: (() => void) | null): void {
+    onBeforeSharedCacheRenameForTests = hook;
+}
+
+export function _setSharedCursorModelsCacheCapturedAtForTests(capturedAt: number): void {
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return;
+    }
+    writeFileSync(
+        getSharedCachePath(),
+        JSON.stringify({ ...envelope, capturedAt }),
+        'utf8'
+    );
 }

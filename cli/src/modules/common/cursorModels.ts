@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import type { CursorModelsResponse, CursorModelSummary } from '@hapi/protocol/apiTypes';
 import {
     releaseAgentCliSpawnLeaseSync,
@@ -9,9 +9,15 @@ import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import { resolveHapiHomeDir } from '@/configuration';
 import { killProcessByChildProcess } from '@/utils/process';
 import { getCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 import {
+    captureCursorCatalogOriginIdentity,
+    getCursorCatalogProfileDir,
+    getResolvedCursorExecutableIdentity,
+    getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests
 } from './cursorModelsSharedCache';
@@ -168,6 +174,8 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 60_000;
+/** Beyond this, a cached catalog is too old to reject a model id against. */
+const CACHED_CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 30_000;
 const cache: CacheEntry = {
     expiresAt: 0,
@@ -232,8 +240,13 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
         releaseAgentCliSpawnLeaseSync();
     };
 
+    // SKU enrichment must not replace the identity captured for the model rows.
+    captureCursorCatalogOriginIdentity({ replace: false });
     return await new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('cursor'), ['--list-models'], {
+        const launchCwd = getInvokedCwd();
+        const launchCommand = getAgentLaunchCommand('cursor');
+        const child = spawn(resolveExecutable(launchCommand, { cwd: launchCwd }) ?? launchCommand, ['--list-models'], {
+            cwd: launchCwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
@@ -289,14 +302,126 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
     });
 }
 
-async function applyInMemoryCache(response: ListCursorModelsResponse): Promise<ListCursorModelsResponse> {
+/**
+ * Live sources (ACP snapshot or probe) stamp a new capture. Shared-cache reads
+ * may persist SKU enrichment, but they must keep the original capture time and
+ * executable identity — otherwise a leftover snapshot looks current again and
+ * the spawn preflight can reject models added since that capture.
+ */
+function catalogSnapshotWasReplaced(
+    source: { capturedAt?: number; revision?: number; response: ListCursorModelsResponse },
+    current: { capturedAt?: number; revision?: number; response: ListCursorModelsResponse }
+): boolean {
+    if (
+        typeof current.revision === 'number'
+        && typeof source.revision === 'number'
+        && current.revision !== source.revision
+    ) {
+        return current.revision > source.revision;
+    }
+    if (
+        typeof current.capturedAt === 'number'
+        && typeof source.capturedAt === 'number'
+        && current.capturedAt !== source.capturedAt
+    ) {
+        return current.capturedAt > source.capturedAt;
+    }
+    if ((source.response.currentModelId ?? null) !== (current.response.currentModelId ?? null)) {
+        return true;
+    }
+    const sourceIds = (source.response.availableModels ?? []).map((row) => row.modelId).join('\0');
+    const currentIds = (current.response.availableModels ?? []).map((row) => row.modelId).join('\0');
+    return sourceIds !== currentIds;
+}
+
+async function applyInMemoryCache(
+    response: ListCursorModelsResponse,
+    persist: 'live' | 'enrichment' = 'live',
+    sourceEnvelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope> = persist === 'enrichment'
+        ? readSharedCursorModelsCacheEnvelope()
+        : null
+): Promise<ListCursorModelsResponse> {
     const enriched = await enrichCursorModelsWithCliSkus(response);
     if ((enriched.availableModels?.length ?? 0) > 0) {
+        if (persist === 'enrichment' && sourceEnvelope) {
+            const current = readSharedCursorModelsCacheEnvelope();
+            if (current && catalogSnapshotWasReplaced(sourceEnvelope, current)) {
+                // A newer live snapshot landed while SKU enrichment was in flight.
+                // Keep those rows and merge only the SKUs we discovered.
+                const merged = attachCliSkusToResponse(
+                    current.response,
+                    mergeCliModelSkus(current.response.cliModelSkus ?? [], enriched.cliModelSkus ?? [])
+                );
+                cache.expiresAt = Date.now() + CACHE_TTL_MS;
+                cache.response = merged;
+                writeSharedCursorModelsCache(merged, {
+                    preserveCapture: true,
+                    expectedCapturedAt: current.capturedAt,
+                    expectedRevision: current.revision ?? 0,
+                    expectedAvailableModelIds: catalogAvailableModelIds(current.response)
+                });
+                return merged;
+            }
+        }
         cache.expiresAt = Date.now() + CACHE_TTL_MS;
         cache.response = enriched;
-        writeSharedCursorModelsCache(enriched);
+        writeSharedCursorModelsCache(
+            enriched,
+            persist === 'enrichment'
+                ? {
+                    preserveCapture: true,
+                    expectedCapturedAt: sourceEnvelope?.capturedAt,
+                    expectedRevision: sourceEnvelope ? (sourceEnvelope.revision ?? 0) : undefined,
+                    expectedAvailableModelIds: sourceEnvelope
+                        ? catalogAvailableModelIds(sourceEnvelope.response)
+                        : undefined
+                }
+                : undefined
+        );
     }
     return enriched;
+}
+
+function envelopeAgeMs(envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>): number | null {
+    if (typeof envelope.capturedAt === 'number') {
+        return Math.max(0, Date.now() - envelope.capturedAt);
+    }
+    return getSharedCursorModelsCacheAgeMs();
+}
+
+function isEnvelopeTrusted(
+    envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>,
+    cwd?: string
+): boolean {
+    const ageMs = envelopeAgeMs(envelope);
+    if (ageMs === null || ageMs > CACHED_CATALOG_MAX_AGE_MS) {
+        return false;
+    }
+    const recorded = envelope.cursorExecutable;
+    if (
+        !recorded
+        || typeof recorded.path !== 'string'
+        || typeof recorded.realPath !== 'string'
+        || typeof recorded.mtimeMs !== 'number'
+        || typeof recorded.size !== 'number'
+        || typeof recorded.ino !== 'number'
+    ) {
+        // Unknown provenance cannot reject a model. The picker may still read
+        // the file; spawn preflight stays dormant until a live capture lands.
+        return false;
+    }
+    if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir()) {
+        return false;
+    }
+    const current = getResolvedCursorExecutableIdentity(cwd ? { cwd } : {});
+    if (!current) {
+        return false;
+    }
+    return current.path === recorded.path
+        && current.realPath === recorded.realPath
+        && current.mtimeMs === recorded.mtimeMs
+        && current.size === recorded.size
+        && current.ino === recorded.ino;
 }
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
@@ -306,9 +431,9 @@ async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsRespons
         return applyInMemoryCache({ success: true, ...acp });
     }
     // Session child writes the on-disk cache; prefer it over this process's in-memory entry.
-    const shared = readSharedCursorModelsCache();
-    if (shared) {
-        return applyInMemoryCache(shared);
+    const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
+    if (sharedEnvelope) {
+        return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
     if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
         const shared = readSharedCursorModelsCache();
@@ -335,9 +460,9 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         return enrichCursorModelsWithCliSkus(cache.response);
     }
 
-    const shared = readSharedCursorModelsCache();
-    if (shared) {
-        return applyInMemoryCache(shared);
+    const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
+    if (sharedEnvelope) {
+        return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
 
     if (inflight) {
@@ -346,6 +471,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     inflight = (async () => {
         try {
+            captureCursorCatalogOriginIdentity({ cwd: getInvokedCwd() });
             const acpResponse = await runCursorAcpModelProbe();
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
                 return applyInMemoryCache(acpResponse);
@@ -382,11 +508,54 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     return inflight;
 }
 
+/**
+ * Catalog ids from whatever is already cached (ACP snapshot, in-process cache,
+ * on-disk shared cache). Never probes: the spawn preflight must not block on
+ * `agent --list-models`, which can take 30s and contends with the ACP spawn
+ * lease. Returns [] when nothing usable is cached, which callers must read as
+ * "unknown catalog", not "no models".
+ */
+export function getCachedCursorModelIds(cwd?: string): string[] {
+    const sources: (readonly CursorModelSummary[] | undefined)[] = [];
+    // Live ACP session snapshot — current by construction.
+    sources.push(getCursorAcpModelsSnapshot()?.availableModels);
+
+    // Capture time dates both the in-memory entry and the file. Past the age
+    // bound, or when the resolved Cursor executable no longer matches the
+    // identity recorded at capture, both are dropped: a catalog that predates
+    // a Cursor upgrade would reject an id that is now valid.
+    const envelope = readSharedCursorModelsCacheEnvelope();
+    if (envelope && isEnvelopeTrusted(envelope, cwd)) {
+        // In-memory rows can belong to an earlier capture. Once a fresh disk
+        // catalog is trusted, only that snapshot may reject or allow a spawn.
+        sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);
+    }
+
+    const ids = new Set<string>();
+    for (const source of sources) {
+        for (const entry of source ?? []) {
+            const modelId = typeof entry?.modelId === 'string' ? entry.modelId.trim() : '';
+            if (modelId) ids.add(modelId);
+        }
+    }
+    return [...ids];
+}
+
+function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
+    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
+}
+
 export function seedCursorModelsCache(response: ListCursorModelsResponse): void {
     if ((response.availableModels?.length ?? 0) > 0) {
         writeSharedCursorModelsCache(response);
     }
-    void applyInMemoryCache(response);
+    const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
+    // An older session's live write is skipped when a newer capture is already
+    // on disk. SKU follow-up must enrich that surviving snapshot, not republish
+    // the skipped rows under the newer capture metadata. Matching model ids are
+    // not enough: the surviving envelope can still carry a different current model.
+    const enrichResponse = sourceEnvelope?.response ?? response;
+    void applyInMemoryCache(enrichResponse, 'enrichment', sourceEnvelope);
 }
 
 export function _resetCursorModelsCacheForTests(): void {

@@ -50,6 +50,7 @@ import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared
 import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
+import { checkSpawnModel } from './spawnModelPreflight';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentRequiresSpawnReady, resolveAgentReadyTimeoutMs } from './spawnReadyGate';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
@@ -698,6 +699,22 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           childStarted: false,
         };
       }
+      const modelCheck = checkSpawnModel(agent, options.model, { cwd: directory });
+      if (!modelCheck.ok) {
+        logger.debug(`[RUNNER RUN] Model preflight failed: ${modelCheck.message}`);
+        reportSpawnOutcomeToHub?.({
+          type: 'error',
+          details: { message: modelCheck.message }
+        });
+        return {
+          type: 'error',
+          errorMessage: modelCheck.message,
+          code: 'model_unavailable',
+          agent,
+          // Preflight runs before exec; hub may delete the preallocated stub.
+          childStarted: false,
+        };
+      }
       if (options.validateDirectory && !(await options.validateDirectory(directory))) {
         return {
           type: 'error',
@@ -830,6 +847,25 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         await cleanupWorktree();
       };
+
+      if (spawnDirectory !== directory) {
+        const worktreeModelCheck = checkSpawnModel(agent, options.model, { cwd: spawnDirectory });
+        if (!worktreeModelCheck.ok) {
+          logger.debug(`[RUNNER RUN] Model preflight failed: ${worktreeModelCheck.message}`);
+          reportSpawnOutcomeToHub?.({
+            type: 'error',
+            details: { message: worktreeModelCheck.message }
+          });
+          await cleanupWorktree();
+          return {
+            type: 'error',
+            errorMessage: worktreeModelCheck.message,
+            code: 'model_unavailable',
+            agent,
+            childStarted: false,
+          };
+        }
+      }
 
       try {
 

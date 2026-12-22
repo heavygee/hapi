@@ -37,12 +37,14 @@ export function executableCandidates(
         pathValue?: string
         pathExt?: string
         cwd?: string
+        env?: Record<string, string | undefined>
     } = {},
 ): string[] {
     const platform = options.platform ?? process.platform
     const isWindows = platform === 'win32'
     const pathApi = isWindows ? win32 : posix
     const cwd = options.cwd ?? process.cwd()
+    const env = options.env ?? process.env
     const hasPathSeparator = command.includes('/') || command.includes('\\')
     const commandPath = pathApi.isAbsolute(command)
         ? command
@@ -51,7 +53,7 @@ export function executableCandidates(
             : null
 
     const extensions = isWindows && pathApi.extname(command) === ''
-        ? (options.pathExt ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        ? (options.pathExt ?? env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
             .split(';')
             .map((entry) => entry.trim())
             .filter(Boolean)
@@ -61,7 +63,7 @@ export function executableCandidates(
         return extensions.map((extension) => commandPath + extension)
     }
 
-    const pathValue = options.pathValue ?? process.env.PATH ?? ''
+    const pathValue = options.pathValue ?? env.PATH ?? process.env.PATH ?? ''
     const pathDelimiter = isWindows ? ';' : delimiter
     return pathValue
         .split(pathDelimiter)
@@ -76,15 +78,22 @@ export function resolveExecutable(
     } = {},
 ): string | null {
     const platform = options.platform ?? process.platform
+    const pathApi = platform === 'win32' ? win32 : posix
+    const cwd = options.cwd ?? process.cwd()
+    const absoluteCandidate = (path: string): string => (
+        pathApi.isAbsolute(path) ? path : pathApi.resolve(cwd, path)
+    )
     const isExecutable = options.isExecutable ?? ((path: string) => {
         try {
-            if (!existsSync(path) || !statSync(path).isFile()) return false
-            if (platform !== 'win32') accessSync(path, constants.X_OK)
+            const candidate = absoluteCandidate(path)
+            if (!existsSync(candidate) || !statSync(candidate).isFile()) return false
+            if (platform !== 'win32') accessSync(candidate, constants.X_OK)
             return true
         } catch {
             return false
         }
     })
 
-    return executableCandidates(command, options).find(isExecutable) ?? null
+    const resolved = executableCandidates(command, options).find(isExecutable)
+    return resolved ? absoluteCandidate(resolved) : null
 }

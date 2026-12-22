@@ -2,7 +2,7 @@ import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -75,11 +75,13 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
+    const launchCommand = getAgentLaunchCommand('cursor');
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('cursor'),
+        command: resolveExecutable(launchCommand, { cwd: opts.cwd }) ?? launchCommand,
         args: buildCursorAcpArgs(opts),
         env: filterEnv(process.env),
         flavor: 'cursor',
+        spawnCwd: opts.cwd,
     });
 }
 

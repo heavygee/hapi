@@ -1,11 +1,15 @@
 import { afterAll, afterEach, describe, expect, test } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
-    _resetSharedCursorModelsCacheForTests
+    _resetCursorCatalogCaptureForTests,
+    _resetSharedCursorModelsCacheForTests,
+    _setOnBeforeSharedCursorModelsCacheRenameForTests,
+    _setSharedCursorModelsCacheCapturedAtForTests
 } from './cursorModelsSharedCache';
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
@@ -16,6 +20,7 @@ const testHapiHome = mkdtempSync(join(tmpdir(), 'hapi-cursor-models-shared-cache
 process.env.HAPI_HOME = testHapiHome;
 
 afterEach(() => {
+    _setOnBeforeSharedCursorModelsCacheRenameForTests(null);
     _resetSharedCursorModelsCacheForTests();
 });
 
@@ -58,6 +63,97 @@ describe('cursorModelsSharedCache', () => {
         writeSharedCursorModelsCache(payload);
 
         expect(readSharedCursorModelsCache()?.cliModelSkus).toEqual(payload.cliModelSkus);
+    });
+
+    test('skips an enrichment write when the source capture was replaced', () => {
+        const original = {
+            success: true as const,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        };
+        writeSharedCursorModelsCache(original);
+        const sourceCapturedAt = Date.now() - 5_000;
+        _setSharedCursorModelsCacheCapturedAtForTests(sourceCapturedAt);
+        _resetCursorCatalogCaptureForTests();
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+            ],
+            currentModelId: 'gpt-5.6[fast=true]'
+        });
+
+        writeSharedCursorModelsCache(original, {
+            preserveCapture: true,
+            expectedCapturedAt: sourceCapturedAt
+        });
+
+        expect(readSharedCursorModelsCacheEnvelope()?.capturedAt).not.toBe(sourceCapturedAt);
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=true]',
+            'gpt-5.6[fast=true]'
+        ]);
+    });
+
+    test('does not restore a superseded catalog after the capture comparison', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        });
+        const sourceCapturedAt = readSharedCursorModelsCacheEnvelope()?.capturedAt;
+        const cachePath = join(testHapiHome, 'cache', 'cursor-models.json');
+        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
+            const current = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+                version: number;
+                capturedAt?: number;
+                cursorExecutable?: { path: string; mtimeMs: number } | null;
+            };
+            writeFileSync(cachePath, JSON.stringify({
+                ...current,
+                capturedAt: Date.now() + 1_000,
+                response: {
+                    success: true,
+                    availableModels: [
+                        { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                        { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+                    ],
+                    currentModelId: 'gpt-5.6[fast=true]'
+                }
+            }), 'utf8');
+        });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [{ modelId: 'composer-2.5', name: 'Composer 2.5' }]
+        }, {
+            preserveCapture: true,
+            expectedCapturedAt: sourceCapturedAt
+        });
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=true]',
+            'gpt-5.6[fast=true]'
+        ]);
+    });
+
+    test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
+        const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
+        mkdirSync(lockPath, { recursive: true });
+        const stale = new Date(Date.now() - 20_000);
+        utimesSync(lockPath, stale, stale);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        });
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('composer-2.5[fast=true]');
     });
 
     test('ignores pre-versioned cache files that carry synthesized wire ids', () => {

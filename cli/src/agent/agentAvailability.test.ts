@@ -31,11 +31,23 @@ describe('agent executable resolution', () => {
             platform: 'win32',
             pathValue: 'C:\\Tools;D:\\Bin',
             pathExt: '.EXE;.CMD',
+            cwd: 'C:\\Work',
         })).toEqual([
             'C:\\Tools\\agent.EXE',
             'C:\\Tools\\agent.CMD',
             'D:\\Bin\\agent.EXE',
             'D:\\Bin\\agent.CMD',
+        ])
+    })
+
+    it('does not search the Windows current directory for a bare command', () => {
+        expect(executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: 'C:\\Tools',
+            pathExt: '.CMD',
+            cwd: 'C:\\Work',
+        })).toEqual([
+            'C:\\Tools\\agent.CMD',
         ])
     })
 
