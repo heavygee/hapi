@@ -122,7 +122,7 @@ is_real_store_dir() {
 # exactly what exposed the triage seat's false-empty misclassification, and
 # this guard must treat dst_total < src_total as "not rescued yet", full stop.
 find_unrescued_stores() {
-    local target="$1" user_root="$2" cursor_dir acp entry id dst dst_real src_total dst_total protected
+    local target="$1" user_root="$2" cursor_dir acp entry id dst dst_real src_total dst_total protected reason
     cursor_dir="$target/.cursor"
     [[ -e "$cursor_dir" ]] || return 0
     [[ -L "$cursor_dir" ]] && return 0          # whole .cursor is a symlink -> safe elsewhere
@@ -134,6 +134,7 @@ find_unrescued_stores() {
         id="$(basename "$entry")"
         dst="$user_root/$id"
         protected=0
+        reason="no_copy"
         if [[ -e "$dst" || -L "$dst" ]]; then
             # A symlink AT the user root is only protection if it resolves
             # OUTSIDE the doomed target. heavygee/hapi#412 (5225a255,
@@ -148,16 +149,20 @@ find_unrescued_stores() {
             # doomed bytes is not a copy.
             dst_real="$(realpath -m "$dst" 2>/dev/null)"
             case "$dst_real" in
-                "$target"|"$target"/*) protected=0 ;;   # points back into what we're about to delete
+                "$target"|"$target"/*) reason="self_link" ;;   # points back into what we're about to delete
                 *)
                     src_total="$(store_total_bytes "$entry")"
                     dst_total="$(store_total_bytes "$dst")"
-                    [[ "$dst_total" -ge "$src_total" ]] && protected=1
+                    if [[ "$dst_total" -ge "$src_total" ]]; then
+                        protected=1
+                    else
+                        reason="hollow_copy"
+                    fi
                     ;;
             esac
         fi
         [[ "$protected" -eq 1 ]] && continue
-        printf '%s\t%s\n' "$entry" "$id"
+        printf '%s\t%s\t%s\n' "$entry" "$id" "$reason"
     done < <(find "$acp" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
 }
 
@@ -322,18 +327,47 @@ echo "  root, so these sessions wrote their conversation store INSIDE this workt
 echo "  the user root. Removing it destroys the resumable thread permanently (already happened" >&2
 echo "  once: proxmox, 2026-12-20, three sessions, 1011+405+5 messages gone for good)." >&2
 echo "" >&2
-echo "  COPY the bytes to the user root first -- do NOT link, a link into a path about to be" >&2
-echo "  deleted is a dangling pointer the instant this removal completes. COPY THE WHOLE" >&2
-echo "  DIRECTORY, not just store.db -- store.db is ONE SQLITE PAGE (4096 bytes) even for a" >&2
-echo "  multi-megabyte conversation; the actual content lives in store.db-wal. A copy of" >&2
-echo "  store.db alone produces a readable, healthy-LOOKING, EMPTY database that then passes" >&2
-echo "  every later check. The command below copies the directory ('cp -a SRC/. DEST/'), not" >&2
-echo "  the file, on purpose:" >&2
-echo "" >&2
-printf '%s\n' "$FOUND" | while IFS=$'\t' read -r entry id; do
-    echo "    mkdir -p \"$USER_ROOT_REAL/$id\" && cp -a \"$entry/.\" \"$USER_ROOT_REAL/$id/\"" >&2
+
+SELF_LINK_FOUND=0
+printf '%s\n' "$FOUND" | while IFS=$'\t' read -r entry id reason; do
+    [[ "$reason" == "self_link" ]] || continue
+    echo "  LIVE SESSION, DO NOT COPY: $id" >&2
+    echo "  The user root already has an entry for this session, but it is a SYMLINK pointing" >&2
+    echo "  BACK into this worktree (same inode) -- the only safe rescue for a session whose ACP" >&2
+    echo "  process is still writing it. A copy would freeze: the process keeps the original" >&2
+    echo "  inode, so writes after the copy land on the renamed/removed original while your" >&2
+    echo "  promoted copy sits stale (confirmed by heavygee/hapi#412's #3027 revert of exactly" >&2
+    echo "  this mistake)." >&2
+    echo "" >&2
+    echo "  \"The process exited\" means PROCESS ABSENCE -- checked with ps/pgrep for the ACP" >&2
+    echo "  pid, not a quiet WAL and not thinking:false. An empty lsof/fuser on this estate is" >&2
+    echo "  UNMEASURABLE, not negative: lsof -p <cursor-agent> returns ~5 lines where a live" >&2
+    echo "  node process has hundreds, and /proc/<pid>/fd is Permission denied. That misread cost" >&2
+    echo "  three live stores a forced revert tonight (5225a255 / #3027, heavygee/hapi#412)." >&2
+    echo "" >&2
+    echo "  Once the pid is confirmed gone:" >&2
+    echo "    mkdir -p \"$USER_ROOT_REAL/$id.real\" && cp -a \"$entry/.\" \"$USER_ROOT_REAL/$id.real/\" &&" >&2
+    echo "    rm \"$USER_ROOT_REAL/$id\" && mv \"$USER_ROOT_REAL/$id.real\" \"$USER_ROOT_REAL/$id\"" >&2
+    echo "  Then verify by ROW COUNT through sqlite3 (mode=ro, never immutable=1) on BOTH the" >&2
+    echo "  worktree's original and the new user-root copy -- not size, not mere existence." >&2
+    echo "" >&2
 done
-echo "" >&2
+
+if printf '%s\n' "$FOUND" | cut -f3 | grep -qv '^self_link$'; then
+    echo "  COPY the bytes to the user root first -- do NOT link, a link into a path about to be" >&2
+    echo "  deleted is a dangling pointer the instant this removal completes. COPY THE WHOLE" >&2
+    echo "  DIRECTORY, not just store.db -- store.db is ONE SQLITE PAGE (4096 bytes) even for a" >&2
+    echo "  multi-megabyte conversation; the actual content lives in store.db-wal. A copy of" >&2
+    echo "  store.db alone produces a readable, healthy-LOOKING, EMPTY database that then passes" >&2
+    echo "  every later check. The command below copies the directory ('cp -a SRC/. DEST/'), not" >&2
+    echo "  the file, on purpose:" >&2
+    echo "" >&2
+    printf '%s\n' "$FOUND" | while IFS=$'\t' read -r entry id reason; do
+        [[ "$reason" == "self_link" ]] && continue
+        echo "    mkdir -p \"$USER_ROOT_REAL/$id\" && cp -a \"$entry/.\" \"$USER_ROOT_REAL/$id/\"" >&2
+    done
+    echo "" >&2
+fi
 echo "  Then verify with the TOTAL size (store.db + store.db-wal + store.db-shm), not store.db" >&2
 echo "  alone, and confirm it reads (sqlite3 \"\$USER_ROOT_REAL/<id>/store.db\" '.tables') before" >&2
 echo "  re-running the removal. Audit tool: scripts/tooling/hapi-cursor-store-visibility-audit.sh" >&2

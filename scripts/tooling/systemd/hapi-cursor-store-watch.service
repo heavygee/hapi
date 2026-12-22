@@ -1,0 +1,14 @@
+[Unit]
+Description=Fix Cursor store visibility on hosts that were offline when the fix was applied
+Documentation=https://github.com/heavygee/hapi/issues/412
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=heavygee
+# OOS-WIN10 (9 sessions) and OOS-VR2 (2) held stranded Cursor stores while both
+# boxes were powered off. Nothing in HAPI notifies anyone when a blocked thing
+# becomes unblocked, so without this the stores stay broken until the operator
+# hits the same wall again and asks a third time. Exits 0 when a host is down.
+ExecStart=/work/coding/hapi/scripts/tooling/hapi-cursor-store-watch-host.sh --host OOS-WIN10 --stat-via oos-win10 --apply
+ExecStart=/work/coding/hapi/scripts/tooling/hapi-cursor-store-watch-host.sh --host OOS-VR2 --stat-via oos-vr2 --apply
