@@ -120,6 +120,7 @@ const AGENT_DIRECTORIES = {
         supportsCommandPlugins: false,
     },
     kimi: defaultTraits('kimi'),
+    museai: defaultTraits('museai'),
     // opencode resolves its user commands from the XDG config home in slashCommands.ts.
     opencode: { ...defaultTraits('opencode'), projectCommandsDirSegments: ['.opencode', 'command'] },
     pi: defaultTraits('pi'),
