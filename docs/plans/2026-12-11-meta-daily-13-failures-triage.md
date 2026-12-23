@@ -167,8 +167,44 @@ Proposed instead:
    parallel model of the decision would drift from the real one and then certify the wrong
    thing, which is the failure mode this whole triage was about.
 
+## Addendum: `--section`, landed on the PR watcher's ruling
+
+The triage above needed ~20 runs. At full length that is most of a day, so it was actually
+done against hand-extracted subsets in `/tmp` — the wave block alone, the sticky-🔧 chain
+alone. Those were the one artefact of this work that was not in-repo, and the watcher ruled
+they had to land before the session closed: *"a harness is a learning in executable form, and
+prose is not a substitute for it. The person who needs this is whoever gets paged by the
+first red scheduled run, and they will need it before they understand the suite."*
+
+`hapi-meta-daily.test.sh --section <substr>[,<substr>…]` re-emits the preamble plus each
+matching `# ==== N. title ====` block into a temp script and runs that. `--list-sections`
+prints the 27 blocks. Matching is a case-insensitive substring of the marker line rather than
+the printed number, deliberately: the file has **two** sections numbered 12, so numeric
+addressing is ambiguous.
+
+**The honesty constraint matters more than the speed.** Most of blocks 1-17 inherit state and
+mocks from their predecessors, so running one alone can fail with nothing wrong. Only blocks
+verified green in isolation are listed in `SECTION_STANDALONE`; every other selection prints
+a warning naming the risk before it runs. A subset harness that emits silent false reds is
+worse than no harness — a red that reads as noise is precisely how the "known hang" label
+survived two months.
+
+Verified green standalone, each run on its own: wave-clear 15/0, blockedUpstream 11/0,
+Sparling 10/0, Empty metadata 5/0, Display-title 5/0, operator hold 11/0, fork chip 37/0.
+Controls: a dependent section warns, an unmatched spec exits 2 without running anything, a
+standalone section emits no warning.
+
+One trap found while building it, and it is the reason the warning text exists: the generated
+copy lives in `/tmp`, so its own `BASH_SOURCE` pointed `DIR`/`SCRIPT` at a daily that was not
+there. Every mock was still intact, so the suite ran and produced confident sub-second reds —
+5 passed, 10 failed on a block that is actually 15/0. The paths are now pinned to the
+checkout. That failure mode is exactly what a subset runner must not do quietly.
+
 ## Decisions respected
 
 - Skip left in place; `soup-redeploy.yml` untouched.
 - Workflow comment from `583e26597` not re-edited.
-- No 30x timeout raise in the hot path.
+- No 30x timeout raise in the hot path. On the watcher's correction: `timeout 2700` is 1.67x
+  the observed worst (1616s), not 4x the fast run (641s). A timeout catches a hang; it is not
+  a performance budget, and tightening it here would re-create the misread this triage
+  disproved.

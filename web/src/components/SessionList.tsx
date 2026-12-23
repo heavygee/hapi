@@ -1848,10 +1848,36 @@ export function getCollapsedSessionPreviewLimit(
     return previousLimit
 }
 
+
+/** Upper bound on how often the open-session tick re-measures during list churn. */
+const TICK_RECOMPUTE_THROTTLE_MS = 100
+
 /**
- * Map the open session's row midpoint in the scroll content onto a 0..1 position
- * on the session-list scroll rail. Returns null when a mark would lie: nothing
- * overflows (no scrollbar), or the row has no laid-out height yet.
+ * Browsers clamp how small a scrollbar thumb can shrink to (commonly ~20px)
+ * so it stays grabbable on very long lists. We can't read the real native
+ * value from JS, so this is an approximation of that floor, used only to
+ * project the mark onto a plausible thumb geometry — not a claim that it
+ * matches any particular browser's thumb exactly.
+ */
+const ASSUMED_MIN_THUMB_PX = 20
+
+/**
+ * Map the open session row's centered scroll position onto a 0..1 position on
+ * the session-list scrollbar rail, projected through an assumed thumb size so
+ * the mark lines up with where a thumb's CENTER would sit, not the full rail.
+ *
+ * `scrollRatio` is where the row's centered scroll offset falls across the
+ * thumb's travel range (`scrollTop = 0` to `scrollTop = scrollHeight -
+ * clientHeight`) — not the full `scrollHeight`, which conflates "where the
+ * row sits in the document" with "where the thumb sits on the rail".
+ *
+ * That ratio alone still isn't a rail position: a thumb has height, so its
+ * center only travels `clientHeight - thumbHeight`, inset by `thumbHeight / 2`
+ * from each end. Skipping that inset places the mark where a thumb with zero
+ * height would center — off from the real thumb by up to half its height.
+ *
+ * Returns null when a mark would lie: nothing overflows (no scrollbar), or
+ * the row has no laid-out height yet.
  */
 export function computeOpenSessionTickRatio(input: {
     scrollHeight: number
@@ -1861,29 +1887,75 @@ export function computeOpenSessionTickRatio(input: {
 }): number | null {
     const { scrollHeight, clientHeight, contentOffsetTop, targetHeight } = input
     if (!(scrollHeight > 0) || !(clientHeight > 0)) return null
-    if (scrollHeight <= clientHeight) return null
+    const scrollRange = scrollHeight - clientHeight
+    if (scrollRange <= 0) return null
     if (!(targetHeight > 0)) return null
-    const ratio = (contentOffsetTop + targetHeight / 2) / scrollHeight
-    if (!Number.isFinite(ratio)) return null
-    return Math.min(1, Math.max(0, ratio))
+    const centeredScrollTop = contentOffsetTop + targetHeight / 2 - clientHeight / 2
+    const scrollRatio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
+    if (!Number.isFinite(scrollRatio)) return null
+
+    const proportionalThumbHeight = (clientHeight * clientHeight) / scrollHeight
+    const thumbHeight = Math.min(clientHeight, Math.max(ASSUMED_MIN_THUMB_PX, proportionalThumbHeight))
+    const thumbTravel = clientHeight - thumbHeight
+    if (thumbTravel <= 0) return 0.5
+    const thumbCenterPx = thumbHeight / 2 + scrollRatio * thumbTravel
+    const railRatio = thumbCenterPx / clientHeight
+    if (!Number.isFinite(railRatio)) return null
+    return Math.min(1, Math.max(0, railRatio))
 }
 
 export function shouldShowOpenSessionTick(input: {
     selectedSessionId: string | null | undefined
     rowFound: boolean
     insideCollapsedPanel: boolean
+    rowFullyVisible: boolean
     tickRatio: number | null
 }): boolean {
     if (!input.selectedSessionId) return false
     if (!input.rowFound) return false
     if (input.insideCollapsedPanel) return false
+    // The row's own highlight already marks it as current while it's on
+    // screen; the mark exists for the case the highlight can't cover, which
+    // is the row being OFF screen. Showing both risks the exact ambiguity
+    // #2639 reported (the mark can sit a few rows off from an already-visible
+    // selection) for no benefit, since the highlight is already unambiguous.
+    if (input.rowFullyVisible) return false
     return input.tickRatio != null
 }
 
-/** True when the row sits inside a closed `.collapsible-panel` (group collapsed). */
+/** True when the row's full height sits within the scroll container's visible viewport. */
+export function isSessionRowFullyVisible(
+    containerRect: { top: number; bottom: number },
+    rowRect: { top: number; bottom: number }
+): boolean {
+    return rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom
+}
+
+/**
+ * Project group headers are `sticky top-0`: once scrolled to, they pin at the
+ * container's own top edge and visually cover whatever scrolls underneath,
+ * even though that content's `getBoundingClientRect()` still reports it as
+ * sitting inside the container's geometric bounds. A header only occludes
+ * while it is actually pinned there (`rect.top <= containerTop`) — one still
+ * in normal flow further down the list doesn't count. Returns the lowest
+ * point still covered, so the effective visible area starts below it.
+ */
+export function computeEffectiveViewportTop(
+    containerTop: number,
+    stickyHeaderRects: Array<{ top: number; bottom: number }>
+): number {
+    let effectiveTop = containerTop
+    for (const rect of stickyHeaderRects) {
+        if (rect.top <= containerTop && rect.bottom > effectiveTop) {
+            effectiveTop = rect.bottom
+        }
+    }
+    return effectiveTop
+}
+
+/** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
 export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
-    const panel = row.closest('.collapsible-panel')
-    return panel ? !panel.hasAttribute('data-open') : false
+    return row.closest('.collapsible-panel:not([data-open])') != null
 }
 
 export function measureOpenSessionTickContentOffset(
@@ -1898,14 +1970,6 @@ export function measureOpenSessionTickContentOffset(
     }
 }
 
-/** Upper bound on how often the open-session tick re-measures during list churn. */
-const TICK_RECOMPUTE_THROTTLE_MS = 100
-
-/**
- * Map the open session's row midpoint in the scroll content onto a 0..1 position
- * on the session-list scroll rail. Returns null when a mark would lie: nothing
- * overflows (no scrollbar), or the row has no laid-out height yet.
- */
 export function SessionListSearch(props: {
     searchRef?: (node: HTMLDivElement | null) => void
     value: string
@@ -5516,9 +5580,15 @@ export function SessionList(props: {
     }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
 
     // Visual-only tick on the session-list scroll rail showing where the open
-    // session sits in the whole list. The mark is not a button — you drag the
-    // native scrollbar to it. Hidden when the row is filtered out or collapsed
-    // away so it never points somewhere wrong.
+    // session sits in the whole list. `pointer-events: none` so it never
+    // intercepts a click or drag meant for the native scrollbar beneath it —
+    // deliberately non-interactive, with no hover explanation, after an
+    // explanatory hover target kept surfacing new edge cases (scrollbar
+    // click-through, overlay scrollbars, font-scale sizing, wheel-scroll
+    // propagation) disproportionate to its value; the mark's position and
+    // the existing row highlight carry the feature on their own. Hidden when
+    // the row is filtered out or collapsed away so it never points somewhere
+    // wrong.
     const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
     useEffect(() => {
         const container = scrollContainerRef.current
@@ -5540,6 +5610,28 @@ export function SessionList(props: {
                 const marked = container.querySelector<HTMLElement>('[aria-current="page"]')
                 const row = marked?.closest<HTMLElement>('.session-list-item') ?? marked
                 const insideCollapsedPanel = row ? isSessionRowInsideCollapsedPanel(row) : false
+                const rowFullyVisible = row
+                    ? (() => {
+                        const containerRect = container.getBoundingClientRect()
+                        // `.sticky` only matches the pinned project-group headers in
+                        // this container (see computeEffectiveViewportTop).
+                        const stickyHeaderRects = Array.from(
+                            container.querySelectorAll<HTMLElement>('.sticky')
+                        ).map((el) => el.getBoundingClientRect())
+                        const effectiveTop = computeEffectiveViewportTop(containerRect.top, stickyHeaderRects)
+                        // The row element includes its own padding; a clipped
+                        // pixel of padding at the viewport edge is invisible
+                        // to the user but would still fail a whole-row check.
+                        // The title is what the user actually reads, so that's
+                        // what decides readability — the row's own bounds are
+                        // still used below for the rail position.
+                        const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]') ?? row
+                        return isSessionRowFullyVisible(
+                            { top: effectiveTop, bottom: containerRect.bottom },
+                            title.getBoundingClientRect()
+                        )
+                    })()
+                    : false
                 const tickRatio = row && !insideCollapsedPanel
                     ? computeOpenSessionTickRatio({
                         scrollHeight: container.scrollHeight,
@@ -5551,6 +5643,7 @@ export function SessionList(props: {
                     selectedSessionId,
                     rowFound: Boolean(row),
                     insideCollapsedPanel,
+                    rowFullyVisible,
                     tickRatio,
                 })
                 setOpenSessionTickRatio(visible ? tickRatio : null)
@@ -5599,12 +5692,17 @@ export function SessionList(props: {
             if (event.propertyName === 'grid-template-rows') measureTick()
         }
         container.addEventListener('transitionend', handleTransitionEnd)
+        // Content-relative position doesn't change on scroll, but visibility
+        // does — scrolling the open row into or out of view must re-run the
+        // fully-visible check even when nothing else about the layout moved.
+        container.addEventListener('scroll', updateTick, { passive: true })
         return () => {
             cancelAnimationFrame(frame)
             clearTimeout(throttle)
             resizeObserver?.disconnect()
             mutationObserver?.disconnect()
             container.removeEventListener('transitionend', handleTransitionEnd)
+            container.removeEventListener('scroll', updateTick)
         }
     }, [selectedSessionId])
 
@@ -6587,7 +6685,6 @@ export function SessionList(props: {
                 <span
                     className="session-list-open-tick"
                     style={{ top: `${openSessionTickRatio * 100}%` }}
-                    title={t('sessions.openTick.tooltip')}
                     aria-hidden="true"
                 />
             ) : null}

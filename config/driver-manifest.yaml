@@ -2291,6 +2291,91 @@ layers:
     sentinel: ACK_BLOCKED_TOOL_NAME
     sentinel_path: cli/src/modules/ackBlocked/ackBlockedMcp.ts
 
+  # 2026-12-21/22 tiann/hapi#2730 amendment (heavygee/hapi#386, operator remit
+  # via Overseer) — the sidebar's "Blocked" affordance becomes an opt-in INDEX
+  # of lightweight references, not a container sessions relocate into. Off by
+  # default (`blockedSectionEnabled`, owner-level hub setting): with it off, a
+  # blocked session carries no sidebar chrome beyond its own row — no section,
+  # no jump pill, no menu lens filtering anything out. With it on, the index
+  # only points at a session's one real row, which never moves out of its
+  # group/project/pin — including a globally pinned blocker, which the old
+  # #1717 relocation model excluded to avoid a double render; a reference is
+  # not a render, so it is included here too. `blockedOnlyActive =
+  # blockedSectionEnabled && showBlockedOnly` gates every filtering read site
+  # directly (not just a reset effect), so the list cannot stay narrowed for
+  # even one render after the setting flips off. Keyboard-unpin of a blocked
+  # folded member reveals through its leader like any other member (removed a
+  # leftover `!targetIsBlocked` exception, stale since `renderGroupMembers`
+  # dropped its own blocked-exclusion under this same amendment).
+  # THIN UNION, not a history merge of the fat PR branch (190+ commits of
+  # absorb/cold-review unrelated to this feature): cut as a single diff
+  # between #386's own fork-main merge-base (8464530d6) and its tip (b305b7da1
+  # at cut time), applied against live soup content directly. `rg
+  # blockedSectionIds` (the old exclusion-set artifact) is 0 hits, including
+  # one dead, pre-existing soup declaration this cut found and removed.
+  # Grafted around soup's independent evolution rather than reverting it:
+  # driver/2966-blocker-resolution's `resolvedHintCount` / resolved-hint
+  # banner / `session-resolved-hint-chip` all preserved — only the Blocked
+  # section's own reference-row render (relocation-era SessionItem +
+  # renderGroupMembers -> lightweight BlockedReferenceRow) was replaced.
+  # Upstream #238's row-shell/control split (rail on the outer
+  # `[data-session-row-id]` shell, not the inner `[data-session-id]` control)
+  # predates this fork branch; only test assertions were adapted to it, not
+  # the split itself. A collapsed directory group's attention dot (the only
+  # blocked/pending signal when the index is off) is new to soup's richer
+  # `ProjectGroupHeader` (added `hasAttention`/`hasUnread` props) rather than
+  # reverting to this fork's older, simpler `ProjectGroupRow`.
+  # Multiple silent duplicate-declaration artifacts from 3-way patch context
+  # drift (not real conflicts — unmatched context, both sides emitted) found
+  # and resolved by diffing against soup's actual pre-existing content, not
+  # by trusting the absence of conflict markers: blockedSectionCollapsed /
+  # pendingBlockedScrollId, blockedSessions / blockedCount / blockedAlerting /
+  # blockedSectionSessions (also reverted an unneeded unpinnedMachineSessions
+  # split, now dead), showBlockedOnly, and one duplicate test case each in
+  # hub's hubSettings.test.ts and web's SessionList.machine-filter.test.tsx.
+  # ORDER MATTERS: composes AFTER driver/2888-ack-blocked (comment there cross-
+  # references this layer by name).
+  # Verified: typecheck clean (cli/web/hub/relay/shared). hub 4122/4122;
+  # shared 1013/1013; web targeted (SessionList blocked/quick-unpin/machine-
+  # filter/unread-visibility/groups/alert/directory-action/blockerResolution,
+  # sessionAttention, test.ts) 503/503; full web suite 6456/6459 (+2 expected-
+  # fail, +1 unrelated flake, shiki-loader tokenization under parallel load,
+  # passes in isolation — zero related failures). Trial-merge onto live soup
+  # tip 0d74ee052 (`git merge-tree --write-tree`): exit 0, clean. Silent-
+  # revert symbol check (renderGroupMembers/getGroupRowProps bodies, not just
+  # grep counts) confirms soup's own blocked-exclusion there was replaced by
+  # this amendment's no-exclusion contract, not reverted by it.
+  # Worktree: ~/coding/hapi/worktrees/blocked-reference-index (fork PR #386,
+  #           tip at cut time b305b7da1), ~/coding/hapi/worktrees/blocked-
+  #           reference-index-soup (this thin layer).
+  # 2026-12-23: layer TEMPORARILY DISABLED for one remat — the rail-mark absorb.
+  #
+  # Not parked, not dropped, and the distinction matters. tiann/hapi#3049 landed
+  # as 01510db5f and fork main was one commit behind it, which made the rebuild
+  # refuse outright (hapi-driver-rebuild.sh requires fork main current with
+  # upstream before it resolves the manifest base). Satisfying that precondition
+  # puts the rail mark into the compose base by definition, because the base IS
+  # fork origin/main (:216). So the absorb became a prerequisite of ANY compose,
+  # not a rider on this one.
+  #
+  # That absorb rewrites web/src/components/SessionList.tsx — which this layer's
+  # thin cut (219fdad4a) also modifies, taken against the PRE-absorb file. A thin
+  # cut composed over a rewritten file does not fail loudly; it wins quietly.
+  # That is the 2026-12-17 thin-retip revert class, and the orchestrator
+  # (/sessions/c89dc806) authorised the absorb on the explicit condition that
+  # this layer NOT compose in the same remat.
+  #
+  # There is no absorb-only mode: the rebuild composes every manifest layer, and
+  # the production guard blocks hand-merging into driver/integration (#962). So a
+  # one-remat disable is the only route that honours that condition.
+  #
+  # RE-ENABLE after the feature peer re-thins onto the post-absorb tip and
+  # merge-tree is independently re-verified clean. The 219fdad4a cut is stale by
+  # construction once the absorb lands — it is being replaced, not shelved.
+  # - branch: driver/blocked-reference-index-2730
+  #   sentinel: blockedSectionEnabled
+  #   sentinel_path: shared/src/apiTypes.ts
+
   # 2026-11-26 blocked-signal census — nothing notifies a session when its blocker
   # clears. THIS LAYER IS NOT THAT FIX, and the distinction is the point: measured
   # before composing, its 7 commits touch ZERO product files (hub/web/cli/shared/
@@ -2782,3 +2867,64 @@ layers:
   - branch: driver/grouping-parity-test
     sentinel: folds members under their leader and opens them on request
     sentinel_path: web/src/components/SessionList.groups.test.tsx
+
+  # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
+  # Operator-reported as "broken / not present"; it was in the DOM the whole
+  # time, as an UNSTYLED <span>.
+  #
+  # Read the DROPPED note at ~line 1550 with this entry. That drop was correct
+  # when made: upstream merged the feature as tiann/hapi#1733 (ac54c76a7,
+  # 2026-11-19), so carrying our own layer would have been redundant. What the
+  # drop could not anticipate is that upstream REMOVED it nine days later in
+  # a6f8639ad (#2643), replacing the rail mark with a highlight on the open
+  # session's row. Only the index.css half of that removal landed in the soup —
+  # the JSX, the locale key and the 215-line test all survived — so the fork was
+  # left holding three quarters of a feature and no way to see it.
+  #
+  # THE GENERAL LESSON, worth more than this layer: "upstream merged it" is a
+  # safe reason to drop a layer only for as long as upstream keeps it. Dropping
+  # on merge leaves nothing watching for a later removal, and a partial removal
+  # is silent in both directions.
+  #
+  # Deliberately keeps upstream's replacement too. They are not substitutes:
+  # the row highlight says which VISIBLE row is open; this mark says WHERE the
+  # open session is when it is scrolled off screen.
+  #
+  # Thin: one commit on driver tip 0d74ee052, supplying only the missing CSS
+  # plus a guard. Sentinel is the CSS class in the stylesheet — the exact half
+  # that went missing, and 0 on the driver tip vs 1 in the layer.
+  # Worktree: ~/coding/hapi/worktrees/open-tick-restore
+  # Tip: a88be8997 (origin/driver/open-tick-restore)
+  #
+  # 2026-12-22: layer DISABLED — upstream merged the complete, corrected feature
+  # as 01510db5f (#3049), which supersedes this layer on both halves.
+  #
+  # Dropping this one is safe in a way the #1733 drop was not, and the reason is
+  # the whole point: this layer NEVER COMPOSED. `git show 0d74ee052:web/src/index.css`
+  # has no `.session-list-open-tick` rule at all, so the soup has been serving the
+  # invisible tick throughout. There is therefore no window in which disabling it
+  # loses something — we go from "no rule" straight to upstream's rule.
+  #
+  # It is also actively WORSE than upstream's version, which is the part that would
+  # have bitten a later absorb. This layer restored the rule VERBATIM from a6f8639ad,
+  # including `pointer-events: auto`; upstream's review found that the mark then
+  # swallows clicks and drags meant for the native scrollbar underneath it, and
+  # shipped `pointer-events: none`. Had this layer been composed ON TOP of an absorb
+  # carrying 01510db5f, our `auto` would have won and silently reintroduced the exact
+  # bug ten review rounds removed. A layer whose content is a verbatim restore is not
+  # automatically a safe layer once upstream re-does the work properly.
+  #
+  # The tooltip is gone upstream BY DESIGN (it generated five rounds of scrollbar
+  # hit-area and font-scale edge cases), so `sessions.openTick.tooltip` no longer
+  # exists. The fork copy of sessionListOpenTickGuard.test.ts still asserts that
+  # locale key and would go red on absorb — take upstream's copy of that file
+  # wholesale, not ours: it drops the dead tooltip assertion and ADDS two we lack,
+  # `pointer-events: none` and a negative lock that the hover-hint element never
+  # returns.
+  #
+  # KEEP THE GENERAL LESSON ABOVE. It is still true, and this disposition does not
+  # refute it: the lesson says do not stop watching after upstream merges. The watch
+  # here transfers to upstream's own guard test, which travelled with the PR.
+  # - branch: driver/open-tick-restore
+  #   sentinel: session-list-open-tick
+  #   sentinel_path: web/src/index.css

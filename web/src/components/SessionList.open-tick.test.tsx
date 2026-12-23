@@ -115,18 +115,65 @@ function renderList() {
 /** jsdom has no layout engine: fake the scroll extent and the open row's box. */
 type Layout = { scrollHeight: number; rowTop: number }
 
+const STUB_CLIENT_HEIGHT = 400
+const STUB_ROW_HEIGHT = 40
+
+// Scrolled far enough that `rowTop` (a content-relative offset) always lands
+// outside the [0, STUB_CLIENT_HEIGHT] viewport window below, so these fixtures
+// exercise the off-screen case the mark exists for rather than being hidden
+// by the fully-visible check.
+const OFFSCREEN_SCROLL_TOP = 10000
+
 function stubLayout(container: HTMLElement, row: HTMLElement, layout: Layout) {
     Object.defineProperty(container, 'scrollHeight', {
         configurable: true,
         get: () => layout.scrollHeight,
     })
-    Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => 400 })
-    container.getBoundingClientRect = () => ({ top: 0, height: 400 }) as DOMRect
-    row.getBoundingClientRect = () => ({ top: layout.rowTop, height: 40 }) as DOMRect
+    Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => STUB_CLIENT_HEIGHT, set: () => {} })
+    Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => OFFSCREEN_SCROLL_TOP, set: () => {} })
+    // `bottom` is a real `DOMRect` field (computed from `top + height`) that
+    // `isSessionRowFullyVisible` reads — a plain `{top, height}` literal cast
+    // to `DOMRect` has no such field, so it must be set explicitly here or
+    // every visibility check sees `undefined <= undefined` and reads false.
+    container.getBoundingClientRect = () => ({ top: 0, bottom: STUB_CLIENT_HEIGHT, height: STUB_CLIENT_HEIGHT }) as DOMRect
+    // `contentOffsetTop = rowRect.top - containerRect.top + container.scrollTop`,
+    // so subtracting the stubbed scrollTop here keeps that derived content
+    // offset equal to `layout.rowTop` while placing the row's viewport
+    // position (what visibility checks against) far outside the viewport.
+    row.getBoundingClientRect = () => {
+        const top = layout.rowTop - OFFSCREEN_SCROLL_TOP
+        return { top, bottom: top + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT } as DOMRect
+    }
+    // The visibility check reads the title's rect, not the row's — mirror it
+    // to the row by default so these fixtures behave as before. Tests that
+    // specifically exercise the clipped-padding case override this after
+    // calling stubLayout.
+    const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]')
+    if (title) {
+        title.getBoundingClientRect = () => row.getBoundingClientRect()
+    }
 }
 
+/** Matches `ASSUMED_MIN_THUMB_PX` in SessionList.tsx. */
+const ASSUMED_MIN_THUMB_PX = 20
+
+/**
+ * Mirrors `computeOpenSessionTickRatio`: the rail's travel is
+ * `scrollHeight - clientHeight` (the same range a scrollbar thumb moves
+ * across), not the full `scrollHeight`. That scroll ratio is then projected
+ * onto where a thumb's CENTER would sit — inset by half an assumed thumb
+ * height from each rail edge, since the thumb itself has height and its
+ * center can't reach the literal edges.
+ */
 function expectedTop(layout: Layout): string {
-    return `${((layout.rowTop + 20) / layout.scrollHeight) * 100}%`
+    const centeredScrollTop = layout.rowTop + STUB_ROW_HEIGHT / 2 - STUB_CLIENT_HEIGHT / 2
+    const scrollRange = layout.scrollHeight - STUB_CLIENT_HEIGHT
+    const scrollRatio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
+    const proportionalThumbHeight = (STUB_CLIENT_HEIGHT * STUB_CLIENT_HEIGHT) / layout.scrollHeight
+    const thumbHeight = Math.min(STUB_CLIENT_HEIGHT, Math.max(ASSUMED_MIN_THUMB_PX, proportionalThumbHeight))
+    const thumbTravel = STUB_CLIENT_HEIGHT - thumbHeight
+    const thumbCenterPx = thumbHeight / 2 + scrollRatio * thumbTravel
+    return `${(thumbCenterPx / STUB_CLIENT_HEIGHT) * 100}%`
 }
 
 /** Longer than TICK_RECOMPUTE_THROTTLE_MS so a throttled recompute has landed. */
@@ -209,6 +256,87 @@ describe('SessionList open-session scroll tick', () => {
         act(() => {
             panel.removeAttribute('data-open')
         })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+    })
+
+    it('hides the tick while the open row is fully visible, and shows it again once scrolled off (#2639 ambiguity)', async () => {
+        renderList()
+        const { container, row } = listParts()
+
+        const layout: Layout = { scrollHeight: 1000, rowTop: 300 }
+        stubLayout(container, row, layout)
+        resize(container)
+        await flushTick()
+        expect(tickTop()).toBe(expectedTop(layout))
+
+        // The row scrolls into view: its own highlight already marks it as
+        // current, so the detached rail mark would only risk sitting beside
+        // a different row — the exact ambiguity #2639 reported.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => layout.rowTop, set: () => {} })
+        row.getBoundingClientRect = () => ({ top: 0, bottom: STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+
+        // Scrolling back away brings it off screen again.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => OFFSCREEN_SCROLL_TOP, set: () => {} })
+        row.getBoundingClientRect = () => {
+            const top = layout.rowTop - OFFSCREEN_SCROLL_TOP
+            return { top, bottom: top + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT } as DOMRect
+        }
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(tickTop()).toBe(expectedTop(layout))
+    })
+
+    it('keeps the tick visible when a pinned project header covers the open row, and hides it once clear (#2639 ambiguity)', async () => {
+        renderList()
+        const { container, row } = listParts()
+        const header = container.querySelector<HTMLElement>('.sticky')
+        expect(header).toBeTruthy()
+
+        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
+
+        // The row is geometrically inside the viewport (would read as fully
+        // visible on its own), but the project header is pinned at the
+        // container's top edge and its bottom edge still overlaps the row —
+        // the header, not the row, is what the user actually sees there.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => 0, set: () => {} })
+        row.getBoundingClientRect = () => ({ top: 10, bottom: 10 + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        header!.getBoundingClientRect = () => ({ top: 0, bottom: 30, height: 30 }) as DOMRect
+        resize(container)
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeTruthy()
+
+        // The row moves clear of the header (still pinned) while staying
+        // inside the viewport: now it's genuinely visible, so the mark hides.
+        row.getBoundingClientRect = () => ({ top: 40, bottom: 40 + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+    })
+
+    it('hides the tick once the readable title is visible, even if the row element itself is clipped by padding', async () => {
+        renderList()
+        const { container, row } = listParts()
+        const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]')
+        expect(title).toBeTruthy()
+
+        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => 0, set: () => {} })
+        // The row element (with its own padding) pokes 10px past the
+        // container's bottom edge, but the title inside it is fully clear —
+        // the clipped pixels are padding, not anything the user reads.
+        row.getBoundingClientRect = () => ({ top: 370, bottom: 410, height: 40 }) as DOMRect
+        title!.getBoundingClientRect = () => ({ top: 378, bottom: 394, height: 16 }) as DOMRect
+        resize(container)
         await flushTick()
         expect(document.querySelector(TICK_SELECTOR)).toBeNull()
     })
