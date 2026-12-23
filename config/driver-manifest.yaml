@@ -2337,9 +2337,33 @@ layers:
   # Worktree: ~/coding/hapi/worktrees/blocked-reference-index (fork PR #386,
   #           tip at cut time b305b7da1), ~/coding/hapi/worktrees/blocked-
   #           reference-index-soup (this thin layer).
-  - branch: driver/blocked-reference-index-2730
-    sentinel: blockedSectionEnabled
-    sentinel_path: shared/src/apiTypes.ts
+  # 2026-12-23: layer TEMPORARILY DISABLED for one remat — the rail-mark absorb.
+  #
+  # Not parked, not dropped, and the distinction matters. tiann/hapi#3049 landed
+  # as 01510db5f and fork main was one commit behind it, which made the rebuild
+  # refuse outright (hapi-driver-rebuild.sh requires fork main current with
+  # upstream before it resolves the manifest base). Satisfying that precondition
+  # puts the rail mark into the compose base by definition, because the base IS
+  # fork origin/main (:216). So the absorb became a prerequisite of ANY compose,
+  # not a rider on this one.
+  #
+  # That absorb rewrites web/src/components/SessionList.tsx — which this layer's
+  # thin cut (219fdad4a) also modifies, taken against the PRE-absorb file. A thin
+  # cut composed over a rewritten file does not fail loudly; it wins quietly.
+  # That is the 2026-12-17 thin-retip revert class, and the orchestrator
+  # (/sessions/c89dc806) authorised the absorb on the explicit condition that
+  # this layer NOT compose in the same remat.
+  #
+  # There is no absorb-only mode: the rebuild composes every manifest layer, and
+  # the production guard blocks hand-merging into driver/integration (#962). So a
+  # one-remat disable is the only route that honours that condition.
+  #
+  # RE-ENABLE after the feature peer re-thins onto the post-absorb tip and
+  # merge-tree is independently re-verified clean. The 219fdad4a cut is stale by
+  # construction once the absorb lands — it is being replaced, not shelved.
+  # - branch: driver/blocked-reference-index-2730
+  #   sentinel: blockedSectionEnabled
+  #   sentinel_path: shared/src/apiTypes.ts
 
   # 2026-11-26 blocked-signal census — nothing notifies a session when its blocker
   # clears. THIS LAYER IS NOT THAT FIX, and the distinction is the point: measured
