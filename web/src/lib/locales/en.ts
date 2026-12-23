@@ -1556,6 +1556,7 @@ export default {
   'settings.general.peerSpawn.permissionMode': 'Default permission mode',
   'settings.general.peerSpawn.permissionMode.desc': 'Default permission mode for New Session and peer spawns (yolo maps to each flavor\'s auto-approve equivalent).',
   'settings.general.peerSpawn.model': 'Default models',
+  'settings.general.peerSpawn.model.desc': 'Default model id for the selected peer-spawn agent (per-flavor; blur to save).',
   'settings.general.sessionSummary.title': 'Session status summaries',
   'settings.general.sessionSummary.description': 'Choose whether supported agents emit status summaries and whether they appear in chat.',
   'settings.general.sessionSummaryContract': 'Emit status summaries',
