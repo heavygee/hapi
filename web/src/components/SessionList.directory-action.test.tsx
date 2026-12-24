@@ -1795,6 +1795,13 @@ describe('SessionList collapse behavior', () => {
         // effect already over-triggers) and this test (a real end-to-end
         // guard on the observable behavior: Pinned actually opens and the
         // real row gets scrolled to and flash-highlighted).
+        // FOR A FUTURE MAINTAINER: this dependency is currently INERT — it
+        // provably does nothing today, because the effect already re-runs
+        // on every render regardless (see the over-triggering deps above).
+        // It only becomes load-bearing if someone later memoises those
+        // other deps so the effect stops over-firing. Do not remove it for
+        // "doing nothing" without first checking whether that memoisation
+        // has happened — removing it then silently reintroduces this bug.
         const blocker = makeSession({
             id: 'pinned-blocker',
             globalPinned: true,
