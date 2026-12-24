@@ -1739,7 +1739,21 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-        expect(names).toEqual([
+
+        // UPSTREAM_DEFAULT_TOOLS is tiann/hapi's set and is correct AS WRITTEN
+        // upstream — do not add fork tools to it. FORK_ONLY_TOOLS carries the
+        // delta separately so the two never blur.
+        //
+        // *** FORK-ONLY BELOW — MUST NOT TRAVEL UPSTREAM ***
+        // `search_content` does not exist in tiann/hapi (fork-only, added
+        // d0bcac38e). Upstream's copy of this assertion omits it correctly.
+        // Pushing FORK_ONLY_TOOLS or the fork delta to tiann/hapi would be
+        // wrong there, and the leak scanner has no opinion on this file — so
+        // this comment is the only thing standing between it and an upstream
+        // branch. Verified 2026-12-24 that `search_content` is the ONLY
+        // fork-only tool: `registerTool` names diffed main vs upstream/main
+        // give fork 12, upstream 11, difference exactly one.
+        const UPSTREAM_DEFAULT_TOOLS = [
             'change_title',
             'display_image',
             'display_media',
@@ -1751,7 +1765,9 @@ describe('startHappyServer default tool budget', () => {
             'session_job',
             'session_waiting',
             'spawn_peer'
-        ])
+        ]
+        const FORK_ONLY_TOOLS = ['search_content']
+        expect(names).toEqual([...UPSTREAM_DEFAULT_TOOLS, ...FORK_ONLY_TOOLS].sort())
 
         const totalDescriptionChars = tools.tools.reduce(
             (sum, tool) => sum + (tool.description?.length ?? 0),
@@ -1761,6 +1777,17 @@ describe('startHappyServer default tool budget', () => {
         // longer description or a genuine new default tool should raise this
         // number deliberately — bump the constant in the same commit, with a
         // comment saying why — rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
+        //
+        // Split upstream's budget from the fork delta deliberately: an upstream
+        // bump of UPSTREAM_DESCRIPTION_BUDGET then merges cleanly instead of
+        // conflicting with a fork-local number, and the cost of the fork-only
+        // tool stays legible rather than hidden inside one larger constant.
+        const UPSTREAM_DESCRIPTION_BUDGET = 8200
+        // SEARCH_CONTENT_DESCRIPTION measured 583 chars; 650 leaves the same
+        // kind of small headroom the upstream budget allows itself.
+        const FORK_ONLY_DESCRIPTION_BUDGET = 650
+        expect(totalDescriptionChars).toBeLessThanOrEqual(
+            UPSTREAM_DESCRIPTION_BUDGET + FORK_ONLY_DESCRIPTION_BUDGET
+        )
     })
 })
