@@ -862,7 +862,8 @@ describe('SessionList collapse behavior', () => {
     function renderSessionList(
         sessions: SessionSummary[],
         selectedSessionId: string | null = 'session-running',
-        machineLabelsById: Record<string, string> = {}
+        machineLabelsById: Record<string, string> = {},
+        blockedSectionEnabled = false
     ) {
         return (
             <QueryClientProvider client={new QueryClient({
@@ -883,6 +884,7 @@ describe('SessionList collapse behavior', () => {
                             renderHeader={false}
                             api={null}
                             machineLabelsById={machineLabelsById}
+                            blockedSectionEnabled={blockedSectionEnabled}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -1695,7 +1697,7 @@ describe('SessionList collapse behavior', () => {
         renderWithProviders(
             <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
                 machineLabelsById={{ one: 'Mint', two: 'Teemo' }}
-                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
+                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} blockedSectionEnabled />
         )
 
         const setFilter = (enabled: boolean) => {
@@ -1741,7 +1743,7 @@ describe('SessionList collapse behavior', () => {
         })
         renderWithProviders(
             <SessionList sessions={[blocker]} selectedSessionId={null} onSelect={vi.fn()}
-                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
+                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} blockedSectionEnabled />
         )
 
         const toggleBlockedOnly = () => {
@@ -1773,6 +1775,61 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(!excluded))
     })
 
+    it('retries the blocked reveal after a filtered Pinned fold opens, via the reference row click (connector P2 cold review)', () => {
+        // Distinct from the jump-pill tests above: `jumpToNextBlocked` clears
+        // `foldedPinnedIds` itself, synchronously, in the same render that
+        // sets `pendingBlockedScrollId`. A reference row's click
+        // (`revealBlockedReference`) never clears filters itself; the fold
+        // only clears when `revealSessionContainer` runs FROM INSIDE that
+        // same effect, one render later — connector P2 flagged that this
+        // needs `foldedPinnedIds` in the effect's own dependency array or
+        // that later change is invisible to it. Honest caveat: traced with
+        // a debug dependency-diff and confirmed several of this effect's
+        // OTHER listed deps (`globalPinnedSessions`, `blockedSectionSessions`,
+        // `machineFilteredSessions`, `groups`, `runningSessions`) already get
+        // a fresh reference on every render regardless of this fix, so the
+        // effect re-runs anyway in this exact harness and this test cannot
+        // isolate the missing dependency the way the earlier `act()`-masked
+        // case could be shown to. Kept both the fix (semantically correct,
+        // matches the bot's accurate reasoning, costs nothing given the
+        // effect already over-triggers) and this test (a real end-to-end
+        // guard on the observable behavior: Pinned actually opens and the
+        // real row gets scrolled to and flash-highlighted).
+        const blocker = makeSession({
+            id: 'pinned-blocker',
+            globalPinned: true,
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            metadata: { path: '/work/hapi', name: 'Pinned blocker', flavor: 'unknown' },
+        })
+        renderWithProviders(
+            <SessionList sessions={[blocker]} selectedSessionId={null} onSelect={vi.fn()}
+                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} blockedSectionEnabled />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.keyDown(document, { key: 'Escape' })
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        // Folds Pinned under the now-active filter (`togglePinnedSection`'s
+        // `pinnedFiltering` branch) rather than the plain collapse.
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+
+        const scroll = vi.fn()
+        Element.prototype.scrollIntoView = scroll
+        fireEvent.click(screen.getByTestId('blocked-reference-row'))
+
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(scroll).toHaveBeenCalled()
+        const realRow = document.querySelector('[data-session-id="pinned-blocker"]:not([data-blocked-reference])')
+        expect(realRow).toBeInTheDocument()
+        expect(realRow?.className).toContain('ring-2')
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
     it.each([false, true])('reveals a filtered pinned blocker without changing the saved fold=%s', (collapsed) => {
         const sessions = [
             makeSession({
@@ -1792,6 +1849,7 @@ describe('SessionList collapse behavior', () => {
                 onRefresh={vi.fn()}
                 isLoading={false}
                 api={null}
+                blockedSectionEnabled
             />
         )
 
@@ -1807,19 +1865,23 @@ describe('SessionList collapse behavior', () => {
         fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
             target: { value: 'Matching' },
         })
+        // Scoped past the Blocked index's own reference row, which also
+        // matches on title text but carries no `data-session-row-id`
+        // wrapper (tiann/hapi#2730 amendment).
+        const realRow = () => document.querySelector('[data-session-row-id="global-pin-match"] [data-session-id="global-pin-match"]')
         expect(panel?.getAttribute('data-open')).toBe('true')
-        expect(screen.getByRole('button', { name: /Matching pinned task/ })).toBeInTheDocument()
+        expect(realRow()).toBeInTheDocument()
 
         fireEvent.click(header)
         expect(panel?.getAttribute('data-open')).toBeNull()
         expect(header.getAttribute('aria-expanded')).toBe('false')
         fireEvent.transitionEnd(panel!)
-        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+        expect(realRow()).toBeNull()
 
         Element.prototype.scrollIntoView = vi.fn()
         fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
         expect(header.getAttribute('aria-expanded')).toBe('true')
-        expect(document.activeElement).toBe(document.querySelector('[data-session-id="global-pin-match"]'))
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="global-pin-match"]:not([data-blocked-reference])'))
         fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
         expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
 
@@ -1828,7 +1890,7 @@ describe('SessionList collapse behavior', () => {
         })
         expect(header.getAttribute('aria-expanded')).toBe(String(!collapsed))
         fireEvent.transitionEnd(panel!)
-        expect(Boolean(screen.queryByRole('button', { name: /Matching pinned task/ }))).toBe(!collapsed)
+        expect(Boolean(realRow())).toBe(!collapsed)
         fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
         expect(panel?.getAttribute('data-open')).toBe('true')
     })
@@ -1846,7 +1908,7 @@ describe('SessionList collapse behavior', () => {
             }),
         ]
         renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
-            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} blockedSectionEnabled />)
         fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
         fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
         const header = screen.getByTitle('Pinned sessions')
@@ -1860,7 +1922,7 @@ describe('SessionList collapse behavior', () => {
         expect(header).toHaveAttribute('aria-expanded', 'false')
         expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
         expect(scroll).toHaveBeenCalled()
-        expect(document.activeElement).toBe(document.querySelector('[data-session-id="matching-blocker"]'))
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="matching-blocker"]:not([data-blocked-reference])'))
         fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
         expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
         delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
@@ -1881,7 +1943,7 @@ describe('SessionList collapse behavior', () => {
             }),
         ]
         renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
-            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} blockedSectionEnabled />)
         const header = screen.getByTitle('Pinned sessions')
         const panel = header.nextElementSibling!
         if (collapsed) {
@@ -1893,8 +1955,12 @@ describe('SessionList collapse behavior', () => {
             fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
             fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
         }
+        // Scoped past the Blocked index's own reference row, which also
+        // matches on title text but carries no `data-session-row-id`
+        // wrapper (tiann/hapi#2730 amendment).
+        const realRow = () => document.querySelector('[data-session-row-id="read-blocker"] [data-session-id="read-blocker"]')
         toggleUnread()
-        expect(screen.queryByRole('button', { name: /Read pinned blocker/ })).toBeNull()
+        expect(realRow()).toBeNull()
         fireEvent.click(header)
         fireEvent.transitionEnd(panel)
         expect(header).toHaveAttribute('aria-expanded', 'false')
@@ -1902,9 +1968,9 @@ describe('SessionList collapse behavior', () => {
         Element.prototype.scrollIntoView = scroll
         fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
         expect(header).toHaveAttribute('aria-expanded', 'true')
-        expect(screen.getByRole('button', { name: /Read pinned blocker/ })).toBeInTheDocument()
+        expect(realRow()).toBeInTheDocument()
         expect(scroll).toHaveBeenCalled()
-        expect(document.activeElement).toBe(document.querySelector('[data-session-id="read-blocker"]'))
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="read-blocker"]:not([data-blocked-reference])'))
         toggleUnread()
         expect(header).toHaveAttribute('aria-expanded', String(!collapsed))
         fireEvent.transitionEnd(panel)

@@ -5466,7 +5466,7 @@ export function SessionList(props: {
         // not just once (Blocked/Pinned were the only two destinations
         // before this, so these were never relevant here).
         collapseOverrides, filterCollapseOverrides, memberListOverrides, filterMemberListOverrides,
-        runningSectionCollapsed, filterRunningSectionCollapsed, pinnedSectionCollapsed, pinnedFiltering,
+        runningSectionCollapsed, filterRunningSectionCollapsed, pinnedSectionCollapsed, pinnedFiltering, foldedPinnedIds,
         // `revealSessionContainer` reads all of these — a target excluded
         // by the active filter at click time was absent from `groups` on
         // that render; this effect must re-run once clearing the filter
