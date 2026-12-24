@@ -421,6 +421,7 @@ ElevenLabs ConvAI today: handoff OK, readback weak, payment, no mode machine. Ta
 | `docs/operator/xr/*` | **XR only (private):** work graph + mindmap visualization epic — start at `xr/work-graph-and-visualization.md` |
 | `docs/operator-local-tooling.md` | `localdocs/`, machine indexes |
 | `docs/dogfood/*.md` | Voice evidence for upstream PR bodies |
+| [`docs/operator/session-ping-registry.md`](session-ping-registry.md) | **External systems pinging a HAPI session by ID** — ntfy topics, repo registry fields, skill docs, cron/timers. Maintain on every swap. |
 
 ---
 
@@ -549,6 +550,28 @@ Canonical correction example: `tiann/hapi#1115` comment `5204453417` (operator r
 - **If an agent still cites the ban:** Cursor may have cached the deleted rule by path — the rule file was **re-added on main with superseding text** (same filename, new policy). Reload Cursor or start a fresh session after pulling `main`.
 
 Historical investigation: `docs/plans/peer-handoff-agent-table-markdown-serialization.md`.
+
+---
+
+## Cursor retirement (2026-12-23) — session replacement procedure
+
+**Operator ruling:** Cursor is out of use until 2027-01-07. Before pinging any session to do work, check its `flavor` (`inspect_peer`); if `cursor`, replace it first — do not ping a Cursor session even transitively, because replacing *it* may surface more Cursor sessions in its own contact chain (this cascaded from 3 named sessions to 15+ in one sweep).
+
+**Procedure per session:**
+1. `inspect_peer` — confirm `flavor: cursor`. Liveness fields (`active`, `lifecycle`) are not reliable; the only trustworthy dead-seat tell is the last agent message literally reading `"Upgrade your plan to continue"`.
+2. Diff its worktree (`git status --porcelain`, unpushed commit count) **before** touching anything — multiple swaps this sweep found real uncommitted/unpushed work that a careless archive would have lost.
+3. `spawn_peer` with `agent: "claude"`, same `directory`/worktree, briefed with the reconstructed remit from its transcript.
+4. Find every **external system** that pings the old session by ID (not just other HAPI peers) and repoint it — see `docs/operator/session-ping-registry.md`, which exists specifically so this step isn't rediscovery every time.
+5. **Transfer `metadata.externalRefs` (the GitHub PR/issue "chips") from the old session to the new one, then clear the old session's.** Ownership for the nightly PR sweep (`hapi-meta-daily.sh`) is by `externalRefs`, **never by title** — rename+archive alone leaves the dead seat as the registered `role:"primary"` owner of whatever it was babysitting, and the live replacement invisible to the sweep, forever (found 2026-12-23 by the Meta PR watcher, after this exact procedure had already been run on ~9 sessions without it). `GET /api/sessions?search=<prefix>` to read `metadata.externalRefs`; `PUT /api/sessions/<full-id>/external-refs {"externalRefs":[...]}` to write (dedupe by `kind:repo:number` if the new session already self-linked something). If a transferred ref's role/owner looks wrong on inspection (e.g. a chip that was never really this session's to carry), flag it rather than silently moving it — don't assume every ref deserves a new home.
+6. Notify any **live peer sessions** that were corresponding with the old one directly — but check *their* flavor first (step 1 again); don't let the chain ping a Cursor session on the way out.
+7. Rename the old session via the Meta rename lane (`PATCH /api/sessions/<sid>` with `{name}`; no MCP tool or CLI command exists for this — see `scripts/tooling/hapi-meta-daily.sh:291`) to `SUPERSEDED (cursor) -> <successor8> · <original name>`, then `archive_peer`.
+8. **A session that already self-replaced on direct operator instruction** (check its transcript) just needs steps 5, 7. **A session whose sole function was explicitly killed by a prior operator order** (e.g. a closed/abandoned topic) gets steps 1-2, 5, 7 only — do **not** spawn a replacement that resurrects abandoned work.
+9. Archiving does **not** prevent resumption — a renamed/archived Cursor session can still be woken (by anyone who still has its ID) and push to a shared branch in parallel with its replacement. Check back after a swap for signs of this, don't assume it's final.
+10. **If a "retired" Cursor session turns out to still be a live process** (resumed, actively pushing, `lifecycle` flips back to `running`), marking it archived again does nothing — the hub row and the OS process are independent. On the same machine, identify the exact process by its unique per-session `metadata.hapiMcpUrl` port (`GET /api/sessions?search=<prefix>`, read `hapiMcpUrl`), find what's bound to that port (`ss -ltnp | grep <port>` or `lsof -i :<port>`), then confirm via `pstree -p -a <pid>` that the root process's command line contains `--existing-session-id <the-exact-session-id>` — this is unambiguous even when a replacement shares the same worktree/cwd (cwd-matching alone is **not** safe discrimination between a session and its own replacement). Only then `kill -TERM <pid>` on that root process; its children die with it. Verify via `inspect_peer` that `active`/`lifecycle` actually flipped. Cross-host (proxmox, Windows) needs the equivalent done from that host — hand off rather than guess blind over SSH.
+
+**Watch for:** a flavor-agnostic swap can be the wrong fix entirely if the *thing being replaced* has its own hard-coded Cursor dependency one layer down — e.g. a Discord bot (OpenACP family) that shells out to `cursor-agent` CLI directly via its own agent registry, independent of the HAPI session flavor. Investigate before assuming the session swap alone restores function; that class of finding goes to the operator, not a unilateral fix (especially if it involves rotating a live credential).
+
+See also: `docs/operator/session-ping-registry.md` (external pinger lookup table), `docs/operator/session-resurrection.md` (different problem — recovering a crashed session's own lost chat data, not retiring a live one).
 
 ---
 
