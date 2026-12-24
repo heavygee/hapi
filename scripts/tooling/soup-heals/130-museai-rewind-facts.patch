@@ -1,0 +1,33 @@
+# 130-museai-rewind-facts.patch
+#
+# Heal 118 added museai's native-id fields (nativeSessionIdField,
+# nativeIdDedupPolicy, etc.) after fork main's defineFlavor started requiring
+# them. A later refactor ("declare rewind facts per flavor") added three MORE
+# required fields — rewindProtocol, rewindHistoryRestore, rewindStopPreparation
+# — to every flavor spec. Heal 118 predates that refactor, so museai is now
+# missing those three too: TS2345 on every compose, same shape as heal 126
+# fixing heal 118's own gap.
+#
+# Values: 'native-rpc' / null / null — the baseline every flavor uses except
+# claude (rewindHistoryRestore: 'pending-intent') and opencode
+# (rewindStopPreparation: 'prepare-lease', rewindProtocol:
+# 'opencode-reconciled'). museai-acp never advertises `rewindToMessage` — there
+# is no rewind-related code anywhere under cli/src/museai — so it gets the
+# same no-special-handling defaults as agy/codex/cursor/dsh/gemini/grok/kimi/pi,
+# not a value copied from whichever sibling happened to be nearby.
+#
+# Anchored after heal 118's `nativeIdRecoveryFromMessages: null,` rather than
+# right after `label: 'Muse.ai',` so this heal does not shift the line heal
+# 118 itself patches — the two apply in numeric order against the same block.
+--- a/shared/src/flavors.ts
++++ b/shared/src/flavors.ts
+@@ -346,6 +346,9 @@
+     nativeChatStore: null,
+     machineScopedNativeId: false,
+     nativeIdRecoveryFromMessages: null,
++    rewindProtocol: 'native-rpc',
++    rewindHistoryRestore: null,
++    rewindStopPreparation: null,
+     supportsModelChange: false,
+     modelField: null,
+     settingsFields: [],

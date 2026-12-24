@@ -3,7 +3,13 @@
 # The repo file is the recipe; ~/.config is a generated runtime copy (not the editor of truth).
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve through symlinks: ~/.local/bin/hapi-manifest-mirror-to-config is a
+# symlink into this repo, and BASH_SOURCE[0] is the SYMLINK path when invoked by
+# the installed name. Without readlink -f, SCRIPT_DIR becomes ~/.local/bin and
+# the source below fails with "lib/hapi-manifest-path.sh: No such file or
+# directory" — the script only worked when called by its real path. Found
+# 2026-12-22 when a sanctioned remirror step could not run at all.
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=lib/hapi-manifest-path.sh
 source "$SCRIPT_DIR/lib/hapi-manifest-path.sh"
 

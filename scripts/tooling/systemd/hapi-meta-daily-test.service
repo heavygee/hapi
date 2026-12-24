@@ -1,0 +1,77 @@
+# Meta PR watcher TEST SUITE — scheduled run of hapi-meta-daily.test.sh.
+#
+# Fork-local (heavygee estate). NOT upstream. NOT Tier-1.
+# Install: sudo bash scripts/tooling/install-hapi-meta-daily-timer.sh
+#
+# WHY THIS UNIT EXISTS
+# hapi-meta-daily.test.sh is ~172 checks over the Meta watcher and, until this
+# unit, had ZERO runners. `soup-redeploy.yml` names it only in a SKIP= exclusion
+# (added for an alleged "known hang"), so the 13 failures triaged on 2026-12-11
+# were fixed into a suite that then executed nowhere. The suite's own header makes
+# the case: "the 13 cannot regress silently only because nobody is looking at all."
+#
+# THE "KNOWN HANG" WAS A TIMEOUT — BUT NOT THIS ONE. TWO INSTANCES, ONE CLASS.
+# The suite is 6-10 min CPU and 11-27 min WALL depending on fleet contention
+# (641s, 982s, 1362s, 1583s, 1593s and 1616s all observed on this host).
+#
+#   HISTORICAL (two months): a CI-side timeout in soup-redeploy plus, per the
+#   triage seat, a `timeout 60` wall-clock instrument whose result was read as a
+#   statement about the suite. That is what the SKIP= exclusion was added for.
+#
+#   PROSPECTIVE (this unit): Type=oneshot inherits DefaultTimeoutStartSec, 90s on
+#   this host, which would kill it well inside normal runtime and report failure
+#   in exactly the same misleading shape. Configured away below.
+#
+# Do not let the second displace the first in the record: there was no systemd
+# unit for this suite before 2026-12-22, so the 90s default cannot be what made
+# the historical label survive. Same class — a timeout read as a hang — different
+# instance. The class is the reusable part.
+#
+# If this unit ever reports a timeout, compare elapsed against the figures above
+# BEFORE calling it a hang again.
+#
+# IT DOES NOT TOUCH PRODUCTION
+# The suite mocks gh, curl, the classifier batch and ping (see its header), so it
+# sends no peer pings and makes no GitHub calls. It deliberately does NOT take
+# /home/heavygee/.local/state/hapi/meta-daily.lock: holding that for up to 27
+# minutes would block the real hourly watcher. It takes its own lock instead, so
+# two test runs cannot overlap while the production job stays free to run.
+
+[Unit]
+Description=HAPI Meta PR watcher test suite (~172 checks; 11-27min wall)
+Documentation=file:///home/heavygee/coding/hapi/docs/plans/2026-12-11-meta-daily-13-failures-triage.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/home/heavygee/coding/hapi/scripts/tooling/hapi-meta-daily.test.sh
+
+[Service]
+Type=oneshot
+User=heavygee
+Group=heavygee
+# CPU-heavy and contends with the fleet; the suite's own timings degrade badly
+# under load. Keep it firmly out of the way of live agents.
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+Environment=HOME=/home/heavygee
+Environment=USER=heavygee
+Environment=PATH=/home/heavygee/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NO_COLOR=1
+Environment=CLICOLOR=0
+WorkingDirectory=/home/heavygee/coding/hapi
+ExecStartPre=/usr/bin/mkdir -p /home/heavygee/.local/state/hapi
+# Own lock — NOT meta-daily.lock. -n: if a prior test run is somehow still going,
+# skip rather than queue a second 27-minute job behind it.
+ExecStart=/usr/bin/flock -n /home/heavygee/.local/state/hapi/meta-daily-test.lock \
+    /home/heavygee/coding/hapi/scripts/tooling/hapi-meta-daily.test.sh
+# A suite nobody reads is the gap this unit was created to close, so leave a
+# durable result behind rather than only a journal entry. $SERVICE_RESULT and
+# $EXIT_STATUS are set by systemd for ExecStopPost.
+ExecStopPost=/bin/sh -c 'printf "%s result=%s exit=%s\n" "$(date -Is)" "$${SERVICE_RESULT:-?}" "$${EXIT_STATUS:-?}" >> /home/heavygee/.local/state/hapi/meta-daily-test.last'
+# Generous on purpose — see "THE KNOWN HANG IS ALMOST CERTAINLY A TIMEOUT" above.
+# 45min is ~1.7x the slowest observed wall time, leaving headroom for a loaded
+# fleet without letting a genuine hang sit forever.
+TimeoutStartSec=45min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hapi-meta-daily-test

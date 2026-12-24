@@ -626,6 +626,19 @@ if [[ -f "$DEPENDENCY_CHECK" ]]; then
     fi
 fi
 
+# #402: spawnPeer.ts auto-merge drops origin/main's cross-host path helpers on
+# every remat. Survival currently depends on driver/402-soup-spawn-path being
+# last. Assert the helper in the composed tree BEFORE promote so a reorder or
+# a later spawnPeer layer cannot ship the silent regression. Always — not only
+# --verify. Layer sentinel + required-surface still run post-promote on --verify.
+SPAWN_PATH_CHECK="$PRIMARY/scripts/tooling/hapi-402-spawn-path-promote-check.sh"
+if [[ -f "$SPAWN_PATH_CHECK" ]]; then
+    echo "Checking #402 cross-host spawn-peer path helper in composed tree..."
+    if ! bash "$SPAWN_PATH_CHECK" "$REMAT"; then
+        heal_fail "#402 isCrossPlatformAbsolutePath missing from composed spawnPeer.ts"
+    fi
+fi
+
 WIP_SHA="$(git -C "$REMAT" rev-parse HEAD)"
 echo "Promoting live tip $DRIVER_BRANCH → ${WIP_SHA:0:12} (layers+heals OK)..."
 driver_remat_promote "$DRIVER" "$DRIVER_BRANCH" "$WIP_SHA"
@@ -716,7 +729,21 @@ remat_rollback_live_tip() {
         # and against the current WIP, where it correctly returns 0.
         local _seat_work=0
         if [[ -n "${PREV_TIP:-}" ]]; then
-            _seat_work="$(git -C "$REMAT" log --no-merges --format='%s' "${PREV_TIP}..HEAD" \
+            # 2026-12-23: --no-merges REMOVED. It excluded exactly the case this
+            # guard exists to protect. A hand-resolved conflict IS a merge commit,
+            # so the absorb of tiann/hapi#3049 (two parents, subject
+            # "merge(soup): absorb ...") scored _seat_work=0 and would have been
+            # hard-reset away — an hour of ten-hunk resolution destroyed by the
+            # check written to save it. The "two commits this reset destroyed"
+            # cited above were both NON-merge commits, which is why the gap never
+            # showed: the guard was only ever exercised on the cases it handled.
+            # Dropping the filter is safe because the SUBJECT PREFIX is already the
+            # discriminator. The rebuild's own automatic layer merges carry git's
+            # default subjects ("Merge branch 'driver/x' into driver/integration-wip",
+            # "Merge remote-tracking branch 'origin/main'"), none of which match
+            # ^(merge|fix|chore)\(soup\). Verified on the live WIP: 1 with the
+            # filter removed, 0 with it present.
+            _seat_work="$(git -C "$REMAT" log --format='%s' "${PREV_TIP}..HEAD" \
                     --not origin/main 2>/dev/null \
                 | grep -vE 'apply heal' \
                 | grep -cE '^(merge|fix|chore)\(soup\)' || true)"

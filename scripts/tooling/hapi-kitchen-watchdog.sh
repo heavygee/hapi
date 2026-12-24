@@ -236,10 +236,30 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 1
 fi
 
+# A ping IS the wake: hapi-ping-peer resumes an inactive session via the runner
+# (POST /sessions/:id/resume), polls until active, then POSTs the message — so
+# delivery is what turns a dirty kitchen into an agent actually working it.
+# That makes a silent send failure the worst bug this script can have.
+#
+# It had one. The first form passed `--delivery-mode auto`, which the BASH
+# WRAPPER does not accept (`hapi-ping-peer: unexpected arg: auto`, exit 2) — the
+# flag belongs to MCP ping_peer / `hapi ping-peer`, not to this wrapper. With
+# `>/dev/null 2>&1` on both forms, that failure was invisible: every fire looked
+# successful, and the only thing still reaching the owner was the positional
+# fallback. Verified 2026-12-21: form 1 exit 2 every time, form 2 exit 0
+# "OK - delivered".
+#
+# So: use the form the wrapper actually supports, and let a failure be LOUD.
+# A watchdog whose notification silently no-ops is worse than no watchdog,
+# because the quiet is read as "nothing to report".
 send_ping() {
-    local target="$1" body="$2"
-    printf '%s' "$body" | hapi-ping-peer "$target" --message-file - --delivery-mode auto >/dev/null 2>&1 \
-        || hapi-ping-peer "$target" "$body" >/dev/null 2>&1
+    local target="$1" body="$2" err=""
+    if err="$(printf '%s' "$body" | hapi-ping-peer "$target" --message-file - 2>&1)"; then
+        return 0
+    fi
+    echo "kitchen-watchdog: FAILED to ping $target — kitchen is dirty and nobody was told." >&2
+    printf '%s\n' "$err" | tail -3 | sed 's/^/kitchen-watchdog:   /' >&2
+    return 1
 }
 
 if command -v hapi-ping-peer >/dev/null 2>&1; then

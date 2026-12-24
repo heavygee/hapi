@@ -238,6 +238,69 @@ Fork `main` = **`upstream/main` + utensils + finished fork product**. After upst
 
 ---
 
+## ALWAYS ABSORB THE GROWTH — run what you are sending upstream
+
+**Operator rule (2026-12-21, standing): we must always absorb the growth. We have to be using the
+stuff we are sending upstream, locally.** A PR that keeps developing while the fleet serves an
+older cut of the same work is a dogfood failure, not a timing detail.
+
+### The case that produced the rule
+
+`web/src/routes/settings/github.tsx`, the GitHub credential settings page:
+
+```
+a58355e21  17 Dec  HeavyGee  199 lines   <- the cut composed into the soup
+78b87c5e7  20 Dec            199 lines   <- soup tip 3 days later, STILL that cut
+d618dfdec  20 Dec  HeavyGee  506 lines   <- #2973 squash-merged upstream
+```
+
+**Same author on both — us.** The page grew 199 -> 506 lines on the PR branch across three days of
+review: `expectedRevision` capture so a paused mutation cannot send a token the owner edited after
+confirming, offline-paused-mutation handling, the non-owner state, cleartext-origin checks. All of
+that hardening landed on the branch *after* the soup took its copy, so the fleet ran the draft while
+the reviewed version went upstream. The hub half did the same thing (321 -> 1002 lines).
+
+### Why nothing caught it
+
+**Being merely BEHIND never conflicts.** A stale layer merges cleanly every night; there is no
+error, no marker, no gate. The soup only complains when two sides *disagree*, not when one side is
+an old copy of the other.
+
+The specific mechanism: **work can enter the soup as a PASSENGER on another layer's history.**
+`a58355e21` is reachable from `driver/384-bridge-2891`, `driver/2966-blocker-resolution` and
+`driver/session-canonical-project-key` — not because any of them is the credential page's PR
+branch, but because each was cut from a soup tip that already contained it. No manifest entry ever
+pointed at the credential work, so no remat re-merged its branch, so its growth was invisible.
+
+Branch-tracked layers do NOT have this problem: measured 2026-12-21, only 3 of 93 resolvable layers
+had uncomposed commits and two of those by a single commit. **The manifest works. The gap is work
+that is in the soup without a manifest entry of its own.**
+
+### The rule
+
+- **Every piece of fork work that is in the soup AND has an open PR gets a `- branch:` entry
+  pointing at that PR's head branch.** Then remat re-merges it nightly and review hardening reaches
+  the fleet automatically.
+- A thin cut "onto the live tip as additions" decouples the soup from the PR branch. If you re-thin,
+  the manifest entry must still track the branch that keeps moving.
+- Measured 2026-12-21: **22 of 30 open fork PRs had no manifest entry.** Not all of them belong in
+  the soup (upstream-staging and docs-only PRs do not), but each one that *is* being served needs an
+  entry or it can go stale the same way.
+
+### Measuring it
+
+Count commits on a layer branch that the serving tip does not carry:
+
+```bash
+TIP=$(git rev-parse driver/integration)
+git rev-list --count "$TIP..origin/<branch>"      # >0 means growth is not being served
+```
+
+**Beware the probe that conflates two populations.** That count mixes *partly-composed-and-grown*
+(the real failure) with *never-composed-at-all* (an old branch nobody adopted). Separating them
+needs a content test, not an ancestry count — and an upstream squash merge rewrites the commit, so
+ancestry against the PR branch will not match after it lands.
+
 ## Excision registry — dropping a layer does not remove the code
 
 **A dropped manifest layer does NOT remove code that other layers happen to re-carry.**
