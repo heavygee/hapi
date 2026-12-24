@@ -1783,8 +1783,29 @@ describe('startHappyServer default tool budget', () => {
         // conflicting with a fork-local number, and the cost of the fork-only
         // tool stays legible rather than hidden inside one larger constant.
         const UPSTREAM_DESCRIPTION_BUDGET = 8200
-        // SEARCH_CONTENT_DESCRIPTION measured 583 chars; 650 leaves the same
-        // kind of small headroom the upstream budget allows itself.
+        // MEASURED 2026-12-24 (dated deliberately — see below): the live total
+        // is 8655 against the 8850 these two constants allow, so the real margin
+        // is 195 chars, roughly one sentence. Budget accordingly.
+        //
+        //   8655  measured total
+        //  - 583  SEARCH_CONTENT_DESCRIPTION (the fork-only delta)
+        //  =8072  the SHARED set — i.e. upstream's own current cost
+        //
+        // Upstream's comment above says "Measured 7924 at time of writing" and is
+        // STALE by 148 chars. Confirmed by diffing the implementation: the only
+        // fork/upstream differences are the searchContent import and the
+        // fork-only description itself, so every shared description is
+        // byte-identical. Upstream grew; the fork did not diverge.
+        //
+        // THEREFORE DO NOT RAISE THIS CONSTANT TO BUY MARGIN. The tightness is
+        // upstream's — 8072 of its own 8200 — and absorbing that into the fork
+        // bucket would mislabel upstream's drift as fork cost, which is exactly
+        // the blurring this split exists to prevent. 650 is sized to the 583 it
+        // actually covers. If the gate needs headroom, UPSTREAM_DESCRIPTION_BUDGET
+        // is the number that should move, and that is an upstream conversation.
+        //
+        // The dates are the point: "at time of writing" with no date cannot tell
+        // you it has gone stale. This one can.
         const FORK_ONLY_DESCRIPTION_BUDGET = 650
         expect(totalDescriptionChars).toBeLessThanOrEqual(
             UPSTREAM_DESCRIPTION_BUDGET + FORK_ONLY_DESCRIPTION_BUDGET
