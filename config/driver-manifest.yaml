@@ -281,8 +281,24 @@ layers:
   # `isScratchlistParking` (a live, unrelated feature from another layer)
   # added back so it survives the merge; `useMarkGardenSeenFromChat` stays
   # dropped, per this layer's own earlier commit superseding it with real
-  # inbox wiring. Gates re-run clean: typecheck x3, web vitest 1456/1456,
-  # Garden suite 57/57. Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
+  # inbox wiring.
+  #
+  # One-file fix still wasn't enough: the live tip has 7 occurrences of
+  # isScratchlistParking, this branch had 1 (just the declaration). Per
+  # Meta's merge-tree re-check, grafted SessionChat.tsx onto the LIVE file
+  # instead of patching declarations into this branch's old copy — took
+  # driver/integration's SessionChat.tsx verbatim and removed exactly the
+  # two Garden-superseded lines (useMarkGardenSeenFromChat import + call),
+  # diffed after to confirm those two lines are the only difference. Tip
+  # 91a82d836.
+  #
+  # Standalone typecheck/test of this isolated branch now shows SessionChat.tsx
+  # (and its 2 sibling test files, and router.tsx's prop type for it) failing —
+  # EXPECTED, not a regression: the live file imports dozens of other layers'
+  # modules that don't exist in this isolated checkout. Garden's own suite
+  # (57/57, unaffected) is this layer's actual verification scope; full web
+  # vitest is 1420/1420 passing + exactly those 2 known-cause failures.
+  # Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
   - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
