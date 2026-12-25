@@ -192,7 +192,8 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         followUpDefault: 'queue',
         agentTitlePolicy: 'name_once',
         peerSpawnDefaults: { agent: 'claude' },
-        sessionStartTimeoutMs: 60_000
+        sessionStartTimeoutMs: 60_000,
+        blockedSectionEnabled: true
     }
 
     it('rejects an empty patch', () => {

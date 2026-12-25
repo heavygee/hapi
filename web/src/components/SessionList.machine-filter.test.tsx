@@ -80,7 +80,8 @@ function renderSessionList(
     sessions: SessionSummary[],
     apiOrMachinesById?: ApiClient | null | Record<string, Machine>,
     onRefresh: () => Promise<unknown> | void = vi.fn(),
-    machinesByIdParam?: Record<string, Machine>
+    machinesByIdParam?: Record<string, Machine>,
+    blockedSectionEnabled = false
 ) {
     const isApiClient = Boolean(
         apiOrMachinesById &&
@@ -104,6 +105,7 @@ function renderSessionList(
             api={api}
             machineLabelsById={{ 'machine-1': 'Mint', 'machine-2': 'Teemo' }}
             machinesById={machinesById}
+            blockedSectionEnabled={blockedSectionEnabled}
         />
     )
 }
@@ -358,7 +360,7 @@ describe('SessionList machine filter', () => {
     })
 
     it('combines session and machine options in the mobile filter menu', () => {
-        renderSessionList(multiMachineSessions)
+        renderSessionList(multiMachineSessions, undefined, undefined, undefined, true)
 
         const mobileTrigger = screen.getAllByRole('button', { name: 'Sort and filter' })
             .find((button) => !button.closest('[inert]'))
@@ -395,7 +397,7 @@ describe('SessionList session filter menu', () => {
     it('lists unread, date, active, working, scratchlist, and blocked and closes when clicking outside', () => {
         renderSessionList([
             makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
-        ])
+        ], undefined, undefined, undefined, true)
 
         fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
 
@@ -578,7 +580,7 @@ describe('SessionList session filter menu', () => {
                 metadata: { path: '/work/blocked', name: 'Blocked session' }
             }),
             makeSession({ id: 'fine-one', metadata: { path: '/work/fine', name: 'Fine session' } })
-        ])
+        ], undefined, undefined, undefined, true)
 
         fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
@@ -609,7 +611,7 @@ describe('SessionList session filter menu', () => {
                 thinking: true,
                 metadata: { path: '/work/working-fine', name: 'Working fine session' }
             })
-        ])
+        ], undefined, undefined, undefined, true)
 
         fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))

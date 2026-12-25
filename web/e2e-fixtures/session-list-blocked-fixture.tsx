@@ -167,6 +167,7 @@ function Fixture() {
                 onRefresh={() => {}}
                 isLoading={false}
                 api={null}
+                blockedSectionEnabled
             />
         </div>
     )
