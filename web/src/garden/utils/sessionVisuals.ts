@@ -1,6 +1,6 @@
 import type { SessionSummary } from '@/types/api'
 
-export const GARDEN_BUILD = 'r3f-v13'
+export const GARDEN_BUILD = 'r3f-v14-hands-inbox'
 
 /** Max orbs in the garden (Quest performance budget). */
 export const GARDEN_VISIBLE_CAP = 25
