@@ -298,6 +298,19 @@ layers:
   # modules that don't exist in this isolated checkout. Garden's own suite
   # (57/57, unaffected) is this layer's actual verification scope; full web
   # vitest is 1420/1420 passing + exactly those 2 known-cause failures.
+  #
+  # Tip 37f9d7cde — the ONE remaining merge-tree conflict (SessionChat.tsx
+  # content, above) is resolved for good via Meta's `rerere` replay. The
+  # second conflict (modify/delete on gardenSeenAttention.test.ts) was a
+  # pipeline deadlock, not a content question: driver_remat_prepare resets
+  # the WIP every run so a hand resolution never survives, rerere can't
+  # record modify/delete at all, and heals run after layer merges so they
+  # never fire when a merge aborts. Fix per Meta: stopped deleting that one
+  # test file IN the layer (the util/store deletions it tests stay deleted);
+  # Meta adds a soup heal to delete it post-merge, where persistence across
+  # recomposes actually works. Transient on this branch by construction —
+  # that one test fails standalone (imports a module this same layer
+  # deletes) until the heal lands; Garden's real suite is still 57/57.
   # Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
   - branch: driver/garden-route
 
