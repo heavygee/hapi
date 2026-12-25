@@ -1,135 +1,79 @@
 import { useEffect, useRef, useState } from 'react'
-import { useXR } from '@react-three/xr'
 import type { SessionSummary } from '@/types/api'
-import { getGardenSeen, markGardenSeen } from '@/garden/store/gardenSeenStore'
+import type { GardenInboxItem } from '@/garden/api/overseerInbox'
 import {
-    attentionReasonForSession,
-    sessionNeedsGardenAttention,
-} from '@/garden/utils/gardenSeenAttention'
-import {
-    createAttentionRecord,
-    detectAttentionEvents,
-    pickAttentionReason,
-    shouldClearAttention,
-    shouldPingSession,
-    sessionAttentionSnapshot,
-    type AttentionRecord,
-    type SessionAttentionSnapshot,
-} from '@/garden/utils/gardenAttentionEvents'
+    detectNewInboxItemIds,
+    groupInboxItemsBySession,
+    pickPrimaryInboxItem,
+} from '@/garden/utils/gardenInboxAttention'
 
-export function useGardenAttention(sessions: SessionSummary[], focusedId: string | null): {
+/**
+ * Attention sourced from the real, DB-backed Overseer Inbox (category + fleet
+ * priority rank), not a Garden-local guess from raw session fields — see
+ * docs/plans/2026-12-25 design memo. Resolving a session clears it by acting on
+ * the inbox item (see `useGardenInboxItems`), not by a local "seen" heuristic.
+ */
+export function useGardenAttention(
+    sessions: SessionSummary[],
+    inboxItems: readonly GardenInboxItem[],
+    focusedId: string | null,
+): {
     attentionIds: ReadonlySet<string>
     attentionCueTokens: Readonly<Record<string, number>>
+    primaryItemBySessionId: ReadonlyMap<string, GardenInboxItem>
 } {
-    const isPresenting = useXR((state) => state.session !== undefined)
-    const attentionRef = useRef<Map<string, AttentionRecord>>(new Map())
+    const seenItemIdsRef = useRef<Set<number>>(new Set())
+    const seededRef = useRef(false)
     const cueTokensRef = useRef<Record<string, number>>({})
-    const prevByIdRef = useRef<Map<string, SessionAttentionSnapshot>>(new Map())
-    const vrSeededRef = useRef(false)
     const [attentionIds, setAttentionIds] = useState<ReadonlySet<string>>(() => new Set())
     const [attentionCueTokens, setAttentionCueTokens] = useState<Readonly<Record<string, number>>>({})
-
-    const syncAttention = () => {
-        setAttentionIds(new Set(attentionRef.current.keys()))
-        setAttentionCueTokens({ ...cueTokensRef.current })
-    }
-
-    const bumpCue = (sessionId: string) => {
-        cueTokensRef.current[sessionId] = (cueTokensRef.current[sessionId] ?? 0) + 1
-    }
-
-    const markSeenAndClear = (sessionId: string, session: SessionSummary) => {
-        markGardenSeen(sessionId, session.updatedAt)
-        attentionRef.current.delete(sessionId)
-        syncAttention()
-    }
+    const [primaryItemBySessionId, setPrimaryItemBySessionId] = useState<ReadonlyMap<string, GardenInboxItem>>(
+        () => new Map(),
+    )
 
     useEffect(() => {
-        if (!isPresenting) {
-            vrSeededRef.current = false
-            attentionRef.current.clear()
-            prevByIdRef.current.clear()
-            syncAttention()
-            return
+        const sessionIds = new Set(sessions.map((session) => session.id))
+        const bySession = groupInboxItemsBySession(inboxItems)
+
+        const nextPrimary = new Map<string, GardenInboxItem>()
+        for (const [sessionId, items] of bySession) {
+            if (!sessionIds.has(sessionId)) {
+                continue
+            }
+            const primary = pickPrimaryInboxItem(items)
+            if (primary) {
+                nextPrimary.set(sessionId, primary)
+            }
         }
 
-        const prevById = prevByIdRef.current
-        const liveIds = new Set<string>()
-
-        if (!vrSeededRef.current) {
-            vrSeededRef.current = true
-            for (const session of sessions) {
-                prevById.set(session.id, sessionAttentionSnapshot(session))
-                if (
-                    shouldPingSession(session.id, focusedId)
-                    && sessionNeedsGardenAttention(session, getGardenSeen(session.id))
-                ) {
-                    attentionRef.current.set(
-                        session.id,
-                        createAttentionRecord(attentionReasonForSession(session), session.updatedAt),
-                    )
+        // First run just establishes the baseline — items already open when
+        // Garden loads are not "new arrivals" and must not burst-ping every
+        // backlogged session at once. Also never ping the session the operator
+        // is currently voice-focused on; they are already looking right at it.
+        if (seededRef.current) {
+            const newIds = new Set(detectNewInboxItemIds(seenItemIdsRef.current, inboxItems))
+            if (newIds.size > 0) {
+                for (const item of inboxItems) {
+                    if (
+                        newIds.has(item.id)
+                        && item.relatedSessionId
+                        && sessionIds.has(item.relatedSessionId)
+                        && item.relatedSessionId !== focusedId
+                    ) {
+                        cueTokensRef.current[item.relatedSessionId] =
+                            (cueTokensRef.current[item.relatedSessionId] ?? 0) + 1
+                    }
                 }
             }
-            syncAttention()
-        }
-
-        for (const session of sessions) {
-            liveIds.add(session.id)
-            const next = sessionAttentionSnapshot(session)
-            const prev = prevById.get(session.id)
-            const reasons = detectAttentionEvents(prev, next)
-
-            if (reasons.length > 0 && shouldPingSession(session.id, focusedId)) {
-                const reason = pickAttentionReason(reasons)
-                const existing = attentionRef.current.get(session.id)
-                if (!existing) {
-                    attentionRef.current.set(
-                        session.id,
-                        createAttentionRecord(reason, session.updatedAt),
-                    )
-                } else {
-                    existing.reason = reason
-                }
-                bumpCue(session.id)
-            }
-
-            const record = attentionRef.current.get(session.id)
-            if (record && shouldClearAttention(record, session)) {
-                markSeenAndClear(session.id, session)
-            }
-
-            prevById.set(session.id, next)
-        }
-
-        for (const id of prevById.keys()) {
-            if (!liveIds.has(id)) {
-                prevById.delete(id)
-                attentionRef.current.delete(id)
-            }
-        }
-
-        syncAttention()
-    }, [sessions, focusedId, isPresenting])
-
-    useEffect(() => {
-        if (!focusedId) {
-            return
-        }
-
-        const session = sessions.find((row) => row.id === focusedId)
-        const record = attentionRef.current.get(focusedId)
-        if (!session || !record || record.focusBaselineUpdatedAt !== null) {
-            return
-        }
-
-        record.focusBaselineUpdatedAt = session.updatedAt
-
-        if (shouldClearAttention(record, session)) {
-            markSeenAndClear(focusedId, session)
         } else {
-            syncAttention()
+            seededRef.current = true
         }
-    }, [focusedId, sessions])
+        seenItemIdsRef.current = new Set(inboxItems.map((item) => item.id))
 
-    return { attentionIds, attentionCueTokens }
+        setAttentionIds(new Set(nextPrimary.keys()))
+        setPrimaryItemBySessionId(nextPrimary)
+        setAttentionCueTokens({ ...cueTokensRef.current })
+    }, [sessions, inboxItems, focusedId])
+
+    return { attentionIds, attentionCueTokens, primaryItemBySessionId }
 }

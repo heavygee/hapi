@@ -11,13 +11,14 @@ import { GardenHeadRaycaster, type GardenGazeTarget } from '@/garden/components/
 import { GardenXrPresentingSync } from '@/garden/components/GardenXrPresentingSync'
 import { useGardenFocus } from '@/garden/context/GardenRuntimeContext'
 import { useGardenAttention } from '@/garden/hooks/useGardenAttention'
+import { useGardenInboxItems } from '@/garden/hooks/useGardenInboxItems'
 import { useGardenSpatialAudio } from '@/garden/hooks/useGardenSpatialAudio'
 import { filterGardenSessions, GARDEN_BUILD, layoutPosition } from '@/garden/utils/sessionVisuals'
 
 export const xrStore: XRStore = createXRStore({
     gaze: false,
-    hand: false,
-    controller: false,
+    hand: true,
+    controller: true,
     screenInput: true,
 })
 
@@ -28,7 +29,17 @@ function GardenWorld() {
     const { sessions } = useSessions(api)
     const visible = useMemo(() => filterGardenSessions(sessions), [sessions])
     const { focusedId, setFocusedId } = useGardenFocus()
-    const { attentionIds, attentionCueTokens } = useGardenAttention(visible, focusedId)
+    const { items: inboxItems, resolveInboxItem } = useGardenInboxItems()
+    const { attentionIds, attentionCueTokens, primaryItemBySessionId } = useGardenAttention(
+        visible,
+        inboxItems,
+        focusedId,
+    )
+    const handleResolveInboxItem = useCallback((itemId: number, action: Parameters<typeof resolveInboxItem>[1]) => {
+        resolveInboxItem(itemId, action).catch((error: unknown) => {
+            console.error('[Garden Inbox] Failed to record action:', error)
+        })
+    }, [resolveInboxItem])
     const [gazeTarget, setGazeTarget] = useState<GardenGazeTarget>(null)
 
     const orbHitTargets = useRef(new Map<string, THREE.Object3D>())
@@ -87,11 +98,13 @@ function GardenWorld() {
                             session={session}
                             attention={attentionIds.has(session.id)}
                             attentionCueToken={attentionCueTokens[session.id] ?? 0}
+                            inboxItem={primaryItemBySessionId.get(session.id) ?? null}
                             focused={focusedId === session.id}
                             gazeTargeted={gazeSessionId === session.id}
                             onFocus={setFocusedId}
                             onCueSound={playCueSound}
                             onHitTarget={registerOrbHitTarget}
+                            onResolveInboxItem={handleResolveInboxItem}
                         />
                     </group>
                 ))}

@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
 import { useVoiceOptional } from '@/lib/voice-context'
 import { extractLastMessageText } from '@/garden/utils/messageText'
+import { GardenInboxActions } from '@/garden/components/GardenInboxActions'
 import { GardenLiveWebPanel } from '@/garden/components/GardenLiveWebPanel'
 import { GardenYawBillboard } from '@/garden/components/GardenYawBillboard'
 import { OrbPlatonicBody } from '@/garden/components/OrbPlatonicBody'
@@ -14,6 +15,7 @@ import { VoiceReactiveRings } from '@/garden/components/VoiceReactiveRings'
 import {
     ATTENTION_COLOR,
     DWELL_SECONDS,
+    INBOX_ACTIONS_POSITION,
     ORB_HIT_RADIUS,
     ORB_LABEL_POSITION,
     SNIPPET_COMPACT_POSITION,
@@ -22,17 +24,20 @@ import {
     sessionLabel,
 } from '@/garden/utils/sessionVisuals'
 import { resolveOrbShapeKind } from '@/garden/utils/orbShapes'
+import type { GardenInboxAction, GardenInboxItem } from '@/garden/api/overseerInbox'
 import type { SessionSummary } from '@/types/api'
 
 type AgentOrbProps = {
     session: SessionSummary
     attention: boolean
     attentionCueToken: number
+    inboxItem: GardenInboxItem | null
     focused: boolean
     gazeTargeted: boolean
     onFocus: (sessionId: string) => void
     onCueSound: (worldPosition: THREE.Vector3) => void
     onHitTarget: (sessionId: string, mesh: THREE.Mesh | null) => void
+    onResolveInboxItem: (itemId: number, action: GardenInboxAction) => void
 }
 
 export function AgentOrb(props: AgentOrbProps) {
@@ -40,11 +45,13 @@ export function AgentOrb(props: AgentOrbProps) {
         session,
         attention,
         attentionCueToken,
+        inboxItem,
         focused,
         gazeTargeted,
         onFocus,
         onCueSound,
         onHitTarget,
+        onResolveInboxItem,
     } = props
     const voice = useVoiceOptional()
     const isPresenting = useXR((state) => state.session !== undefined)
@@ -80,7 +87,12 @@ export function AgentOrb(props: AgentOrbProps) {
     }, [attention, attentionCueToken, onCueSound])
 
     useFrame((_, delta) => {
-        if (targeted && !focused) {
+        // Dwell only accumulates for pure gaze targeting (3DOF fallback, no
+        // hand/controller tracked) — GardenHeadRaycaster already stops emitting
+        // gaze targets the moment a hand/controller is active, so this never
+        // double-fires alongside a deliberate pointer. Real pointer hover
+        // (mouse/controller-ray/hand-ray) is passive-info-only, no auto-commit.
+        if (gazeTargeted && !focused) {
             setDwell((value) => Math.min(1, value + delta / DWELL_SECONDS))
         } else if (!focused) {
             setDwell(0)
@@ -90,10 +102,10 @@ export function AgentOrb(props: AgentOrbProps) {
     })
 
     useEffect(() => {
-        if (dwell >= 1 && targeted) {
+        if (dwell >= 1 && gazeTargeted) {
             onFocus(session.id)
         }
-    }, [dwell, targeted, onFocus, session.id])
+    }, [dwell, gazeTargeted, onFocus, session.id])
 
     const showLiveWeb = focused && !isPresenting
 
@@ -111,6 +123,13 @@ export function AgentOrb(props: AgentOrbProps) {
                     e.stopPropagation()
                     setPointerHovered(false)
                 }}
+                onClick={(e) => {
+                    // Deliberate commit: mouse click, controller trigger-press, or
+                    // hand pinch (all synthesize a pointer "click" via @react-three/xr).
+                    // This is the only way to focus when a hand/controller is tracked.
+                    e.stopPropagation()
+                    onFocus(session.id)
+                }}
             >
                 <sphereGeometry args={[ORB_HIT_RADIUS, 16, 16]} />
             </mesh>
@@ -124,7 +143,7 @@ export function AgentOrb(props: AgentOrbProps) {
                 </mesh>
             )}
 
-            {targeted && !focused && (
+            {gazeTargeted && !focused && (
                 <mesh rotation={[Math.PI / 2, 0, 0]}>
                     <ringGeometry args={[0.64, 0.68, 32, 1, 0, Math.PI * 2 * dwell]} />
                     <meshBasicMaterial color="#7dd3fc" transparent opacity={0.85} side={THREE.DoubleSide} />
@@ -146,9 +165,16 @@ export function AgentOrb(props: AgentOrbProps) {
                 </GardenYawBillboard>
             )}
 
-            {!showLiveWeb && <OrbSnippet session={session} compact={!focused} />}
+            {!showLiveWeb && <OrbSnippet session={session} compact={!focused} inboxItem={inboxItem} />}
 
             {showLiveWeb && <GardenLiveWebPanel sessionId={session.id} />}
+
+            {focused && inboxItem && (
+                <GardenInboxActions
+                    position={INBOX_ACTIONS_POSITION}
+                    onSelect={(action) => onResolveInboxItem(inboxItem.id, action)}
+                />
+            )}
         </group>
     )
 }
@@ -179,7 +205,7 @@ function useOrbPreview(sessionId: string) {
     })
 }
 
-function OrbSnippet(props: { session: SessionSummary; compact: boolean }) {
+function OrbSnippet(props: { session: SessionSummary; compact: boolean; inboxItem: GardenInboxItem | null }) {
     const { data: preview, isLoading, isError } = useOrbPreview(props.session.id)
     const status = sessionStatus(props.session)
     const body = isError
@@ -192,6 +218,17 @@ function OrbSnippet(props: { session: SessionSummary; compact: boolean }) {
     const fontSize = props.compact ? 0.08 : 0.11
     const maxWidth = props.compact ? 1.8 : 2.5
     const limit = props.compact ? 96 : 420
+    const item = props.inboxItem
+
+    // Prefer the real Overseer Inbox's category + fleet-priority "why" string and
+    // artifact title over the raw message preview — richer, already prioritized,
+    // and the same info the /overseer console shows (not a Garden-local guess).
+    const compactText = item
+        ? `[${item.category}] ${item.title.slice(0, limit)}`
+        : `[${status}] ${body.slice(0, limit)}`
+    const focusedText = item
+        ? `${sessionLabel(props.session)}\n${item.category} · ${item.reasonForPriority ?? 'needs attention'}\n---\n${item.summary.slice(0, limit)}${item.suggestedAction ? `\nNext: ${item.suggestedAction}` : ''}`
+        : `${sessionLabel(props.session)}\nstatus: ${status}\n---\n${body.slice(0, limit)}`
 
     return (
         <GardenYawBillboard position={position}>
@@ -210,9 +247,7 @@ function OrbSnippet(props: { session: SessionSummary; compact: boolean }) {
                 maxWidth={maxWidth}
                 textAlign="left"
             >
-                {props.compact
-                    ? `[${status}] ${body.slice(0, limit)}`
-                    : `${sessionLabel(props.session)}\nstatus: ${status}\n---\n${body.slice(0, limit)}`}
+                {props.compact ? compactText : focusedText}
             </Text>
         </GardenYawBillboard>
     )

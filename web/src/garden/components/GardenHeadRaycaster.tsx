@@ -14,12 +14,14 @@ type GardenHeadRaycasterProps = {
     onGazeTarget: (target: GardenGazeTarget) => void
 }
 
-function hasActiveControllers(inputSourceStates: ReadonlyArray<{ type: string }>): boolean {
-    return inputSourceStates.some((state) => state.type === 'controller')
+/** True once a hand or controller is tracked — those rays take over targeting from gaze-dwell. */
+export function hasActivePointerInput(inputSourceStates: ReadonlyArray<{ type: string }>): boolean {
+    return inputSourceStates.some((state) => state.type === 'controller' || state.type === 'hand')
 }
 
 /**
- * 3DOF head-forward gaze ray. Disabled when XR controllers are active (future: pointer fallback).
+ * 3DOF head-forward gaze ray. Fallback only — yields to the hand/controller ray
+ * pointer (rendered by `<XR>`'s DefaultXRHand/DefaultXRController) the moment either is tracked.
  */
 export function GardenHeadRaycaster(props: GardenHeadRaycasterProps) {
     const { orbHitTargetsRef, exitHitTargetRef, onGazeTarget } = props
@@ -38,7 +40,7 @@ export function GardenHeadRaycaster(props: GardenHeadRaycasterProps) {
     }, [isPresenting, onGazeTarget])
 
     useFrame(() => {
-        if (!isPresenting || hasActiveControllers(inputSourceStates)) {
+        if (!isPresenting || hasActivePointerInput(inputSourceStates)) {
             if (lastTarget.current !== null) {
                 lastTarget.current = null
                 onGazeTarget(null)

@@ -149,7 +149,6 @@ import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { VoiceBackendSession, registerSessionStore, registerVoiceHooksStore, voiceHooks } from '@/realtime'
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
-import { useMarkGardenSeenFromChat } from '@/garden/hooks/useMarkGardenSeenFromChat'
 import { useGardenXrLauncherOptional } from '@/garden/context/GardenXrLauncherContext'
 
 type SessionModelSelection = { provider: string; modelId: string } | string | null
@@ -979,7 +978,6 @@ function SessionChatInner(props: SessionChatProps) {
     }, [allSessions, t])
     const [scratchlistMode, setScratchlistMode] = useState(false)
     const [isScratchlistParking, setIsScratchlistParking] = useState(false)
-    useMarkGardenSeenFromChat(props.session.id, props.session.updatedAt, props.messages, props.messagesVersion)
     // Mode resets across sessions implicitly: SessionChat is keyed by
     // session.id at the public-export boundary, so a session switch
     // remounts SessionChatInner from scratch and `scratchlistMode`
