@@ -303,6 +303,7 @@ describe('startHappyServer skill_lookup', () => {
             expect(ping).toHaveBeenCalledWith({
                 sessionIdPrefix: 'peer-id',
                 message: 'hello',
+                callerSessionId: 'parent-id',
                 deliveryMode,
                 wake: false,
                 authenticatedSourceSessionId: 'parent-id',
@@ -357,6 +358,7 @@ describe('startHappyServer skill_lookup', () => {
             expect(ping).toHaveBeenCalledWith({
                 sessionIdPrefix: 'peer-id',
                 message: 'take over the build',
+                callerSessionId: 'parent-id',
                 deliveryMode: undefined,
                 wake: true,
                 authenticatedSourceSessionId: 'parent-id',
@@ -2260,5 +2262,138 @@ describe('startHappyServer display_links', () => {
 
         expect(result.isError).toBe(true)
         expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+})
+
+describe('startHappyServer default tool budget', () => {
+    let client: Client | null
+    let stopServer: (() => void) | null
+
+    afterEach(async () => {
+        await client?.close()
+        stopServer?.()
+        client = null
+        stopServer = null
+    })
+
+    /**
+     * An MCP tool's schema and description are resident in every turn whether
+     * used or not — unlike a skill, which costs nothing until retrieved. This
+     * test pins the default (no `enabledTools` restriction, no GitHub PR linked,
+     * fresh session) advertised set so a future addition — ours or anyone's —
+     * bumps this deliberately, with a reviewable diff, instead of silently
+     * growing what every caller pays for on every turn.
+     *
+     * Measured via the real MCP `listTools()` response, not a source-text
+     * regex: multi-line description strings (most of these are multi-line)
+     * don't survive a naive single-line pattern, which previously undercounted
+     * this same total by roughly 10x.
+     */
+    it('does not silently grow the default advertised tool set or its description budget', async () => {
+        const sessionClient = {
+            sessionId: 'tool-budget-session',
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        // Earlier describe blocks in this file flip the module-level
+        // fetchGithubPrAwarenessEnabled mock to true and don't all reset it —
+        // pin it explicitly rather than depend on suite execution order.
+        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
+        // awarenessPollMs: 0 — no background poll race. With awareness false,
+        // link_pr stays hidden, matching a fresh session with no linked
+        // GitHub PR yet.
+        const server = await startHappyServer(sessionClient, { awarenessPollMs: 0 })
+        stopServer = server.stop
+        client = new Client({ name: 'hapi-tool-budget-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+
+        const tools = await client.listTools()
+        const names = tools.tools.map((tool) => tool.name).sort()
+
+        // UPSTREAM_DEFAULT_TOOLS is tiann/hapi's set and is correct AS WRITTEN
+        // upstream — do not add fork tools to it. FORK_ONLY_TOOLS carries the
+        // delta separately so the two never blur.
+        //
+        // *** FORK-ONLY BELOW — MUST NOT TRAVEL UPSTREAM ***
+        // None of FORK_ONLY_TOOLS exists in tiann/hapi — upstream's copy of
+        // this assertion omits them correctly. Pushing FORK_ONLY_TOOLS or the
+        // fork delta to tiann/hapi would be wrong there, and the leak scanner
+        // has no opinion on this file — so this comment is the only thing
+        // standing between it and an upstream branch. Re-verified 2026-12-25
+        // after absorbing upstream 0.37.4: `registerTool` names diffed main
+        // vs upstream/main give fork 19, upstream 11, difference exactly
+        // eight (ack_blocked, archive_peer, ferry_list/export/import/deliver,
+        // link_issue, set_voice_mode joined search_content).
+        const UPSTREAM_DEFAULT_TOOLS = [
+            'change_title',
+            'display_image',
+            'display_media',
+            'display_video',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
+            'search_peers',
+            'session_job',
+            'session_waiting',
+            'spawn_peer'
+        ]
+        const FORK_ONLY_TOOLS = [
+            'ack_blocked',
+            'archive_peer',
+            'ferry_deliver',
+            'ferry_export',
+            'ferry_import',
+            'ferry_list',
+            'link_issue',
+            'search_content',
+            'set_voice_mode'
+        ]
+        expect(names).toEqual([...UPSTREAM_DEFAULT_TOOLS, ...FORK_ONLY_TOOLS].sort())
+
+        const totalDescriptionChars = tools.tools.reduce(
+            (sum, tool) => sum + (tool.description?.length ?? 0),
+            0
+        )
+        // Measured 7924 at time of writing. Budget, not a floor: a materially
+        // longer description or a genuine new default tool should raise this
+        // number deliberately — bump the constant in the same commit, with a
+        // comment saying why — rather than let it drift unnoticed.
+        //
+        // Split upstream's budget from the fork delta deliberately: an upstream
+        // bump of UPSTREAM_DESCRIPTION_BUDGET then merges cleanly instead of
+        // conflicting with a fork-local number, and the cost of the fork-only
+        // tool stays legible rather than hidden inside one larger constant.
+        const UPSTREAM_DESCRIPTION_BUDGET = 7600
+        // MEASURED 2026-12-25 after absorbing upstream 0.37.4 (dated
+        // deliberately — see below): the live total is 12061 against the
+        // 12300 these two constants allow, so the real margin is 239 chars,
+        // roughly one sentence. Budget accordingly.
+        //
+        //  12061  measured total
+        // - 4599  fork-only tools (search_content, ack_blocked, archive_peer,
+        //         link_issue, set_voice_mode, the four ferry_* tools)
+        // = 7462  the SHARED set — i.e. upstream's own current cost
+        //
+        // The prior comment measured upstream's cost at 8072; it is now 7462,
+        // a 610-char SHRINK (upstream trimmed descriptions as part of 0.37.4).
+        // Confirmed by diffing the implementation: the only fork/upstream
+        // differences are the fork-only tool registrations and their
+        // descriptions, so every shared description is byte-identical.
+        //
+        // THEREFORE DO NOT RAISE UPSTREAM_DESCRIPTION_BUDGET TO BUY MARGIN.
+        // Its margin belongs to upstream's own number; absorbing slack into it
+        // would mislabel fork growth as upstream cost, which is exactly the
+        // blurring this split exists to prevent. 4700 is sized to the 4599 it
+        // actually covers. If the gate needs headroom, UPSTREAM_DESCRIPTION_BUDGET
+        // is the number that should move, and that is an upstream conversation.
+        //
+        // The dates are the point: "at time of writing" with no date cannot tell
+        // you it has gone stale. This one can.
+        const FORK_ONLY_DESCRIPTION_BUDGET = 4700
+        expect(totalDescriptionChars).toBeLessThanOrEqual(
+            UPSTREAM_DESCRIPTION_BUDGET + FORK_ONLY_DESCRIPTION_BUDGET
+        )
     })
 })

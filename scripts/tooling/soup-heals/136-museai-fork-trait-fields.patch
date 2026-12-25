@@ -1,0 +1,16 @@
+diff --git a/shared/src/flavors.ts b/shared/src/flavors.ts
+index 8622e54cf..e4701e9de 100644
+--- a/shared/src/flavors.ts
++++ b/shared/src/flavors.ts
+@@ -456,6 +456,11 @@ const museai = defineFlavor({
+     rewindProtocol: 'native-rpc',
+     rewindHistoryRestore: null,
+     rewindStopPreparation: null,
++    archivedFork: null,
++    forkWhileRunning: null,
++    forkPreviewCut: null,
++    forkChild: null,
++    sessionListFork: null,
+     supportsModelChange: false,
+     modelField: null,
+     settingsFields: [],

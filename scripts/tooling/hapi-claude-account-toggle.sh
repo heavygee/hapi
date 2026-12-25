@@ -197,6 +197,19 @@ else
         | hapi_claude_oauth_install_bytes_via_sudo "$CANON"
 fi
 
+# Keep the operator-owned legacy mirror (~/.hapi/claude-setup-token.env) in
+# sync with CANON. hapi-claude-auth-audit tracks it as its own surface, and
+# tools that cannot read root-only CANON (0600, root:root) fall back to this
+# path — e.g. hapi-claude-resurrect-session.sh / hapi-claude-rebind-session.sh
+# when run from an agent shell, which has no sudo. Found drifting stale
+# (still pointing at the previous slot) after a toggle on 2026-12-24 because
+# nothing here ever wrote it going forward — only a one-time pre-migrate
+# backup existed above. Unprivileged write; this file is user-owned. Best
+# effort: canon is already switched by this point, so a failure here must
+# not abort the primary cutover — just warn, audit will flag the drift.
+hapi_claude_oauth_secure_copy_regular_file "$TOKEN" "$HOME/.hapi/claude-setup-token.env" \
+    || echo "WARN: could not refresh legacy mirror $HOME/.hapi/claude-setup-token.env — hapi-claude-auth-audit will show drift" >&2
+
 # Restore CANON from pre-toggle backup if interactive credentials cannot be
 # committed (avoids runner/interactive account split after canonical-first write).
 # If CANON was newly created this run (no prior file / no backup), unlink it.

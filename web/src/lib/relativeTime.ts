@@ -47,6 +47,7 @@ export function formatSessionRowAbsoluteDate(
 }
 
 const DAY_MS = 24 * 60 * 60_000
+/** Approximates a calendar year; ignores leap days, so the cutover can land a day early in a leap year. */
 const YEAR_MS = 365 * DAY_MS
 /** Prefer "almost 1y ago" once roughly eleven months have passed. */
 const ALMOST_YEAR_MS = 330 * DAY_MS
@@ -56,14 +57,14 @@ const ALMOST_YEAR_MS = 330 * DAY_MS
  * Accepts both ms and seconds; values smaller than 1e12 are treated as seconds.
  *
  * Buckets:
- *   < 1 min   -> "just now"
- *   < 1 hour  -> "Nm ago"
- *   < 1 day   -> "Nh ago"
- *   < 14 days -> "Nd ago"
- *   < 60 days -> "Nw ago"
+ *   < 1 min    -> "just now"
+ *   < 1 hour   -> "Nm ago"
+ *   < 1 day    -> "Nh ago"
+ *   < 14 days  -> "Nd ago"
+ *   < 60 days  -> "Nw ago"
  *   < 330 days -> "Nmo ago"
- *   < 1 year  -> "almost 1y ago"
- *   else      -> absolute locale date (e.g. "2025/06/13")
+ *   < 1 year   -> "almost 1y ago"
+ *   else       -> absolute locale date (e.g. "2025/06/13")
  *
  * Returns `null` when the input is not finite or outside the Date range.
  */

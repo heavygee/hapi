@@ -1,6 +1,7 @@
 import packageJson from '../../package.json'
 import { isBunCompiled } from '@/projectPath'
 import { logger } from '@/ui/logger'
+import { captureInvokedCwd } from '@/utils/invokedCwd'
 import { clearInheritedCursorOrigin } from '@/agent/cursorOriginEnv'
 import { getCliArgs } from '@/utils/cliArgs'
 import { ensureLoopbackProxyBypass } from '@/utils/proxyEnv'
@@ -172,15 +173,18 @@ export function spawnDurableUpgradeDelegate(
  * names the variable. Keep this exemption list tiny (mcp + display-links) —
  * do not flip it back into an eleven-flavour allowlist of wrappers.
  * `doctor inline-media` also keeps the origin: it diagnoses the visible chat
- * and does not paint.
+ * and does not paint. `ping-peer` only reads it, to check a `From:` line
+ * against the owning chat.
  */
 const PRESERVE_CURSOR_ORIGIN_COMMANDS = new Set([
     'mcp',
     'display-links',
+    'ping-peer',
 ])
 
 export async function runCli(): Promise<void> {
     ensureLoopbackProxyBypass()
+    captureInvokedCwd()
 
     const args = getCliArgs()
 

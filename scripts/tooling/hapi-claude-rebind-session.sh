@@ -46,6 +46,24 @@ PIDFILE="/tmp/rebind-${HAPI_SESSION_ID:0:8}.pid"
 
 export WORKING_DIR DRIVER_CLI HAPI_SESSION_ID CLAUDE_SESSION_ID
 
+# A normally-spawned agent child inherits CLAUDE_CODE_OAUTH_TOKEN from the
+# systemd runner's EnvironmentFile. A nohup'd child of an AGENT SHELL's Bash
+# tool does NOT — verified 2026-12-23/24: this tool, run from an agent shell,
+# produced a live process that failed every turn with "Failed to
+# authenticate: OAuth session expired and could not be refreshed" because
+# initializeToken() fell back to the dead interactive ~/.claude/.credentials.json
+# instead of a valid runner setup-token. Read the token ourselves and export
+# it explicitly so the spawned Claude never depends on shell-ambient inheritance.
+CLAUDE_CODE_OAUTH_TOKEN="$(
+    set -a
+    # shellcheck disable=SC1091
+    source /etc/hapi/claude-setup-token.env 2>/dev/null \
+        || source "$HOME/.hapi/claude-setup-token.env" 2>/dev/null
+    printf '%s' "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+)"
+[[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]] || echo "WARN: could not read CLAUDE_CODE_OAUTH_TOKEN from /etc/hapi or ~/.hapi/claude-setup-token.env; attach will likely fail to authenticate." >&2
+export CLAUDE_CODE_OAUTH_TOKEN
+
 run_claude() {
     cd "$WORKING_DIR"
     exec bun --cwd "$DRIVER_CLI" -e "
@@ -66,7 +84,8 @@ await runClaude({
 }
 
 if [[ "$DETACH" -eq 1 ]]; then
-    nohup bash -c "$(declare -f run_claude); run_claude" >> "$LOG" 2>&1 &
+    nohup env CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN" \
+        bash -c "$(declare -f run_claude); run_claude" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     echo "started pid=$(cat "$PIDFILE") log=$LOG"
 else

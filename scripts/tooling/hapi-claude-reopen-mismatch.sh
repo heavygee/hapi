@@ -16,6 +16,7 @@
 #   hapi-claude-reopen-mismatch --continue-attention
 #   hapi-claude-reopen-mismatch --continue-all
 #   hapi-claude-reopen-mismatch --all              # migrate every API-active Claude
+#   hapi-claude-reopen-mismatch --skip-thinking    # bounce idle ones only; leave mid-turn alone (no wake)
 #   hapi-claude-reopen-mismatch --dry-run
 
 set -euo pipefail
@@ -28,12 +29,14 @@ source "$SCRIPT_DIR/lib/hapi-claude-slots.sh"
 DRY=0
 ALL=0
 DO_CONTINUE=1
+SKIP_THINKING=0
 CONTINUE_ALL=0
 WAKE_MODE=thinking
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY=1; shift ;;
         --all) ALL=1; shift ;;
+        --skip-thinking) SKIP_THINKING=1; DO_CONTINUE=0; shift ;;
         --no-continue) DO_CONTINUE=0; shift ;;
         --continue) DO_CONTINUE=1; WAKE_MODE=thinking; shift ;;
         --continue-attention) DO_CONTINUE=1; WAKE_MODE=attention; shift ;;
@@ -56,8 +59,8 @@ WAKE_IDS="$(mktemp)"
 trap 'rm -f "$WAKE_IDS"' EXIT
 
 set +e
-python3 - "$DRY" "$ALL" "$HAPI_HOST" "$HAPI_PROXMOX_SSH" "$WANT" "$SCRIPT_DIR/lib" "$WAKE_IDS" "$WAKE_MODE" <<'PY'
-import hashlib, json, os, subprocess, sys, time, urllib.request
+python3 - "$DRY" "$ALL" "$HAPI_HOST" "$HAPI_PROXMOX_SSH" "$WANT" "$SCRIPT_DIR/lib" "$WAKE_IDS" "$WAKE_MODE" "$SKIP_THINKING" <<'PY'
+import hashlib, json, os, socket, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 dry, do_all = sys.argv[1] == "1", sys.argv[2] == "1"
@@ -65,6 +68,8 @@ host, proxmox_ssh, want = sys.argv[3], sys.argv[4], sys.argv[5]
 LIB_DIR = sys.argv[6]
 WAKE_IDS_PATH = sys.argv[7]
 WAKE_MODE = sys.argv[8]
+SKIP_THINKING = sys.argv[9] == "1"
+LOCAL_HOSTS = {"oos-linux", socket.gethostname()}
 sys.path.insert(0, LIB_DIR)
 from hapi_claude_wake_classify import classify_active_claude  # noqa: E402
 
@@ -124,19 +129,19 @@ for s in sessions:
     name = md.get("name") or "?"
     sha = None
     alive = False
-    if hname == "oos-linux" and pid:
+    if hname in LOCAL_HOSTS and pid:
         alive = os.path.exists(f"/proc/{pid}")
         sha = sha_local(int(pid)) if alive else None
     elif hname == "proxmox" and pid:
         # resolve later in batch
         prox_pids.append((s["id"], int(pid), name, hname))
         continue
-    else:
-        pass
+    elif hname not in LOCAL_HOSTS:
+        continue
     need = do_all or (not alive) or (sha and sha != want) or (alive and not sha)
     if need:
         targets.append((s["id"], name, hname, pid, sha, alive))
-        if hname == "oos-linux" and pid and alive:
+        if hname in LOCAL_HOSTS and pid and alive:
             oos_pids.append(int(pid))
 
 # prox batch
@@ -191,6 +196,13 @@ print(
     f"pre-kill mode={WAKE_MODE} wake={classified['counts']['wake']} "
     f"skip={classified['counts']['skip']} (continue after reopen)"
 )
+if SKIP_THINKING:
+    mid_turn = {r["id"] for r in classified["wake"]}
+    targets = [t for t in targets if t[0] not in mid_turn]
+    open(WAKE_IDS_PATH, "w").close()
+    for sid in sorted(mid_turn):
+        print(f"  SKIP mid-turn {sid[:8]}")
+    print(f"skip-thinking: {len(targets)} target(s) remain after excluding {len(mid_turn)} mid-turn")
 for row in classified["wake"]:
     print(f"  WAKE {row['id'][:8]} {row['reason']} {row['name'][:40]}")
 
@@ -284,7 +296,7 @@ def kill_verify(pids, ssh_target=None):
             survivors.add(line.split(" ", 1)[1].strip())
     return survivors
 
-oos_kill = [str(pid) for sid, name, hname, pid, sha, alive in targets if hname == "oos-linux" and pid and alive]
+oos_kill = [str(pid) for sid, name, hname, pid, sha, alive in targets if hname in LOCAL_HOSTS and pid and alive]
 prox_kill = [str(pid) for sid, name, hname, pid, sha, alive in targets if hname == "proxmox" and pid and alive]
 
 # Independent pid sets on independent hosts — run concurrently so the two
@@ -299,7 +311,7 @@ survivor_sids = set()
 for sid, name, hname, pid, sha, alive in targets:
     if not pid or not alive:
         continue
-    if (hname == "oos-linux" and str(pid) in oos_survivors) or (hname == "proxmox" and str(pid) in prox_survivors):
+    if (hname in LOCAL_HOSTS and str(pid) in oos_survivors) or (hname == "proxmox" and str(pid) in prox_survivors):
         survivor_sids.add(sid)
         print(f"SURVIVOR {sid[:8]} host={hname} pid={pid} — old process did NOT die, refusing archive+reopen for this session {name[:40]}")
 

@@ -105,6 +105,19 @@ describe('formatRelativeTime', () => {
         expect(formatRelativeTime(longAgo, t)).toBe(formatSessionListDate(new Date(longAgo)))
     })
 
+    it('lands on the correct bucket at each exact threshold', () => {
+        expect(formatRelativeTime(NOW - 14 * DAY, keyed)).toBe('session.time.weeksAgo:2')
+        expect(formatRelativeTime(NOW - 60 * DAY, keyed)).toBe('session.time.monthsAgo:2')
+        expect(formatRelativeTime(NOW - 330 * DAY, t)).toBe('session.time.almostOneYearAgo')
+        const exactlyOneYearAgo = NOW - 365 * DAY
+        expect(formatRelativeTime(exactlyOneYearAgo, t)).toBe(formatSessionListDate(new Date(exactlyOneYearAgo)))
+    })
+
+    it('uses the padded date once a full year has passed', () => {
+        vi.setSystemTime(new Date(2027, 6, 21, 12, 0))
+        expect(formatRelativeTime(new Date(2026, 6, 7, 9, 0).getTime(), t)).toBe('2026/07/07')
+    })
+
     it('treats Unix-second timestamps the same as ms (auto-detect)', () => {
         const secs = Math.floor((NOW - 30_000) / 1000)
         expect(formatRelativeTime(secs, t)).toBe('session.time.justNow')
