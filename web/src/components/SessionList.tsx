@@ -5867,7 +5867,17 @@ export function SessionList(props: {
             // list just the same, and the pill's contract is "this row exists
             // and I will take you to it". Upstream has no equivalent, so this
             // does not duplicate setShowActiveOnly on the line above.
-            if (showActiveSessionsOnly) setShowActiveSessionsOnly(false)
+            //
+            // Only clear it when it would actually hide the target: this is
+            // now a thin wrapper over the shared `listView.status` store
+            // (useShowActiveSessionsOnly), so clearing it unconditionally
+            // resets the operator's "Active only" / "Archived only" view-menu
+            // choice even when the target session already satisfies it —
+            // which also flips `pinnedFilterAfterJump` out from under the
+            // pinned-fold branch picked just below, stranding a pinned
+            // blocker behind `pinnedSectionCollapsed` with nothing left to
+            // open it.
+            if (showActiveSessionsOnly && !target.active) setShowActiveSessionsOnly(false)
             setRevealBlockedSessionId(target.id)
         }
         // Only a globally pinned target needs Pinned open. Expand the fold
