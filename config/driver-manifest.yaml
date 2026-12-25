@@ -232,7 +232,7 @@ layers:
   # commit, or every future compose would fail demanding a deliberately dropped feature.
   #
   # UN-RETIRED 2026-12-25 (operator, issue #425): "fix substance (input + real
-  # attention wiring) before any embodiment/avatar polish." Tip c102d915b —
+  # attention wiring) before any embodiment/avatar polish." Tip b86c1b985 —
   # enables hand/controller input (XR store + GardenHeadRaycaster yields to
   # either, not just controllers); deliberate click/trigger-press/pinch is now
   # the only way to commit focus (hover is passive-info-only, no voice
@@ -733,7 +733,7 @@ layers:
   #
   # FOLDED 2026-12-25 (issue #425 re-thin): this hotfix's own note above already
   # said "fold into feat/garden-route on next garden re-thin" — confirmed done.
-  # driver/garden-route tip c102d915b's commit 907b13514 "stop SessionChat from
+  # driver/garden-route tip b86c1b985's commit 907b13514 "stop SessionChat from
   # hijacking Garden voice routing" carries the identical overlayOpen-gated
   # registerSessionStore fix and the gardenVoiceContext.ts sessionId-scoping fix
   # from this layer (diffed worktrees/garden-voice-fix @ 7b8effaed against
