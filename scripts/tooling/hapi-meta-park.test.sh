@@ -123,8 +123,19 @@ eq "session: all work PRs parked → suppress" \
 eq "session: one work PR unparked → no suppress" \
     "$(pec_park_session_suppress "$STATE" "$REPO" "2740 9999" "⚠️ ⚠️" "$TODAY")" \
     "no"
-eq "session: no work emoji → no suppress" \
-    "$(pec_park_session_suppress "$STATE" "$REPO" "2740" "✅" "$TODAY")" \
+# 2026-12-24: expectation INVERTED deliberately. This previously asserted
+# "no work emoji → no suppress", encoding a filter that counted only ⚠️|🔧 as
+# work — which meant park gave no cover at all to a parked ✅/🔁/📝 PR. Measured
+# leak: #375, parked to 2026-12-30 with a CORRECT ✅, pinged anyway.
+# A parked PR with an accurate non-work chip is exactly what park is for.
+eq "session: parked non-work emoji → suppress (and warn)" \
+    "$(pec_park_session_suppress "$STATE" "$REPO" "2740" "✅" "$TODAY" 2>/dev/null)" \
+    "yes"
+# Guards the inversion from becoming unconditional suppression: an UNPARKED
+# non-work PR must still ping. Without this, "always yes" would pass the test
+# above and silence the board.
+eq "session: unparked non-work emoji → no suppress" \
+    "$(pec_park_session_suppress "$STATE" "$REPO" "9999" "✅" "$TODAY" 2>/dev/null)" \
     "no"
 
 # --- daily must consult park (wiring, not display strings) ------------------
