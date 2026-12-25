@@ -152,3 +152,15 @@ web/src/components/BulkDismissResolvedDialog.test.tsx
 # attention store is restored.
 web/src/garden/utils/gardenAttentionEvents.ts
 web/src/garden/utils/gardenAttentionEvents.test.ts
+
+# 2026-12-25 (cont.) — driver/garden-route, same deliberate removal as above.
+# Surfaced one pair at a time, so the whole set was enumerated rather than
+# waiting for each to appear: the layer deletes exactly five paths under
+# web/src/garden (useMarkGardenSeenFromChat.ts, gardenSeenStore.ts,
+# gardenAttentionEvents.ts/.test.ts, gardenSeenAttention.ts) and ALL FIVE are
+# absent from origin/main — layer-authored code the layer itself removes.
+# gardenSeenAttention.test.ts is deleted post-merge by soup heal 138 rather than
+# by the layer, because a layer-side deletion deadlocks: modify/delete conflicts
+# every run, rerere cannot record it, and a WIP resolution is reset away.
+web/src/garden/utils/gardenSeenAttention.ts
+web/src/garden/utils/gardenSeenAttention.test.ts
