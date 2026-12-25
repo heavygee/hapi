@@ -8,6 +8,31 @@
 # Install: copy to %USERPROFILE%\.hapi\start-runner-hidden.ps1 and register the HAPI Runner task
 # to run this file (see register-hapi-runner-task.ps1 on fleet boxes).
 $ErrorActionPreference = 'Stop'
+
+# Single-instance guard. The "HAPI Runner" scheduled task carries both a
+# BootTrigger and a LogonTrigger so autologon can fire both for the same
+# boot, and any later interactive/RDP logon re-fires the LogonTrigger again.
+# MultipleInstancesPolicy=IgnoreNew does not help: start-runner-hidden.vbs
+# launches us via shell.Run(cmdLine, 0, False) — fire-and-forget — so the
+# wscript.exe action Scheduler tracks exits in milliseconds, long before
+# this loop is even running. By the time a second trigger fires, Scheduler
+# sees no tracked instance and happily starts another one. Enforce the
+# invariant ourselves instead of relying on Scheduler trigger hygiene.
+# Global\ (not session-local): on an operator desktop (not just an
+# autologon-only build VM) the console and an RDP logon for the same
+# account are two different Terminal Services sessions, and a session-
+# scoped mutex would not arbitrate across them.
+$hapiSupervisorMutex = New-Object System.Threading.Mutex($false, 'Global\HapiRunnerSupervisor')
+try {
+    $hapiSupervisorAcquired = $hapiSupervisorMutex.WaitOne(0)
+} catch [System.Threading.AbandonedMutexException] {
+    # A previous supervisor died without releasing; we now own it.
+    $hapiSupervisorAcquired = $true
+}
+if (-not $hapiSupervisorAcquired) {
+    exit 0
+}
+
 $hapiHome = Join-Path $env:USERPROFILE '.hapi'
 $binDir = Join-Path $hapiHome 'bin'
 $env:HAPI_CONFIG_DIR = $hapiHome
