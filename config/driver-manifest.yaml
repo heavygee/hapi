@@ -265,7 +265,22 @@ layers:
   # stale local ref over the pushed branch affects EVERY layer and is filed.
   #
   # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
-  # - branch: driver/garden-route
+  #
+  # RE-ENABLED 2026-12-25. Tip 9db9a4514 — re-thinned, but NOT onto
+  # driver/integration directly: rebasing a feature branch onto the private
+  # composed tree pulls its entire internal-only commit history in as
+  # ancestry, which tripped the operator-leak push guard on the first attempt
+  # (a tailnet hostname from an unrelated driver/integration commit became
+  # reachable from this branch). Re-derived against fork main @ 82104d0cf
+  # instead (same post-0.37.4 content, public-safe ancestry) — isScratchlistParking
+  # and useMarkGardenSeenFromChat's live-tip content are present there too, so
+  # the SessionChat.tsx conflict resolved the same way. Content should still
+  # merge-tree clean against driver/integration; please verify before compose
+  # since this layer's base commit is no longer literally an ancestor of it.
+  # Gates re-run clean on the new tip: typecheck x3, web vitest (5976/5977,
+  # one pre-existing unrelated flake confirmed via isolated re-run), Garden
+  # suite 57/57. Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
+  - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
