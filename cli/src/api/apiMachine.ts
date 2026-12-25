@@ -32,6 +32,7 @@ import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
 import { RunnerStateSchema, MachineMetadataSchema } from './types'
 import { getInstalledCliMtimeMs } from '@/runner/controlClient'
+import { stampRunnerHubReadyAt } from '@/persistence'
 import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
@@ -83,6 +84,8 @@ import { opencodeLocalSessionSource } from '../modules/common/localSessions/sour
 import { claudeLocalSessionSource } from '../modules/common/localSessions/sources/claude'
 import { cursorLocalSessionSource } from '../modules/common/localSessions/sources/cursor'
 import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
+import type { HubUpgradeOffer, RunnerSelfUpgradeResponse } from '@hapi/protocol/upgradeChannel'
+import { applyRunnerSelfUpgrade } from '@/upgrade/selfUpgrade'
 import { collectMachineHealth } from '@/utils/machineHealth'
 import { inspectCursorChatStore } from '@/cursor/cursorChatStoreStatus'
 import { inspectClaudeTranscript } from '@/claude/utils/claudeCheckSession'
@@ -737,6 +740,27 @@ export class ApiMachineClient {
             setTimeout(() => requestShutdown(), 100)
             return { message: 'Runner stop request acknowledged' }
         })
+
+        // Fleet upgrade (#359). Supervised hosts (HAPI_RUNNER_SUPERVISED=1) install
+        // and exit; optional RPC ownership release/rebind lives in soup #288 and is
+        // not required for the supervised Layer B path.
+        this.rpcHandlerManager.registerHandler<
+            { offer: HubUpgradeOffer },
+            RunnerSelfUpgradeResponse
+        >(RPC_METHODS.RunnerSelfUpgrade, async (params) => {
+            const offer = params?.offer
+            if (!offer || typeof offer !== 'object') {
+                throw new Error('offer is required')
+            }
+            return await applyRunnerSelfUpgrade({
+                offer,
+                downloadBaseUrl: configuration.apiUrl,
+                authToken: configuration.cliApiToken,
+                requestShutdown: () => {
+                    setTimeout(() => requestShutdown(), 500)
+                },
+            })
+        })
     }
 
     async updateMachineMetadata(handler: (metadata: MachineMetadata | null) => MachineMetadata): Promise<void> {
@@ -866,6 +890,9 @@ export class ApiMachineClient {
             this.connectFailureStreak = 0
             this.schedulePrimaryEntryRetry()
             this.rpcHandlerManager.onSocketConnect(this.socket)
+            if (configuration.isRunnerProcess) {
+                stampRunnerHubReadyAt()
+            }
             this.updateRunnerState((state) => ({
                 ...(state ?? {}),
                 status: 'running',

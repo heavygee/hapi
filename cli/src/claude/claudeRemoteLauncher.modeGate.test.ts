@@ -136,7 +136,10 @@ function createSession(client: ReturnType<typeof createClientStub>) {
     return { session, queue }
 }
 
-describe('claudeRemoteLauncher mode gate after pending delivery', () => {
+// Each case relaunches the mocked Claude process two or three times. Isolated
+// they finish around 3s; under a full CLI suite they sit on vitest's 5s default
+// and fail the whole run. 15s still catches a hung relaunch.
+describe('claudeRemoteLauncher mode gate after pending delivery', { timeout: 15_000 }, () => {
     afterEach(() => {
         harness.spawns = []
         harness.bailouts = 0
@@ -175,7 +178,7 @@ describe('claudeRemoteLauncher mode gate after pending delivery', () => {
     })
 })
 
-describe('claudeRemoteLauncher live effort changes', () => {
+describe('claudeRemoteLauncher live effort changes', { timeout: 15_000 }, () => {
     afterEach(() => {
         harness.spawns = []
         harness.bailouts = 0

@@ -12,7 +12,10 @@ const {
     runMock,
     clearInheritedCursorOriginMock,
 } = vi.hoisted(() => ({
-    getCliArgsMock: vi.fn<() => string[]>(),
+    // Default is load-bearing: runCli now statically imports upgradeTarget,
+    // which pulls configuration.ts. `new Configuration()` calls getCliArgs()
+    // at import time.
+    getCliArgsMock: vi.fn<() => string[]>(() => []),
     resolveCommandMock: vi.fn(),
     selectAgentMock: vi.fn<() => Promise<AgentSelection>>(),
     ensureLoopbackProxyBypassMock: vi.fn(),
@@ -31,6 +34,20 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
 vi.mock('@/agent/cursorOriginEnv', () => ({
     clearInheritedCursorOrigin: clearInheritedCursorOriginMock,
+}))
+vi.mock('@/upgrade/upgradeTarget', () => ({
+    clearUpgradeTarget: vi.fn(),
+    isAuthorizedRunnerHandoff: vi.fn(() => false),
+    isRunnerStartCliArgs: vi.fn(() => false),
+    isUpgradeTargetStaleRelativeToCli: vi.fn(() => false),
+    readUpgradeTarget: vi.fn(() => null),
+    shouldDelegateToUpgradeTarget: vi.fn(() => false),
+}))
+vi.mock('@/runner/controlClient', () => ({
+    waitForRunnerHandoff: vi.fn(async () => false),
+}))
+vi.mock('@/persistence', () => ({
+    readRunnerState: vi.fn(async () => null),
 }))
 
 import { runCli } from './runCli'

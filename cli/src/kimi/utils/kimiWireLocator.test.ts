@@ -13,6 +13,16 @@ import {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (predicate()) {
+            return;
+        }
+        await wait(20);
+    }
+}
+
 describe('encodeKimiWorkDirKey', () => {
     it('matches the kimi-code workspace id scheme', () => {
         // wd_<slug>_<sha256(normalizedWorkDir).slice(0,12)>
@@ -89,7 +99,7 @@ describe('kimiWireLocator', () => {
             const sessionDir = await seedSession('session_aaa-bbb');
             await writePresence(sessionDir, process.pid);
 
-            await wait(250);
+            await waitUntil(() => located.length === 1);
             expect(located).toHaveLength(1);
             expect(located[0]?.sessionId).toBe('session_aaa-bbb');
             expect(located[0]?.wirePath).toBe(getKimiWirePath(join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir), 'session_aaa-bbb')));
@@ -116,7 +126,7 @@ describe('kimiWireLocator', () => {
         try {
             await locator.prepare();
             locator.start(process.pid);
-            await wait(200);
+            await waitUntil(() => located.length === 1);
             expect(located).toHaveLength(1);
             expect(located[0]?.sessionId).toBe('session_old-resume');
         } finally {
@@ -144,7 +154,7 @@ describe('kimiWireLocator', () => {
 
             const newDir = await seedSession('session_new-launch');
             await writePresence(newDir, process.pid);
-            await wait(200);
+            await waitUntil(() => located.length === 1);
             expect(located).toHaveLength(1);
             expect(located[0]?.sessionId).toBe('session_new-launch');
         } finally {
@@ -170,7 +180,7 @@ describe('kimiWireLocator', () => {
             const twoDir = await seedSession('session_two');
             await writePresence(oneDir, process.pid);
             await writePresence(twoDir, process.pid);
-            await wait(200);
+            await waitUntil(() => ambiguous.length === 1);
 
             expect(located).toHaveLength(0);
             expect(ambiguous).toHaveLength(1);
@@ -209,7 +219,7 @@ describe('kimiWireLocator', () => {
 
             const ownDir = await seedSession('session_owned_presence');
             await writePresence(ownDir, childPid, startedAt);
-            await wait(120);
+            await waitUntil(() => locatedFresh.some((r) => r.sessionId === 'session_owned_presence'));
             expect(locatedFresh.map((r) => r.sessionId)).toEqual(['session_owned_presence']);
         } finally {
             await freshLocator.cleanup();
@@ -232,7 +242,7 @@ describe('kimiWireLocator', () => {
             expect(locatedResumed).toHaveLength(0);
 
             await writeLock('session_owned_lock', childPid, startedAt);
-            await wait(120);
+            await waitUntil(() => locatedResumed.some((r) => r.sessionId === 'session_owned_lock'));
             expect(locatedResumed.map((r) => r.sessionId)).toEqual(['session_owned_lock']);
         } finally {
             await resumeLocator.cleanup();

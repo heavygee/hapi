@@ -58,6 +58,8 @@ describe('mergeMachineMetadata', () => {
                 supervisedRestart: true,
                 startedCliMtimeMs: 1,
                 installedCliMtimeMs: 2,
+                cliArtifactGeneration: 'gen-old',
+                versionHandoffDisabled: true,
                 displayName: 'keep-me',
             },
             { host: 'box', supervisedRestart: false },
@@ -104,6 +106,37 @@ describe('runner metadata ad clear on re-registration', () => {
         expect(refreshed.metadata).toEqual({ host: 'box', supervisedRestart: false })
         expect(refreshed.metadata).not.toHaveProperty('capabilities')
         expect(refreshed.metadata).not.toHaveProperty('startedCliMtimeMs')
+    })
+
+    it('drops sticky cliArtifactGeneration and versionHandoffDisabled when runner re-registers without them', () => {
+        const store = new Store(':memory:')
+        store.machines.getOrCreateMachine(
+            'machine-1',
+            {
+                host: 'box',
+                capabilities: ['stop-runner'],
+                supervisedRestart: true,
+                cliArtifactGeneration: 'gen-old',
+                versionHandoffDisabled: true,
+            },
+            { status: 'running', pid: 1 },
+            'ns',
+        )
+
+        const refreshed = store.machines.getOrCreateMachine(
+            'machine-1',
+            { host: 'box', capabilities: ['stop-runner'], supervisedRestart: true },
+            { status: 'running', pid: 2 },
+            'ns',
+        )
+
+        expect(refreshed.metadata).toEqual({
+            host: 'box',
+            capabilities: ['stop-runner'],
+            supervisedRestart: true,
+        })
+        expect(refreshed.metadata).not.toHaveProperty('cliArtifactGeneration')
+        expect(refreshed.metadata).not.toHaveProperty('versionHandoffDisabled')
     })
 
     it('does not clear runner ads on terminal-only metadata refresh (no runnerState)', () => {
