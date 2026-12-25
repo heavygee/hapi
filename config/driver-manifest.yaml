@@ -241,7 +241,31 @@ layers:
   # Overseer Inbox via a thin isolated client (web/src/garden/api/overseerInbox.ts)
   # instead of Garden's private gardenSeenStore/gardenAttentionEvents reinvention
   # (deleted this tip). Worktree: ~/coding/hapi/worktrees/garden-route.
-  - branch: driver/garden-route
+  #
+  # 2026-12-25: layer DISABLED pending a RE-THIN onto the post-0.37.4 tip.
+  # Not retired, not abandoned — the feature is wanted (heavygee/hapi#425) and the
+  # layer's own gates were green. It is simply cut against a pre-absorb tree.
+  #
+  # Its web/src/components/SessionChat.tsx predates two features now live:
+  #   isScratchlistParking        layer 0 occurrences · live tip 7
+  #   useMarkGardenSeenFromChat   layer 0 occurrences · live tip 2
+  # So composing it conflicts, and resolving toward the layer would DELETE a whole
+  # scratchlist-parking feature plus the garden-seen hook. That is a re-thin, not
+  # a merge resolution, and it belongs to the layer owner.
+  #
+  # A SECOND, WORSE FAILURE HID THIS and is the reason it is written down. The
+  # compose before this one reported EXIT 0, moved the tip and absorbed 0.37.4 —
+  # with Garden silently absent. The rebuild resolved `driver/garden-route` to a
+  # STALE LOCAL branch (907b13514), found that already an ancestor, and logged
+  # "skip (already ancestor of tip-forward WIP)". The pushed tip b86c1b985 was
+  # never composed. A green remat, a moved tip, and the feature missing.
+  # Caught ONLY because the layer owner supplied a verify marker
+  # (GARDEN_BUILD = 'r3f-v14-hands-inbox') and it was absent from the bundle.
+  # Local ref has since been pointed at origin; the underlying preference for a
+  # stale local ref over the pushed branch affects EVERY layer and is filed.
+  #
+  # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
+  # - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
