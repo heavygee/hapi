@@ -230,7 +230,18 @@ layers:
   # not strip it from the running soup. Removing it from the soup is a separate job.
   # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
   # commit, or every future compose would fail demanding a deliberately dropped feature.
-  # - branch: driver/garden-route
+  #
+  # UN-RETIRED 2026-12-25 (operator, issue #425): "fix substance (input + real
+  # attention wiring) before any embodiment/avatar polish." Tip c102d915b —
+  # enables hand/controller input (XR store + GardenHeadRaycaster yields to
+  # either, not just controllers); deliberate click/trigger-press/pinch is now
+  # the only way to commit focus (hover is passive-info-only, no voice
+  # auto-start); AgentOrb attention ring + hover/focus info + a new in-VR
+  # resolve action (Done/Dismiss/Open) now read the hub's real, DB-backed
+  # Overseer Inbox via a thin isolated client (web/src/garden/api/overseerInbox.ts)
+  # instead of Garden's private gardenSeenStore/gardenAttentionEvents reinvention
+  # (deleted this tip). Worktree: ~/coding/hapi/worktrees/garden-route.
+  - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
@@ -719,6 +730,19 @@ layers:
   # not strip it from the running soup. Removing it from the soup is a separate job.
   # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
   # commit, or every future compose would fail demanding a deliberately dropped feature.
+  #
+  # FOLDED 2026-12-25 (issue #425 re-thin): this hotfix's own note above already
+  # said "fold into feat/garden-route on next garden re-thin" — confirmed done.
+  # driver/garden-route tip c102d915b's commit 907b13514 "stop SessionChat from
+  # hijacking Garden voice routing" carries the identical overlayOpen-gated
+  # registerSessionStore fix and the gardenVoiceContext.ts sessionId-scoping fix
+  # from this layer (diffed worktrees/garden-voice-fix @ 7b8effaed against
+  # merge-base cc71cc048 to confirm — its only other divergence is unrelated
+  # voice-settings/useVoiceInputPreferences work, not Garden, picked up from a
+  # newer base it happened to be rebased on). Stays commented permanently —
+  # reactivating alongside driver/garden-route would re-apply an already-folded
+  # hotfix. Worktree still exists, uncomposed: do not delete without separately
+  # confirming the unrelated voice-settings changes aren't wanted elsewhere.
   # - branch: driver/garden-voice-orb-routing
 
 
