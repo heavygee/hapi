@@ -22,6 +22,7 @@ export const ORB_LABEL_POSITION: [number, number, number] = [0, 0.42, -0.22]
 export const SNIPPET_COMPACT_POSITION: [number, number, number] = [0, 0.56, 0.48]
 export const SNIPPET_FOCUS_POSITION: [number, number, number] = [0, 0.78, 0.72]
 export const LIVE_WEB_PANEL_POSITION: [number, number, number] = [0, 0.92, 0.82]
+export const INBOX_ACTIONS_POSITION: [number, number, number] = [0, -0.4, 0.45]
 
 const ROW_ELEVATIONS = [
     LAYOUT_ROW_PITCH_RAD,

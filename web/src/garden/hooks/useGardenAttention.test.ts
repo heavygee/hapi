@@ -1,15 +1,8 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { clearGardenSeenForTests } from '@/garden/store/gardenSeenStore'
+import { describe, expect, it } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import type { SessionSummary } from '@/types/api'
-import { markGardenSeen } from '@/garden/store/gardenSeenStore'
+import type { GardenInboxItem } from '@/garden/api/overseerInbox'
 import { useGardenAttention } from '@/garden/hooks/useGardenAttention'
-
-const useXRMock = vi.fn()
-
-vi.mock('@react-three/xr', () => ({
-    useXR: (selector: (state: { session?: object }) => unknown) => selector(useXRMock()),
-}))
 
 function makeSession(
     id: string,
@@ -35,134 +28,138 @@ function makeSession(
     }
 }
 
+function makeItem(overrides: Partial<GardenInboxItem> & { id: number }): GardenInboxItem {
+    return {
+        status: 'surfaced',
+        priority: 10,
+        basePriority: 10,
+        title: 'Example item',
+        category: 'APPROVAL',
+        summary: 'needs a decision',
+        suggestedAction: null,
+        reasonForPriority: 'APPROVAL tier · queued 1m ago',
+        sourceEventIds: [1],
+        relatedSessionId: null,
+        createdAt: 0,
+        updatedAt: 0,
+        ...overrides,
+    }
+}
+
+type Props = { sessions: SessionSummary[]; items: GardenInboxItem[]; focus: string | null }
+
+function renderAttention(initialProps: Props) {
+    return renderHook(
+        ({ sessions, items, focus }: Props) => useGardenAttention(sessions, items, focus),
+        { initialProps },
+    )
+}
+
 describe('useGardenAttention', () => {
-    beforeEach(() => {
-        clearGardenSeenForTests()
-        useXRMock.mockReturnValue({ session: undefined })
-    })
-
-    afterEach(() => {
-        vi.clearAllMocks()
-    })
-
-    it('does not mark attention when flat', () => {
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"] })], focus: null })
+    it('reports no attention when there are no inbox items', () => {
+        const { result } = renderAttention({ sessions: [makeSession('a')], items: [], focus: null })
 
         expect(result.current.attentionIds.size).toBe(0)
     })
 
-    it('seeds sticky attention from unseen state on VR enter', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        markGardenSeen('a', 5, null)
-        const initial = [makeSession('a', { updatedAt: 50, pendingRequestKinds: [] })]
-        const { result } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
+    it('marks a session with an active inbox item as needing attention', () => {
+        const { result } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [makeItem({ id: 1, relatedSessionId: 'a' })],
+            focus: null,
+        })
 
+        expect(result.current.attentionIds.has('a')).toBe(true)
+        expect(result.current.primaryItemBySessionId.get('a')?.id).toBe(1)
+    })
+
+    it('ignores inbox items for sessions not currently visible in Garden', () => {
+        const { result } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [makeItem({ id: 1, relatedSessionId: 'elsewhere' })],
+            focus: null,
+        })
+
+        expect(result.current.attentionIds.size).toBe(0)
+    })
+
+    it('picks the lowest-priority (most urgent) item per session', () => {
+        const { result } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [
+                makeItem({ id: 1, relatedSessionId: 'a', priority: 40, category: 'REVIEW' }),
+                makeItem({ id: 2, relatedSessionId: 'a', priority: 10, category: 'APPROVAL' }),
+            ],
+            focus: null,
+        })
+
+        expect(result.current.primaryItemBySessionId.get('a')?.id).toBe(2)
+    })
+
+    it('does not burst-ping the backlog already open when Garden first loads', () => {
+        const { result } = renderAttention({
+            sessions: [makeSession('a'), makeSession('b')],
+            items: [
+                makeItem({ id: 1, relatedSessionId: 'a' }),
+                makeItem({ id: 2, relatedSessionId: 'b' }),
+            ],
+            focus: null,
+        })
+
+        // Attention rings reflect real backlog immediately...
+        expect(result.current.attentionIds.has('a')).toBe(true)
+        expect(result.current.attentionIds.has('b')).toBe(true)
+        // ...but nothing "arrived" on this render, so no cue sound fires.
+        expect(result.current.attentionCueTokens.a ?? 0).toBe(0)
+        expect(result.current.attentionCueTokens.b ?? 0).toBe(0)
+    })
+
+    it('bumps the cue token once per genuinely new item after the baseline', () => {
+        const { result, rerender } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [makeItem({ id: 1, relatedSessionId: 'a' })],
+            focus: null,
+        })
+        expect(result.current.attentionCueTokens.a ?? 0).toBe(0)
+
+        rerender({ sessions: [makeSession('a')], items: [makeItem({ id: 1, relatedSessionId: 'a' })], focus: null })
+        expect(result.current.attentionCueTokens.a ?? 0).toBe(0)
+
+        rerender({
+            sessions: [makeSession('a')],
+            items: [
+                makeItem({ id: 1, relatedSessionId: 'a' }),
+                makeItem({ id: 2, relatedSessionId: 'a' }),
+            ],
+            focus: null,
+        })
+        expect(result.current.attentionCueTokens.a).toBe(1)
+    })
+
+    it('does not cue-ping the session the operator is currently voice-focused on', () => {
+        const { result, rerender } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [],
+            focus: 'a',
+        })
+
+        rerender({ sessions: [makeSession('a')], items: [makeItem({ id: 1, relatedSessionId: 'a' })], focus: 'a' })
+
+        // Ring still reflects the real inbox state — just no audio interruption.
         expect(result.current.attentionIds.has('a')).toBe(true)
         expect(result.current.attentionCueTokens.a ?? 0).toBe(0)
     })
 
-    it('marks attention on permission in VR and keeps it sticky', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"], updatedAt: 10 })], focus: null })
+    it('clears attention once the inbox item is resolved (no longer in the active list)', () => {
+        const { result, rerender } = renderAttention({
+            sessions: [makeSession('a')],
+            items: [makeItem({ id: 1, relatedSessionId: 'a' })],
+            focus: null,
+        })
         expect(result.current.attentionIds.has('a')).toBe(true)
 
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"], updatedAt: 11 })], focus: null })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-    })
-
-    it('does not ping the voice-focused session', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: 'a' as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"] })], focus: 'a' })
-
+        rerender({ sessions: [makeSession('a')], items: [], focus: null })
         expect(result.current.attentionIds.has('a')).toBe(false)
-    })
-
-    it('clears permission attention after focus and queue drained', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"], updatedAt: 10 })], focus: null })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"], updatedAt: 10 })], focus: 'a' })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: [], updatedAt: 10 })], focus: 'a' })
-        expect(result.current.attentionIds.has('a')).toBe(false)
-    })
-
-    it('clears ready attention after focus and session update', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a', { thinking: true, updatedAt: 5 })]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { thinking: false, updatedAt: 10 })], focus: null })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-
-        rerender({ list: [makeSession('a', { thinking: false, updatedAt: 10 })], focus: 'a' })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-
-        rerender({ list: [makeSession('a', { thinking: false, updatedAt: 11 })], focus: 'a' })
-        expect(result.current.attentionIds.has('a')).toBe(false)
-    })
-
-    it('bumps cue token on each ping', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"] })], focus: null })
-        expect(result.current.attentionCueTokens.a).toBe(1)
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission", "input"] })], focus: null })
-        expect(result.current.attentionCueTokens.a).toBe(2)
-    })
-
-    it('clears attention when leaving VR', () => {
-        useXRMock.mockReturnValue({ session: {} })
-        const initial = [makeSession('a')]
-        const { result, rerender } = renderHook(
-            ({ list, focus }) => useGardenAttention(list, focus),
-            { initialProps: { list: initial, focus: null as string | null } },
-        )
-
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"] })], focus: null })
-        expect(result.current.attentionIds.has('a')).toBe(true)
-
-        useXRMock.mockReturnValue({ session: undefined })
-        rerender({ list: [makeSession('a', { pendingRequestKinds: ["permission"] })], focus: null })
-
-        expect(result.current.attentionIds.has('a')).toBe(false)
+        expect(result.current.primaryItemBySessionId.has('a')).toBe(false)
     })
 })
