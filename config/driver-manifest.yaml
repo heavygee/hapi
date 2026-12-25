@@ -266,20 +266,23 @@ layers:
   #
   # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
   #
-  # RE-ENABLED 2026-12-25. Tip 9db9a4514 — re-thinned, but NOT onto
-  # driver/integration directly: rebasing a feature branch onto the private
-  # composed tree pulls its entire internal-only commit history in as
-  # ancestry, which tripped the operator-leak push guard on the first attempt
-  # (a tailnet hostname from an unrelated driver/integration commit became
-  # reachable from this branch). Re-derived against fork main @ 82104d0cf
-  # instead (same post-0.37.4 content, public-safe ancestry) — isScratchlistParking
-  # and useMarkGardenSeenFromChat's live-tip content are present there too, so
-  # the SessionChat.tsx conflict resolved the same way. Content should still
-  # merge-tree clean against driver/integration; please verify before compose
-  # since this layer's base commit is no longer literally an ancestor of it.
-  # Gates re-run clean on the new tip: typecheck x3, web vitest (5976/5977,
-  # one pre-existing unrelated flake confirmed via isolated re-run), Garden
-  # suite 57/57. Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
+  # RE-ENABLED 2026-12-25, corrected twice before landing on the actually-right
+  # fix. First tried rebasing onto driver/integration directly (098ee48f2) —
+  # pulls the private composed tree's entire internal-only history in as this
+  # branch's ancestry, tripped the operator-leak push guard on an unrelated
+  # commit. Then tried a re-thin onto fork main @ 82104d0cf instead (public-
+  # safe ancestry) — Meta's own merge-tree check against driver/integration
+  # showed that was ALSO wrong: driver/integration carries 94 layers of
+  # content fork main does not, so it conflicted on everything (11 files).
+  # A soup layer is a thin delta that MERGES onto the composed tip, not a
+  # feature branch that rebases onto it — neither attempt should have
+  # touched the base at all. Tip 6ec6c3a0a — same base as the originally
+  # pushed b86c1b985 (907b13514 lineage), one-file fix: SessionChat.tsx's
+  # `isScratchlistParking` (a live, unrelated feature from another layer)
+  # added back so it survives the merge; `useMarkGardenSeenFromChat` stays
+  # dropped, per this layer's own earlier commit superseding it with real
+  # inbox wiring. Gates re-run clean: typecheck x3, web vitest 1456/1456,
+  # Garden suite 57/57. Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
   - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
