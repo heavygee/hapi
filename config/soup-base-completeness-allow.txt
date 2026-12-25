@@ -138,3 +138,17 @@ web/src/routes/settings/shortcuts.tsx
 # Re-add these paths to the soup only if the PR restores the actuator.
 web/src/components/BulkDismissResolvedDialog.tsx
 web/src/components/BulkDismissResolvedDialog.test.tsx
+
+# 2026-12-25 — driver/garden-route, the XR Garden hands+inbox tip (#425).
+# Deliberate layer deletion, not a graft casualty. The layer replaces Garden's
+# private gardenSeenStore / gardenAttentionEvents attention machinery with the
+# real session-inbox wiring, so the implementation and its test leave together
+# BECAUSE the feature they covered is gone — which is exactly the shape this
+# check exists to question, and exactly why it is being answered here rather
+# than silenced. Verified before allowing, per the precedent above:
+#   git diff --name-status 907b13514 origin/driver/garden-route -> D for both
+#   origin/main -> both ABSENT; they exist nowhere but the live tip
+# Re-add to the soup only if the layer is retired and Garden's private
+# attention store is restored.
+web/src/garden/utils/gardenAttentionEvents.ts
+web/src/garden/utils/gardenAttentionEvents.test.ts
