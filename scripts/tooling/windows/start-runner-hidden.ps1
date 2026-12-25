@@ -13,13 +13,15 @@ $binDir = Join-Path $hapiHome 'bin'
 $env:HAPI_CONFIG_DIR = $hapiHome
 $env:HAPI_RUNNER_SUPERVISED = '1'
 
-$envFile = Join-Path $hapiHome 'cursor.env'
-if (Test-Path $envFile) {
-    Get-Content $envFile | ForEach-Object {
-        if ($_ -match '^\s*#' -or $_ -notmatch '=') { return }
-        $parts = $_ -split '=', 2
-        if ($parts.Count -eq 2) {
-            Set-Item -Path ("env:" + $parts[0].Trim()) -Value $parts[1].Trim()
+foreach ($envName in @('cursor.env', 'claude-setup-token.env')) {
+    $envFile = Join-Path $hapiHome $envName
+    if (Test-Path $envFile) {
+        Get-Content $envFile | ForEach-Object {
+            if ($_ -match '^\s*#' -or $_ -notmatch '=') { return }
+            $parts = $_ -split '=', 2
+            if ($parts.Count -eq 2) {
+                Set-Item -Path ("env:" + $parts[0].Trim()) -Value $parts[1].Trim()
+            }
         }
     }
 }
