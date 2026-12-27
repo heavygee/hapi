@@ -262,7 +262,8 @@ layers:
   # Caught ONLY because the layer owner supplied a verify marker
   # (GARDEN_BUILD = 'r3f-v14-hands-inbox') and it was absent from the bundle.
   # Local ref has since been pointed at origin; the underlying preference for a
-  # stale local ref over the pushed branch affects EVERY layer and is filed.
+  # stale local ref over the pushed branch affects EVERY layer and is filed as
+  # heavygee/hapi#426.
   #
   # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
   #
