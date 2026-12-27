@@ -73,11 +73,37 @@ PDR_WINDOW_DOWN="${PDR_WINDOW_DOWN:-8}"
 # Enforces `declined on #<this-pr>` (risk 3): a marker naming a DIFFERENT PR is
 # someone else's disposition and must not release this one.
 pdr_marker_at_site() {
+    local blob="$1" pr="$2" line="$3" lo hi hit
+    lo=$(( line > PDR_WINDOW_UP ? line - PDR_WINDOW_UP : 1 ))
+    hi=$(( line + PDR_WINDOW_DOWN ))
+    hit="$(printf '%s' "$blob" | sed -n "${lo},${hi}p" \
+        | grep -oE '(KNOWN GAP|ACCEPTED RESIDUAL) \([^)]*declined on #'"${pr}"'\)' | head -1 || true)"
+    printf '%s' "$hit"
+}
+
+# pdr_pointer_at_site BLOB PR LINE -> the `defect at <path>` clause, or empty
+#
+# #398 final form (2026-12-27):
+#     // KNOWN GAP (tiann/hapi#NNNN, declined on #<pr>): defect at <path>[:<line>]
+#
+# REPORTED, NOT ENFORCED, and the distinction is load-bearing. The pointer clause
+# is required only WHERE THE DEFECT LIVES ELSEWHERE, and the gate cannot tell
+# when that is — locating a defect's true site requires understanding the defect.
+# #2983's clean marker carries no pointer because the marker IS at the defect;
+# blocking on the clause universally would fail it. By the ruling's own principle
+# — a rule the gate cannot evaluate is not a rule — the gate verifies the part it
+# can know (a cited-site marker naming the issue and the declining PR) and
+# REPORTS the pointer so a human can see whether traceability is present.
+#
+# The LINE is optional and is deliberately NOT validated: line numbers drift, and
+# `defect at foo.ts:46` becomes actively misleading once anything above it
+# shifts, whereas a path alone stays true. Captured for display only.
+pdr_pointer_at_site() {
     local blob="$1" pr="$2" line="$3" lo hi
     lo=$(( line > PDR_WINDOW_UP ? line - PDR_WINDOW_UP : 1 ))
     hi=$(( line + PDR_WINDOW_DOWN ))
     printf '%s' "$blob" | sed -n "${lo},${hi}p" \
-        | grep -oE '(KNOWN GAP|ACCEPTED RESIDUAL) \([^)]*declined on #'"${pr}"'\)' | head -1 || true
+        | grep -oE 'defect at [^[:space:],)]+' | head -1 || true
 }
 
 # pdr_majors_dispositioned REPO PR HEAD BODY GH_BIN
@@ -156,7 +182,17 @@ pdr_report() {
             | grep -oE '(KNOWN GAP|ACCEPTED RESIDUAL) \([^)]*declined on #'"${pr}"'\)' | head -1 || true)"
         if [ -n "$marker" ]; then
             n_disp=$((n_disp + 1))
-            printf '  %-6s %s\n' "398" "DISPOSITIONED ${path}:${line} — ${marker}" >&2
+            local ptr
+            ptr="$(pdr_pointer_at_site "$blob" "$pr" "$line")"
+            if [ -n "$ptr" ]; then
+                printf '  %-6s %s\n' "398" "DISPOSITIONED ${path}:${line} — ${marker} [${ptr}]" >&2
+            else
+                # No pointer clause. Fine when the marker sits at the defect
+                # itself (#2983); a traceability gap when the defect is
+                # elsewhere — which the gate cannot distinguish, so it says so
+                # rather than ruling.
+                printf '  %-6s %s\n' "398" "DISPOSITIONED ${path}:${line} — ${marker} [no 'defect at <path>' pointer — fine if the marker is AT the defect, a traceability gap if not]" >&2
+            fi
         else
             n_unmarked=$((n_unmarked + 1))
             # A bare UNMARKED misleads in BOTH directions, so say which case it
