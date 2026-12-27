@@ -268,6 +268,21 @@ if [ -r "$BOT_STEP_LIB" ]; then
             fail "bot verdict is for ${BOT_CID:0:9}, not head ${HEAD:0:9} — stale verdict is not a clean verdict"
         elif echo "$BOT_BODY" | grep -qiE '\[Major\]|\[Blocker\]'; then
             fail "tip-matched bot verdict has Major/Blocker findings: $(printf '%s' "$BOT_BODY" | head -1)"
+            # REPORT-ONLY #398 disposition diagnostic (2026-12-27). Runs AFTER
+            # fail() on purpose: the BLOCK above is unchanged, this only explains
+            # it. The gate has no notion that a finding can be dispositioned, so
+            # a PR that did everything #398 asks still reads as blocked and the
+            # only release is the operator applying cold-review-clean by hand.
+            # Used as the routine unblocker that label degrades from "an operator
+            # cold-reviewed this tip" to "the tool was wrong again". This tells
+            # him WHAT HE IS ATTESTING without the parser being able to affect a
+            # merge decision — if it is wrong, the cost is a confusing line.
+            _PDR_LIB="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/pr-disposition-report.sh"
+            if [ -r "$_PDR_LIB" ]; then
+                # shellcheck source=lib/pr-disposition-report.sh
+                . "$_PDR_LIB"
+                pdr_report "$REPO" "$PR" "$HEAD" "$BOT_BODY" "$REAL_GH" || true
+            fi
         elif ! pec_bot_body_findings_clean "$BOT_BODY"; then
             fail "tip-matched bot verdict is not clean: $(printf '%s' "$BOT_BODY" | head -1)"
         else
