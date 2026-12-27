@@ -47,6 +47,76 @@ _pdr_findings() {
         || true
 }
 
+# MARKER PROXIMITY RULE — stated, not defaulted (risk 2).
+#
+# A #398 marker counts for a finding only if it sits at that finding's OWN cited
+# site. "Site" needs a number, and the number must be argued, because both
+# failure modes are real and were observed live:
+#
+#   #2983  marker 3 lines ABOVE the cited line        must COUNT
+#   #1753  marker ~995 lines away in the same file    must NOT count
+#
+# ASYMMETRIC on purpose: these markers are comments that PRECEDE the code they
+# excuse. A marker atop a function whose body is cited sits above the citation;
+# a trailing note sits just below it. A symmetric window would have to be twice
+# as wide upward to cover the same real cases, and every extra line downward is
+# pure risk of capturing the NEXT declaration's marker.
+#
+# 25 up / 8 down: 25 covers a marker above a function signature when the finding
+# cites a line inside that function; 8 covers a trailing note without reaching a
+# following block. Neither number is sacred — but they are chosen, and a future
+# change should move them for a stated reason rather than because a PR failed.
+PDR_WINDOW_UP="${PDR_WINDOW_UP:-25}"
+PDR_WINDOW_DOWN="${PDR_WINDOW_DOWN:-8}"
+
+# pdr_marker_at_site BLOB PR LINE -> prints the marker, or empty
+# Enforces `declined on #<this-pr>` (risk 3): a marker naming a DIFFERENT PR is
+# someone else's disposition and must not release this one.
+pdr_marker_at_site() {
+    local blob="$1" pr="$2" line="$3" lo hi
+    lo=$(( line > PDR_WINDOW_UP ? line - PDR_WINDOW_UP : 1 ))
+    hi=$(( line + PDR_WINDOW_DOWN ))
+    printf '%s' "$blob" | sed -n "${lo},${hi}p" \
+        | grep -oE '(KNOWN GAP|ACCEPTED RESIDUAL) \([^)]*declined on #'"${pr}"'\)' | head -1 || true
+}
+
+# pdr_majors_dispositioned REPO PR HEAD BODY GH_BIN
+#   0 = every Major/Blocker finding is dispositioned at its own cited site
+#   1 = at least one Major/Blocker is NOT dispositioned
+#   2 = findings NOT ENUMERABLE — caller MUST fail closed (risk 1)
+#
+# Risk 1 is the acceptance criterion, not a caveat. The 2026-11 header-only
+# format carries no [Major] tags and a zh body spells its headings differently;
+# both already defeated prose matching once and let an Approach rejection reach
+# Ready-YES. "I could not parse findings" must never resolve to "nothing to
+# disposition" — they lead to opposite decisions, and a gate that guesses is
+# worse than one that refuses.
+pdr_majors_dispositioned() {
+    local repo="$1" pr="$2" head="$3" body="$4" gh="${5:-gh}"
+    local findings sev path line title blob seen=0
+
+    findings="$(_pdr_findings "$body")"
+    [ -n "$findings" ] || return 2
+
+    while IFS=$'\t' read -r sev path line title; do
+        [ -n "$sev" ] || continue
+        case "$sev" in Blocker|Major) ;; *) continue ;; esac
+        seen=1
+        blob="$("$gh" api "repos/${repo}/contents/${path}?ref=${head}" --jq '.content' 2>/dev/null \
+            | base64 -d 2>/dev/null || true)"
+        # Unreadable is NOT "no marker" and NOT "dispositioned" — it is unknown,
+        # and unknown fails closed like any other thing this gate cannot verify.
+        [ -n "$blob" ] || return 2
+        [ -n "$(pdr_marker_at_site "$blob" "$pr" "$line")" ] || return 1
+    done <<< "$findings"
+
+    # Parsed a findings list but it contained no Major/Blocker: that is not this
+    # function's business to pass — the caller's existing cleanliness checks own
+    # that case. Report not-enumerable rather than inventing a verdict.
+    [ "$seen" -eq 1 ] || return 2
+    return 0
+}
+
 # pdr_report REPO PR HEAD BODY GH_BIN [WINDOW]
 # Prints a human diagnostic to stderr. Always returns 0 — it is not a gate.
 pdr_report() {
