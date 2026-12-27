@@ -98,6 +98,20 @@ pdr_marker_at_site() {
 # The LINE is optional and is deliberately NOT validated: line numbers drift, and
 # `defect at foo.ts:46` becomes actively misleading once anything above it
 # shifts, whereas a path alone stays true. Captured for display only.
+#
+# A POINTER MAY POINT AT ITSELF, and that is VALID — not a bug, not a redirect.
+# `cursorStaleModelRemap.ts:46` carries `defect at cursorStaleModelRemap.ts`,
+# naming its own file: the defect genuinely is there, and the literal clause is
+# required for greppability regardless. The amendment's two roles — cited-site
+# pointer and defect-site reasoning — collapse into ONE marker whenever the
+# reviewer cites the defect directly, which is the common case.
+#
+# So do NOT "simplify" this by treating `defect at <path>` as meaning the defect
+# is ELSEWHERE, or by comparing the pointer's path against the cited file and
+# flagging a match. This function deliberately captures the clause as an opaque
+# string and never interprets it. Both observed live on #1753 within one hour:
+# a cross-file pointer (cursorModelsSharedCache.ts:1122 -> cursorStaleModelRemap.ts)
+# and a self-referential one (cursorStaleModelRemap.ts:46 -> itself).
 pdr_pointer_at_site() {
     local blob="$1" pr="$2" line="$3" lo hi
     lo=$(( line > PDR_WINDOW_UP ? line - PDR_WINDOW_UP : 1 ))
