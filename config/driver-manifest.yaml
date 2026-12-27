@@ -2827,6 +2827,13 @@ layers:
   # driver worktree as of this edit — same caveat as every prior round
   # here: verification happens at rebuild time, against the ACTUAL
   # serving tree, not this comment.
+  #
+  # tiann/hapi#2983 merged 2026-12-27 (squash f2d59f1c0). RETIRE WHEN:
+  # f2d59f1c0 is an ancestor of the driver tip -- i.e. after a soup
+  # rebase absorbs a post-2026-12-27 upstream/main. Until then this
+  # layer is the ONLY path this code reaches the fleet; verified NOT
+  # redundant 2026-12-27 via `git merge-base --is-ancestor f2d59f1c0
+  # <driver tip>` (false at that check).
   - branch: driver/session-canonical-project-key
     sentinel: ACCEPTED RESIDUAL (declined on #2983)
     sentinel_path: cli/src/utils/worktreeEnv.ts
