@@ -1859,8 +1859,26 @@ _do_ping() {  # <sid8> <emoji> <prs> <acts>
                 state_desc="MERGED - Gate A clean; exit reflection then ack + idle; archive pending"
                 rouse=$'\n\n**Meta ping window — Gate A already clean.** Write exit reflection (`docs/plans/retros/TEMPLATE-exit-reflection.md`) or `skip:`, then ack + idle. Do not rematerialize. Do not mid-turn self-archive — Meta archives from outside when idle.'
             else
-                state_desc="MERGED - drop soup → exit reflection → rmtree(+cwd husk) → ack + idle"
-                rouse=$'\n\n**Meta ping window — are you done yet?** Drop soup layer → exit reflection (or `skip:`) while cwd alive → remove worktree/branch (leave empty cwd husk, no `.git`) → ack. Do not rematerialize mid-wave. Do not mid-turn self-archive.'
+                # 2026-12-27: "Drop soup layer" was UNCONDITIONAL, and that
+                # orphans a merged feature from the fleet. A PR can be merged
+                # upstream while its squash SHA is NOT yet an ancestor of the
+                # driver tip — until a soup rebase absorbs a post-merge
+                # upstream/main, the thin layer is the ONLY path that code
+                # reaches the fleet. Observed on #2983: merged 01:01:35Z as
+                # f2d59f1c0, driver tip did not contain it, and a seat following
+                # the generic checklist would have dropped it. The symptom
+                # surfaces weeks later as "the feature vanished from the driver"
+                # with no obvious cause.
+                #
+                # The item was precisely stated; its TRIGGER — "is this layer now
+                # redundant?" — was never evaluated. Unlike the #398 pointer
+                # clause this one is machine-knowable, so the brief now carries
+                # the literal test rather than the intention. Not evaluated here:
+                # it needs the merge SHA, which is a per-PR fetch this hot loop
+                # should not pay. Giving the seat a command it can run is the
+                # cheap half and removes the trap.
+                state_desc="MERGED - check layer redundancy → exit reflection → rmtree(+cwd husk) → ack + idle"
+                rouse=$'\n\n**Meta ping window — are you done yet?** FIRST: `git merge-base --is-ancestor <merge-sha> driver/integration`. If it exits 0 the layer is redundant → drop it. **If NON-ZERO the layer is the ONLY path this code reaches the fleet — KEEP it** and add a `RETIRE WHEN <merge-sha> is an ancestor of the driver tip` comment on its manifest entry, because a retention with no recorded trigger is indistinguishable from an oversight. THEN: exit reflection (or `skip:`) while cwd alive → remove worktree/branch (leave empty cwd husk, no `.git`) → ack. Do not rematerialize mid-wave. Do not mid-turn self-archive.'
             fi
             ;;
         🧹) state_desc="COMPLETE - fully cleaned; babysit ended"; rouse="" ;;
