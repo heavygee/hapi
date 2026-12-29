@@ -62,7 +62,7 @@ describe('flavor registry', () => {
     // The agent selectors list flavors in this order.
     test('AGENT_FLAVORS keeps its order', () => {
         expect([...AGENT_FLAVORS]).toEqual([
-            'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+            'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'gemini', 'grok', 'grokbot', 'kimi', 'opencode', 'pi'
         ])
     })
 
@@ -448,6 +448,7 @@ describe('native id declaration table', () => {
         ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],
         ['gemini', 'geminiSessionId', 'native-id', false, null, null, null, null],
         ['grok', 'grokSessionId', 'native-id', true, null, null, null, null],
+        ['grokbot', 'grokbotSessionId', 'native-id', true, null, null, null, null],
         ['kimi', 'kimiSessionId', null, true, null, null, null, null],
         ['opencode', 'opencodeSessionId', 'native-id', true, null, null, null, null],
         ['pi', 'piSessionId', 'native-id', true, null, 'pi', null, null],
