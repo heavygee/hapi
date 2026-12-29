@@ -267,6 +267,14 @@ struct SummaryPatchingTests {
         )
         #expect(dsh?.agentSessionId == "dsh-1")
 
+        let grokbot = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path: "/p", host: "h", flavor: "grokbot",
+                codexSessionId: "stale", grokbotSessionId: "  gb-1  "
+            )
+        )
+        #expect(grokbot?.agentSessionId == "gb-1")
+
         // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         let unknown = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(

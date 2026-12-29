@@ -144,6 +144,20 @@ struct NewSessionSpawnBodyTests {
         """)
     }
 
+    @Test func grokbotUsesNativeSelectPermissionPolicyNotManaged() throws {
+        // tiann/hapi#2067 guardrail: grokbot has real permission modes
+        // (verified against grokbot-t3-bridge's actual session/request_permission
+        // behavior), so — unlike dsh above — it must send permissionMode and
+        // must NOT leak a raw yolo flag, even when set on the form.
+        let body = try canonicalBody(
+            NewSessionForm(directory: "/repo", agent: .grokbot, permissionMode: .yolo, yolo: true),
+            codexFastTierVisible: false
+        )
+        #expect(body == """
+        {"agent":"grokbot","directory":"/repo","permissionMode":"yolo","sessionType":"simple"}
+        """)
+    }
+
     @Test func codexDefaultSelectionsSendNoOptionalFieldsAndHiddenFastTierNoServiceTier() throws {
         let body = try canonicalBody(
             NewSessionForm(directory: "/repo", agent: .codex, serviceTier: .fast),
