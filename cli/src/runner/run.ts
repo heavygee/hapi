@@ -2468,11 +2468,13 @@ export function buildCliArgs(
               ? 'dsh'
               : agent === 'museai'
                 ? 'museai'
-                : agent === 'pi'
-                  ? 'pi'
-                  : agent === 'agy'
-                    ? 'agy'
-                    : 'claude';
+                : agent === 'grokbot'
+                  ? 'grokbot'
+                  : agent === 'pi'
+                    ? 'pi'
+                    : agent === 'agy'
+                      ? 'agy'
+                      : 'claude';
   const args = [agentCommand];
   if (options.resumeSessionId) {
     if (agent === 'codex') {

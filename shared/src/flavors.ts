@@ -12,6 +12,7 @@ export type NativeSessionIdField =
     | 'dshSessionId'
     | 'geminiSessionId'
     | 'grokSessionId'
+    | 'grokbotSessionId'
     | 'kimiSessionId'
     | 'museaiSessionId'
     | 'opencodeSessionId'
@@ -606,6 +607,59 @@ const grok = defineFlavor({
     steering: { activeTurnState: 'steeringActive' },
 })
 
+const grokbot = defineFlavor({
+    label: 'Grok Bot',
+    // `session/set_config_option` (category 'model') and `session/set_model`
+    // exist on the bridge, but they rebind the ACP session to a DIFFERENT
+    // Grok Bot agent/persona on the account — not an LLM model choice on one
+    // agent. Multi-bot routing is an explicit follow-up (tiann/hapi#2067);
+    // v1 never offers a switch, so no capability is granted here.
+    supportsModelChange: false,
+    // The bridge's internal session/agent rebind is keyed by its own
+    // ephemeral ACP sessionId (rebound to a durable agentId in a flat JSON
+    // file on the runner host), not a HAPI-visible confirmation step — no
+    // race window like dsh's 'confirmed-dsh' two-step needs guarding.
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'grokbotSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    // The native id only resumes through the bridge's local
+    // acp-session-bindings.json on the runner host that created it.
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    // Grok Bot is a remote cloud VM session with no local working tree to
+    // rewind or fork against — every fork/rewind trait below is null.
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
+    modelField: null,
+    settingsFields: [],
+    // The bridge advertises no reasoning-effort axis (no thought_level /
+    // modelReasoningEffort config option in its ACP surface).
+    effort: null,
+    // Verified against grokbot-t3-bridge 0.2.1 source (grokbot-acp.mjs): it
+    // issues real `session/request_permission` calls with discrete
+    // allow_once / allow_always / reject_once options for local-tool and
+    // auto-review approvals — the same decision shape as Codex/Copilot —
+    // NOT a server-side-only policy like dsh/pi (which offer no modes).
+    permissionReplyStyle: 'decision',
+    permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
+    decisionToolNamePrefix: null,
+    ownPermissionFormState: false,
+    migratesYoloToggle: false,
+    creatable: true,
+    // Each turn is one blocking `session/prompt` RPC (the bridge polls its
+    // own transcript internally); there is no mid-turn inject RPC to steer.
+    steering: null,
+})
+
 const kimi = defineFlavor({
     label: 'Kimi',
     supportsModelChange: true,
@@ -705,7 +759,7 @@ const pi = defineFlavor({
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, museai, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dsh, museai, copilot, cursor, gemini, grok, grokbot, kimi, opencode, pi,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

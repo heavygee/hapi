@@ -8459,7 +8459,7 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
                     // minted it; opencode and dsh need the same pinning pi has,
                     // or the resume lands on a same-host machine that never saw
                     // that session.
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai' || flavor === 'grokbot') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {

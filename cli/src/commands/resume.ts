@@ -178,6 +178,17 @@ const RESUME_FLAVORS = {
             })
         }
     },
+    grokbot: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runGrokbot } = await import('@/grokbot/runGrokbot')
+            await runGrokbot({
+                ...baseFields(target),
+                startingMode: 'remote',
+                permissionMode: storedMode(Flavors.grokbot, mode)
+            })
+        }
+    },
     opencode: {
         policy: HANDOFF,
         launch: async (target, mode) => {

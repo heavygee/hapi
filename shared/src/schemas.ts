@@ -727,6 +727,10 @@ export const MetadataSchema = z.object({
     museaiSideChatId: z.string().optional(),
     museaiSideChatTitle: z.string().optional(),
     museaiPreviousSideChatId: z.string().optional(),
+    // Native grokbot-t3-bridge ACP session id. The bridge rebinds this
+    // ephemeral id to a durable Grok Bot agent id in its own local state —
+    // see cli/src/grokbot/utils/grokbotBackend.ts.
+    grokbotSessionId: z.string().optional(),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),
