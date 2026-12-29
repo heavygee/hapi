@@ -18,6 +18,7 @@ sealed interface AgentFlavor {
     data object Cursor : AgentFlavor { override val id = "cursor" }
     data object Gemini : AgentFlavor { override val id = "gemini" }
     data object Grok : AgentFlavor { override val id = "grok" }
+    data object Grokbot : AgentFlavor { override val id = "grokbot" }
     data object Kimi : AgentFlavor { override val id = "kimi" }
     data object Opencode : AgentFlavor { override val id = "opencode" }
     data object Pi : AgentFlavor { override val id = "pi" }
@@ -30,7 +31,7 @@ sealed interface AgentFlavor {
     companion object {
         /** `AGENT_FLAVORS` — declaration order preserved. */
         val KNOWN: List<AgentFlavor> = listOf(
-            Agy, Claude, Codex, Dsh, Copilot, Cursor, Gemini, Grok, Kimi, Opencode, Pi,
+            Agy, Claude, Codex, Dsh, Copilot, Cursor, Gemini, Grok, Grokbot, Kimi, Opencode, Pi,
         )
 
         /**
@@ -69,6 +70,7 @@ object Flavors {
         "grok" to setOf(FlavorCapability.ModelChange, FlavorCapability.Effort),
         "codex" to setOf(FlavorCapability.ModelChange),
         "dsh" to emptySet(),
+        "grokbot" to emptySet(),
         "cursor" to setOf(FlavorCapability.ModelChange),
         "opencode" to setOf(FlavorCapability.ModelChange),
         "pi" to setOf(FlavorCapability.ModelChange, FlavorCapability.Effort),
@@ -83,6 +85,7 @@ object Flavors {
         "grok" to "Grok Build",
         "codex" to "Codex",
         "dsh" to "DeepSeek Harness",
+        "grokbot" to "Grok Bot",
         "cursor" to "Cursor",
         "opencode" to "OpenCode",
         "pi" to "Pi",
@@ -104,4 +107,5 @@ object Flavors {
     fun isCodexFamily(flavor: String?): Boolean =
         flavor == "codex" || flavor == "gemini" || flavor == "grok"
             || flavor == "kimi" || flavor == "copilot" || flavor == "opencode"
+            || flavor == "grokbot"
 }
