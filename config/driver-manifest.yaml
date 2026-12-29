@@ -2960,6 +2960,16 @@ layers:
     sentinel: folds members under their leader and opens them on request
     sentinel_path: web/src/components/SessionList.groups.test.tsx
 
+  # grokbot ACP flavor (Grok Bot — unofficial grokbot-t3-bridge, NOT xAI's
+  # Grok/"Grok Build" which is the existing `grok` flavor). Fork-dogfood-first
+  # per tiann/hapi#2067 (operator: not gated on upstream maintainer acceptance).
+  # Touches cli/hub/shared/web — not web-only, needs hapi-restart-hub after
+  # compose. Worktree: ~/coding/hapi/worktrees/grokbot-acp-flavor
+  # Tip: ed4b70854 (origin/feat/grokbot-acp-flavor)
+  - branch: feat/grokbot-acp-flavor
+    sentinel: Grok Bot
+    sentinel_path: web/src/components/AgentFlavorIcon.tsx
+
   # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
   # Operator-reported as "broken / not present"; it was in the DOM the whole
   # time, as an UNSTYLED <span>.
