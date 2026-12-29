@@ -270,7 +270,7 @@ export function createMachinesRoutes(
         // Validate startingMode against the resolved agent (hub default may be
         // AGY/DSH even when the request omitted agent).
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'museai')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'museai' || effectiveAgent === 'grokbot')
             && startingMode
             && startingMode !== 'remote'
         ) {
