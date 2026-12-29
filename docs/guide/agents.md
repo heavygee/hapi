@@ -1,5 +1,5 @@
 ---
-description: "Coding agents supported by HAPI (Claude Code, Codex, Cursor, Grok Build, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness) and which features each supports."
+description: "Coding agents supported by HAPI (Claude Code, Codex, Cursor, Grok Build, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness, Grok Bot) and which features each supports."
 ---
 
 # Supported Agents
@@ -27,6 +27,7 @@ agent's integration; their supported syntax varies by agent.
 | Muse.ai | `hapi museai` | ACP (`museai-acp`, community adapter) | — | ✓ | Bridged ACP `request_permission` (spawn pins `MUSEAI_APPROVAL_MODE=ask`) | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `auto`* `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
+| Grok Bot | `hapi grokbot` | ACP (unofficial `grokbot-t3-bridge` — [not an xAI/Grok Build product](#grok-bot)) | — | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓† |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
 
 \* agy advertises `auto` per session over ACP (agy 1.5.4+, some platforms), so HAPI offers it only for sessions whose advertised modes include it; it is never a launch mode — create forms don't offer it and `--permission-mode auto` / spawn bodies reject it.
@@ -50,6 +51,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Muse.ai | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | Fork, probed (no rewind) | — | — |
 | Pi | ✓ | ✓ | Probed | ✓ | ✓ |
+| Grok Bot | — | — | — | — | — |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
 - **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code, Codex or Cursor session from a Claude Code, Codex, Cursor or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
@@ -61,7 +63,7 @@ Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavo
 
 ### ACP
 
-Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, DeepSeek Harness, and Muse.ai remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
+Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, DeepSeek Harness, Muse.ai, and Grok Bot remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable. Grok Bot's bridge has the narrowest surface of the bunch: no model/effort config, no MCP injection, and `session/resume` with no gap-aware history replay — see [Grok Bot](#grok-bot) below for what that means in practice.
 
 ### Permission modes
 
@@ -69,7 +71,7 @@ Permission modes are per-agent — each flavor exposes its own set (see the matr
 
 ### Local and remote mode
 
-Work **locally** in the terminal or **remotely** from web/phone, keeping the same conversation when you hand off. The support matrix shows which interfaces each agent offers; DSH, Pi, and Antigravity accept input only through HAPI's remote interface.
+Work **locally** in the terminal or **remotely** from web/phone, keeping the same conversation when you hand off. The support matrix shows which interfaces each agent offers; DSH, Pi, Antigravity, Muse.ai, and Grok Bot accept input only through HAPI's remote interface. Grok Bot has no local mode at all — it is a remote cloud VM session with nothing to drive from a local terminal.
 
 - **Remote → local:** continue in the terminal. If it shows the remote-control screen, press double-space to return to local input.
 - **Local → remote:** send a message from the web UI or phone; HAPI handles the handoff.
@@ -471,6 +473,42 @@ exposed through the session RPC `ListDshModels` and applied per turn with ACP
 official ACP contract leaves that surface to the DSH composition. Pending
 one-shot permission requests remain answerable in the standard HAPI UI, but
 the ACP composition owns the overall permission policy.
+
+## Grok Bot
+
+`hapi grokbot` connects to **Grok Bot**, a cloud-hosted personal agent — **not** [Grok Build](#grok-build) (the xAI coding CLI, `hapi grok`). The names collide; the products do not. HAPI talks to it through an **unofficial, reverse-engineered bridge**, [`CallMeHFK/grokbot-t3-bridge`](https://github.com/CallMeHFK/grokbot-t3-bridge) (MIT, not published to npm). The bridge's own README discloses what it actually talks to: `aiserver.v1.GrokBotService` on `api2.cursor.sh` — **Grok Bot is a Cursor-hosted product**, reached through Cursor's private Connect-JSON API, billed against the Grok Bot weekly allowance rather than any Cursor plan. Treat this the same way you'd treat any unofficial API client: it can change or break without notice, and it is personal-interoperability use, not a vendor-supported integration.
+
+### Install
+
+The bridge is not installable from a package registry; clone it and put its wrapper script on `PATH` (or point `HAPI_GROKBOT_ACP_COMMAND` at the absolute path):
+
+```bash
+git clone https://github.com/CallMeHFK/grokbot-t3-bridge.git ~/.grokbot-bridge
+# PATH install:
+ln -s ~/.grokbot-bridge/grokbot-acp ~/.local/bin/grokbot-acp
+hapi grokbot
+```
+
+Requirements (from the bridge's own README): Linux with a GNOME keyring, Node ≥ 22, `python3` + `secretstorage` + `cryptography` for the first credential decrypt, and the Grok Bot desktop app logged in once (it can be closed afterward — chat works headless). `GROKBOT_AGENT=<bot-name>` selects which bot on the account to bind to; without it, HAPI uses the account's first agent. `HAPI_GROKBOT_ACP_ARGS_JSON` passes extra CLI args to a forked/patched build of the bridge.
+
+### Permission modes
+
+The bridge issues real ACP `session/request_permission` calls for local-tool and auto-review approvals — the same decision shape Codex and Copilot use — so grokbot gets HAPI's full permission UI (`default`, `read-only`, `safe-yolo`, `yolo`) rather than a server-managed policy like DSH or Pi. **The bridge only renders these as interactive cards when HAPI negotiates `elicitation` support at `initialize`** (confirmed against the bridge's source: without it, even ordinary tool-permission and form requests silently fall back to a desktop-only text notice); HAPI's ACP client always advertises this for grokbot, so the approval UI works out of the box.
+
+### Resume and reconnect
+
+Grok Bot sessions resume through ACP `session/resume`, keyed by a native id HAPI stores on the session (`session/load` is not implemented by the bridge). **Resume does not replay history to a gap-aware transcript** — the bridge exposes no pagination or gap markers over ACP at all, so a reconnect after the bridge's own session→agent binding is lost (cleared local state, a different account) starts a fresh conversation rather than continuing the old one; HAPI's Hub message history remains the record of what was actually said, it just cannot prove the Grok Bot side picked up exactly where it left off. HAPI never silently retries a message whose delivery outcome is unknown (for example, a child process dying mid-turn before a `stopReason` arrives) — it surfaces that explicitly instead of resending on your behalf.
+
+### Current limitations
+
+- **No model or effort controls.** The bridge's `session/set_config_option`/`session/set_model` rebind the ACP session to a **different Grok Bot agent/persona** on your account, not an LLM choice on one agent — multi-bot routing is a possible follow-up, not implemented.
+- **No local execution.** Grok Bot is a remote cloud VM session: HAPI advertises `capabilities.terminal: false` for it, and there is no fork, rewind, or branch — those all require a local working tree the session doesn't have.
+- **No MCP bridge.** The adapter accepts an `mcpServers` list at `session/new` and silently drops it; HAPI does not mount its skill/peer-tools bridge for grokbot sessions.
+- **Turn completion is a heuristic poll**, not a push notification: the bridge polls the cloud transcript (3s interval, 15s quiet grace, 10 minute cap). A reply that goes quiet mid-answer for more than 15 seconds can be cut early; a turn with no confirmed completion after 10 minutes surfaces as a timeout rather than silently hanging.
+- **Credentials are not isolated per session.** The bridge's decrypted OAuth state lives in one file (`~/.grokbot-bridge/state.json`) shared by every invocation on the host. Running more than one Grok Bot session concurrently on the same machine (different accounts or bots) is not something this integration has been hardened for.
+- **Voice calls and widget cards are untested with HAPI.** The bridge has an experimental, env-gated voice mode (`GROKBOT_VOICE=1`) and a widget-card responder (`GROKBOT_WIDGET_CARD=1`); HAPI does not set either, and their interaction with HAPI's chat/permission UI has not been verified.
+
+`†` Resume reconnects the same Grok Bot agent/persona via `session/resume`; it does not replay a gap-aware transcript — see [Resume and reconnect](#resume-and-reconnect) above.
 
 ## Other agents
 
