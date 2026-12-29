@@ -442,6 +442,21 @@ class SpawnBodyTest {
     }
 
     @Test
+    fun `grokbot uses native-select permission policy, not managed`() {
+        // tiann/hapi#2067 guardrail: grokbot has real permission modes
+        // (verified against grokbot-t3-bridge's actual session/request_permission
+        // behavior), so — unlike dsh above — it must send permissionMode and
+        // must NOT leak a raw yolo flag.
+        val body = encode(
+            NewSessionLogic.buildSpawnRequest(
+                NewSessionForm(directory = "/repo", agent = "grokbot", permissionMode = "yolo", yolo = true),
+                codexFastTierVisible = false,
+            ),
+        )
+        assertEquals(setOf("directory", "agent", "permissionMode", "sessionType"), body.keys)
+    }
+
+    @Test
     fun `codex default selections send no optional fields, fast tier hidden sends no serviceTier`() {
         val body = encode(
             NewSessionLogic.buildSpawnRequest(

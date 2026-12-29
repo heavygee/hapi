@@ -82,6 +82,7 @@ struct CatalogTests {
         #expect(permissionModes(forFlavor: "gemini") == expected)
         #expect(permissionModes(forFlavor: "kimi") == expected)
         #expect(permissionModes(forFlavor: "copilot") == expected)
+        #expect(permissionModes(forFlavor: "grokbot") == expected)
     }
 
     @Test func claudeSetIsTheFallbackForNilAndUnknownFlavors() {
@@ -155,12 +156,12 @@ struct CatalogTests {
     @Test func knownFlavorsMatchAgentFlavorsOrder() {
         #expect(AgentFlavor.knownFlavors.map(\.rawValue) == [
             "agy", "claude", "codex", "dsh", "museai", "copilot", "cursor",
-            "gemini", "grok", "kimi", "opencode", "pi",
+            "gemini", "grok", "grokbot", "kimi", "opencode", "pi",
         ])
     }
 
     @Test func creatableFlavorsExcludeOnlyGemini() {
-        #expect(AgentFlavor.creatableFlavors.count == 11)
+        #expect(AgentFlavor.creatableFlavors.count == 12)
         #expect(!AgentFlavor.creatableFlavors.contains(.gemini))
         #expect(AgentFlavor.creatableFlavors.contains(.claude))
     }
@@ -182,6 +183,7 @@ struct CatalogTests {
         #expect(AgentFlavor.opencode.displayLabel == "OpenCode")
         #expect(AgentFlavor.dsh.displayLabel == "DeepSeek Harness")
         #expect(AgentFlavor.museai.displayLabel == "Muse.ai")
+        #expect(AgentFlavor.grokbot.displayLabel == "Grok Bot")
         #expect(AgentFlavor.other("x").displayLabel == "Unknown")
         #expect(flavorLabel(forFlavor: "pi") == "Pi")
         #expect(flavorLabel(forFlavor: nil) == "Unknown")
@@ -199,11 +201,12 @@ struct CatalogTests {
     }
 
     @Test func modelChangeIsSupportedByEveryModelConfigFlavor() {
-        for flavor in AgentFlavor.knownFlavors where flavor != .dsh && flavor != .museai {
+        for flavor in AgentFlavor.knownFlavors where flavor != .dsh && flavor != .museai && flavor != .grokbot {
             #expect(flavor.supportsModelChange, "\(flavor.rawValue) should support model change")
         }
         #expect(!AgentFlavor.dsh.supportsModelChange)
         #expect(!AgentFlavor.museai.supportsModelChange)
+        #expect(!AgentFlavor.grokbot.supportsModelChange)
         #expect(!AgentFlavor.other("x").supportsModelChange)
         #expect(!supportsModelChange(forFlavor: nil))
     }
@@ -215,6 +218,7 @@ struct CatalogTests {
         #expect(isCodexFamilyFlavor("kimi"))
         #expect(isCodexFamilyFlavor("copilot"))
         #expect(isCodexFamilyFlavor("opencode"))
+        #expect(isCodexFamilyFlavor("grokbot"))
         #expect(!isCodexFamilyFlavor("dsh"))
         #expect(!isCodexFamilyFlavor("claude"))
         #expect(!isCodexFamilyFlavor("cursor"))
