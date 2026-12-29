@@ -42,6 +42,7 @@ fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
         "pi" -> metadata.piSessionId
         "dsh" -> metadata.dshSessionId
         "museai" -> metadata.museaiSessionId
+        "grokbot" -> metadata.grokbotSessionId
         else -> metadata.claudeSessionId
     }
 }

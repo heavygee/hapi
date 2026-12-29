@@ -63,7 +63,7 @@ object PermissionModes {
         PermissionMode.SafeYolo, PermissionMode.AutoReview, PermissionMode.Yolo,
     )
 
-    /** `GEMINI_PERMISSION_MODES` (kimi/copilot share the same list). */
+    /** `GEMINI_PERMISSION_MODES` (kimi/copilot/grokbot share the same list). */
     val GEMINI = listOf(
         PermissionMode.Default, PermissionMode.ReadOnly,
         PermissionMode.SafeYolo, PermissionMode.Yolo,
@@ -94,6 +94,7 @@ object PermissionModes {
         "gemini" -> GEMINI
         "kimi" -> GEMINI
         "copilot" -> GEMINI
+        "grokbot" -> GEMINI
         "grok" -> GROK
         "opencode" -> OPENCODE
         "dsh" -> emptyList()
