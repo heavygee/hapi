@@ -17,6 +17,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
     case cursor
     case gemini
     case grok
+    case grokbot
     case kimi
     case opencode
     case pi
@@ -24,7 +25,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
 
     /// Order matches `AGENT_FLAVORS`.
     public static let knownFlavors: [AgentFlavor] = [
-        .agy, .claude, .codex, .dsh, .museai, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
+        .agy, .claude, .codex, .dsh, .museai, .copilot, .cursor, .gemini, .grok, .grokbot, .kimi, .opencode, .pi,
     ]
 
     /// Flavors offered when creating a new session (`CREATABLE_AGENT_FLAVORS`).
@@ -50,6 +51,7 @@ extension AgentFlavor: RawRepresentable {
         case "cursor": self = .cursor
         case "gemini": self = .gemini
         case "grok": self = .grok
+        case "grokbot": self = .grokbot
         case "kimi": self = .kimi
         case "opencode": self = .opencode
         case "pi": self = .pi
@@ -68,6 +70,7 @@ extension AgentFlavor: RawRepresentable {
         case .cursor: return "cursor"
         case .gemini: return "gemini"
         case .grok: return "grok"
+        case .grokbot: return "grokbot"
         case .kimi: return "kimi"
         case .opencode: return "opencode"
         case .pi: return "pi"
@@ -103,6 +106,7 @@ extension AgentFlavor {
         case .cursor: return "Cursor"
         case .gemini: return "Gemini"
         case .grok: return "Grok Build"
+        case .grokbot: return "Grok Bot"
         case .kimi: return "Kimi"
         case .opencode: return "OpenCode"
         case .pi: return "Pi"
@@ -114,7 +118,7 @@ extension AgentFlavor {
     /// model selection and unknown flavors.
     public var supportsModelChange: Bool {
         switch self {
-        case .dsh, .museai, .other: return false
+        case .dsh, .museai, .grokbot, .other: return false
         default: return true
         }
     }
@@ -131,7 +135,7 @@ extension AgentFlavor {
     /// protocol variants.
     public var isCodexFamily: Bool {
         switch self {
-        case .codex, .gemini, .grok, .kimi, .copilot, .opencode: return true
+        case .codex, .gemini, .grok, .kimi, .copilot, .opencode, .grokbot: return true
         default: return false
         }
     }

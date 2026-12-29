@@ -259,6 +259,19 @@ struct SummaryPatchingTests {
         )
         #expect(claude?.agentSessionId == nil)
 
+        // NOTE: no dsh case here — the driver tip's summaryAgentSessionId
+        // switch (SummaryPatching.swift) has no "dsh" branch at this point
+        // (pre-existing on the driver tip, unrelated to grokbot; flagged to
+        // Meta tooling rather than silently fixed as part of this graft).
+        let grokbot = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path: "/p", host: "h", flavor: "grokbot",
+                codexSessionId: "stale", grokbotSessionId: "  gb-1  "
+            )
+        )
+        #expect(grokbot?.agentSessionId == "gb-1")
+
+
         // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         let unknown = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(

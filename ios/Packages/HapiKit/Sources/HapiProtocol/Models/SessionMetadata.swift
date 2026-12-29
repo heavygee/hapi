@@ -130,6 +130,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var piSessionId: String?
     public var dshSessionId: String?
     public var museaiSessionId: String?
+    public var grokbotSessionId: String?
     /// `metadata.codexRuntime`: an attached external Codex runtime. Only the
     /// binding is modeled: it is part of the Codex dedup identity (`NativeIdDedup`).
     public var codexRuntime: CodexRuntimeBinding?
@@ -173,6 +174,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         piSessionId: String? = nil,
         dshSessionId: String? = nil,
         museaiSessionId: String? = nil,
+        grokbotSessionId: String? = nil,
         piSelectedModel: PiModelReference? = nil,
         agyAvailableModes: [String]? = nil,
         conversationHistoryPoints: [String: Bool]? = nil,
@@ -207,6 +209,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.piSessionId = piSessionId
         self.dshSessionId = dshSessionId
         self.museaiSessionId = museaiSessionId
+        self.grokbotSessionId = grokbotSessionId
         self.piSelectedModel = piSelectedModel
         self.agyAvailableModes = agyAvailableModes
         self.conversationHistoryPoints = conversationHistoryPoints
