@@ -311,6 +311,10 @@ export const MetadataSchema = z.object({
         machineId: z.string().min(1),
         sessionId: z.string().min(1)
     }).optional().catch(undefined),
+    // Native grokbot-t3-bridge ACP session id. The bridge rebinds this
+    // ephemeral id to a durable Grok Bot agent id in its own local state —
+    // see cli/src/grokbot/utils/grokbotBackend.ts.
+    grokbotSessionId: z.string().optional(),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),

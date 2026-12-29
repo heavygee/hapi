@@ -108,6 +108,9 @@ const AGENT_DIRECTORIES = {
     },
     cursor: defaultTraits('cursor'),
     gemini: defaultTraits('gemini'),
+    // Grok Bot has no local skill/command directory: it is a remote cloud
+    // agent with no local filesystem or MCP bridge in v1 (tiann/hapi#2067).
+    grokbot: defaultTraits('grokbot'),
     grok: {
         configDirEnvVar: 'GROK_HOME',
         configDirSegments: ['.grok'],

@@ -26,6 +26,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['connect', async () => (await import('./connect')).connectCommand],
     ['codex', async () => (await import('./codex')).codexCommand],
     ['dsh', async () => (await import('./dsh')).dshCommand],
+    ['grokbot', async () => (await import('./grokbot')).grokbotCommand],
     ['cursor', async () => (await import('./cursor')).cursorCommand],
     ['gemini', async () => removedGeminiCommand],
     ['grok', async () => (await import('./grok')).grokCommand],

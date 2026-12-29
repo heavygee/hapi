@@ -79,6 +79,9 @@ export const BUILTIN_SLASH_COMMANDS = {
     // the model as plain text.
     dsh: [],
     kimi: [],
+    // The bridge advertises no slash-command catalog over ACP; a listed one
+    // would reach Grok Bot as plain text.
+    grokbot: [],
     // Antigravity (`agy acp`) advertises its full command + skill catalog over
     // ACP `available_commands_update`; keep its core built-ins here as the
     // offline fallback before the session's first ACP update arrives.

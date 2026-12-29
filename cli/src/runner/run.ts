@@ -2264,11 +2264,13 @@ export function buildCliArgs(
             ? 'opencode'
             : agent === 'dsh'
               ? 'dsh'
-              : agent === 'pi'
-                ? 'pi'
-                : agent === 'agy'
-                  ? 'agy'
-                  : 'claude';
+              : agent === 'grokbot'
+                ? 'grokbot'
+                : agent === 'pi'
+                  ? 'pi'
+                  : agent === 'agy'
+                    ? 'agy'
+                    : 'claude';
   const args = [agentCommand];
   if (options.resumeSessionId) {
     if (agent === 'codex') {
