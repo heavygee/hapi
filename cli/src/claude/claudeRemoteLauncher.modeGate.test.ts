@@ -3,6 +3,19 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { EnhancedMode } from './loop'
 
+// This file's tests each drive the launcher through 2-3 full relaunch
+// attempts (claudeRemote() mock calls chained end-to-end), so the promise
+// scheduling overhead per test is a multiple of a single-attempt test's —
+// see the 15000ms timeouts below. Under CPU contention (a loaded CI runner
+// or shared dev box; verified against this box's own load average while
+// reproducing #430) that multi-attempt chain can take several real seconds
+// to drain even though nothing here depends on wall-clock time — every
+// mocked I/O point resolves immediately. vitest's 5000ms default has no
+// margin for that, so these flake under load without any actual bug: see
+// opencodeRemoteLauncher.test.ts's identical 15000ms bump for the same
+// relaunch-simulation shape.
+const TEST_TIMEOUT_MS = 15000;
+
 // Regression coverage for the mode gate in the relaunch loop: an attempt whose
 // first batch arrives via `pending` (i.e. the previous attempt parked it on a
 // mode change) must still seed modeHash/mode. Before the fix it left
@@ -172,7 +185,7 @@ describe('claudeRemoteLauncher mode gate after pending delivery', () => {
         } finally {
             session.stopKeepAlive()
         }
-    })
+    }, TEST_TIMEOUT_MS)
 })
 
 describe('claudeRemoteLauncher live effort changes', () => {
@@ -218,7 +231,7 @@ describe('claudeRemoteLauncher live effort changes', () => {
         expect(harness.spawns).toEqual([
             { permissionMode: 'default', effort: 'high', messages: ['one', 'two', 'three'] }
         ])
-    })
+    }, TEST_TIMEOUT_MS)
 
     it('restarts Claude when it refuses the live effort change', async () => {
         harness.effortApplier = async () => false
@@ -232,7 +245,7 @@ describe('claudeRemoteLauncher live effort changes', () => {
             { permissionMode: 'default', effort: 'high', messages: ['one'] },
             { permissionMode: 'default', effort: 'low', messages: ['two'] }
         ])
-    })
+    }, TEST_TIMEOUT_MS)
 
     it('keeps the prompt for the next process when Claude exits during the effort change', async () => {
         const applied: Array<string | null> = []
@@ -254,7 +267,7 @@ describe('claudeRemoteLauncher live effort changes', () => {
             { permissionMode: 'default', effort: 'high', messages: ['one'] },
             { permissionMode: 'default', effort: 'low', messages: ['two'] }
         ])
-    })
+    }, TEST_TIMEOUT_MS)
 
     it('restarts without a live apply when another process setting changes too', async () => {
         const applier = vi.fn(async () => true)
@@ -270,5 +283,5 @@ describe('claudeRemoteLauncher live effort changes', () => {
             { permissionMode: 'default', effort: 'high', messages: ['one'] },
             { permissionMode: 'default', effort: 'low', messages: ['two'] }
         ])
-    })
+    }, TEST_TIMEOUT_MS)
 })
