@@ -27,6 +27,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getDefaultClaudeCodePath } from './sdk/utils';
 import { claudeConversationHistoryCapabilities, isSessionMaterialized, nativeRewindApplied, planPendingRewindRestart, readNativeTurns, resolveForkAtMessagePlan, resolveNativeTranscriptTarget, resolveRewindPlan, resumeSessionIdFromClaudeArgs, sliceTurnsToForkBoundary, type ClaudeRewindIntent, type ResolvedTranscriptTarget } from './conversationHistory';
 import { listSkills, type SkillSummary } from '@/modules/common/skills';
+import { getHapiBlobsDir } from '@/constants/uploadPaths';
 
 export interface StartOptions {
     model?: string
@@ -197,18 +198,12 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
-                        // Disarm the resume-mismatch guard too. It is still armed
-                        // with the id we asked Claude to resume, and a /clear
-                        // legitimately rotates to a new transcript — so
-                        // decideClaudeSessionFound saw requested=A, reported=B,
-                        // no fork, and REJECTED, leaving onSessionFound to skip
-                        // the id commit entirely. The hub then kept
-                        // claudeSessionId pointing at the transcript the user had
-                        // just discarded. The guard must not fire on the user's
-                        // own /clear.
-                        currentSession.armResumeGuard(null);
+                        // A prior resume mismatch leaves the guard armed for A.
+                        // /clear is an explicit reset, so adopt the new id.
+                        currentSession.acceptContextReset(sessionId);
+                    } else {
+                        currentSession.onSessionFound(sessionId);
                     }
-                    currentSession.onSessionFound(sessionId);
                 } else {
                     // Successful --resume reuses the same id, so onSessionFound
                     // is skipped; still release the mismatch guard for later /clear.
@@ -285,7 +280,11 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         logLabel: 'generateHookSettings',
         trackPermissionMode: true,
         includeLocalPermissions: true,
-        workingDirectory
+        workingDirectory,
+        // Uploaded attachments. Not --add-dir: the TUI asks to trust that folder
+        // on every launch unless a parent is trusted (macOS's per-user tmpdir
+        // rarely is), and it would also load skills and agents from it.
+        readableDirectories: [getHapiBlobsDir()]
     });
     logger.debug(`[START] Generated hook settings files: ${hookSettingsPath}, ${localHookSettingsPath}`);
 
@@ -527,7 +526,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const handleNativeInputSubmitted = (nativePromptUuid?: string) => {
         const intent = pendingRewind;
         if (!intent) return;
-        const nativeSessionId = currentSessionRef.current?.sessionId
+        const nativeSessionId = currentSessionRef.current?.getClaudeRewindProofSessionId()
             ?? session.getMetadata()?.claudeSessionId
             ?? null;
         if (!nativeSessionId) return;
@@ -726,6 +725,14 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         const { claudeSession, target } = resolved;
         if (target.isUnmaterializedFork) {
             return rejected('Send a message in this fork first, then rewind')
+        }
+        // After a resume mismatch the live process is B while the next launch
+        // still resumes A. A rewind planned from B would persist B's dropped
+        // UUIDs, then proof/boundary lookup on A would treat them as already
+        // gone and the hub would truncate history Claude never rewound.
+        const launchTarget = claudeSession?.getClaudeResumeSessionId() ?? null
+        if (launchTarget && target.sessionId !== launchTarget) {
+            return rejected('Cannot rewind: live transcript differs from the resume target')
         }
         const promptUuid = session.getMetadata()?.conversationHistoryEntryIds?.[messageLocalId]
         if (!promptUuid) {
@@ -930,7 +937,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             };
             // Use raw text only, ignore attachments for special commands
             const commandText = specialCommand.originalMessage || message.content.text;
-            messageQueue.pushIsolateAndClear(commandText, enhancedMode, localId);
+            // Runs alone, after the messages that were already waiting.
+            messageQueue.pushIsolated(commandText, enhancedMode, localId);
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
             return;
         }
@@ -949,7 +957,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             };
             // Use raw text only, ignore attachments for special commands
             const commandText = specialCommand.originalMessage || message.content.text;
-            messageQueue.pushIsolateAndClear(commandText, enhancedMode, localId);
+            // Runs alone, after the messages that were already waiting.
+            messageQueue.pushIsolated(commandText, enhancedMode, localId);
             logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
         }

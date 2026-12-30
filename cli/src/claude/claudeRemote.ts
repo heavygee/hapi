@@ -15,7 +15,7 @@ import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import { filterCatalogAffectingClaudeArgs } from "./sdk/metadataExtractor";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
-import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
+import { extractResumeIdFromClaudeArgs, resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { buildCompactCompletionEvent } from "./utils/compactCompletion";
 import { findLatestCompactSummary } from "./utils/compactSummaryLookup";
 
@@ -99,6 +99,12 @@ export async function claudeRemote(opts: {
 
     // Fixed parameters
     sessionId: string | null,
+    /** Fresh SessionStart bound this id before a usable transcript existed. */
+    allowUnmaterializedFresh?: boolean,
+    /** Probe found the resume transcript; the fresh id is now a real resume target. Receives the verified id (source or child) so the caller can tell which one. */
+    onResumeTranscriptFound?: (verifiedId: string) => void,
+    /** Fresh id still has no transcript; this spawn starts without --resume. */
+    onUnmaterializedFreshStart?: () => void,
     path: string,
     mcpServers?: Record<string, any>,
     claudeEnvVars?: Record<string, string>,
@@ -163,14 +169,40 @@ export async function claudeRemote(opts: {
 
     // Resolve the resume target once (same helper the Session mismatch guard uses).
     const requestedResumeId = resolveClaudeRemoteResumeTarget(opts.sessionId, opts.claudeArgs)
+    const forkSourceId = extractResumeIdFromClaudeArgs(opts.claudeArgs)
 
     let startFrom = requestedResumeId
-    if (requestedResumeId) {
-        if (!claudeCheckSession(requestedResumeId, opts.path)) {
-            // Mirror Cursor #841: missing on-disk store must not silently mint B.
-            throw new ClaudeResumeUnavailableError(requestedResumeId)
+    // A fork can bind the child id before the child transcript exists. The
+    // launcher then retries with that child id, which wins over `--resume
+    // <source>`. Probe the source while the fork flags are still active.
+    if (
+        opts.claudeArgs?.includes('--fork-session')
+        && forkSourceId
+        && startFrom
+        && startFrom !== forkSourceId
+        && !claudeCheckSession(startFrom, opts.path)
+        && claudeCheckSession(forkSourceId, opts.path)
+    ) {
+        logger.debug(`[claudeRemote] Unmaterialized fork child ${startFrom}; retrying from source ${forkSourceId}`);
+        startFrom = forkSourceId
+    }
+    if (startFrom) {
+        if (!claudeCheckSession(startFrom, opts.path)) {
+            // A fresh local SessionStart can bind an id before the first turn
+            // writes a transcript. Remote handoff of that id is a new start,
+            // not a requested resume of a missing conversation.
+            if (opts.allowUnmaterializedFresh && startFrom === opts.sessionId) {
+                logger.debug(`[claudeRemote] Fresh id ${startFrom} has no transcript yet; starting without --resume`);
+                opts.onUnmaterializedFreshStart?.()
+                startFrom = null
+            } else {
+                // Mirror Cursor #841: missing on-disk store must not silently mint B.
+                throw new ClaudeResumeUnavailableError(startFrom)
+            }
+        } else {
+            opts.onResumeTranscriptFound?.(startFrom)
         }
-        if (requestedResumeId !== opts.sessionId) {
+        if (startFrom && startFrom !== opts.sessionId) {
             logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
         }
     }

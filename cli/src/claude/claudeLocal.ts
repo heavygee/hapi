@@ -6,12 +6,11 @@ import { appendMcpConfigArg } from "./utils/mcpConfig";
 import { getSystemPrompt } from "./utils/systemPrompt";
 import { withBunRuntimeEnv } from "@/utils/bunRuntime";
 import { spawnWithTerminalGuard } from "@/utils/spawnWithTerminalGuard";
-import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { stripNewlinesForWindowsShellArg } from "@/utils/shellEscape";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import type { SessionModel } from "@/api/types";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
-import { extractResumeIdFromClaudeArgs, resolveClaudeLocalResumeGuardId } from "./utils/claudeResumeGuard";
+import { claudeArgsHaveResumeFlag, extractResumeIdFromClaudeArgs } from "./utils/claudeResumeGuard";
 import type { PermissionMode } from "./loop";
 
 function withoutTrackedModelArgs(args: string[]): string[] {
@@ -37,6 +36,10 @@ function withoutTrackedModelArgs(args: string[]): string[] {
 export async function claudeLocal(opts: {
     abort: AbortSignal,
     sessionId: string | null,
+    allowUnmaterializedFresh?: boolean,
+    /** Receives the verified id (source or child) so the caller can tell which one. */
+    onResumeTranscriptFound?: (verifiedId: string) => void,
+    onUnmaterializedFreshStart?: () => void,
     mcpServers?: Record<string, any>,
     path: string,
     claudeEnvVars?: Record<string, string>,
@@ -53,7 +56,7 @@ export async function claudeLocal(opts: {
 
     // Check if user passed explicit session control flags.
     const hasContinueFlag = opts.claudeArgs?.includes('--continue');
-    const hasResumeFlag = opts.claudeArgs?.includes('--resume');
+    const hasResumeFlag = claudeArgsHaveResumeFlag(opts.claudeArgs);
     const hasUserSessionControl = Boolean(hasContinueFlag || hasResumeFlag);
 
     // Probe under the child's config root so a custom CLAUDE_CONFIG_DIR is not
@@ -70,8 +73,17 @@ export async function claudeLocal(opts: {
     //   skip injecting our stored id (hasUserSessionControl).
     let startFrom = opts.sessionId;
     const explicitResumeId = extractResumeIdFromClaudeArgs(opts.claudeArgs);
-    if (startFrom && !hasUserSessionControl && !claudeCheckSession(startFrom, opts.path)) {
-        throw new ClaudeResumeUnavailableError(startFrom);
+    if (startFrom && !hasUserSessionControl) {
+        if (!claudeCheckSession(startFrom, opts.path)) {
+            if (opts.allowUnmaterializedFresh) {
+                opts.onUnmaterializedFreshStart?.();
+                startFrom = null;
+            } else {
+                throw new ClaudeResumeUnavailableError(startFrom);
+            }
+        } else {
+            opts.onResumeTranscriptFound?.(startFrom);
+        }
     }
     if (
         explicitResumeId
@@ -124,13 +136,9 @@ export async function claudeLocal(opts: {
         args.push('--permission-mode', opts.permissionMode);
     }
 
-    // Add hook settings for session tracking
+    // Add hook settings for session tracking and read access to uploaded files
     args.push('--settings', opts.hookSettingsPath);
     logger.debug(`[ClaudeLocal] Using hook settings: ${opts.hookSettingsPath}`);
-
-    // Add blobs directory for file upload access
-    args.push('--add-dir', getHapiBlobsDir());
-    logger.debug(`[ClaudeLocal] Adding blobs directory: ${getHapiBlobsDir()}`);
 
     // Prepare environment variables
     // Note: Local mode uses global Claude installation

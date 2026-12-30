@@ -15,17 +15,59 @@ export type ClaudeSessionFoundDecision =
         reason: 'resume_mismatch'
     }
 
-/** Pull a UUID-like `--resume <id>` value from Claude CLI args, if present. */
+const CLAUDE_RESUME_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** True when args request a Claude resume, including `-r` / `--resume=` aliases. */
+export function claudeArgsHaveResumeFlag(claudeArgs: string[] | undefined): boolean {
+    if (!claudeArgs) return false
+    for (const arg of claudeArgs) {
+        if (arg === '--') return false
+        if (arg === '--resume' || arg === '-r' || arg.startsWith('--resume=')) return true
+    }
+    return false
+}
+
+/** Drop one-shot `--resume` / `-r` / `--resume=` / `--fork-session` flags and their values. */
+export function stripClaudeOneTimeResumeFlags(claudeArgs: string[] | undefined): string[] | undefined {
+    if (!claudeArgs) return undefined
+    const filtered: string[] = []
+    for (let i = 0; i < claudeArgs.length; i++) {
+        const arg = claudeArgs[i]!
+        if (arg === '--fork-session') continue
+        if (arg.startsWith('--resume=')) continue
+        if (arg === '--resume' || arg === '-r') {
+            if (i + 1 < claudeArgs.length) {
+                const nextArg = claudeArgs[i + 1]!
+                if (!nextArg.startsWith('-')) {
+                    i++
+                }
+            }
+            continue
+        }
+        filtered.push(arg)
+    }
+    return filtered.length > 0 ? filtered : undefined
+}
+
+/** Pull a UUID `--resume` / `-r` / `--resume=` value from Claude CLI args, if present. */
 export function extractResumeIdFromClaudeArgs(claudeArgs: string[] | undefined): string | null {
     if (!claudeArgs) return null
     for (let i = 0; i < claudeArgs.length; i++) {
-        if (claudeArgs[i] !== '--resume') continue
-        if (i + 1 >= claudeArgs.length) return null
-        const nextArg = claudeArgs[i + 1]
-        if (!nextArg.startsWith('-') && nextArg.includes('-')) {
-            return nextArg
+        const arg = claudeArgs[i]
+        if (arg === '--') break
+        let value: string | undefined
+        if (arg.startsWith('--resume=')) {
+            value = arg.slice('--resume='.length)
+        } else if (arg === '--resume' || arg === '-r') {
+            if (i + 1 >= claudeArgs.length) return null
+            const nextArg = claudeArgs[i + 1]
+            if (nextArg.startsWith('-')) return null
+            value = nextArg
+        } else {
+            continue
         }
-        return null
+        const trimmed = value.trim()
+        return CLAUDE_RESUME_UUID_RE.test(trimmed) ? trimmed : null
     }
     return null
 }
@@ -53,7 +95,7 @@ export function resolveClaudeLocalResumeGuardId(
     if (claudeArgs?.includes('--continue')) {
         return null
     }
-    if (claudeArgs?.includes('--resume')) {
+    if (claudeArgsHaveResumeFlag(claudeArgs)) {
         const fromArgs = extractResumeIdFromClaudeArgs(claudeArgs)
         // Bare `--resume` (no UUID) is user session control — do not guard
         // against a stored id the user is deliberately leaving.

@@ -83,7 +83,7 @@ describe('inspectPeer', () => {
                     }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
-                    expect(config?.params).toEqual({ limit: 30 })
+                    expect(config?.params).toEqual({ limit: 100 })
                     return {
                         status: 200,
                         data: {
@@ -177,7 +177,7 @@ describe('inspectPeer', () => {
                     }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
-                    expect(config?.params).toEqual({ limit: 5 })
+                    expect(config?.params).toEqual({ limit: 100 })
                     return { status: 200, data: { messages: [], page: {} } }
                 }
                 throw new Error(`unexpected GET ${url}`)
@@ -503,5 +503,453 @@ describe('formatInspectPeerReport', () => {
         expect(messageCalls).toBe(2)
         expect(result.messages.filter((m) => m.id === 'queued-1')).toHaveLength(1)
         expect(result.messages.map((m) => m.id).sort()).toEqual(['old-1', 'older-2', 'queued-1'])
+    })
+
+    it('counts a repeated attachment-only queued row once', async () => {
+        const sessionId = 'ffffffff-7777-4777-8777-777777777777'
+        let messageCalls = 0
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued attach', flavor: 'claude' }
+                            }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued attach', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    messageCalls += 1
+                    const queued = {
+                        id: 'queued-attach',
+                        createdAt: 99,
+                        seq: 99,
+                        content: { role: 'user', content: { type: 'attachment', name: 'notes.txt' } }
+                    }
+                    if (messageCalls === 1) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'text-1',
+                                        createdAt: 2,
+                                        seq: 2,
+                                        content: { role: 'user', content: { text: 'hello' } }
+                                    },
+                                    queued
+                                ],
+                                page: {
+                                    hasMore: true,
+                                    nextBeforeAt: 2,
+                                    nextBeforeSeq: 2,
+                                    totalCount: 3,
+                                    snapshotHeadSeq: 3
+                                }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: [
+                                queued,
+                                {
+                                    id: 'older-2',
+                                    createdAt: 1,
+                                    seq: 1,
+                                    content: { role: 'user', content: { text: 'older' } }
+                                }
+                            ],
+                            page: {
+                                hasMore: false,
+                                totalCount: 3,
+                                snapshotHeadSeq: 3
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 5,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(messageCalls).toBe(2)
+        expect(result.rowsScanned).toBe(3)
+        expect(result.snippetsSkipped).toBe(1)
+        expect(result.messages.map((m) => m.id).sort()).toEqual(['older-2', 'text-1'])
+    })
+
+    it('does not let an older queued prompt displace newer text snippets', async () => {
+        const sessionId = 'eeeeeeee-6666-4666-8666-666666666666'
+        let messageCalls = 0
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued order', flavor: 'claude' }
+                            }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued order', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    messageCalls += 1
+                    if (messageCalls === 1) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'queued-old',
+                                        createdAt: 1,
+                                        seq: 1,
+                                        content: { role: 'user', content: { text: 'old queued prompt' } }
+                                    },
+                                    {
+                                        id: 'tool-new',
+                                        createdAt: 10,
+                                        seq: 10,
+                                        content: {
+                                            role: 'agent',
+                                            content: { type: 'event', data: { type: 'tool_call' } }
+                                        }
+                                    },
+                                    {
+                                        id: 'tool-newer',
+                                        createdAt: 11,
+                                        seq: 11,
+                                        content: {
+                                            role: 'agent',
+                                            content: { type: 'event', data: { type: 'tool_call' } }
+                                        }
+                                    }
+                                ],
+                                page: {
+                                    hasMore: true,
+                                    nextBeforeAt: 10,
+                                    nextBeforeSeq: 10,
+                                    totalCount: 5,
+                                    snapshotHeadSeq: 11
+                                }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: [
+                                {
+                                    id: 'text-a',
+                                    createdAt: 8,
+                                    seq: 8,
+                                    content: { role: 'user', content: { text: 'newer text a' } }
+                                },
+                                {
+                                    id: 'text-b',
+                                    createdAt: 9,
+                                    seq: 9,
+                                    content: { role: 'user', content: { text: 'newer text b' } }
+                                }
+                            ],
+                            page: {
+                                hasMore: false,
+                                totalCount: 5,
+                                snapshotHeadSeq: 11
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 2,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['text-a', 'text-b'])
+        expect(result.messages.map((m) => m.text)).toEqual(['newer text a', 'newer text b'])
+    })
+
+    it('uses a deferred queued prompt when the scan fills no newer text', async () => {
+        const sessionId = 'ffffffff-7777-4777-8777-777777777777'
+        const toolRows = Array.from({ length: 8 }, (_, index) => ({
+            id: `tool-${index}`,
+            createdAt: 20 + index,
+            seq: 20 + index,
+            content: { role: 'agent', content: { type: 'event', data: { type: 'tool_call' } } }
+        }))
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url, config) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { name: 'Queued fill', flavor: 'claude' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: { name: 'Queued fill', flavor: 'claude' } } }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    const beforeAt = config?.params?.beforeAt
+                    if (beforeAt === undefined) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'queued-old',
+                                        createdAt: 1,
+                                        seq: 1,
+                                        content: { role: 'user', content: { text: 'old queued prompt' } }
+                                    },
+                                    ...toolRows
+                                ],
+                                page: {
+                                    hasMore: true,
+                                    nextBeforeAt: 20,
+                                    nextBeforeSeq: 20,
+                                    totalCount: 80,
+                                    snapshotHeadSeq: 27
+                                }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: toolRows,
+                            page: {
+                                hasMore: true,
+                                nextBeforeAt: Number(beforeAt) - 8,
+                                nextBeforeSeq: Number(config?.params?.beforeSeq) - 8,
+                                totalCount: 80,
+                                snapshotHeadSeq: 27
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 1,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['queued-old'])
+        expect(result.messages[0]?.text).toBe('old queued prompt')
+    })
+
+    it('finds a nearby text snippet when --limit 1 and newer rows are non-text', async () => {
+        const sessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const rows = [
+            {
+                id: 'text-near-head',
+                createdAt: 1,
+                seq: 1,
+                content: { role: 'user', content: { text: 'kept nearby text' } }
+            },
+            ...Array.from({ length: 8 }, (_, index) => ({
+                id: `tool-${index}`,
+                createdAt: 2 + index,
+                seq: 2 + index,
+                content: { role: 'agent', content: { type: 'event', data: { type: 'tool_call' } } }
+            }))
+        ]
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url, config) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { name: 'Limit one', flavor: 'claude' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: { name: 'Limit one', flavor: 'claude' } } }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    const limit = typeof config?.params?.limit === 'number' ? config.params.limit : 50
+                    const beforeSeq = typeof config?.params?.beforeSeq === 'number' ? config.params.beforeSeq : null
+                    const eligible = beforeSeq === null ? rows : rows.filter((row) => row.seq < beforeSeq)
+                    const pageRows = eligible.slice(-limit)
+                    const oldest = pageRows[0]
+                    return {
+                        status: 200,
+                        data: {
+                            messages: pageRows,
+                            page: {
+                                hasMore: oldest ? oldest.seq > 1 : false,
+                                nextBeforeAt: oldest?.createdAt ?? null,
+                                nextBeforeSeq: oldest?.seq ?? null,
+                                totalCount: rows.length,
+                                snapshotHeadSeq: 9
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 1,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['text-near-head'])
+        expect(result.messages[0]?.text).toBe('kept nearby text')
+    })
+
+    it('restarts inspection when a later page reports a new epoch', async () => {
+        const sessionId = '99999999-8888-4888-8888-888888888888'
+        let messageCalls = 0
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url, config) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { name: 'Epoch', flavor: 'claude' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: { name: 'Epoch', flavor: 'claude' } } }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    messageCalls += 1
+                    if (config?.params?.beforeAt !== undefined && messageCalls === 2) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'deleted-by-rewind',
+                                        createdAt: 4,
+                                        seq: 4,
+                                        content: { role: 'user', content: { text: 'should not survive rewind' } }
+                                    }
+                                ],
+                                page: { epoch: 2, hasMore: false, totalCount: 1, snapshotHeadSeq: 5 }
+                            }
+                        }
+                    }
+                    if (messageCalls >= 3) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'after-rewind',
+                                        createdAt: 5,
+                                        seq: 5,
+                                        content: { role: 'user', content: { text: 'kept after rewind' } }
+                                    }
+                                ],
+                                page: { epoch: 2, hasMore: false, totalCount: 1, snapshotHeadSeq: 5 }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: [
+                                {
+                                    id: 'tool-before-rewind',
+                                    createdAt: 3,
+                                    seq: 3,
+                                    content: { role: 'agent', content: { type: 'event', data: { type: 'tool_call' } } }
+                                }
+                            ],
+                            page: {
+                                epoch: 1,
+                                hasMore: true,
+                                nextBeforeAt: 3,
+                                nextBeforeSeq: 3,
+                                totalCount: 2,
+                                snapshotHeadSeq: 3
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 1,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['after-rewind'])
+        expect(result.messages.map((m) => m.text)).toEqual(['kept after rewind'])
+        expect(result.messageTotal).toBe(1)
     })
 })

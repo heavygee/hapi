@@ -53,6 +53,7 @@ import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewar
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentRequiresSpawnReady, resolveAgentReadyTimeoutMs } from './spawnReadyGate';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
+import { identifyGrokAliases } from '@/agent/grokCommand';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
 
 /**
@@ -682,6 +683,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
+      if (agent === 'grok') await identifyGrokAliases();
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -2052,6 +2054,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     });
 
     // Connect to server
+    // The availability RPC only reads this result, so have it before the first one.
+    await identifyGrokAliases();
     apiMachine.connect();
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
@@ -2124,6 +2128,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     let nextHandoffAttemptAt = 0;
     const HANDOFF_RETRY_BACKOFF_MS = 5 * 60_000;
     const restartOnStaleVersionAndHeartbeat = setInterval(async () => {
+      // Picks up an in-place upgrade; an unchanged CLI is not run again.
+      void identifyGrokAliases();
       if (heartbeatRunning) {
         return;
       }
