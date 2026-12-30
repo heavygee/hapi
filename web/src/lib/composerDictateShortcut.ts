@@ -19,6 +19,22 @@ export function isDictateToggleHotkey(e: {
 }
 
 /**
+ * True if the keystroke matches the dedicated "start voice assistant"
+ * shortcut (Ctrl/Cmd+Shift+V by default). Unlike isDictateToggleHotkey this
+ * always targets assistant mode specifically — it does not toggle whichever
+ * mode is the stored default (see shouldInvokeVoiceAssistantShortcut).
+ */
+export function isVoiceAssistantHotkey(e: {
+    metaKey: boolean
+    ctrlKey: boolean
+    shiftKey: boolean
+    altKey: boolean
+    key: string
+}, shortcut: string | null = DEFAULT_CHAT_SHORTCUTS.voiceAssistant): boolean {
+    return matchesChatShortcut(e, shortcut)
+}
+
+/**
  * True when the global dictate hotkey should be SKIPPED for the event target.
  *
  * Same dialog / single-line input guards as scratchlist
@@ -57,4 +73,19 @@ export function shouldInvokeComposerDictateShortcut(args: {
     if (args.routesToScratchlist) return false
     // Empty primary voice/dictate, or draft toolbar DictationButton.
     return true
+}
+
+/**
+ * Gates the dedicated voice-assistant shortcut (unconditional — starts
+ * assistant mode regardless of the stored default; one-shot — never writes
+ * the preference). Blocked while dictation is actively capturing audio so
+ * the shortcut cannot open a second microphone session; once assistant
+ * audio itself is live the same shortcut acts as the existing stop toggle.
+ */
+export function shouldInvokeVoiceAssistantShortcut(args: {
+    controlsDisabled: boolean
+    dictationStatus: ConversationStatus
+}): boolean {
+    if (args.controlsDisabled) return false
+    return args.dictationStatus !== 'connecting' && args.dictationStatus !== 'connected'
 }

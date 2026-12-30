@@ -336,6 +336,107 @@ describe('UnifiedButton — fill-height primary (voice ↔ send)', () => {
     })
 })
 
+describe('UnifiedButton — voice mode indicator and alternate-mode gesture', () => {
+    afterEach(cleanup)
+
+    function renderIdleVoice(overrides: Partial<ComponentProps<typeof UnifiedButton>> = {}) {
+        const onVoiceToggle = vi.fn()
+        const onVoiceAlternateToggle = vi.fn()
+        renderInProviders(
+            <UnifiedButton
+                canSend={false}
+                voiceStatus="disconnected"
+                voiceEnabled
+                controlsDisabled={false}
+                onSend={() => {}}
+                onVoiceToggle={onVoiceToggle}
+                onVoiceAlternateToggle={onVoiceAlternateToggle}
+                voiceAlternateLabel="Dictate"
+                voiceLabel="Voice assistant"
+                {...overrides}
+            />,
+        )
+        return { onVoiceToggle, onVoiceAlternateToggle, button: getButton(/^Voice assistant/) }
+    }
+
+    it('renders distinct glyphs for assistant vs. dictation so the mode reads without hover', () => {
+        renderInProviders(
+            <UnifiedButton
+                canSend={false}
+                voiceStatus="disconnected"
+                voiceEnabled
+                controlsDisabled={false}
+                onSend={() => {}}
+                onVoiceToggle={() => {}}
+                voiceLabel="Voice assistant"
+            />,
+        )
+        const assistantIcon = getButton('Voice assistant').innerHTML
+        cleanup()
+        renderInProviders(
+            <UnifiedButton
+                canSend={false}
+                voiceStatus="disconnected"
+                voiceEnabled
+                dictationEnabled
+                controlsDisabled={false}
+                onSend={() => {}}
+                onVoiceToggle={() => {}}
+                voiceLabel="Dictate"
+            />,
+        )
+        const dictationIcon = getButton('Dictate').innerHTML
+        expect(dictationIcon).not.toBe(assistantIcon)
+    })
+
+    it('mentions the alternate mode in the aria-label when the gesture is available', () => {
+        const { button } = renderIdleVoice()
+        expect(button.getAttribute('aria-label')).toContain('Dictate')
+        expect(button.getAttribute('title')).toContain('Dictate')
+    })
+
+    it('starts the alternate mode on a touch long-press without stopping/sending', () => {
+        vi.useFakeTimers()
+        const { onVoiceToggle, onVoiceAlternateToggle, button } = renderIdleVoice()
+
+        fireEvent.touchStart(button, { touches: [{ clientX: 10, clientY: 10 }] })
+        act(() => vi.advanceTimersByTime(500))
+        fireEvent.touchEnd(button, { changedTouches: [{ clientX: 10, clientY: 10 }] })
+        fireEvent.click(button, { detail: 1 })
+
+        expect(onVoiceAlternateToggle).toHaveBeenCalledOnce()
+        expect(onVoiceToggle).not.toHaveBeenCalled()
+    })
+
+    it('starts the alternate mode on desktop right-click / ContextMenu key', () => {
+        const { onVoiceToggle, onVoiceAlternateToggle, button } = renderIdleVoice()
+
+        const notPrevented = fireEvent.contextMenu(button, { clientX: 10, clientY: 10 })
+
+        expect(notPrevented).toBe(false)
+        expect(onVoiceAlternateToggle).toHaveBeenCalledOnce()
+        expect(onVoiceToggle).not.toHaveBeenCalled()
+    })
+
+    it('a plain tap/click still starts the default mode, not the alternate', () => {
+        const { onVoiceToggle, onVoiceAlternateToggle, button } = renderIdleVoice()
+
+        fireEvent.click(button, { detail: 1 })
+
+        expect(onVoiceToggle).toHaveBeenCalledOnce()
+        expect(onVoiceAlternateToggle).not.toHaveBeenCalled()
+    })
+
+    it('does not offer the gesture when no alternate mode is available', () => {
+        const { button } = renderIdleVoice({ onVoiceAlternateToggle: undefined, voiceAlternateLabel: undefined })
+
+        const notPrevented = fireEvent.contextMenu(button, { clientX: 10, clientY: 10 })
+
+        expect(notPrevented).toBe(true)
+        expect(button.getAttribute('aria-label')).toBe('Voice assistant')
+    })
+})
+
 describe('UnifiedButton — active dictation send action', () => {
     afterEach(cleanup)
 
