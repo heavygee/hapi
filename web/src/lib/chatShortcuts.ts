@@ -84,7 +84,7 @@ export function parseChatShortcuts(raw: string | null): ChatShortcuts {
             if (binding === null || (typeof binding === 'string' && isAssignableChatShortcut(binding))) next[action] = binding
         }
         // Older configurations may already use these defaults for other actions.
-        for (const action of ['sessionSearch', 'nextUnreadSession'] as const) {
+        for (const action of ['sessionSearch', 'nextUnreadSession', 'voiceAssistant'] as const) {
             if (!(action in stored) && CHAT_SHORTCUT_ACTIONS.some(
                 (other) => other !== action && next[other] === next[action]
             )) {

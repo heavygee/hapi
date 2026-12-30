@@ -623,22 +623,34 @@ export function HappyComposer(props: {
             ? t('composer.labelWithShortcut', { label, shortcut: formatChatShortcut(shortcuts.dictation) })
             : label
     }
-    const effectiveVoiceStatus = dictationActive ? dictation.status : voiceStatus
     const handleDictationToggle = useCallback(async () => {
         await dictation.toggle()
     }, [dictation])
 
-
-    const effectiveVoiceToggle = dictationActive
+    // The alternate-mode gesture below can start whichever channel is NOT
+    // the stored default, so "is voice active" / "what does a tap stop" must
+    // track whichever channel is actually live — not just the default — or
+    // a plain tap after a long-press-started alternate session starts a
+    // second capture on top of the first instead of stopping it.
+    const dictationIsActive = dictation.status === 'connecting' || dictation.status === 'connected'
+    const assistantIsActive = voiceStatus === 'connecting' || voiceStatus === 'connected'
+    const bothVoiceModesIdle = !dictationIsActive && !assistantIsActive
+    // Idle: the stored default decides what a plain tap starts.
+    const idleVoiceStatus = dictationActive ? dictation.status : voiceStatus
+    const idleVoiceToggle = dictationActive
         ? (dictation.supported ? handleDictationToggle : undefined)
         : onVoiceToggle
+    const effectiveVoiceStatus = dictationIsActive ? dictation.status
+        : assistantIsActive ? voiceStatus
+            : idleVoiceStatus
+    const effectiveVoiceToggle = dictationIsActive ? handleDictationToggle
+        : assistantIsActive ? onVoiceToggle
+            : idleVoiceToggle
     // One-shot "other mode" action for the mic's long-press / right-click
     // gesture (ComposerButtons' voiceAlternateAvailable) — never writes
     // voiceInput.voiceMode, so it does not change what a plain tap starts
     // next time. Withheld while either mode is already live: starting a
     // second capture would fight the first one for the microphone.
-    const bothVoiceModesIdle = dictation.status !== 'connecting' && dictation.status !== 'connected'
-        && voiceStatus !== 'connecting' && voiceStatus !== 'connected'
     const alternateVoiceToggle = dictationActive
         ? onVoiceToggle
         : (dictation.supported ? handleDictationToggle : undefined)

@@ -147,13 +147,6 @@ describe('shouldInvokeVoiceAssistantShortcut', () => {
         })).toBe(true)
     })
 
-    it('allows stopping an active assistant session (dictation still idle)', () => {
-        expect(shouldInvokeVoiceAssistantShortcut({
-            controlsDisabled: false,
-            dictationStatus: 'disconnected',
-        })).toBe(true)
-    })
-
     it('blocks while dictation is recording, to avoid a second microphone session', () => {
         expect(shouldInvokeVoiceAssistantShortcut({
             controlsDisabled: false,
