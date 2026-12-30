@@ -42,7 +42,12 @@ const runtime = vi.hoisted(() => ({
     composerEnterBehavior: 'send' as 'send' | 'newline',
     pendingHydration: null as Promise<void> | null,
     dictationEnabled: false,
-    dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn() },
+    // 'disconnected' by default — matches real useDictation's initial state.
+    // handleSend's dictation branch now keys off this directly (not gated by
+    // dictationEnabled), so tests unrelated to dictation must not inherit a
+    // misleading "connected" default. The one test that needs it sets it
+    // explicitly (see 'refreshes voice Send after empty attachment hydration').
+    dictation: { status: 'disconnected' as string, supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn() },
 }))
 
 vi.mock('@assistant-ui/react', async () => {
@@ -880,6 +885,7 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
     let hydrate: (() => void) | undefined
     runtime.pendingHydration = new Promise<void>(resolve => { hydrate = resolve })
     runtime.dictationEnabled = true
+    runtime.dictation.status = 'connected'
     runtime.dictation.stopAndSend.mockClear()
     runtime.dictation.toggle.mockClear()
     const resolveSessionIdForVoice = vi.fn(async () => ({ sessionId: 'voice-resumed', resumed: true }))
@@ -900,6 +906,7 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         cleanup()
         runtime.pendingHydration = null
         runtime.dictationEnabled = false
+        runtime.dictation.status = 'disconnected'
         runtime.setSnapshot = null
     }
 })

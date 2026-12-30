@@ -634,6 +634,13 @@ export function HappyComposer(props: {
     const effectiveVoiceToggle = dictationIsActive ? handleDictationToggle
         : assistantIsActive ? onVoiceToggle
             : idleVoiceToggle
+    // Same "whichever channel is actually live" rule as effectiveVoiceStatus
+    // above, for mode-DEPENDENT controls (icon, mute toggle, direct-send
+    // eligibility, live transcript/error) that must not silently point at
+    // the stored default once the alternate gesture has diverged from it.
+    const effectiveDictationMode = dictationIsActive ? true
+        : assistantIsActive ? false
+            : dictationActive
     // One-shot "other mode" action for the mic's long-press / right-click
     // gesture (ComposerButtons' voiceAlternateAvailable) — never writes
     // voiceInput.voiceMode, so it does not change what a plain tap starts
@@ -794,7 +801,7 @@ export function HappyComposer(props: {
     // hidden persisted) / a pending schedule / scratchlist mode handleSend
     // falls back to dictation.toggle() (stop + transcribe), so a visible
     // "Send" control would be misleading.
-    const dictationCanDirectSend = dictationActive
+    const dictationCanDirectSend = effectiveDictationMode
         && dictationDirectSendEligible({
             active,
             resolveSessionIdAvailable: props.resolveSessionIdForVoice !== undefined,
@@ -1267,7 +1274,10 @@ export function HappyComposer(props: {
     }, [pendingSendIntentRef])
 
     const handleSend = useCallback(async (intent: ComposerSendIntent = 'default') => {
-        if (dictationActive && (dictation.status === 'connected' || dictation.status === 'connecting')) {
+        // dictationIsActive, not dictationActive: route through the dictation
+        // stopAndSend path whenever dictation is actually the live channel,
+        // even if it was started as the alternate (stored default elsewhere).
+        if (dictationIsActive) {
             const canDirectSend = dictation.status === 'connected'
                 && dictationDirectSendEligible({
                     active,
@@ -2547,7 +2557,7 @@ export function HappyComposer(props: {
                         voiceStatus={effectiveVoiceStatus}
                     />
 
-                    {dictationActive && dictation.partialTranscript ? (
+                    {dictation.partialTranscript ? (
                         <div
                             role="status"
                             aria-live="polite"
@@ -2557,7 +2567,7 @@ export function HappyComposer(props: {
                         </div>
                     ) : null}
 
-                    {dictationActive && dictation.error ? (
+                    {dictation.error ? (
                         <div role="alert" className="mb-2 rounded-md bg-[var(--app-subtle-bg)] px-3 py-2 text-sm text-red-600">
                             {dictation.error}
                         </div>
@@ -2726,13 +2736,13 @@ export function HappyComposer(props: {
                                 isSwitching={isSwitching}
                                 onSwitch={handleSwitch}
                                 voiceEnabled={voiceEnabled}
-                                dictationEnabled={dictationActive}
+                                dictationEnabled={effectiveDictationMode}
                                 dictationCanDirectSend={dictationCanDirectSend}
                                 voiceStatus={effectiveVoiceStatus}
                                 voiceLabel={voiceLabel}
-                                voiceMicMuted={dictationActive ? false : voiceMicMuted}
+                                voiceMicMuted={effectiveDictationMode ? false : voiceMicMuted}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
-                                onVoiceMicToggle={dictationActive ? undefined : onVoiceMicToggle}
+                                onVoiceMicToggle={effectiveDictationMode ? undefined : onVoiceMicToggle}
                                 onSend={handleSend}
                                 pendingSchedule={pendingSchedule}
                                 onSchedule={handleUserSchedule}
@@ -2770,7 +2780,7 @@ export function HappyComposer(props: {
                                 canSend={canSend}
                                 voiceStatus={effectiveVoiceStatus}
                                 voiceEnabled={voiceEnabled}
-                                dictationEnabled={dictationActive}
+                                dictationEnabled={effectiveDictationMode}
                                 dictationCanDirectSend={dictationCanDirectSend}
                                 controlsDisabled={controlsDisabled}
                                 onSend={handleSend}

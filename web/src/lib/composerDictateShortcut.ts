@@ -20,7 +20,9 @@ export function isDictateToggleHotkey(e: {
 
 /**
  * True if the keystroke matches the dedicated "start voice assistant"
- * shortcut (Ctrl/Cmd+Shift+V by default). Unlike isDictateToggleHotkey this
+ * shortcut (Ctrl/Cmd+Shift+A by default — Shift+V is the native
+ * paste-as-plain-text chord in most browsers/editors and must stay free).
+ * Unlike isDictateToggleHotkey this
  * always targets assistant mode specifically — it does not toggle whichever
  * mode is the stored default (see shouldInvokeVoiceAssistantShortcut).
  */

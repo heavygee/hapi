@@ -124,18 +124,22 @@ describe('isVoiceAssistantHotkey', () => {
         return { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, key: '', ...over }
     }
 
-    it('matches Ctrl+Shift+V and Cmd+Shift+V', () => {
-        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'V' }))).toBe(true)
-        expect(isVoiceAssistantHotkey(k({ metaKey: true, shiftKey: true, key: 'v' }))).toBe(true)
+    it('matches Ctrl+Shift+A and Cmd+Shift+A', () => {
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'A' }))).toBe(true)
+        expect(isVoiceAssistantHotkey(k({ metaKey: true, shiftKey: true, key: 'a' }))).toBe(true)
     })
 
     it('rejects the dictation chord', () => {
         expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'd' }))).toBe(false)
     })
 
-    it('rejects bare V and Ctrl+V without shift', () => {
-        expect(isVoiceAssistantHotkey(k({ key: 'v' }))).toBe(false)
-        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, key: 'v' }))).toBe(false)
+    it('rejects the native paste-as-plain-text chord (Shift+V)', () => {
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'v' }))).toBe(false)
+    })
+
+    it('rejects bare A and Ctrl+A without shift', () => {
+        expect(isVoiceAssistantHotkey(k({ key: 'a' }))).toBe(false)
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, key: 'a' }))).toBe(false)
     })
 })
 

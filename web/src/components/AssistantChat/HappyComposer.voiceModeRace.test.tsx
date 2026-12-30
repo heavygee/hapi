@@ -145,6 +145,11 @@ it('tracks whichever channel the alternate-mode gesture actually started, not ju
     // following tap would have started dictation on top of the live
     // assistant call instead of stopping it.
     expect(screen.getByTestId('voice-status')).toHaveTextContent(/^connected$/)
+    // Same bug class, caught by cold review on the fork-stage PR: mode-
+    // dependent controls (icon, direct-send eligibility, mute toggle) were
+    // still keyed on dictationActive (the stored default), so they'd have
+    // kept reading 'dictation' here even though assistant is what's live.
+    expect(screen.getByTestId('voice-mode')).toHaveTextContent('assistant')
 
     act(() => { fireEvent.click(screen.getByTestId('voice-tap')) })
     expect(onVoiceToggle).toHaveBeenCalledTimes(2)
