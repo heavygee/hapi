@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
     isDictateHotkeyBlockedTarget,
     isDictateToggleHotkey,
+    isVoiceAssistantHotkey,
     shouldInvokeComposerDictateShortcut,
+    shouldInvokeVoiceAssistantShortcut,
 } from './composerDictateShortcut'
 
 describe('isDictateToggleHotkey', () => {
@@ -112,5 +114,58 @@ describe('shouldInvokeComposerDictateShortcut', () => {
             routesToScratchlist: true,
             voiceStatus: 'connected',
         })).toBe(true)
+    })
+})
+
+describe('isVoiceAssistantHotkey', () => {
+    function k(over: Partial<{
+        metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string
+    }>): { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string } {
+        return { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, key: '', ...over }
+    }
+
+    it('matches Ctrl+Shift+A and Cmd+Shift+A', () => {
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'A' }))).toBe(true)
+        expect(isVoiceAssistantHotkey(k({ metaKey: true, shiftKey: true, key: 'a' }))).toBe(true)
+    })
+
+    it('rejects the dictation chord', () => {
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'd' }))).toBe(false)
+    })
+
+    it('rejects the native paste-as-plain-text chord (Shift+V)', () => {
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, shiftKey: true, key: 'v' }))).toBe(false)
+    })
+
+    it('rejects bare A and Ctrl+A without shift', () => {
+        expect(isVoiceAssistantHotkey(k({ key: 'a' }))).toBe(false)
+        expect(isVoiceAssistantHotkey(k({ ctrlKey: true, key: 'a' }))).toBe(false)
+    })
+})
+
+describe('shouldInvokeVoiceAssistantShortcut', () => {
+    it('allows starting assistant mode when dictation is idle', () => {
+        expect(shouldInvokeVoiceAssistantShortcut({
+            controlsDisabled: false,
+            dictationStatus: 'disconnected',
+        })).toBe(true)
+    })
+
+    it('blocks while dictation is recording, to avoid a second microphone session', () => {
+        expect(shouldInvokeVoiceAssistantShortcut({
+            controlsDisabled: false,
+            dictationStatus: 'connected',
+        })).toBe(false)
+        expect(shouldInvokeVoiceAssistantShortcut({
+            controlsDisabled: false,
+            dictationStatus: 'connecting',
+        })).toBe(false)
+    })
+
+    it('blocks when controls are disabled', () => {
+        expect(shouldInvokeVoiceAssistantShortcut({
+            controlsDisabled: true,
+            dictationStatus: 'disconnected',
+        })).toBe(false)
     })
 })

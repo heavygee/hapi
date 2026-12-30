@@ -9,6 +9,8 @@ import { TranscriptionProviderOnboard } from '@/components/settings/Transcriptio
 import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { SelectControl } from '@/components/ui/select-control'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+import { formatChatShortcut } from '@/lib/chatShortcuts'
 import { useVoiceSettings } from './useVoiceSettings'
 
 export default function SettingsVoicePage() {
@@ -16,6 +18,10 @@ export default function SettingsVoicePage() {
     const { api, token } = useAppContext()
     const navigate = useNavigate()
     const voice = useVoiceSettings()
+    const shortcuts = useChatShortcuts()
+    const quickSwitchHint = shortcuts.voiceAssistant
+        ? t('settings.voice.inputMode.quickSwitchHintWithShortcut', { shortcut: formatChatShortcut(shortcuts.voiceAssistant) })
+        : t('settings.voice.inputMode.quickSwitchHint')
     const [opening, setOpening] = useState<'greet' | 'brief'>(() => localStorage.getItem('hapi-voice-proactive') === 'true' ? 'brief' : 'greet')
     const [showCredentials, setShowCredentials] = useState(false)
     const selectedLanguage = voice.voiceLanguages.find((language) => language.code === voice.voiceLanguage)
@@ -54,6 +60,9 @@ export default function SettingsVoicePage() {
                         setShowCredentials(false)
                     }}
                 />
+                <div className="px-3 pb-3 text-sm text-[var(--app-hint)]">
+                    {quickSwitchHint}
+                </div>
             </SettingsSection>
 
             <SettingsSection title={t('settings.voice.connection.title')} description={t('settings.voice.group.hint')}>

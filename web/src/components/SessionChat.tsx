@@ -45,6 +45,7 @@ import { HappyComposer, type ComposerSendError } from '@/components/AssistantCha
 import {
     isDictateHotkeyBlockedTarget,
     isDictateToggleHotkey,
+    isVoiceAssistantHotkey,
 } from '@/lib/composerDictateShortcut'
 import { codexModelAdvertisesFastTier, getEffectiveCodexServiceTier } from '@/components/AssistantChat/codexFastMode'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
@@ -1000,7 +1001,12 @@ function SessionChatInner(props: SessionChatProps) {
         setScratchlistMode((m) => !m)
     }, [isScratchlistParking])
     const dictateHotkeyRef = useRef<(() => void) | null>(null)
-    const { scratchlist: scratchlistShortcut, dictation: dictationShortcut } = useChatShortcuts()
+    const voiceAssistantHotkeyRef = useRef<(() => void) | null>(null)
+    const {
+        scratchlist: scratchlistShortcut,
+        dictation: dictationShortcut,
+        voiceAssistant: voiceAssistantShortcut,
+    } = useChatShortcuts()
     // Keep the binding active when the drawer is closed and unmounted.
     useEffect(() => {
         const onKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -1034,6 +1040,26 @@ function SessionChatInner(props: SessionChatProps) {
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
     }, [dictationShortcut])
+    /**
+     * Dedicated voice-assistant shortcut: starts an assistant conversation
+     * specifically, regardless of the stored dictation/assistant default
+     * (see shouldInvokeVoiceAssistantShortcut) — unlike the dictate/voice
+     * toggle above, which follows whichever mode is the default. One-shot:
+     * never writes voiceInput.voiceMode.
+     */
+    useEffect(() => {
+        const onKeyDown = (e: globalThis.KeyboardEvent) => {
+            if (!isChatShortcutEvent(e) || !isVoiceAssistantHotkey(e, voiceAssistantShortcut)) return
+            if (!isGlobalChatShortcutInScope(e)) return
+            if (isDictateHotkeyBlockedTarget(e.target)) return
+            const invoke = voiceAssistantHotkeyRef.current
+            if (!invoke) return
+            e.preventDefault()
+            invoke()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+    }, [voiceAssistantShortcut])
     /**
      * Global select-all takeover: see applyGlobalSelectAll. Bound at
      * window scope because the broken case is focus on the page body /
@@ -2862,6 +2888,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onParkScratchlist={onParkScratchlist}
                         onScratchlistParkingChange={setIsScratchlistParking}
                         dictateHotkeyRef={dictateHotkeyRef}
+                        voiceAssistantHotkeyRef={voiceAssistantHotkeyRef}
                         sendError={props.sendError ?? null}
                         onClearSendError={handleClearSendError}
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
