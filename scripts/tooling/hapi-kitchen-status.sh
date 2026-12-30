@@ -207,6 +207,19 @@ if [[ "$hold_active" -eq 1 ]]; then
     exit_code=76
 elif [[ "$mirror_dirty" -eq 1 || "$mirror_wrong_branch" -eq 1 ]]; then
     exit_code=1
+elif [[ "${fork_behind:-0}" -gt 0 ]]; then
+    # 2026-12-30: fork_behind was COMPUTED (:108) and PRINTED (:221) but
+    # referenced in NO condition — so the kitchen read "green, exit 0" while
+    # fork main sat 65 commits behind upstream for three days.
+    #
+    # Not cosmetic: hapi-driver-rebuild.sh:147 refuses outright while behind
+    # > 0, so in this state EVERY compose and promote is blocked. The seat
+    # rule is "exit 0 may end quietly" (CLAUDE.local.md), which meant the one
+    # guard run as the first tool call of every turn was blind to the single
+    # condition that halts the soup lane. Upstream drained 51 PRs + a release
+    # on 12-27; nothing escalated, and it surfaced only when a peer had a
+    # rebuild refused three days later.
+    exit_code=1
 fi
 
 status_word=green
@@ -217,6 +230,9 @@ status_word=green
 [[ "$driver_busy" -eq 1 && "$status_word" == green ]] && status_word=busy
 [[ "$rule_chopped" -eq 1 ]] && status_word="${status_word}+rule-chop"
 [[ "$backup_stale" -eq 1 ]] && status_word="${status_word}+stale-backup"
+# Name it in the status word, not only in the trailing counts. "-65" buried
+# mid-line read as inventory; "+behind-65" reads as a state that owes work.
+(( ${fork_behind:-0} > 0 )) && status_word="${status_word}+behind-${fork_behind}"
 
 oneliner="kitchen: ${status_word} | driver ${driver_head} (${driver_layers} layers) | mirror ${mirror_note} | branch ${mirror_branch} | fork +${fork_ahead}/-${fork_behind} | WORKING=${working} | remat-hold=$([[ $hold_active -eq 0 ]] && echo off || echo "$hold_reason") | lease ${lease_note} | backup ${backup_note}"
 
