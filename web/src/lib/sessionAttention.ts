@@ -302,6 +302,31 @@ export function getSessionBlockedState(
         return null
     }
 
+    // tiann/hapi#2887: `handleSessionEnd` clears activity but never the notify
+    // footer, so an archived session — its work genuinely finished — stayed
+    // blocked forever. The pending-request branch above already drops stale
+    // attention via `!summary.active`; this mirrors that for the self-report,
+    // but on `lifecycleState === 'archived'` specifically, NOT `!active`. A
+    // session that crashed mid-task and self-reported stuck right before
+    // dying is `!active` too, and that one should stay blocked — it stopped
+    // unexpectedly, nothing archived it on purpose.
+    //
+    // Not latched: `lifecycleState` is known to flap (archived → running →
+    // archived again, via an unrelated metadata-write race — see
+    // docs/plans/2026-11-08-meta-swap-retitle-audit-race.md). Re-deriving
+    // from the live field rather than writing a durable ack means a flap
+    // back to `running` legitimately un-suppresses this — the field is, at
+    // that instant, telling the truth about the session's current state, and
+    // treating that transient window as blocked is consistent rather than a
+    // regression. A durable write-back ack would need to hook every one of
+    // the several existing archive-transition call sites (hub-authored and
+    // CLI self-archive both write `lifecycleState: 'archived'` independently,
+    // with no shared chokepoint), which is a larger and riskier change than
+    // this fix calls for.
+    if (summary.metadata?.lifecycleState === 'archived') {
+        return null
+    }
+
     const notify = summary.lastNotify
     const notifyReason = notify ? getNotifyBlockReason(notify.status) : null
     if (!notify || notifyReason === null

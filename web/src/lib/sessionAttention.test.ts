@@ -259,6 +259,35 @@ describe('getSessionBlockedState', () => {
         })
     })
 
+    it('drops a notify footer once the session is archived (tiann/hapi#2887)', () => {
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                active: false,
+                metadata: { path: '/tmp', lifecycleState: 'archived' },
+                lastNotify: { status: 'needs_decision', at: now, note: null }
+            }),
+            { now }
+        )
+        expect(state).toBeNull()
+    })
+
+    it('keeps a notify footer blocked on a session that merely disconnected (not archived)', () => {
+        // A session that crashed mid-task and self-reported stuck right
+        // before dying is `!active` too, but nothing archived it on purpose —
+        // it stopped unexpectedly, and that case is still worth surfacing.
+        const state = getSessionBlockedState(
+            makeSummary({
+                id: 'a',
+                active: false,
+                metadata: { path: '/tmp', lifecycleState: 'running' },
+                lastNotify: { status: 'needs_decision', at: now, note: null }
+            }),
+            { now }
+        )
+        expect(state?.reason).toBe('needs_decision')
+    })
+
     it('treats a self-reported stall as blocked, matching the hub work_ad fold', () => {
         const state = getSessionBlockedState(
             makeSummary({ id: 'a', lastNotify: { status: 'stalled', at: now, note: null } }),

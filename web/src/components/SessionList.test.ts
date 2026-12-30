@@ -1541,12 +1541,17 @@ describe('collectOffscreenBlockers (#1717 one list for arrow and target)', () =>
         })).toEqual({ above: ['collapsing'], below: [] })
     })
 
-    it('does not list a row twice when it is both mounted and in a section', () => {
+    it('does not list a row twice when it is both mounted and in a section, and the section wins', () => {
+        // The collapsed section's header is the operator's actual reachable
+        // affordance for every blocker it represents — a row independently
+        // mounted elsewhere (here, far above; the header is far below) does
+        // not get a second, conflicting entry, and does not win over the
+        // section either (tiann/hapi#386 e2e migration).
         expect(collectOffscreenBlockers({
             bounds,
             mounted: [row('dup', 10)],
             collapsedSections: [{ ids: ['dup'], headerRect: { top: 600, bottom: 620 } }]
-        })).toEqual({ above: ['dup'], below: [] })
+        })).toEqual({ above: [], below: ['dup'] })
     })
 
     it('orders a collapsed section against mounted rows by actual position, not by which pass found them (#1717 cold-review round 30)', () => {
