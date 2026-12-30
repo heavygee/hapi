@@ -261,14 +261,33 @@ _gh_check_signals() {
     # Strip ANSI color (belt-and-suspenders if a pty sneaks back in).
     json="$(printf '%s' "$json" | sed $'s/\033\\[[0-9;]*[a-zA-Z]//g')"
     if printf '%s' "$json" | jq -e 'type == "array"' >/dev/null 2>&1; then
-        local row cname bucket
+        local row cname cbase bucket
         while IFS= read -r row; do
             cname="$(echo "$row" | jq -r '.name')"
             bucket="$(echo "$row" | jq -r '.bucket')"
-            [[ "$cname" == "test" || "$cname" == "pr-review" ]] || continue
+            # 2026-12-24: match the TRAILING SEGMENT, not the whole name.
+            #
+            # GitHub commit statuses are namespaced `<context>/<job>`, and the
+            # fork's only CI signal is `oos-linux/test` — fork Actions have been
+            # dead since 2026-10-08 (#301/#243), so check-runs is legitimately
+            # empty and the commit status is all there is. The old `== "test"`
+            # equality rejected `oos-linux/test`, leaving checks_seen=0, which
+            # sent pec_decide_emoji down its "no CI evidence yet" branch and
+            # emitted 🔁 "push/retry then re-sweep".
+            #
+            # That advice was actively harmful, not merely wrong: pushing a PR
+            # that holds a tip-matched clean review verdict DISCARDS that verdict
+            # for a red that was never the branch's. Measured on heavygee/hapi#386
+            # @a7a17717 — `gh pr checks` returned exactly one row,
+            # name='oos-linux/test' bucket='fail', a day old, so not a race.
+            #
+            # No extra API call: `gh pr checks` already includes commit statuses.
+            # The data was always in hand and the filter threw it away.
+            cbase="${cname##*/}"
+            [[ "$cbase" == "test" || "$cbase" == "pr-review" ]] || continue
             checks_seen=1
             case "$bucket" in
-                pass|skipping) [[ "$cname" == "pr-review" ]] && pr_review_ok=1 ;;
+                pass|skipping) [[ "$cbase" == "pr-review" ]] && pr_review_ok=1 ;;
                 pending|queued|in_progress) checks_ok=0; checks_pending=1 ;;
                 *) checks_ok=0 ;;
             esac

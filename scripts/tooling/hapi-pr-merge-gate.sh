@@ -267,7 +267,47 @@ if [ -r "$BOT_STEP_LIB" ]; then
         elif [ "$BOT_CID" != "$HEAD" ]; then
             fail "bot verdict is for ${BOT_CID:0:9}, not head ${HEAD:0:9} — stale verdict is not a clean verdict"
         elif echo "$BOT_BODY" | grep -qiE '\[Major\]|\[Blocker\]'; then
-            fail "tip-matched bot verdict has Major/Blocker findings: $(printf '%s' "$BOT_BODY" | head -1)"
+            # #398 DISPOSITION-AWARE VERDICT (2026-12-27).
+            #
+            # This branch used to refuse on the mere PRESENCE of a [Major] tag,
+            # with no notion that a finding can be dispositioned. A PR that did
+            # everything the #398 ruling asks still read as blocked, and the only
+            # release was an operator applying cold-review-clean by hand — which
+            # degraded that label from "an operator cold-reviewed this tip" to
+            # "the tool was wrong again", until a real cold review was
+            # indistinguishable from the twentieth rubber stamp.
+            #
+            # NOT self-attestation: the REVIEWER supplies the finding list and its
+            # file:line citations, the TREE supplies the markers at those sites.
+            # The author controls only one of the two. A check against the PR body
+            # claiming to be dispositioned would be worth nothing.
+            #
+            # FAILS CLOSED on exit 2 — findings not enumerable, or a cited file
+            # unreadable. The 2026-11 header-only format carries no [Major] tags
+            # and a zh body spells its headings differently; both defeated prose
+            # matching once already and let an Approach rejection reach Ready-YES.
+            # "I could not parse findings" must never resolve to "nothing to
+            # disposition". The diagnostic still prints in every branch, so a
+            # refusal always says WHY.
+            _PDR_LIB="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/pr-disposition-report.sh"
+            if [ -r "$_PDR_LIB" ]; then
+                # shellcheck source=lib/pr-disposition-report.sh
+                . "$_PDR_LIB"
+                # The script runs under `set -euo pipefail` (:25), so a bare call
+                # to a function that returns non-zero ABORTS before the case can
+                # read it — the gate exited 1 mid-run instead of reporting a
+                # BLOCK. Capture the code explicitly.
+                _PDR_RC=0
+                pdr_majors_dispositioned "$REPO" "$PR" "$HEAD" "$BOT_BODY" "$REAL_GH" || _PDR_RC=$?
+                case "$_PDR_RC" in
+                    0) pass "tip-matched verdict has Major/Blocker findings, all dispositioned at their cited sites (#398)" ;;
+                    1) fail "tip-matched bot verdict has undispositioned Major/Blocker findings: $(printf '%s' "$BOT_BODY" | head -1)" ;;
+                    *) fail "tip-matched bot verdict has Major/Blocker findings and they are NOT ENUMERABLE — cannot verify disposition, failing closed: $(printf '%s' "$BOT_BODY" | head -1)" ;;
+                esac
+                pdr_report "$REPO" "$PR" "$HEAD" "$BOT_BODY" "$REAL_GH" || true
+            else
+                fail "cannot read lib/pr-disposition-report.sh — disposition check cannot run (gate fails closed)"
+            fi
         elif ! pec_bot_body_findings_clean "$BOT_BODY"; then
             fail "tip-matched bot verdict is not clean: $(printf '%s' "$BOT_BODY" | head -1)"
         else

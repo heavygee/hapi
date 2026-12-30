@@ -184,9 +184,32 @@ pec_park_session_suppress() {
     for i in "${!pr_arr[@]}"; do
         pr="${pr_arr[$i]}"
         emoji="${emoji_arr[$i]}"
+        # 2026-12-24: count EVERY chip state, not just ⚠️|🔧.
+        #
+        # The old filter skipped non-work chips, so n_work stayed 0 and the
+        # `n_work > 0 && n_parked == n_work` test below could never return yes —
+        # park gave no cover at all to a ✅/🔁/📝 PR. Measured: of 23 parked PRs,
+        # #375 (parked to 2026-12-30, chip ✅ and CORRECT — genuinely full-green
+        # waiting on an operator) was pinged anyway.
+        #
+        # This narrowness was briefly argued as a feature, because it "surfaced"
+        # #386's misclassified 🔁. That conflated two cases. A parked PR whose
+        # chip is ACCURATE and non-work should be suppressed — that is what park
+        # is for. A parked PR whose chip is WRONG should surface. Suppression
+        # keyed on chip class cannot separate them, because it reads the very
+        # field that was wrong. #386 is fixed at the classifier instead
+        # (9e5084afb), which is where a wrong chip belongs.
+        #
+        # The visibility narrowness bought by accident is kept on purpose below:
+        # an unexpected state on a parked PR is announced, not muted.
         case "$emoji" in
             ⚠️|🔧) ;;
-            *) continue ;;
+            *)
+                # Not an error — ✅/🔁/📝 on a parked PR is usually legitimate.
+                # Loud because the alternative is silence, and silence is how a
+                # misclassification hides behind a park.
+                echo "park: ${default_repo}#${pr} parked in non-work state ${emoji} — suppressing; verify the chip if this persists" >&2
+                ;;
         esac
         n_work=$((n_work + 1))
         # Repo may be encoded as repo#n in the PR token; else default_repo.

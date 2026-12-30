@@ -236,7 +236,33 @@ export default defineConfig({
                 // The SPA entry contains the complete multi-agent control surface.
                 // Keep it available offline after adding Pi history import instead
                 // of silently dropping the entry chunk from the PWA precache.
-                maximumFileSizeToCacheInBytes: 3 * 1024 * 1024
+                //
+                // 2026-12-25: raised 3 MiB -> 4 MiB. MEASURED, with the margin
+                // stated, because the previous value had effectively none:
+                //
+                //   limit (3 MiB)        3,145,728 bytes
+                //   serving entry chunk  3,144,121 bytes   <- 1,607 bytes under
+                //   next build           ~3,150,000 bytes  <- ~4 KB over, build FAILED
+                //
+                // 1.6 KB of headroom on a 3 MB bundle is not a budget, it is a
+                // coin toss: the next commit of any kind tips it. The XR Garden
+                // layer happened to be next; it is not the cause. vite-plugin-pwa
+                // treats the overage as a hard build error, so this does not
+                // degrade gracefully — the whole remat fails.
+                //
+                // Raising PRESERVES existing behaviour rather than changing it:
+                // the entry chunk was already being precached at 3.14 MB. Holding
+                // the line at 3 MiB would have silently dropped it from the
+                // precache and degraded offline support, which is the opposite of
+                // what the comment above asks for.
+                //
+                // THE REAL FIX IS CODE-SPLITTING, not a bigger number. three/r3f
+                // are already a separate vendor chunk (vendor-three, 1.4 MB); it
+                // is the app entry itself that is 3.1 MB. A 4 MiB precache is a
+                // real cost on first install. Re-measure before raising again —
+                // if this comment is being read because the build failed at
+                // 4 MiB, split the entry instead of writing 5.
+                maximumFileSizeToCacheInBytes: 4 * 1024 * 1024
             },
             devOptions: {
                 enabled: true,

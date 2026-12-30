@@ -230,7 +230,90 @@ layers:
   # not strip it from the running soup. Removing it from the soup is a separate job.
   # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
   # commit, or every future compose would fail demanding a deliberately dropped feature.
-  # - branch: driver/garden-route
+  #
+  # UN-RETIRED 2026-12-25 (operator, issue #425): "fix substance (input + real
+  # attention wiring) before any embodiment/avatar polish." Tip b86c1b985 —
+  # enables hand/controller input (XR store + GardenHeadRaycaster yields to
+  # either, not just controllers); deliberate click/trigger-press/pinch is now
+  # the only way to commit focus (hover is passive-info-only, no voice
+  # auto-start); AgentOrb attention ring + hover/focus info + a new in-VR
+  # resolve action (Done/Dismiss/Open) now read the hub's real, DB-backed
+  # Overseer Inbox via a thin isolated client (web/src/garden/api/overseerInbox.ts)
+  # instead of Garden's private gardenSeenStore/gardenAttentionEvents reinvention
+  # (deleted this tip). Worktree: ~/coding/hapi/worktrees/garden-route.
+  #
+  # 2026-12-25: layer DISABLED pending a RE-THIN onto the post-0.37.4 tip.
+  # Not retired, not abandoned — the feature is wanted (heavygee/hapi#425) and the
+  # layer's own gates were green. It is simply cut against a pre-absorb tree.
+  #
+  # Its web/src/components/SessionChat.tsx predates two features now live:
+  #   isScratchlistParking        layer 0 occurrences · live tip 7
+  #   useMarkGardenSeenFromChat   layer 0 occurrences · live tip 2
+  # So composing it conflicts, and resolving toward the layer would DELETE a whole
+  # scratchlist-parking feature plus the garden-seen hook. That is a re-thin, not
+  # a merge resolution, and it belongs to the layer owner.
+  #
+  # A SECOND, WORSE FAILURE HID THIS and is the reason it is written down. The
+  # compose before this one reported EXIT 0, moved the tip and absorbed 0.37.4 —
+  # with Garden silently absent. The rebuild resolved `driver/garden-route` to a
+  # STALE LOCAL branch (907b13514), found that already an ancestor, and logged
+  # "skip (already ancestor of tip-forward WIP)". The pushed tip b86c1b985 was
+  # never composed. A green remat, a moved tip, and the feature missing.
+  # Caught ONLY because the layer owner supplied a verify marker
+  # (GARDEN_BUILD = 'r3f-v14-hands-inbox') and it was absent from the bundle.
+  # Local ref has since been pointed at origin; the underlying preference for a
+  # stale local ref over the pushed branch affects EVERY layer and is filed as
+  # heavygee/hapi#426.
+  #
+  # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
+  #
+  # RE-ENABLED 2026-12-25, corrected twice before landing on the actually-right
+  # fix. First tried rebasing onto driver/integration directly (098ee48f2) —
+  # pulls the private composed tree's entire internal-only history in as this
+  # branch's ancestry, tripped the operator-leak push guard on an unrelated
+  # commit. Then tried a re-thin onto fork main @ 82104d0cf instead (public-
+  # safe ancestry) — Meta's own merge-tree check against driver/integration
+  # showed that was ALSO wrong: driver/integration carries 94 layers of
+  # content fork main does not, so it conflicted on everything (11 files).
+  # A soup layer is a thin delta that MERGES onto the composed tip, not a
+  # feature branch that rebases onto it — neither attempt should have
+  # touched the base at all. Tip 6ec6c3a0a — same base as the originally
+  # pushed b86c1b985 (907b13514 lineage), one-file fix: SessionChat.tsx's
+  # `isScratchlistParking` (a live, unrelated feature from another layer)
+  # added back so it survives the merge; `useMarkGardenSeenFromChat` stays
+  # dropped, per this layer's own earlier commit superseding it with real
+  # inbox wiring.
+  #
+  # One-file fix still wasn't enough: the live tip has 7 occurrences of
+  # isScratchlistParking, this branch had 1 (just the declaration). Per
+  # Meta's merge-tree re-check, grafted SessionChat.tsx onto the LIVE file
+  # instead of patching declarations into this branch's old copy — took
+  # driver/integration's SessionChat.tsx verbatim and removed exactly the
+  # two Garden-superseded lines (useMarkGardenSeenFromChat import + call),
+  # diffed after to confirm those two lines are the only difference. Tip
+  # 91a82d836.
+  #
+  # Standalone typecheck/test of this isolated branch now shows SessionChat.tsx
+  # (and its 2 sibling test files, and router.tsx's prop type for it) failing —
+  # EXPECTED, not a regression: the live file imports dozens of other layers'
+  # modules that don't exist in this isolated checkout. Garden's own suite
+  # (57/57, unaffected) is this layer's actual verification scope; full web
+  # vitest is 1420/1420 passing + exactly those 2 known-cause failures.
+  #
+  # Tip 37f9d7cde — the ONE remaining merge-tree conflict (SessionChat.tsx
+  # content, above) is resolved for good via Meta's `rerere` replay. The
+  # second conflict (modify/delete on gardenSeenAttention.test.ts) was a
+  # pipeline deadlock, not a content question: driver_remat_prepare resets
+  # the WIP every run so a hand resolution never survives, rerere can't
+  # record modify/delete at all, and heals run after layer merges so they
+  # never fire when a merge aborts. Fix per Meta: stopped deleting that one
+  # test file IN the layer (the util/store deletions it tests stay deleted);
+  # Meta adds a soup heal to delete it post-merge, where persistence across
+  # recomposes actually works. Transient on this branch by construction —
+  # that one test fails standalone (imports a module this same layer
+  # deletes) until the heal lands; Garden's real suite is still 57/57.
+  # Verify marker unchanged: GARDEN_BUILD = 'r3f-v14-hands-inbox'.
+  - branch: driver/garden-route
 
   # Claude session import (tiann/hapi#942) — RETIRED for soup 2026-07-24.
   # Product fully subsumed by feat/agent-session-import-picker (patch-id identity
@@ -719,6 +802,19 @@ layers:
   # not strip it from the running soup. Removing it from the soup is a separate job.
   # Heal 111 parked and the <GardenXrEntryChip required surface dropped in the same
   # commit, or every future compose would fail demanding a deliberately dropped feature.
+  #
+  # FOLDED 2026-12-25 (issue #425 re-thin): this hotfix's own note above already
+  # said "fold into feat/garden-route on next garden re-thin" — confirmed done.
+  # driver/garden-route tip b86c1b985's commit 907b13514 "stop SessionChat from
+  # hijacking Garden voice routing" carries the identical overlayOpen-gated
+  # registerSessionStore fix and the gardenVoiceContext.ts sessionId-scoping fix
+  # from this layer (diffed worktrees/garden-voice-fix @ 7b8effaed against
+  # merge-base cc71cc048 to confirm — its only other divergence is unrelated
+  # voice-settings/useVoiceInputPreferences work, not Garden, picked up from a
+  # newer base it happened to be rebased on). Stays commented permanently —
+  # reactivating alongside driver/garden-route would re-apply an already-folded
+  # hotfix. Worktree still exists, uncomposed: do not delete without separately
+  # confirming the unrelated voice-settings changes aren't wanted elsewhere.
   # - branch: driver/garden-voice-orb-routing
 
 
@@ -2731,6 +2827,13 @@ layers:
   # driver worktree as of this edit — same caveat as every prior round
   # here: verification happens at rebuild time, against the ACTUAL
   # serving tree, not this comment.
+  #
+  # tiann/hapi#2983 merged 2026-12-27 (squash f2d59f1c0). RETIRE WHEN:
+  # f2d59f1c0 is an ancestor of the driver tip -- i.e. after a soup
+  # rebase absorbs a post-2026-12-27 upstream/main. Until then this
+  # layer is the ONLY path this code reaches the fleet; verified NOT
+  # redundant 2026-12-27 via `git merge-base --is-ancestor f2d59f1c0
+  # <driver tip>` (false at that check).
   - branch: driver/session-canonical-project-key
     sentinel: ACCEPTED RESIDUAL (declined on #2983)
     sentinel_path: cli/src/utils/worktreeEnv.ts
@@ -2856,6 +2959,20 @@ layers:
   - branch: driver/grouping-parity-test
     sentinel: folds members under their leader and opens them on request
     sentinel_path: web/src/components/SessionList.groups.test.tsx
+
+  # grokbot ACP flavor (Grok Bot — unofficial grokbot-t3-bridge, NOT xAI's
+  # Grok/"Grok Build" which is the existing `grok` flavor). Fork-dogfood-first
+  # per tiann/hapi#2067 (operator: not gated on upstream maintainer acceptance).
+  # Touches cli/hub/shared/web — not web-only, needs hapi-restart-hub after
+  # compose. Worktree: ~/coding/hapi/worktrees/grokbot-acp-flavor
+  # Re-cut 2026-12-29 (Meta tooling finding): feat/grokbot-acp-flavor was cut
+  # from fork main, ~95 layers behind driver/integration — merge-tree showed
+  # 98 conflicts. Re-grafted as a thin driver/* branch cherry-picked onto the
+  # driver tip (1d9fe18d7); merge-tree against that tip is now clean.
+  # Tip: d5ac54e83 (origin/driver/grokbot-acp-flavor)
+  - branch: driver/grokbot-acp-flavor
+    sentinel: Grok Bot
+    sentinel_path: web/src/components/AgentFlavorIcon.tsx
 
   # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
   # Operator-reported as "broken / not present"; it was in the DOM the whole

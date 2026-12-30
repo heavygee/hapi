@@ -1739,7 +1739,21 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-        expect(names).toEqual([
+
+        // UPSTREAM_DEFAULT_TOOLS is tiann/hapi's set and is correct AS WRITTEN
+        // upstream — do not add fork tools to it. FORK_ONLY_TOOLS carries the
+        // delta separately so the two never blur.
+        //
+        // *** FORK-ONLY BELOW — MUST NOT TRAVEL UPSTREAM ***
+        // `search_content` does not exist in tiann/hapi (fork-only, added
+        // d0bcac38e). Upstream's copy of this assertion omits it correctly.
+        // Pushing FORK_ONLY_TOOLS or the fork delta to tiann/hapi would be
+        // wrong there, and the leak scanner has no opinion on this file — so
+        // this comment is the only thing standing between it and an upstream
+        // branch. Verified 2026-12-24 that `search_content` is the ONLY
+        // fork-only tool: `registerTool` names diffed main vs upstream/main
+        // give fork 12, upstream 11, difference exactly one.
+        const UPSTREAM_DEFAULT_TOOLS = [
             'change_title',
             'display_image',
             'display_media',
@@ -1751,7 +1765,9 @@ describe('startHappyServer default tool budget', () => {
             'session_job',
             'session_waiting',
             'spawn_peer'
-        ])
+        ]
+        const FORK_ONLY_TOOLS = ['search_content']
+        expect(names).toEqual([...UPSTREAM_DEFAULT_TOOLS, ...FORK_ONLY_TOOLS].sort())
 
         const totalDescriptionChars = tools.tools.reduce(
             (sum, tool) => sum + (tool.description?.length ?? 0),
@@ -1761,6 +1777,38 @@ describe('startHappyServer default tool budget', () => {
         // longer description or a genuine new default tool should raise this
         // number deliberately — bump the constant in the same commit, with a
         // comment saying why — rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
+        //
+        // Split upstream's budget from the fork delta deliberately: an upstream
+        // bump of UPSTREAM_DESCRIPTION_BUDGET then merges cleanly instead of
+        // conflicting with a fork-local number, and the cost of the fork-only
+        // tool stays legible rather than hidden inside one larger constant.
+        const UPSTREAM_DESCRIPTION_BUDGET = 8200
+        // MEASURED 2026-12-24 (dated deliberately — see below): the live total
+        // is 8655 against the 8850 these two constants allow, so the real margin
+        // is 195 chars, roughly one sentence. Budget accordingly.
+        //
+        //   8655  measured total
+        //  - 583  SEARCH_CONTENT_DESCRIPTION (the fork-only delta)
+        //  =8072  the SHARED set — i.e. upstream's own current cost
+        //
+        // Upstream's comment above says "Measured 7924 at time of writing" and is
+        // STALE by 148 chars. Confirmed by diffing the implementation: the only
+        // fork/upstream differences are the searchContent import and the
+        // fork-only description itself, so every shared description is
+        // byte-identical. Upstream grew; the fork did not diverge.
+        //
+        // THEREFORE DO NOT RAISE THIS CONSTANT TO BUY MARGIN. The tightness is
+        // upstream's — 8072 of its own 8200 — and absorbing that into the fork
+        // bucket would mislabel upstream's drift as fork cost, which is exactly
+        // the blurring this split exists to prevent. 650 is sized to the 583 it
+        // actually covers. If the gate needs headroom, UPSTREAM_DESCRIPTION_BUDGET
+        // is the number that should move, and that is an upstream conversation.
+        //
+        // The dates are the point: "at time of writing" with no date cannot tell
+        // you it has gone stale. This one can.
+        const FORK_ONLY_DESCRIPTION_BUDGET = 650
+        expect(totalDescriptionChars).toBeLessThanOrEqual(
+            UPSTREAM_DESCRIPTION_BUDGET + FORK_ONLY_DESCRIPTION_BUDGET
+        )
     })
 })
