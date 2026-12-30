@@ -8,6 +8,8 @@ Type=simple
 User=@HAPI_USER@
 Group=@HAPI_GROUP@
 Environment=HAPI_HOME=@HAPI_HOME@
+Environment=HAPI_DISABLE_VERSION_HANDOFF=1
+Environment=HAPI_LAYER_B_HUB_UNIT=hapi-hub-oos.service
 WorkingDirectory=@HAPI_DRIVER_DIR@/hub
 EnvironmentFile=-@HAPI_HOME@/hub.env
 ExecStart=/bin/bash -lc 'exec -a hapi-hub-oos @BUN_BIN@ run src/index.ts'

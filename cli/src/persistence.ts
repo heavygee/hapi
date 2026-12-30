@@ -65,6 +65,12 @@ export interface RunnerLocallyPersistedState {
    * mid-rebuild stop. Persisting this fixes that.
    */
   startedWithVersionHandoffDisabled?: boolean;
+  /**
+   * Set after machine registration + RPC handlers + socket connect.
+   * Parent handoff waits require this so a child that dies between
+   * writeRunnerState and hub readiness cannot become the durable target.
+   */
+  hubReadyAt?: number;
 }
 
 export async function readSettings(): Promise<Settings> {
@@ -182,6 +188,28 @@ export async function readRunnerState(): Promise<RunnerLocallyPersistedState | n
  */
 export function writeRunnerState(state: RunnerLocallyPersistedState): void {
   writeFileSync(configuration.runnerStateFile, JSON.stringify(state, null, 2), 'utf-8');
+}
+
+/**
+ * Stamp hubReadyAt on the live runner state after the machine socket connects.
+ * Parent handoff waits require this field; heartbeat must preserve it.
+ */
+export function stampRunnerHubReadyAt(pid: number = process.pid): void {
+  try {
+    if (!existsSync(configuration.runnerStateFile)) {
+      return
+    }
+    const state = JSON.parse(readFileSync(configuration.runnerStateFile, 'utf-8')) as RunnerLocallyPersistedState
+    if (state.pid !== pid) {
+      return
+    }
+    if (typeof state.hubReadyAt === 'number' && state.hubReadyAt > 0) {
+      return
+    }
+    writeRunnerState({ ...state, hubReadyAt: Date.now() })
+  } catch {
+    // best-effort; handoff wait will time out if the stamp never lands
+  }
 }
 
 /**

@@ -54,6 +54,8 @@ export const RUNNER_ADVERTISED_METADATA_KEYS = [
     'supervisedRestart',
     'startedCliMtimeMs',
     'installedCliMtimeMs',
+    'cliArtifactGeneration',
+    'versionHandoffDisabled',
 ] as const
 
 export function mergeMachineMetadata(

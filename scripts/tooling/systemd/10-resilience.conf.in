@@ -14,7 +14,8 @@
 #
 # Restart=on-failure misses clean exit(0) (mtime self-restart). 2026-05-31
 # incident: runner stayed dead for minutes. Restart=always + burst limits.
-# HAPI_DISABLE_VERSION_HANDOFF=1: soup hosts must not chase hub Upgrade binaries.
+# HAPI_DISABLE_VERSION_HANDOFF: soup hosts must not chase hub Upgrade binaries.
+# Fleet-binary Layer B apply needs the opposite (0). Rendered per profile.
 # KillMode=process: #915 — do not SIGTERM the agent cgroup on runner bounce.
 
 [Unit]
@@ -23,7 +24,7 @@ StartLimitIntervalSec=300
 
 [Service]
 KillMode=process
-Environment=HAPI_DISABLE_VERSION_HANDOFF=1
+Environment=HAPI_DISABLE_VERSION_HANDOFF=@DISABLE_VERSION_HANDOFF@
 ExecStartPre=@RUNNER_STOP_CMD@
 Restart=always
 RestartSec=5

@@ -44,6 +44,16 @@ vi.mock('@/persistence', () => ({
     readSettings: readSettingsMock
 }))
 
+const { readUpgradeTargetMock, durableTargetGenerationMock } = vi.hoisted(() => ({
+    readUpgradeTargetMock: vi.fn(() => null),
+    durableTargetGenerationMock: vi.fn(() => null as string | null),
+}))
+
+vi.mock('@/upgrade/upgradeTarget', () => ({
+    readUpgradeTarget: readUpgradeTargetMock,
+    durableTargetGeneration: durableTargetGenerationMock,
+}))
+
 vi.mock('@/configuration', () => ({
     configuration: {
         happyHomeDir: '/tmp/.hapi',
@@ -915,5 +925,50 @@ describe('buildMachineMetadata runner-only capabilities', () => {
         const metadata = buildMachineMetadata({ asRunner: true })
         expect(metadata.capabilities).toEqual(expect.arrayContaining(['stop-runner']))
         expect(metadata.supervisedRestart).toBe(false)
+    })
+
+    it('advertises arch on every machine identity', () => {
+        const metadata = buildMachineMetadata()
+        expect(metadata.arch).toBe(process.arch)
+    })
+
+    it('advertises artifact generation and version-handoff ads only for asRunner', () => {
+        const originalHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+        durableTargetGenerationMock.mockReturnValue('gen-abc')
+        process.env.HAPI_DISABLE_VERSION_HANDOFF = '1'
+        try {
+            const terminal = buildMachineMetadata()
+            expect(terminal.cliArtifactGeneration).toBeUndefined()
+            expect(terminal.versionHandoffDisabled).toBeUndefined()
+
+            const runner = buildMachineMetadata({
+                asRunner: true,
+                versionHandoffDisabled: true,
+            })
+            expect(runner.cliArtifactGeneration).toBe('gen-abc')
+            expect(runner.versionHandoffDisabled).toBe(true)
+        } finally {
+            durableTargetGenerationMock.mockReturnValue(null)
+            if (originalHandoff === undefined) {
+                delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+            } else {
+                process.env.HAPI_DISABLE_VERSION_HANDOFF = originalHandoff
+            }
+        }
+    })
+
+    it('defaults versionHandoffDisabled from env when the runner omits a snapshot', () => {
+        const originalHandoff = process.env.HAPI_DISABLE_VERSION_HANDOFF
+        process.env.HAPI_DISABLE_VERSION_HANDOFF = '1'
+        try {
+            const metadata = buildMachineMetadata({ asRunner: true })
+            expect(metadata.versionHandoffDisabled).toBe(true)
+        } finally {
+            if (originalHandoff === undefined) {
+                delete process.env.HAPI_DISABLE_VERSION_HANDOFF
+            } else {
+                process.env.HAPI_DISABLE_VERSION_HANDOFF = originalHandoff
+            }
+        }
     })
 })

@@ -39,6 +39,7 @@ import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
+import { isRunnerSelfUpgradeInFlight, shouldAttemptInstalledCliMtimeHandoff } from '@/upgrade/selfUpgrade';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
@@ -2025,6 +2026,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             workspaceRoots,
             startedCliMtimeMs: startedWithCliMtimeMs,
             asRunner: true,
+            versionHandoffDisabled: startedWithVersionHandoffDisabled,
         }),
         runnerState: initialRunnerState
       }),
@@ -2181,10 +2183,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
       } else {
         const installedCliMtimeMs = getInstalledCliMtimeMs();
-        if (typeof installedCliMtimeMs === 'number' &&
-            typeof startedWithCliMtimeMs === 'number' &&
-            installedCliMtimeMs !== startedWithCliMtimeMs &&
-            Date.now() >= nextHandoffAttemptAt) {
+        if (shouldAttemptInstalledCliMtimeHandoff({
+            disableVersionHandoff: false,
+            selfUpgradeInFlight: isRunnerSelfUpgradeInFlight(),
+            installedCliMtimeMs,
+            startedWithCliMtimeMs,
+            now: Date.now(),
+            nextHandoffAttemptAt,
+        })) {
           logger.debug('[RUNNER RUN] Runner is outdated, triggering self-restart with latest version');
 
           // Hand off to a fresh runner that inherits our original argv (workspace
@@ -2300,8 +2306,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       try {
         const updatedState: RunnerLocallyPersistedState = {
           ...fileState,
+          ...(typeof runnerState?.hubReadyAt === 'number' && runnerState.pid === process.pid
+            ? { hubReadyAt: runnerState.hubReadyAt }
+            : {}),
           lastHeartbeat: new Date().toLocaleString()
         };
+        if (typeof updatedState.hubReadyAt === 'number') {
+          fileState.hubReadyAt = updatedState.hubReadyAt
+        }
         writeRunnerState(updatedState);
         if (process.env.DEBUG) {
           logger.debug(`[RUNNER RUN] Health check completed at ${updatedState.lastHeartbeat}`);

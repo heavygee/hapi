@@ -361,11 +361,12 @@ case "$PROFILE" in
             )
             case "$PROFILE" in
                 fleet-binary)
-                    TIER1_ARGS+=(--runner-bin "$HAPI_BIN")
+                    TIER1_ARGS+=(--runner-bin "$HAPI_BIN" --disable-version-handoff 0)
                     ;;
                 primary-soup)
                     TIER1_ARGS+=(--runner-stop-cmd \
-                        "-/bin/bash -lc '$BUN_BIN run --cwd $HAPI_DRIVER_DIR/cli $HAPI_DRIVER_DIR/cli/src/index.ts runner stop'")
+                        "-/bin/bash -lc '$BUN_BIN run --cwd $HAPI_DRIVER_DIR/cli $HAPI_DRIVER_DIR/cli/src/index.ts runner stop'" \
+                        --disable-version-handoff 1)
                     ;;
             esac
             bash "$REPO_ROOT/scripts/tooling/install-hapi-primary-hub-tier1.sh" "${TIER1_ARGS[@]}"

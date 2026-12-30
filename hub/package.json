@@ -10,6 +10,9 @@
         "./startHub": {
             "types": "./src/startHub.d.ts",
             "default": "./src/startHub.ts"
+        },
+        "./upgrade/hubLayerBRuntime": {
+            "default": "./src/upgrade/hubLayerBRuntime.ts"
         }
     },
     "scripts": {

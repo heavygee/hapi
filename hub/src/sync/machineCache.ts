@@ -1,6 +1,7 @@
 import type { Machine, MachinePatch } from '@hapi/protocol/types'
 import { MachineHealthSchema, MachineMetadataSchema, RunnerStateSchema } from '@hapi/protocol/schemas'
 import type { Store } from '../store'
+import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 
@@ -48,7 +49,8 @@ export class MachineCache {
 
     constructor(
         private readonly store: Store,
-        private readonly publisher: EventPublisher
+        private readonly publisher: EventPublisher,
+        private readonly rpcRegistry?: RpcRegistry,
     ) {
     }
 
@@ -226,20 +228,35 @@ export class MachineCache {
         }
     }
 
-    expireInactive(now: number = Date.now()): void {
+    /**
+     * Mark stale machines inactive. Returns ids that transitioned active→inactive
+     * this sweep (callers clear upgrade-drain for those owners — #360).
+     */
+    expireInactive(now: number = Date.now()): string[] {
         const machineTimeoutMs = 45_000
+        const expired: string[] = []
 
         for (const machine of this.machines.values()) {
             if (!machine.active) continue
             if (now - machine.activeAt <= machineTimeoutMs) continue
             machine.active = false
+            expired.push(machine.id)
             this.publisher.emit({
                 type: 'machine-updated',
                 machineId: machine.id,
                 data: { active: false } satisfies MachinePatch
             })
         }
+        return expired
     }
+    /** True when the machine socket currently has `method` registered live. */
+    hasLiveRpc(machineId: string, method: string): boolean {
+        if (!this.rpcRegistry) {
+            return false
+        }
+        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
+    }
+
 }
 
 export type { Machine }

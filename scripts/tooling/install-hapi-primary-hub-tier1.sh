@@ -9,7 +9,9 @@
 #
 # Installs:
 #   - runner: 10-resilience.conf (Restart=always, KillMode=process,
-#     HAPI_DISABLE_VERSION_HANDOFF=1, ExecStartPre=runner stop)
+#     HAPI_DISABLE_VERSION_HANDOFF=@DISABLE_VERSION_HANDOFF@, ExecStartPre=runner stop)
+#     Soup default is 1; fleet-binary must pass --disable-version-handoff 0 so
+#     Layer B runner apply is not fail-closed.
 #     Rendered per host from 10-resilience.conf.in — the stop command must be
 #     valid HERE. Restart=always is only safe with a working stop (see the
 #     template's own header). Resolution order:
@@ -55,11 +57,13 @@ WATCHDOG_HAPI_HOME=""
 WATCHDOG_PORT=""
 WITH_WRAPPER=1
 WATCHDOG_LIBDIR="/usr/local/lib/hapi"
+DISABLE_VERSION_HANDOFF=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --restart) DO_RESTART=1; shift ;;
         --runner-bin) RUNNER_BIN="${2:?--runner-bin needs a path}"; shift 2 ;;
         --runner-stop-cmd) RUNNER_STOP_CMD="${2:?--runner-stop-cmd needs a command}"; shift 2 ;;
+        --disable-version-handoff) DISABLE_VERSION_HANDOFF="${2:?--disable-version-handoff needs 0 or 1}"; shift 2 ;;
         --watchdog-user) WATCHDOG_USER="${2:?--watchdog-user needs a user}"; shift 2 ;;
         --hapi-home) WATCHDOG_HAPI_HOME="${2:?--hapi-home needs a path}"; shift 2 ;;
         --hapi-port) WATCHDOG_PORT="${2:?--hapi-port needs a port}"; shift 2 ;;
@@ -163,9 +167,14 @@ mkdir -p "$HUB_D" "$RUNNER_D"
 
 # shellcheck source=lib/render-hapi-systemd-unit.sh
 source "$REPO_ROOT/scripts/tooling/lib/render-hapi-systemd-unit.sh"
+if [[ "$DISABLE_VERSION_HANDOFF" != 0 && "$DISABLE_VERSION_HANDOFF" != 1 ]]; then
+    echo "ERROR: --disable-version-handoff must be 0 or 1" >&2
+    exit 2
+fi
 render_hapi_systemd_unit \
     "$SYS_D/10-resilience.conf.in" "$RUNNER_D/10-resilience.conf" \
-    "RUNNER_STOP_CMD=$RESOLVED_STOP_CMD"
+    "RUNNER_STOP_CMD=$RESOLVED_STOP_CMD" \
+    "DISABLE_VERSION_HANDOFF=$DISABLE_VERSION_HANDOFF"
 chmod 0644 "$RUNNER_D/10-resilience.conf"
 install -m 0644 "$SYS_D/90-oom-protect-runner.conf" "$RUNNER_D/90-oom-protect-runner.conf"
 install -m 0644 "$SYS_D/90-oom-protect-hub.conf" "$HUB_D/90-oom-protect-hub.conf"
@@ -286,8 +295,70 @@ visudo -cf "$SUDOERS_TMP" >/dev/null || {
 }
 install -m 0440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/hapi-watchdog
 rm -f "$SUDOERS_TMP"
-chown root:root /etc/sudoers.d/hapi-protect /etc/sudoers.d/hapi-watchdog
-if ! visudo -cf /etc/sudoers.d/hapi-protect || ! visudo -cf /etc/sudoers.d/hapi-watchdog; then
+
+# Layer B privileged finalize launcher (system-scope systemd-run for User=hapi).
+# Narrow: only /usr/local/sbin/hapi-layer-b-finalize-launch via sudo -n.
+install -m 0755 -o root -g root \
+    "$REPO_ROOT/scripts/tooling/hapi-layer-b-finalize-launch.sh" \
+    /usr/local/sbin/hapi-layer-b-finalize-launch
+# Root-only rollback staging (same FS as /opt/hapi; NOT under service-writable dir).
+install -d -m 0700 -o root -g root /opt/.hapi-layer-b
+# Record the installed hub binary path for Layer B rollback (supports --hapi-bin).
+# Root-owned conf — launcher never takes --bin from the service account (#360 P2).
+install -d -m 0755 -o root -g root /etc/hapi
+LAYER_B_SERVICE_USER="${WATCHDOG_USER:-hapi}"
+LAYER_B_SERVICE_UID="$(id -u "$LAYER_B_SERVICE_USER" 2>/dev/null || true)"
+if [[ -z "$LAYER_B_SERVICE_UID" || "$LAYER_B_SERVICE_UID" == "0" ]]; then
+    echo "ERROR: Layer B SERVICE_USER ($LAYER_B_SERVICE_USER) must exist and must not be uid 0" >&2
+    echo "       (privilege drop would be a no-op; use a dedicated --hapi-user)" >&2
+    exit 2
+fi
+LAYER_B_CONF_TMP="$(mktemp)"
+{
+    printf 'INSTALL_BIN=%s\n' "${RUNNER_BIN:-/opt/hapi/hapi}"
+    printf 'SERVICE_USER=%s\n' "$LAYER_B_SERVICE_USER"
+    printf 'HAPI_HOME=%s\n' "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}"
+    # Optional outsides: launcher allowlists exact DB_PATH / LISTEN_HOST from conf
+    # so Layer B still works when the DB or bind host is not under HAPI_HOME (#360).
+    if [[ -n "${DB_PATH:-${HAPI_DB_PATH:-}}" ]]; then
+        printf 'DB_PATH=%s\n' "${DB_PATH:-$HAPI_DB_PATH}"
+    fi
+    LAYER_B_LISTEN_HOST="${HAPI_LISTEN_HOST:-}"
+    if [[ -z "$LAYER_B_LISTEN_HOST" && -f "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}/settings.json" ]]; then
+        LAYER_B_LISTEN_HOST="$(python3 - "${WATCHDOG_HAPI_HOME:-/var/lib/hapi}/settings.json" <<'PY'
+import json, sys
+try:
+    raw = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(0)
+host = raw.get("listenHost")
+if isinstance(host, str) and host.strip():
+    print(host.strip())
+PY
+)"
+    fi
+    if [[ -n "$LAYER_B_LISTEN_HOST" ]]; then
+        printf 'LISTEN_HOST=%s\n' "$LAYER_B_LISTEN_HOST"
+    fi
+} >"$LAYER_B_CONF_TMP"
+install -m 0644 -o root -g root "$LAYER_B_CONF_TMP" /etc/hapi/layer-b.conf
+rm -f "$LAYER_B_CONF_TMP"
+LAYER_B_SUDOERS_TMP="$(mktemp)"
+render_hapi_systemd_unit \
+    "$REPO_ROOT/scripts/tooling/sudoers/hapi-layer-b.in" "$LAYER_B_SUDOERS_TMP" \
+    "SUDO_USER_NAME=$WATCHDOG_USER"
+visudo -cf "$LAYER_B_SUDOERS_TMP" >/dev/null || {
+    echo "ERROR: rendered hapi-layer-b sudoers failed visudo -cf" >&2
+    rm -f "$LAYER_B_SUDOERS_TMP"
+    exit 1
+}
+install -m 0440 -o root -g root "$LAYER_B_SUDOERS_TMP" /etc/sudoers.d/hapi-layer-b
+rm -f "$LAYER_B_SUDOERS_TMP"
+
+chown root:root /etc/sudoers.d/hapi-protect /etc/sudoers.d/hapi-watchdog /etc/sudoers.d/hapi-layer-b
+if ! visudo -cf /etc/sudoers.d/hapi-protect \
+    || ! visudo -cf /etc/sudoers.d/hapi-watchdog \
+    || ! visudo -cf /etc/sudoers.d/hapi-layer-b; then
     echo "ERROR: sudoers failed visudo -cf" >&2
     exit 1
 fi
