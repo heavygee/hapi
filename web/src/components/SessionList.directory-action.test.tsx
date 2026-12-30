@@ -1837,6 +1837,56 @@ describe('SessionList collapse behavior', () => {
         delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
     })
 
+    it('unfolds Pinned once the opt-in index turns off mid-session, even with a blocked-only fold already active (connector P2 cold review)', () => {
+        // `pinnedFilterAfterJump` read raw `showBlockedOnly` instead of the
+        // gated `blockedOnlyActive` its sibling `ephemeralFilter` already
+        // uses — the same one-render race documented on the blocked-lens
+        // test in SessionList.blocked.test.tsx. Honest caveat, same as that
+        // test: confirmed by temporarily reverting the fix that this
+        // end-state assertion still passes, because RTL's act()-wrapped
+        // rerender flushes the `showBlockedOnly` reset effect synchronously
+        // before any assertion can observe the stale render in between. Kept
+        // the fix (it is semantically correct, and it is the one place a
+        // real browser — without act()'s synchronous cascade — would
+        // actually show a stuck-folded Pinned section for a frame or more)
+        // and kept this test as a guard on the observable end state.
+        const blocker = makeSession({
+            id: 'pinned-blocker',
+            globalPinned: true,
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            metadata: { path: '/work/hapi', name: 'Pinned blocker', flavor: 'unknown' },
+        })
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+        })
+        const tree = (enabled: boolean) => (
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList sessions={[blocker]} selectedSessionId={null} onSelect={vi.fn()}
+                            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                            blockedSectionEnabled={enabled} />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        const { rerender } = render(tree(true))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.keyDown(document, { key: 'Escape' })
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+
+        rerender(tree(false))
+
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+    })
+
     it.each([false, true])('reveals a filtered pinned blocker without changing the saved fold=%s', (collapsed) => {
         const sessions = [
             makeSession({

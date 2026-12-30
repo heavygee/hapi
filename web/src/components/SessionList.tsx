@@ -254,6 +254,16 @@ function hasAgentInProgressActivity(session: SessionSummary): boolean {
         || (session.pendingRequestsCount ?? 0) > 0
 }
 
+// Shared by every collapsed-header attention dot (Running, Pinned, and
+// directory groups): a live pending request OR `sessionIsBlocked`, not
+// blocked-only — `pendingRequestsCount` alone would miss a session the
+// operator already acknowledged (tiann/hapi#2730 amendment, cold review:
+// written inline at three call sites until the connector flagged the
+// duplication).
+function sessionNeedsCollapsedAttention(session: SessionSummary, now: number): boolean {
+    return (session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now })
+}
+
 export function emptyRunningBuckets(): Record<RunningBucketKey, SessionSummary[]> {
     return { jobs: [], working: [], pending: [] }
 }
@@ -4028,7 +4038,12 @@ export function SessionList(props: {
     // group headers. Persistent section collapse must not move underneath a
     // click that isFiltering currently forces open.
     const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
-    const pinnedFilterAfterJump = showBlockedOnly || listView.unreadOnly || timeRange !== null
+    // `blockedOnlyActive`, not raw `showBlockedOnly` (connector cold review):
+    // the same one-render race `blockedOnlyActive` exists to close elsewhere
+    // — a `blockedSectionEnabled` toggle-off clears `showBlockedOnly` via an
+    // effect, one render after the prop flips, so a stale `true` read here
+    // would treat Pinned as still lens-filtered for that render.
+    const pinnedFilterAfterJump = blockedOnlyActive || listView.unreadOnly || timeRange !== null
         || activeMachineFilter !== null || listView.status !== 'all'
     const pinnedFiltering = ephemeralFilter || pinnedFilterAfterJump
     const [foldedPinnedIds, setFoldedPinnedIds] = useState<ReadonlySet<string> | null>(null)
@@ -4060,7 +4075,7 @@ export function SessionList(props: {
     useEffect(() => {
         setFoldedPinnedIds(null)
     }, [pinnedFiltering, listView.unreadOnly, listView.status, showScratchlistOnly, showActiveOnly,
-        showWorkingOnly, showBlockedOnly, activeMachineFilter])
+        showWorkingOnly, blockedOnlyActive, activeMachineFilter])
     useEffect(() => {
         // Applying or editing a date range starts a new search even without text.
         if (timeRange?.start !== undefined) setFoldedPinnedIds(null)
@@ -4253,9 +4268,9 @@ export function SessionList(props: {
         let hasAttention = false
         for (const bucketKey of bucketKeys) {
             for (const session of runningSessions[bucketKey]) {
-                if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
+                if (sessionNeedsCollapsedAttention(session, attentionNow)) hasAttention = true
                 for (const member of groupMembersByLeader.get(session.id) ?? []) {
-                    if ((member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
+                    if (sessionNeedsCollapsedAttention(member, attentionNow)) hasAttention = true
                 }
             }
         }
@@ -4603,13 +4618,13 @@ export function SessionList(props: {
         const attentionNow = Date.now()
         for (const session of group.sessions) {
             totalSessionCount += 1
-            if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now: attentionNow })) hasAttention = true
+            if (sessionNeedsCollapsedAttention(session, attentionNow)) hasAttention = true
             if (isSessionUnread(session)) hasUnread = true
             const members = groupMembersByLeader.get(session.id)
             if (members) {
                 for (const member of members) {
                     totalSessionCount += 1
-                    if ((member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now: attentionNow })) hasAttention = true
+                    if (sessionNeedsCollapsedAttention(member, attentionNow)) hasAttention = true
                     if (isSessionUnread(member)) hasUnread = true
                 }
             }
@@ -5613,12 +5628,21 @@ export function SessionList(props: {
     }, [blockedSectionCollapsedNow, blockedSectionSessions, pinnedSectionOpen, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
-        if (!container || blockedCount === 0) {
+        if (!container || !blockedSectionEnabled || blockedCount === 0) {
             // Functional + bail-out. A fresh `{above:0,below:0}` here would be a
             // new identity every run, and this effect's deps churn on each
             // render (the `machineLabelsById = {}` prop default cascades
             // through the filter memos) — so an unconditional set becomes an
             // infinite render loop.
+            //
+            // `blockedSectionEnabled` is required here, not just `blockedCount
+            // === 0` (tiann/hapi#2730 amendment, connector cold review): this
+            // whole measurement — scroll/resize listeners plus a
+            // `ResizeObserver` over the container and every child — exists
+            // only to drive the jump pill's direction arrow. With the opt-in
+            // index off, that pill never renders at all, so running this
+            // continuously on every default hub with any blocked session
+            // defeated the PR's own "opt-in" guarantee.
             setBlockedOffscreen((previous) => (
                 previous.above === 0 && previous.below === 0
                     ? previous
@@ -5664,7 +5688,7 @@ export function SessionList(props: {
             container.removeEventListener('scroll', schedule)
             window.removeEventListener('resize', schedule)
         }
-    }, [measureOffscreenBlockers, machineFilteredSessions])
+    }, [measureOffscreenBlockers, machineFilteredSessions, blockedSectionEnabled, blockedCount])
 
     const blockedDirection: BlockedJumpDirection = blockedOffscreen.above > 0 && blockedOffscreen.below > 0
         ? 'both'
@@ -6095,9 +6119,9 @@ export function SessionList(props: {
                                 // on the operator.
                                 const now = Date.now()
                                 return globalPinnedSessions.some((session) => {
-                                    if ((session.active && (session.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(session, { now })) return true
+                                    if (sessionNeedsCollapsedAttention(session, now)) return true
                                     return (groupMembersByLeader.get(session.id) ?? [])
-                                        .some((member) => (member.active && (member.pendingRequestsCount ?? 0) > 0) || sessionIsBlocked(member, { now }))
+                                        .some((member) => sessionNeedsCollapsedAttention(member, now))
                                 })
                             })() ? (
                                 <span
