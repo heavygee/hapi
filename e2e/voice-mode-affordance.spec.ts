@@ -23,20 +23,38 @@ async function gotoFixture(page: Page, mode: 'dictation' | 'assistant'): Promise
 // touch-only-native-click mode (useLongPress) makes mouse-hold a no-op; a
 // genuine TouchEvent is required, same technique as
 // e2e/peer/1594-session-search-longpress-dictation.spec.ts.
+//
+// The annotated screencast's pointer/click overlay only instruments
+// Playwright's own action API (click/tap/hover) — a raw DOM-dispatched
+// TouchEvent never fires it, so this beat would otherwise be a silent
+// smash-cut in the recording. Draw a visible press ring by hand, timed to
+// the hold, so a human watching the clip can see the gesture happen.
 async function longPress(page: Page, locator: Locator, holdMs = 600): Promise<void> {
     const handle = await locator.elementHandle()
     if (!handle) throw new Error('longPress: element handle not found')
-    await handle.evaluate((el) => {
+    const point = await handle.evaluate((el) => {
         const rect = el.getBoundingClientRect()
-        const touch = new Touch({ identifier: 1, target: el, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 })
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    })
+    await page.evaluate(({ x, y }) => {
+        const ring = document.createElement('div')
+        ring.id = 'e2e-long-press-ring'
+        ring.style.cssText = `position: fixed; left: ${x - 24}px; top: ${y - 24}px; width: 48px; height: 48px;
+            border-radius: 9999px; border: 4px solid #22d3ee; background: rgba(34,211,238,0.25);
+            pointer-events: none; z-index: 2147483647; transition: transform 600ms linear; transform: scale(0.3);`
+        document.body.appendChild(ring)
+        requestAnimationFrame(() => { ring.style.transform = 'scale(1)' })
+    }, point)
+    await handle.evaluate((el, { x, y }) => {
+        const touch = new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
         el.dispatchEvent(new TouchEvent('touchstart', { touches: [touch], targetTouches: [touch], changedTouches: [touch], bubbles: true, cancelable: true }))
-    })
+    }, point)
     await page.waitForTimeout(holdMs)
-    await handle.evaluate((el) => {
-        const rect = el.getBoundingClientRect()
-        const touch = new Touch({ identifier: 1, target: el, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 })
+    await handle.evaluate((el, { x, y }) => {
+        const touch = new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
         el.dispatchEvent(new TouchEvent('touchend', { touches: [], targetTouches: [], changedTouches: [touch], bubbles: true, cancelable: true }))
-    })
+    }, point)
+    await page.evaluate(() => document.getElementById('e2e-long-press-ring')?.remove())
 }
 
 test.describe('voice mode indicator', () => {

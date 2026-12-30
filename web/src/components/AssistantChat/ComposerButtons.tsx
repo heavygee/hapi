@@ -722,7 +722,7 @@ export function UnifiedButton(props: {
         icon = <VoiceModeIcon mode={isDictation ? 'dictation' : 'assistant'} size={iconSize} />
         className = 'bg-black text-white'
         const baseLabel = props.voiceLabel ?? t('composer.voice')
-        ariaLabel = props.onVoiceAlternateToggle && props.voiceAlternateLabel
+        ariaLabel = props.onVoiceAlternateToggle && props.voiceAlternateLabel && !props.controlsDisabled
             ? t('composer.voiceModeHint', { label: baseLabel, altLabel: props.voiceAlternateLabel })
             : baseLabel
     } else {

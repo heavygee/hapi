@@ -72,6 +72,16 @@ export function parseChatShortcuts(raw: string | null): ChatShortcuts {
             const binding = (stored as Record<string, unknown>)[action]
             if (binding === null || (typeof binding === 'string' && isAssignableChatShortcut(binding))) next[action] = binding
         }
+        // An older stored config predates this action's default and may
+        // already use the same chord for something else — null it out
+        // rather than let the dedup check below reset the whole config.
+        for (const action of ['voiceAssistant'] as const) {
+            if (!(action in stored) && CHAT_SHORTCUT_ACTIONS.some(
+                (other) => other !== action && next[other] === next[action]
+            )) {
+                next[action] = null
+            }
+        }
         const bindings = Object.values(next).filter((binding) => binding !== null)
         return new Set(bindings).size === bindings.length ? next : DEFAULT_CHAT_SHORTCUTS
     } catch {
