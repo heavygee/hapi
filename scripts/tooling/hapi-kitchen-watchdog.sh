@@ -163,10 +163,11 @@ except Exception: print('')
 fi
 fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining"
 
-prev_fingerprint=""; prev_rung=""
+prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""
 if [[ -r "$STATE_FILE" ]]; then
     prev_fingerprint="$(sed -n '1p' "$STATE_FILE")"
     prev_rung="$(sed -n '2p' "$STATE_FILE")"
+    prev_hold_set_at="$(sed -n '3p' "$STATE_FILE")"
 fi
 
 rung=0
@@ -178,6 +179,22 @@ notify_operator=0
 should_ping=0
 if [[ -z "$prev_fingerprint" ]]; then
     # First time this dirty state is seen at all — say so once.
+    should_ping=1
+elif [[ -n "$hold_set_at" && "$hold_set_at" != "$prev_hold_set_at" ]]; then
+    # 2026-12-30: a BRAND-NEW hold must announce itself immediately.
+    #
+    # Before this branch, a new hold inherited the stale fingerprint of the
+    # PREVIOUS dirty episode, so it fell into the "state MOVED" arm below and
+    # was silenced — then waited for the 2h rung. Net effect: a fresh hold got
+    # two hours of guaranteed silence. Observed exactly that on 12-30: the
+    # remat hold was set at 21:34, the watchdog saw it correctly at 21:47 and
+    # five times after ("DIRTY ... remaining=66"), and never pinged the owner,
+    # who stopped work believing the kitchen would poke them.
+    #
+    # The `-z "$prev_fingerprint"` arm above was MEANT to cover this, but only
+    # fires when no state file exists at all — i.e. never, once the watchdog
+    # has run once. Hold identity (set_at), not fingerprint presence, is what
+    # distinguishes "a new hold appeared" from "the hold I track moved".
     should_ping=1
 elif [[ "$fingerprint" != "$prev_fingerprint" ]]; then
     # State MOVED. The header says progress deserves silence, and the first
@@ -197,7 +214,7 @@ elif [[ "$rung" != "$prev_rung" ]]; then
     [[ "$rung" -ge 24 ]] && notify_operator=1
 fi
 
-printf '%s\n%s\n' "$fingerprint" "$rung" > "$STATE_FILE" 2>/dev/null || true
+printf '%s\n%s\n%s\n' "$fingerprint" "$rung" "$hold_set_at" > "$STATE_FILE" 2>/dev/null || true
 
 if [[ "$should_ping" -eq 0 ]]; then
     if [[ "$fingerprint" != "$prev_fingerprint" ]]; then
