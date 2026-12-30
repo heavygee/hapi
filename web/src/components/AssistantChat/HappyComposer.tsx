@@ -22,7 +22,11 @@ import {
     useState
 } from 'react'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
-import { isDictateHotkeyBlockedTarget, shouldInvokeComposerDictateShortcut } from '@/lib/composerDictateShortcut'
+import {
+    isDictateHotkeyBlockedTarget,
+    shouldInvokeComposerDictateShortcut,
+    shouldInvokeVoiceAssistantShortcut,
+} from '@/lib/composerDictateShortcut'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { formatChatShortcut, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 import { isRichComposerMentionsEnabled, resolveComposerPlaceholderKey } from '@/lib/composerSegments'
@@ -442,6 +446,8 @@ export function HappyComposer(props: {
     onScratchlistParkingChange?: (parking: boolean) => void
     /** SessionChat binds Ctrl/Cmd+Shift+D; HappyComposer registers the effective voice toggle. */
     dictateHotkeyRef?: MutableRefObject<(() => void) | null>
+    /** SessionChat binds Ctrl/Cmd+Shift+V; starts assistant mode unconditionally. */
+    voiceAssistantHotkeyRef?: MutableRefObject<(() => void) | null>
     // Set when the most recent send failed (4xx/5xx/network).  The composer
     // restores the original text once per `sendError.id` and renders an
     // inline error affordance until the user dismisses or starts editing.
@@ -614,6 +620,18 @@ export function HappyComposer(props: {
     const effectiveVoiceToggle = dictationActive
         ? (dictation.supported ? handleDictationToggle : undefined)
         : onVoiceToggle
+    // One-shot "other mode" action for the mic's long-press / right-click
+    // gesture (ComposerButtons' voiceAlternateAvailable) — never writes
+    // voiceInput.voiceMode, so it does not change what a plain tap starts
+    // next time. Withheld while either mode is already live: starting a
+    // second capture would fight the first one for the microphone.
+    const bothVoiceModesIdle = dictation.status !== 'connecting' && dictation.status !== 'connected'
+        && voiceStatus !== 'connecting' && voiceStatus !== 'connected'
+    const alternateVoiceToggle = dictationActive
+        ? onVoiceToggle
+        : (dictation.supported ? handleDictationToggle : undefined)
+    const onVoiceAlternateToggle = bothVoiceModesIdle ? alternateVoiceToggle : undefined
+    const voiceAlternateLabel = dictationActive ? t('composer.voice') : t('composer.dictate')
     const previousVoiceModeRef = useRef(voiceInput.voiceMode)
     useEffect(() => {
         if (previousVoiceModeRef.current === voiceInput.voiceMode) return
@@ -1843,6 +1861,24 @@ export function HappyComposer(props: {
         }
     }, [props.dictateHotkeyRef, invokeDictateHotkey])
 
+    // Unconditional — always targets assistant mode, unlike effectiveVoiceToggle
+    // above which follows the stored dictation/assistant default. One-shot:
+    // never writes voiceInput.voiceMode. onVoiceToggle itself already toggles
+    // (stops a live assistant conversation on a second press).
+    const invokeVoiceAssistantHotkey = useCallback(() => {
+        if (!shouldInvokeVoiceAssistantShortcut({ controlsDisabled, dictationStatus: dictation.status })) return
+        onVoiceToggle?.()
+    }, [controlsDisabled, dictation.status, onVoiceToggle])
+
+    useEffect(() => {
+        const ref = props.voiceAssistantHotkeyRef
+        if (!ref) return
+        ref.current = invokeVoiceAssistantHotkey
+        return () => {
+            ref.current = null
+        }
+    }, [props.voiceAssistantHotkeyRef, invokeVoiceAssistantHotkey])
+
     // Generic model/effort value buttons. The current value label doubles as
     // the button caption; clicking opens the settings sheet. Hidden on narrow
     // viewports where only the settings button remains.
@@ -2729,6 +2765,8 @@ export function HappyComposer(props: {
                                 sendMenu={sendMenu}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
                                 voiceLabel={voiceLabel}
+                                onVoiceAlternateToggle={onVoiceAlternateToggle}
+                                voiceAlternateLabel={voiceAlternateLabel}
                                 fillHeight={primaryFillHeight}
                                 routesToScratchlist={routesToScratchlist}
                             />

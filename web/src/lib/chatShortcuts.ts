@@ -9,6 +9,7 @@ export const DEFAULT_CHAT_SHORTCUTS = {
     effortDecrease: null,
     effortIncrease: null,
     dictation: 'mod+shift+d',
+    voiceAssistant: 'mod+shift+v',
     scratchlist: 'mod+shift+s',
 } satisfies Record<string, string | null>
 
