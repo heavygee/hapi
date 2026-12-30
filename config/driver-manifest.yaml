@@ -3034,3 +3034,28 @@ layers:
   # - branch: driver/open-tick-restore
   #   sentinel: session-list-open-tick
   #   sentinel_path: web/src/index.css
+
+  # tiann/hapi#3224 — voice-mode gesture + mode indicator. DELIBERATE SUBSET:
+  # this is a dogfood graft for the operator's Quest check, NOT the shipping
+  # artifact. The feature also has a Ctrl/Cmd+Shift+A shortcut and a settings
+  # hint; both are OMITTED here and ship via heavygee/hapi#429 → upstream. They
+  # are not abandoned — do not read the soup as the source of truth for this
+  # feature.
+  # Why omitted rather than deferred: the whole chat-shortcuts subsystem is
+  # ABSENT from the driver tip — web/src/lib/chatShortcuts.ts and the
+  # pre-existing mod+shift+d / mod+shift+s defaults included, not just the new
+  # action. Possibly the same long-standing loss the #1272 entry above records
+  # (upstream's ComposerButtons.tsx rewrites, "#2620 chat shortcuts",
+  # pre-dating the 2026-12 absorb) — NOT confirmed as the same loss, only the
+  # same shape. Carrying that subsystem in as a prerequisite would make this a
+  # fat layer unrelated to the feature, so the keyboard half was dropped
+  # instead: a headset has no keyboard and the Quest test does not exercise it.
+  # Hand-written onto the tip, not cherry-picked, because the source branch's
+  # commits touch files that do not exist here. Web-only → remat --build-web.
+  # merge-base with driver/integration is exactly 1d9fe18d7; merge-tree clean.
+  # Tip: 8ff405e77 (driver/3224-voice-interaction-polish)
+  # Sentinel is the indicator component: it is the half that survives this
+  # graft, and the gesture is worthless without it.
+  - branch: driver/3224-voice-interaction-polish
+    sentinel: DictationModeIcon
+    sentinel_path: web/src/components/AssistantChat/ComposerButtons.tsx
