@@ -204,6 +204,16 @@
 # cleaned up — the count is a forcing function, not a decoration.
 
 quarantine:
+  - id: "web:on-demand grammars includes required HTML embeddings and preserves nested Markdown highlighting"
+    owner: "heavygee"
+    issue: 433
+    # Token-scope mismatch, not a timeout: the received grammarState.scopes
+    # differ from the expected source.js/meta.embedded.block.html chain, which
+    # is what a partially-loaded grammar set produces. Signature keyed on that
+    # so an unrelated bug landing in the same test still blocks (rule 2).
+    signature: 'grammarState && meta.embedded.block.html'
+    added: "2026-12-31"
+    expires: "2027-01-14"
   # Both entries below share ONE root cause (#365): the remat's --verify step
   # runs the full suites on an 8-CPU box that is simultaneously serving the hub
   # and runner, and `cli` configures no vitest worker cap, so it defaults to
