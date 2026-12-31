@@ -1,0 +1,28 @@
+# The absorb dropped the `?? options.preserveMessageId` arm from
+# fetchNewerMessages, leaving `preserveMessageId?: string | null` declared in
+# the options type immediately above it but silently ignored — a caller passing
+# the string form got no anchor at all and the reader was dropped elsewhere when
+# a forward page trimmed. The thunk form (resolvePreserveMessageId) kept
+# working, which is why this surfaced as one failing test rather than a visibly
+# broken feature.
+#
+# Upstream has only the thunk form; the string form is the fork's, and its type
+# declaration surviving without its implementation is the usual signature.
+diff --git a/web/src/lib/message-window-store.ts b/web/src/lib/message-window-store.ts
+index 8efa564e6..36a8dd19d 100644
+--- a/web/src/lib/message-window-store.ts
++++ b/web/src/lib/message-window-store.ts
+@@ -2460,7 +2460,12 @@ export async function fetchNewerMessages(
+             // newly appended rows are the ones that must survive — unless the
+             // reader is anchored in the rows that would go, in which case keep
+             // the window longer rather than moving them.
+-            const preserveMessageId = options.resolvePreserveMessageId?.() ?? null
++            // The `?? options.preserveMessageId` arm was dropped by the absorb,
++            // which left the string form declared in the options type above but
++            // silently ignored — callers passing it got no anchor at all.
++            const preserveMessageId = options.resolvePreserveMessageId?.()
++                ?? options.preserveMessageId
++                ?? null
+             const anchorIndex = preserveMessageId
+                 ? merged.findIndex((message) => (
+                     message.id === preserveMessageId
