@@ -1,31 +1,53 @@
-# PRODUCT BUG, not a test fix. SessionList's own getSearchRows() queried
-# `[data-session-row-id] > button.session-list-item` — upstream's DOM. In the
-# fork, `session-list-item` sits on the OUTER shell, the same element that
-# carries data-session-row-id, and the focusable row is a role="button" DIV
-# classed `session-row-control`. There is a contract comment at that element
-# saying exactly this, and naming an earlier absorb for getting it wrong. The
-# child-combinator selector matched NOTHING: search-result highlighting, the
-# result announcement, and Enter-to-open were all silently dead in the fork
-# build, with no error anywhere.
+# Three SessionList regressions from the absorb, all invisible to typecheck.
 #
-# Caught only because upstream's search tests arrived in the same absorb.
-#
-# The element is a DIV, so `row.disabled` does not exist — aria-disabled is the
-# equivalent, and the ref/param types move from HTMLButtonElement to HTMLElement.
+# 1. getSearchRows() queried `[data-session-row-id] > button.session-list-item`
+#    — upstream's DOM. Here `session-list-item` sits on the OUTER shell, the
+#    same element carrying data-session-row-id, and the focusable row is a
+#    native <button class="session-row-control"> inside it. The child
+#    combinator matched NOTHING, so search-result highlighting, the result
+#    announcement and Enter-to-open were all silently dead in the fork build.
+# 2. The absorb ALSO put data-session-scroll-anchor on that inner control, so
+#    the attribute sat on both the outer and inner div. closest() then resolved
+#    to the control and SessionListScrollAnchor could no longer tell a row from
+#    a group header. There is a contract comment on the outer element demanding
+#    these two stay together, which names an earlier absorb for the same break.
+# 3. The ref-chip stack condition lost its predicate: the absorb used a plain
+#    has-PR check, leaving shouldStackIssueAndPr imported but UNUSED. A PR-only
+#    row then took the stacked layout, whose inner wrapper carries no
+#    `session-row-refs` class.
 diff --git a/web/src/components/SessionList.tsx b/web/src/components/SessionList.tsx
-index c79e5baa1..3a20c8190 100644
+index c79e5baa1..3f8c627af 100644
 --- a/web/src/components/SessionList.tsx
 +++ b/web/src/components/SessionList.tsx
-@@ -5683,7 +5683,7 @@ export function SessionList(props: {
-     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
-     // bounce to make a wheel pull feel right, so it stays on live updates.
-     const scrollContainerRef = useRef<HTMLDivElement>(null)
--    const searchResultRef = useRef<HTMLButtonElement | null>(null)
-+    const searchResultRef = useRef<HTMLElement | null>(null)
-     // undefined is untouched; null marks a selection that disappeared.
-     const searchResultKey = useRef<string | null | undefined>(undefined)
-     const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
-@@ -5700,16 +5700,25 @@ export function SessionList(props: {
+@@ -3234,7 +3234,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+                         longPressHandlers.onMouseLeave(event)
+                         event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
+                     }}
+-                    data-session-scroll-anchor
++                    // NO data-session-scroll-anchor here: the contract comment on
++                    // the outer element requires the attribute and
++                    // `session-list-item` to sit on the SAME element. The absorb
++                    // added it to this inner control too, so closest() resolved to
++                    // the control and SessionListScrollAnchor could no longer tell
++                    // a row from a group header.
+                     data-session-id={s.id}
+                     data-search-result-key={JSON.stringify([s.id, targetMessageId ?? null])}
+                     data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
+@@ -3290,7 +3295,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+                     />
+                     {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
+                 </button>
+-                {githubPrAwarenessEnabled && primaryPrRef ? (
++                {/* Restored 2026-12-31: the absorb replaced the fork's stacking
++                    predicate with a plain has-PR check, leaving
++                    shouldStackIssueAndPr imported but unused. A PR-only row then
++                    took the STACKED layout, whose inner chip wrapper carries no
++                    `session-row-refs` class. Stacking is for issue AND pr. */}
++                {shouldStackIssueAndPr(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef)) ? (
+                     <div
+                         data-testid="session-row-ref-stack"
+                         data-stacked="1"
+@@ -5700,7 +5710,13 @@ export function SessionList(props: {
      const getSearchRows = useCallback((includeContext = false) => {
          const container = scrollContainerRef.current
          if (!container) return []
@@ -36,21 +58,7 @@ index c79e5baa1..3a20c8190 100644
 +        // role="button" DIV classed `session-row-control` (see the contract
 +        // comment at the control). Upstream's selector therefore matched nothing
 +        // here, silently disabling search-result highlighting and Enter-to-open.
-+        return Array.from(container.querySelectorAll<HTMLElement>('[data-session-row-id] .session-row-control'))
++        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] .session-row-control'))
              .filter(row => {
--                if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
-+                // The fork's row control is a role="button" DIV, so there is no
-+                // `disabled` property — aria-disabled is the equivalent.
-+                if (row.getAttribute('aria-disabled') === 'true') return false
-+                if (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? '')) return false
+                 if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
                  const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
-                 // A nested dialog temporarily hides the search dialog from assistive technology.
-                 return !hiddenAncestor || !container.contains(hiddenAncestor)
-             })
-     }, [keyboardMatchIds])
- 
--    const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
-+    const showSearchResult = useCallback((rows: HTMLElement[], index: number) => {
-         const row = rows[index] ?? null
-         if (searchResultRef.current !== row) {
-             searchResultRef.current?.removeAttribute('data-search-highlighted')
