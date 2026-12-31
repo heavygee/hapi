@@ -1,0 +1,115 @@
+# The codex patch viewer arrived as three pieces and the merge kept only one.
+#   * codexPatch.ts (the parser) came through with ZERO importers — dead code.
+#   * knownTools.tsx kept an OLDER inline subtitle that read opts.input.changes
+#     directly and hardcoded `minimal: true`, instead of main's codexPatchFiles()
+#     version that computes `minimal` from the diff size.
+#   * views/_all.tsx registered CodexPatch in toolFullViewRegistry but NOT in
+#     toolViewRegistry, so the INLINE surface rendered nothing at all.
+#   * CodexPatchView.tsx was the old basename-only stub, not main's renderer that
+#     shows full paths and colour-coded diff hunks.
+#
+# Result: codex "Apply changes" cards showed a bare basename and no diff. Takes
+# main's view wholesale (no fork divergence in it) and restores both wirings.
+diff --git a/web/src/components/ToolCard/knownTools.tsx b/web/src/components/ToolCard/knownTools.tsx
+index 0c60c9a7f..6b94e9f75 100644
+--- a/web/src/components/ToolCard/knownTools.tsx
++++ b/web/src/components/ToolCard/knownTools.tsx
+@@ -6,6 +6,7 @@ import type { ChecklistItem } from '@/components/ToolCard/checklist'
+ import { extractTodoChecklist, extractUpdatePlanChecklist } from '@/components/ToolCard/checklist'
+ import { basename, resolveDisplayPath } from '@/utils/path'
+ import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
++import { codexPatchFiles } from '@/components/ToolCard/codexPatch'
+ import { getGoalToolName } from '@/components/ToolCard/goalTools'
+ import { parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
+ import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
+@@ -623,17 +624,16 @@ export const knownTools: Record<string, {
+         icon: () => <FileDiffIcon className={DEFAULT_ICON_CLASS} />,
+         title: () => 'Apply changes',
+         subtitle: (opts) => {
+-            if (isObject(opts.input) && isObject(opts.input.changes)) {
+-                const files = Object.keys(opts.input.changes)
+-                if (files.length === 0) return null
+-                const first = files[0]
+-                const display = resolveDisplayPath(first, opts.metadata)
+-                const name = basename(display)
+-                return files.length > 1 ? `${name} (+${files.length - 1})` : name
+-            }
+-            return null
++            const files = codexPatchFiles(opts.input)
++            if (files.length === 0) return null
++            const name = basename(resolveDisplayPath(files[0].path, opts.metadata))
++            return files.length > 1 ? `${name} (+${files.length - 1})` : name
+         },
+-        minimal: true
++        minimal: (opts) => {
++            const files = codexPatchFiles(opts.input)
++            const diff = files.map(file => file.diff ?? '').join('\n')
++            return !diff.trim() || diff.length >= 2000 || countLines(diff) >= 50
++        }
+     },
+     CodexDiff: {
+         icon: () => <FileDiffIcon className={DEFAULT_ICON_CLASS} />,
+diff --git a/web/src/components/ToolCard/views/CodexPatchView.tsx b/web/src/components/ToolCard/views/CodexPatchView.tsx
+index e330d6a72..90008d0c1 100644
+--- a/web/src/components/ToolCard/views/CodexPatchView.tsx
++++ b/web/src/components/ToolCard/views/CodexPatchView.tsx
+@@ -1,21 +1,35 @@
+ import type { ToolViewProps } from '@/components/ToolCard/views/_all'
+-import { isObject } from '@hapi/protocol'
++import { codexPatchFiles } from '@/components/ToolCard/codexPatch'
+ import { basename, resolveDisplayPath } from '@/utils/path'
+ 
+-export function CodexPatchView(props: ToolViewProps) {
+-    const input = props.block.tool.input
+-    if (!isObject(input) || !isObject(input.changes)) return null
+-
+-    const files = Object.keys(input.changes)
+-    if (files.length === 0) return null
++function PatchLines({ diff }: { diff: string }) {
++    // Keep hunk boundaries, context, and original line prefixes intact.
++    const lines = diff.replace(/\r?\n$/, '').split(/\r?\n/)
++    const firstHunk = lines.findIndex(line => line.startsWith('@@'))
++    return (
++        <pre className="overflow-x-auto rounded-md bg-[var(--app-code-bg)] text-xs">
++            {lines.map((line, index) => {
++                const body = firstHunk < 0 || index > firstHunk
++                const color = body && line.startsWith('+') ? 'bg-[var(--app-diff-added-bg)] text-[var(--app-diff-added-text)]'
++                    : body && line.startsWith('-') ? 'bg-[var(--app-diff-removed-bg)] text-[var(--app-diff-removed-text)]'
++                    : 'text-[var(--app-hint)]'
++                return <span key={index} className={`block min-w-max px-2 ${color}`}>{line || ' '}</span>
++            })}
++        </pre>
++    )
++}
+ 
++export function CodexPatchView(props: ToolViewProps) {
++    const files = codexPatchFiles(props.block.tool.input)
+     return (
+-        <div className="flex flex-col gap-1">
+-            {files.map((file) => {
+-                const display = resolveDisplayPath(file, props.metadata)
++        <div className="flex min-w-0 flex-col gap-1">
++            {files.map(({ path, diff }, index) => {
++                const display = resolveDisplayPath(path, props.metadata)
++                const pathInCardHeader = props.surface === 'inline' && files.length === 1 && display === basename(display)
+                 return (
+-                    <div key={file} className="text-sm text-[var(--app-fg)] font-mono break-all">
+-                        {basename(display)}
++                    <div key={index} className="min-w-0">
++                        {!pathInCardHeader && <div className="break-all font-mono text-sm">{display}</div>}
++                        {diff && <PatchLines diff={diff} />}
+                     </div>
+                 )
+             })}
+diff --git a/web/src/components/ToolCard/views/_all.tsx b/web/src/components/ToolCard/views/_all.tsx
+index 282fb7a20..e33313185 100644
+--- a/web/src/components/ToolCard/views/_all.tsx
++++ b/web/src/components/ToolCard/views/_all.tsx
+@@ -83,6 +83,7 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
+     TodoWrite: TodoWriteView,
+     update_plan: UpdatePlanView,
+     CodexDiff: CodexDiffCompactView,
++    CodexPatch: CodexPatchView,
+     CodexAgent: CodexAgentView,
+     spawn_agent: CodexAgentView,
+     send_input: CodexAgentView,

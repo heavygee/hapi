@@ -1,0 +1,18 @@
+# SessionChat.config-visibility.test.tsx is upstream's harness, so its api stub
+# has no setModelErrorAutoBridge — a fork-only method SessionChat calls on
+# mount. Without it all six tests die on "is not a function" AFTER the matrix
+# itself is satisfied, which is why this is separate from heal 151.
+diff --git a/web/src/components/SessionChat.config-visibility.test.tsx b/web/src/components/SessionChat.config-visibility.test.tsx
+index 6d6e8ba55..4c13784c4 100644
+--- a/web/src/components/SessionChat.config-visibility.test.tsx
++++ b/web/src/components/SessionChat.config-visibility.test.tsx
+@@ -43,6 +43,9 @@ if (typeof Element.prototype.scrollTo !== 'function') {
+ const ok = (extra: Record<string, unknown> = {}) => ({ success: true, ...extra })
+ 
+ const api = {
++    // Fork-only: SessionChat calls this on mount. Upstream's harness, which this
++    // file came from, has no such method to stub.
++    setModelErrorAutoBridge: vi.fn(async () => ok({})),
+     getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
+     getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
+     getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
