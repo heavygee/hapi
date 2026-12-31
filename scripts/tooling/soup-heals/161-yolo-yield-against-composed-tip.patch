@@ -1,0 +1,124 @@
+# The yolo yield, cut against the COMPOSED tip rather than the merge.
+#
+# Heal 143 carried this before and stopped applying: it was cut against the
+# merge commit's syncEngine, and the layers rewrite that file afterwards, so by
+# heal time the context no longer existed. This one is cut against the tip the
+# layers actually produce, which is the state heals run on.
+#
+# Two halves, and they must move together:
+#   * syncEngine drops the guard that kept a persisted `yolo` when an explicit
+#     `default` arrived on resume.
+#   * sessionModel.test.ts loses the fork test that asserted the guard. It and
+#     upstream's test ('lets an explicit default resume option override
+#     persisted Codex yolo') are direct opposites — leaving both is not a
+#     half-measure, it is a guaranteed red suite whichever way the code goes.
+#
+# Direction is a permission DOWNGRADE, so it fails safe. The decision is still
+# the operator's: config/open-yields.yaml, yolo-not-overridden-by-explicit-default.
+# If they elect to challenge rather than capitulate, the removed test is quoted
+# in place so it can come straight back.
+#
+# Verified on the composed tip: hub 4153 tests, 0 fail, typecheck 0.
+diff --git a/hub/src/sync/sessionModel.test.ts b/hub/src/sync/sessionModel.test.ts
+index 3b2f8b233..8e1c8c025 100644
+--- a/hub/src/sync/sessionModel.test.ts
++++ b/hub/src/sync/sessionModel.test.ts
+@@ -2473,65 +2473,13 @@ describe('session model', () => {
+         ]).toEqual([[], undefined, outcome.before.metadataVersion, outcome.before.updatedAt])
+     })
+ 
+-    it('does not let stale default resume option override persisted Codex yolo', async () => {
+-        const store = new Store(':memory:')
+-        const engine = new SyncEngine(
+-            store,
+-            {} as never,
+-            new RpcRegistry(),
+-            { broadcast() {} } as never
+-        )
+-
+-        try {
+-            const session = engine.getOrCreateSession(
+-                'session-codex-yolo-resume',
+-                {
+-                    path: '/tmp/project',
+-                    host: 'localhost',
+-                    machineId: 'machine-1',
+-                    flavor: 'codex',
+-                    codexSessionId: 'codex-thread-1',
+-                    preferredPermissionMode: 'yolo'
+-                },
+-                null,
+-                'default',
+-                'gpt-5'
+-            )
+-            engine.getOrCreateMachine(
+-                'machine-1',
+-                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+-                null,
+-                'default'
+-            )
+-            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+-
+-            let capturedPermissionMode: string | undefined
+-            ;(engine as any).rpcGateway.spawnSession = async (
+-                _machineId: string,
+-                _directory: string,
+-                _agent: string,
+-                _model?: string,
+-                _modelReasoningEffort?: string,
+-                _yolo?: boolean,
+-                _sessionType?: string,
+-                _worktreeName?: string,
+-                _resumeSessionId?: string,
+-                _effort?: string,
+-                permissionMode?: string
+-            ) => {
+-                capturedPermissionMode = permissionMode
+-                return { type: 'success', sessionId: session.id }
+-            }
+-            ;(engine as any).waitForSessionActive = async () => true
+-
+-            const result = await engine.resumeSession(session.id, 'default', { permissionMode: 'default' })
+-
+-            expect(result).toEqual({ type: 'success', sessionId: session.id })
+-            expect(capturedPermissionMode).toBe('yolo')
+-        } finally {
+-            engine.stop()
+-        }
+-    })
++    // REMOVED with the yolo yield. This fork asserted that a stale explicit
++    // `default` must NOT downgrade a persisted `yolo` on resume. Upstream
++    // ships the opposite rule and the opposite test ('lets an explicit default
++    // resume option override persisted Codex yolo'), so the two cannot both
++    // hold. Recorded in config/open-yields.yaml as
++    // yolo-not-overridden-by-explicit-default — if the operator elects to
++    // challenge rather than capitulate, this test is what comes back.
+ 
+     it('passes stored Copilot agent mode when respawning a resumed Copilot session', async () => {
+         const store = new Store(':memory:')
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index 07be14525..9ec19b141 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -8556,12 +8556,15 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
+             }
+         }
+ 
+-        const metadataPermissionMode = session.metadata?.preferredPermissionMode
+-        const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+-            ? metadataPermissionMode
+-            : opts?.permissionMode
+-                ?? session.permissionMode
+-                ?? metadataPermissionMode
++        // YIELDED to upstream. This fork refused to downgrade a stored `yolo` to
++        // an explicit `default` on resume; upstream ships the opposite rule and
++        // the opposite test — an explicit option wins. The direction is a
++        // permission DOWNGRADE, so it fails safe. Open for the operator to
++        // capitulate or challenge: config/open-yields.yaml,
++        // id yolo-not-overridden-by-explicit-default.
++        const preferredPermissionMode = opts?.permissionMode
++            ?? session.permissionMode
++            ?? session.metadata?.preferredPermissionMode
+         const resumedStartingMode =
+             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
+                 ? 'pty'

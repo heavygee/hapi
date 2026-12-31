@@ -88,7 +88,12 @@ awaiting:
       Upstream's rule is the less surprising one (an explicit argument wins) and
       it fails safe. Challenge only if resume-with-default is being relied on to
       preserve an operator's yolo session.
-    adopted_in: heal 143 (syncengine spawn slots and yolo yield)
+    adopted_in: heal 161 (cut against the composed tip; heal 143's context
+      no longer exists once the layers rewrite syncEngine)
+    fork_test_removed: >
+      hub/src/sync/sessionModel.test.ts "does not let stale default resume
+      option override persisted Codex yolo" — the direct opposite of upstream's
+      test. Quoted in heal 161 so it can be restored verbatim if challenged.
 
   - id: search-recentre-cancelled-by-any-scroll
     upstream_pr: null
