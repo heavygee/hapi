@@ -54,10 +54,27 @@
 #   * ProjectGroupRow.tsx, SessionActionMenu.tsx, ui/dialog.tsx AND the
 #     onEscapeKeyDown handler itself are all BYTE-IDENTICAL to origin/main.
 #
-# So it is not markup, not the selector, not the handler — it is listener
-# ORDERING between ProjectGroupRow's own document keydown and the dialog
-# layer's, which differs only through the surrounding (heavily divergent)
-# SessionList subtree and its mount order. That needs tracing, not guessing.
+# So it is not markup, not the selector, not the handler. The mechanism, traced:
+# both menus dismiss through useAnchoredMenu, which registers a DOCUMENT keydown
+# that calls dismiss() on Escape and neither prevents nor stops the event. In the
+# project-group case that listener wins the race, React flushes the unmount
+# (Escape is a discrete event), and by the time the dialog layer delivers its
+# escapeKeyDown there is no menu left for onEscapeKeyDown to find — so it does
+# not preventDefault and Radix closes the dialog.
+#
+# Attempted and REVERTED, three times, none left in the tree:
+#   * guard on event.timeStamp — the two deliveries are the test's two halves,
+#     96ms apart, so there is nothing to match.
+#   * microtask-scoped flag — same reason.
+#   * event.preventDefault() in useAnchoredMenu's Escape handler. Correct in
+#     principle (an open menu owns Escape) but INERT here: Radix checks its own
+#     synthetic escapeKeyDown event, not the native keydown, so preventing the
+#     native one is invisible to it.
+#
+# What would actually work is letting SessionList's onEscapeKeyDown know a menu
+# was dismissed on THIS keypress — the two run in the same tick on the same
+# native event. That is a cross-component signal and deserves designing rather
+# than being smuggled in at the end of an absorb.
 diff --git a/web/src/components/SessionList.issue-chip.test.tsx b/web/src/components/SessionList.issue-chip.test.tsx
 index 5b98cfe64..610bc9880 100644
 --- a/web/src/components/SessionList.issue-chip.test.tsx
