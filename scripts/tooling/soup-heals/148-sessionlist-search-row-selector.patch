@@ -41,13 +41,23 @@
 #     Those cases are about the limit, not about unread.
 #
 # STILL FAILING, 1 of 114 — 'dismisses a result menu before closing the search
-# dialog on Escape'. onEscapeKeyDown fires TWICE for one keypress: the first
-# pass finds the menu and preventDefaults, the second runs after the menu's own
-# listener dismissed it, finds none, and lets the dialog close. Guarding on
-# event.timeStamp and on a microtask-scoped flag both failed, so the two
-# deliveries are separate dispatches with distinct event objects. Not a
-# selector or label issue; it needs the layering understood. I tried two fixes
-# and reverted both rather than leave an inert change behind.
+# dialog on Escape', and specifically its SECOND half (the PROJECT GROUP menu
+# opened with Shift+F10, line ~1692). The session-row half passes.
+#
+# Ruled out, by measurement rather than reading:
+#   * the two onEscapeKeyDown deliveries are the test's two halves, 96ms apart
+#     — NOT one event dispatched twice, which is why a timeStamp guard and a
+#     microtask-scoped flag both did nothing. Both were reverted.
+#   * in the failing half the handler sees menuId=undefined: the menu is gone
+#     before it runs, event.target is the dialog DIV (not the menu), and the
+#     querySelector fallback finds nothing to re-prevent on.
+#   * ProjectGroupRow.tsx, SessionActionMenu.tsx, ui/dialog.tsx AND the
+#     onEscapeKeyDown handler itself are all BYTE-IDENTICAL to origin/main.
+#
+# So it is not markup, not the selector, not the handler — it is listener
+# ORDERING between ProjectGroupRow's own document keydown and the dialog
+# layer's, which differs only through the surrounding (heavily divergent)
+# SessionList subtree and its mount order. That needs tracing, not guessing.
 diff --git a/web/src/components/SessionList.issue-chip.test.tsx b/web/src/components/SessionList.issue-chip.test.tsx
 index 5b98cfe64..610bc9880 100644
 --- a/web/src/components/SessionList.issue-chip.test.tsx
