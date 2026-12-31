@@ -161,7 +161,23 @@ try: print((json.load(open('$HOLD_FILE')).get('reason') or '').strip())
 except Exception: print('')
 " 2>/dev/null)"
 fi
-fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining"
+# 2026-12-31: `remaining` SATURATES. It counts unresolved conflicts, which hit
+# zero roughly halfway through a remat — the owner then spends hours on
+# typecheck/test fallout that this fingerprint cannot see at all. Observed
+# exactly that: conflicts reached 0 at 15:07, the owner worked until ~15:50
+# taking web from 208 type errors to 0, and every check in between logged
+# "unchanged" and climbed the idle ladder as though nothing was happening.
+#
+# So add a signal that keeps moving for as long as anyone is editing: the
+# newest mtime of any tracked file in the remat worktree. It changes on every
+# save, costs one `find`, and needs no cooperation from the owner.
+work_mtime=0
+if [[ -n "$remat_wt" && -d "$remat_wt" ]]; then
+    work_mtime="$(find "$remat_wt" -type f -newer "$remat_wt/.git" -not -path '*/node_modules/*' -not -path '*/.git/*' -printf '%T@\n' 2>/dev/null \
+        | sort -rn | head -1 | cut -d. -f1)"
+    [[ -z "$work_mtime" ]] && work_mtime=0
+fi
+fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining|work=$work_mtime"
 
 prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""; prev_moved_at=""
 if [[ -r "$STATE_FILE" ]]; then
@@ -189,7 +205,10 @@ fi
 idle_min=$(( (now_epoch - moved_at) / 60 ))
 
 rung=0
-for threshold in 30 120 480 1440; do
+# 2026-12-31: 30 -> 120 left a 90-MINUTE silence after the first nudge, which is
+# how an owner who was told once and then stopped went unnoticed for two hours.
+# Tighten the early rungs; the long tail is unchanged.
+for threshold in 30 60 120 240 480 1440; do
     (( idle_min >= threshold )) && rung=$threshold
 done
 
