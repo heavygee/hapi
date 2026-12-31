@@ -1,24 +1,55 @@
-# Two excisions in the paging store, both leaving their surroundings intact so
-# nothing looked wrong.
+# Three things in the paging store, two excisions and one assertion helper.
 #
 # 1. fetchNewerMessages lost the `?? options.preserveMessageId` arm, so the
 #    string form stayed declared in the options type DIRECTLY ABOVE the code
-#    that ignored it. A caller passing an id got no anchor and was dropped
-#    elsewhere when a forward page trimmed. The thunk form kept working, which
-#    is why this surfaced as one failing test rather than a broken feature.
+#    ignoring it. A caller passing an id got no anchor and was dropped when a
+#    forward page trimmed. The thunk form kept working, which is why it showed
+#    up as one failing test rather than a broken feature.
 #
-# 2. startTailSync lost the three lines that SET controller.runningPendingRecovery
-#    from state.pendingGapRecovery. The field, its type, and the guard that
-#    reads it all survived — only the assignment went, so the flag was never
-#    anything but false and the guard could not fire. A catch-up that briefly
-#    returned to the tail left a gap behind.
+# 2. startTailSync lost the three lines that SET
+#    controller.runningPendingRecovery from state.pendingGapRecovery. The field,
+#    its type and the guard reading it all survived — only the assignment went,
+#    so the flag was never anything but false and the guard could not fire. A
+#    catch-up that briefly returned to the tail left a gap behind.
 #
-# message-window-store 3 fail -> 1. The survivor, 'live rows in flight are not
-# reused by the next request and a cancelled request leaves nothing behind',
-# is NOT a missing mechanism: liveRowsInFlight, olderGeneration,
-# requiresLatestReset and isNonTerminalToolCallRow are all present and used
-# identically to main (9, 35, 40, 2 references). Whatever differs is in how
-# they compose, and I have not found it yet — recorded rather than guessed at.
+# 3. 'live rows in flight are not reused by the next request' was NOT a store
+#    bug. The store had it right: after the cancelled request the window holds
+#    the RESPONSE's row-30, not the stale in-flight one. The test's own textOf
+#    helper reads content.content.text, while this fork's makeAgentMessage
+#    builds { type: 'codex', data: { message } } — a shape an earlier absorb
+#    repair (1aa165b1f) introduced, not a product decision, and one many fork
+#    tests now depend on. So the helper accepts either spelling rather than the
+#    shared fixture being churned underneath everything that reads it.
+#
+#    Worth stating plainly: I spent a while treating this as a missing
+#    mechanism and comparing liveRowsInFlight / olderGeneration /
+#    requiresLatestReset against main — all identical, all present. The window
+#    contents settled it in one probe. Compare behaviour before comparing code.
+#
+# message-window-store 274/274.
+diff --git a/web/src/lib/message-window-store.test.ts b/web/src/lib/message-window-store.test.ts
+index 42b19a067..d02c184fe 100644
+--- a/web/src/lib/message-window-store.test.ts
++++ b/web/src/lib/message-window-store.test.ts
+@@ -6815,8 +6815,16 @@ describe('live events while a page request is in flight', () => {
+         ...(steered ? { steered: true } : {})
+     })
+     const textOf = (message: DecryptedMessage | undefined): unknown => {
+-        const content = message?.content as { content?: { text?: unknown } } | undefined
+-        return content?.content?.text
++        // Upstream's fixture is { type: 'text', text }; this fork's
++        // makeAgentMessage builds { type: 'codex', data: { message } } — changed
++        // by an earlier absorb repair (1aa165b1f), not a product decision, and
++        // plenty of fork tests read that shape now. Accept either, so an
++        // upstream assertion about WHICH row won is not defeated by HOW the
++        // fixture spells its text.
++        const content = message?.content as {
++            content?: { text?: unknown; data?: { message?: unknown } }
++        } | undefined
++        return content?.content?.text ?? content?.content?.data?.message
+     }
+     const heldIds = (id: string) => getMessageWindowState(id).messages.map((message) => message.id)
+ 
 diff --git a/web/src/lib/message-window-store.ts b/web/src/lib/message-window-store.ts
 index 8efa564e6..a8250521f 100644
 --- a/web/src/lib/message-window-store.ts
