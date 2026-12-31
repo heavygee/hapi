@@ -177,7 +177,14 @@ if [[ -n "$remat_wt" && -d "$remat_wt" ]]; then
         | sort -rn | head -1 | cut -d. -f1)"
     [[ -z "$work_mtime" ]] && work_mtime=0
 fi
-fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining|work=$work_mtime"
+# The remat worktree is not the only place the owner works. The 2026-12-31
+# absorb was repaired in a SEPARATE worktree cut from the rolled-back tip, and
+# every heal was committed and pushed to fork main — while this watchdog
+# reported "no progress for 40m" the whole time, because it was watching a
+# directory nobody was touching. Fork main's tip is flavour-agnostic evidence
+# that work is landing, wherever it is being done.
+main_tip="$(git -C "$PRIMARY" rev-parse --short refs/heads/main 2>/dev/null || echo none)"
+fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining|work=$work_mtime|main=$main_tip"
 
 prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""; prev_moved_at=""
 if [[ -r "$STATE_FILE" ]]; then
