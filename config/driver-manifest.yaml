@@ -2640,9 +2640,31 @@ layers:
   #
   # NOTE: the Variant-A prose above ("persists NOTHING — no column") is STALE.
   # cd76bcdec added sessions.last_notify_message_id; this layer does persist.
-  - branch: driver/2966-blocker-resolution
-    sentinel: migrateFromV43ToV44
-    sentinel_path: hub/src/store/index.ts
+  # PARKED 2026-12-31 — NOT DROPPED. Awaiting re-cut with renumbered migrations.
+  #
+  # The sentinel below (migrateFromV43ToV44) is correctly MISSING: the 12-27
+  # absorb yielded migration number 42->43 to upstream's `ADD COLUMN
+  # joined_turn`, so this layer's own 42->43 / 43->44 pair is no longer in the
+  # base. hapi-sentinel-check caught exactly that and rolled the tip back —
+  # working as designed, not a false positive.
+  #
+  # Composing it as-is would reintroduce a colliding v43. Weakening the sentinel
+  # to something still present would be a lie: the sentinel exists to detect
+  # this precise "composed but behaviour absent" class. So the entry is parked
+  # whole, and comes back unchanged the moment the layer is re-cut.
+  #
+  # Owed by: /sessions/c85ebc18 (live successor holding the #2967 chip) —
+  # renumber to 43->44 (footer index) and 44->45 (last_notify_message_id),
+  # converging on #2999's ensureLastNotifyMessageIdColumn helper form.
+  # Blocking on: operator's land-vs-recut call, escalated by meta PR watcher
+  # /sessions/1e32daba covering #2967 AND #2999 together.
+  # Fleet is protected meanwhile by ensureJoinedTurnColumn() in
+  # hub/src/store/messages.ts (idempotent; proven on a copy of the live DB).
+  # UNPARK: restore these three lines verbatim once the re-cut lands.
+  #
+  # - branch: driver/2966-blocker-resolution
+  #   sentinel: migrateFromV43ToV44
+  #   sentinel_path: hub/src/store/index.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
