@@ -20,7 +20,13 @@
 # To close one: set `disposition:` to `capitulate` or `challenge`, add
 # `decided: <date>`, and move it under `settled:`.
 
-awaiting:
+awaiting: []
+
+# Settled. `disposition: capitulate` means we keep upstream's version, which is
+# what the tree already does — these entries record the DECISION, not a pending
+# change. A later challenge starts by reading the `recommendation_why` and the
+# `fork_test_removed` note on each.
+settled:
   - id: rpc-registry-first-wins
     upstream_pr: 3093
     upstream_title: "fix(hub): only register RPC methods of accessible sessions and machines"
@@ -43,6 +49,9 @@ awaiting:
       challenge ONLY if something relies on a live RPC registration being
       un-stealable by another authorized socket on the same machine.
     adopted_in: heal 140 (machinecache scoped rpcKey), merge 94f4bc4bb
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
 
   - id: push-isolate-and-clear-removed
     upstream_pr: 3128
@@ -64,6 +73,9 @@ awaiting:
       yield gets recorded, and because the operator should see the behaviour
       change: /clear no longer drops queued messages.
     adopted_in: merge 94f4bc4bb (codexRemoteLauncher.test.ts repointed to pushIsolated)
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
 
   - id: yolo-not-overridden-by-explicit-default
     upstream_pr: null
@@ -94,6 +106,9 @@ awaiting:
       hub/src/sync/sessionModel.test.ts "does not let stale default resume
       option override persisted Codex yolo" — the direct opposite of upstream's
       test. Quoted in heal 161 so it can be restored verbatim if challenged.
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
 
   - id: search-recentre-cancelled-by-any-scroll
     upstream_pr: null
@@ -124,5 +139,6 @@ awaiting:
     removed_with_it: >
       searchTargetProgrammaticScrollRef and its mark/clear callbacks, which had
       no remaining reader once the rule went — a write-only mechanism.
-
-settled: []
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
