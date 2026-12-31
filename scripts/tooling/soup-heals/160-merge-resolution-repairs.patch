@@ -1,0 +1,430 @@
+# The repairs the tip-forward MERGE needs that are not any layer's business.
+#
+# Written after the second remat failed its web build on exactly the error the
+# first one did: modes.ts importing getLaunchPermissionModesForFlavor, which
+# upstream renamed to getLaunchablePermissionModesForFlavor. I had fixed that
+# by hand inside the merge commit the first time, and a merge commit is not
+# durable here — the remat redoes the merge from rerere, which replays only the
+# CONFLICTED hunks. Every repair I made to a cleanly-merged region was thrown
+# away and had to be rediscovered. This file is that lesson applied.
+#
+# Contents, all mechanical consequences of upstream renames or of fork code the
+# merge left half-wired:
+#   * shared/src/modes.ts — the renamed flavors export.
+#   * shared/src/slashCommands.ts — museai is fork-only and predates upstream's
+#     `satisfies Record<AgentFlavor, ...>`, which makes every flavour required.
+#   * hub rpcRegistry.test.ts — rewritten to upstream's authorization rule
+#     (#3093 yield, recorded in config/open-yields.yaml); its fork-only
+#     hasMethod coverage is kept and extended.
+#   * hub fleetUpgrade / fleetUpgradeSchedule / machineCache.liveCapabilities
+#     tests — scoped rpcKey plus the hasAccess argument, matching heal 140.
+#   * hub store/messages.ts — ensureJoinedTurnColumn, which store/index.ts
+#     imports; the call site survived the merge and the function did not.
+#   * cli codexRemoteLauncher.test.ts — pushIsolated for upstream's removed
+#     pushIsolateAndClear (#3128 yield).
+#   * web SessionChat.tsx — apiErrorMessage import AND the error toast the
+#     merge dropped from the reasoning-effort handler, which made that failure
+#     silent for the user.
+#   * web sendSettlement in five harnesses, SessionStatusPanel's widened
+#     fixture, router's onLoadNewer adapter, HappyThread's tailRevision.
+#
+#   * hub syncEngine.ts — DEDUPE, and this one is my own bug: resolving the
+#     import conflicts I unioned the two CONFLICT SIDES without checking the
+#     rest of the file, so MACHINE_CAPABILITIES and four ./forkBoundary symbols
+#     ended up imported twice. A union of import lists has to be deduped
+#     file-wide, not pairwise. Typecheck caught it; nothing shipped.
+#
+# Verified: applies onto merge2 + heals 139-159, typecheck 0 across five
+# packages.
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/cli/src/codex/codexRemoteLauncher.test.ts b/cli/src/codex/codexRemoteLauncher.test.ts
+--- a/cli/src/codex/codexRemoteLauncher.test.ts	2026-12-31 23:34:27.494509960 +0000
++++ b/cli/src/codex/codexRemoteLauncher.test.ts	2026-12-31 23:29:16.212201247 +0000
+@@ -1254,7 +1254,10 @@
+         if (isolateMessages) {
+             queue.pushIsolated(message, mode);
+         } else if (index === 0 && messages.length > 1) {
+-            queue.pushIsolateAndClear(message, mode);
++            // Upstream #3128 removed pushIsolateAndClear. The queue is still
++            // being filled here, so the clear was a no-op — only `isolate`
++            // mattered, and pushIsolated keeps exactly that.
++            queue.pushIsolated(message, mode);
+         } else {
+             queue.push(message, mode);
+         }
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/socket/rpcRegistry.test.ts b/hub/src/socket/rpcRegistry.test.ts
+--- a/hub/src/socket/rpcRegistry.test.ts	2026-12-31 23:34:28.014540591 +0000
++++ b/hub/src/socket/rpcRegistry.test.ts	2026-12-31 23:26:09.817273436 +0000
+@@ -1,35 +1,68 @@
+ import { describe, expect, it } from 'bun:test'
+-import { RpcRegistry } from './rpcRegistry'
++import { RpcRegistry, rpcKey } from './rpcRegistry'
+ 
+ function fakeSocket(id: string) {
+     return { id } as any
+ }
+ 
++const allow = () => true
++const deny = () => false
++
++// YIELDED (upstream #3093). The fork's registry claimed a method first-wins and
++// returned a boolean: a second socket could not overwrite a live registration.
++// Upstream replaced that with last-write-wins plus a `hasAccess()` predicate
++// re-asked on every lookup, and register() returns void. Authorization, not
++// arrival order, decides ownership. Recorded in config/open-yields.yaml.
+ describe('RpcRegistry', () => {
+-    it('refuses overwrite while another socket owns the method', () => {
++    const method = rpcKey('machine', 'machine-1', 'spawn-happy-session')
++
++    it('lets an authorized socket take over a live registration', () => {
+         const reg = new RpcRegistry()
+-        const a = fakeSocket('sock-a')
+-        const b = fakeSocket('sock-b')
+-        expect(reg.register(a, 'machine-1:spawn-happy-session')).toBe(true)
+-        expect(reg.register(b, 'machine-1:spawn-happy-session')).toBe(false)
+-        expect(reg.getSocketIdForMethod('machine-1:spawn-happy-session')).toBe('sock-a')
++        reg.register(fakeSocket('sock-a'), method, allow)
++        reg.register(fakeSocket('sock-b'), method, allow)
++        expect(reg.getSocketIdForMethod(method)).toBe('sock-b')
+     })
+ 
+     it('allows re-register after the owner unregisters', () => {
+         const reg = new RpcRegistry()
+         const a = fakeSocket('sock-a')
+-        const b = fakeSocket('sock-b')
+-        expect(reg.register(a, 'machine-1:spawn-happy-session')).toBe(true)
++        reg.register(a, method, allow)
+         reg.unregisterAll(a)
+-        expect(reg.register(b, 'machine-1:spawn-happy-session')).toBe(true)
+-        expect(reg.getSocketIdForMethod('machine-1:spawn-happy-session')).toBe('sock-b')
++        reg.register(fakeSocket('sock-b'), method, allow)
++        expect(reg.getSocketIdForMethod(method)).toBe('sock-b')
+     })
+ 
+     it('allows the same socket to re-register its own method', () => {
+         const reg = new RpcRegistry()
+         const a = fakeSocket('sock-a')
+-        expect(reg.register(a, 'm')).toBe(true)
+-        expect(reg.register(a, 'm')).toBe(true)
+-        expect(reg.getSocketIdForMethod('m')).toBe('sock-a')
++        reg.register(a, method, allow)
++        reg.register(a, method, allow)
++        expect(reg.getSocketIdForMethod(method)).toBe('sock-a')
++    })
++
++    it('scopes keys so a session id cannot collide with a machine id', () => {
++        const reg = new RpcRegistry()
++        reg.register(fakeSocket('sock-a'), rpcKey('machine', 'x', 'ping'), allow)
++        expect(reg.getSocketIdForMethod(rpcKey('session', 'x', 'ping'))).toBeNull()
++    })
++
++    // Fork-only: a denied registration must leave no entry behind.
++    it('leaves no entry when access is denied', () => {
++        const reg = new RpcRegistry()
++        reg.register(fakeSocket('sock-a'), method, deny)
++        expect(reg.hasMethod(method)).toBe(false)
++        expect(reg.getSocketIdForMethod(method)).toBeNull()
++    })
++
++    // Fork-only: a registration whose access later lapses stops resolving,
++    // but the entry itself survives — hasMethod sees it, lookup does not.
++    it('stops resolving once access lapses', () => {
++        const reg = new RpcRegistry()
++        let allowed = true
++        reg.register(fakeSocket('sock-a'), method, () => allowed)
++        expect(reg.getSocketIdForMethod(method)).toBe('sock-a')
++        allowed = false
++        expect(reg.getSocketIdForMethod(method)).toBeNull()
++        expect(reg.hasMethod(method)).toBe(true)
+     })
+ })
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/store/messages.ts b/hub/src/store/messages.ts
+--- a/hub/src/store/messages.ts	2026-12-31 23:34:28.018540827 +0000
++++ b/hub/src/store/messages.ts	2026-12-31 23:27:42.110680096 +0000
+@@ -2336,3 +2336,14 @@
+         db.exec("ALTER TABLE messages ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
+     }
+ }
++
++/** Same defence for joined_turn: a version-gated migration cannot repair a DB
++ *  whose user_version already passed the gate, which is every soup tip that
++ *  composed that migration number before this column landed. */
++export function ensureJoinedTurnColumn(db: Database): void {
++    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
++    if (cols.length === 0) return
++    if (!cols.some((col) => col.name === 'joined_turn')) {
++        db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
++    }
++}
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/sync/fleetUpgrade.test.ts b/hub/src/sync/fleetUpgrade.test.ts
+--- a/hub/src/sync/fleetUpgrade.test.ts	2026-12-31 23:34:28.026541298 +0000
++++ b/hub/src/sync/fleetUpgrade.test.ts	2026-12-31 23:26:09.817273436 +0000
+@@ -1,7 +1,7 @@
+ import { describe, expect, it, mock } from 'bun:test'
+ import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import { Store } from '../store'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { TransientArtifactBuildError } from '../upgrade/cliArtifact'
+ import {
+     resetFleetUpgradePolicyForTests,
+@@ -14,7 +14,8 @@
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        () => true,
+     )
+ }
+ 
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
+--- a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts	2026-12-31 23:34:28.030541534 +0000
++++ b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts	2026-12-31 23:26:09.817273436 +0000
+@@ -5,7 +5,7 @@
+ import { describe, expect, it, beforeEach, afterEach, mock } from 'bun:test'
+ import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import { Store } from '../store'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { SyncEngine } from './syncEngine'
+ import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+ import {
+@@ -29,7 +29,8 @@
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        () => true,
+     )
+ }
+ 
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/sync/machineCache.liveCapabilities.test.ts b/hub/src/sync/machineCache.liveCapabilities.test.ts
+--- a/hub/src/sync/machineCache.liveCapabilities.test.ts	2026-12-31 23:34:28.030541534 +0000
++++ b/hub/src/sync/machineCache.liveCapabilities.test.ts	2026-12-31 23:27:42.106679861 +0000
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from 'bun:test'
+ import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import type { Machine } from '@hapi/protocol/types'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { EventPublisher } from './eventPublisher'
+ import { MachineCache } from './machineCache'
+ import { Store } from '../store'
+@@ -31,7 +31,8 @@
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            `Teemo:${MACHINE_CAPABILITIES.CursorChatStoreStatus}`,
++            rpcKey('machine', 'Teemo', MACHINE_CAPABILITIES.CursorChatStoreStatus),
++            () => true,
+         )
+ 
+         const machine = cache.getMachine('Teemo') as Machine
+@@ -58,7 +59,8 @@
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            `cold:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++            rpcKey('machine', 'cold', MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++            () => true,
+         )
+ 
+         const refreshed = cache.refreshMachine('cold')
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+--- a/hub/src/sync/syncEngine.ts	2026-12-31 23:34:28.042542241 +0000
++++ b/hub/src/sync/syncEngine.ts	2026-12-31 23:27:29.309929680 +0000
+@@ -7,7 +7,7 @@
+  * - No E2E encryption; data is stored as JSON in SQLite
+  */
+ 
+-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason, buildOverseerSessionIdentity, deriveSeverity, mergeEventPayloadWithSession, operatorPinIdempotencyKey, type InboxOperatorAction } from '@hapi/protocol'
++import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason, buildOverseerSessionIdentity, deriveSeverity, mergeEventPayloadWithSession, operatorPinIdempotencyKey, type InboxOperatorAction } from '@hapi/protocol'
+ import {
+     cliBinaryUpdatedOnDisk,
+     isMachineCapabilitySkewed,
+@@ -79,10 +79,9 @@
+ import { MachineCache, type Machine } from './machineCache'
+ import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
+ import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
+-import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
++import { selectForkTranscriptPrefix, resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvokedTailRows, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+ import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
+ import { createPromptTitle } from './promptTitle'
+-import { resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvokedTailRows, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+ import { buildForkSessionSummary } from './forkSessionSummary'
+ import { isMachineSpawnPreallocatedStub } from '../store/sessions'
+ import { RpcGateway, RpcTargetMissingError, RunnerStopRpcError, type FileSearchOptions, type RpcCodexModel, type RpcCommandResponse, type RpcDeleteUploadResponse, type RpcGeneratedImageResponse, type RpcListDirectoryResponse, type RpcStatFilesResponse, type RpcListAgyModelsResponse, type RpcListPiModelsResponse, type RpcListClaudeModelsResponse, type RpcListCodexModelsResponse, type RpcListOpencodeSessionsResponse, type RpcArchiveCodexSessionResponse, type RpcListCursorModelsResponse, type RpcListOpencodeModelsResponse, type RpcListOpencodeModelVariantsResponse, type RpcListGrokModelsResponse, type RpcListDshModelsResponse, type RpcListCopilotModelsResponse, type RpcListKimiModelsResponse, type RpcListGrokReasoningEffortOptionsResponse, type RpcListOpencodeReasoningEffortOptionsResponse, type RpcCursorModel, type RpcCursorChatStoreStatus, type RpcOpencodeModel, type RpcPathExistsResponse, type RpcReadFileResponse, type RpcUploadFileResponse } from './rpcGateway'
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/shared/src/modes.ts b/shared/src/modes.ts
+--- a/shared/src/modes.ts	2026-12-31 23:34:28.162549309 +0000
++++ b/shared/src/modes.ts	2026-12-31 23:25:07.885650888 +0000
+@@ -1,5 +1,5 @@
+ import { z } from 'zod'
+-import { AGENT_FLAVORS, getLaunchPermissionModesForFlavor as getFlavorLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from './flavors'
++import { AGENT_FLAVORS, getLaunchablePermissionModesForFlavor as getFlavorLaunchPermissionModesForFlavor, getPermissionModesForFlavor } from './flavors'
+ 
+ // Re-exported for importers of '@hapi/protocol/modes'.
+ export {
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/shared/src/slashCommands.ts b/shared/src/slashCommands.ts
+--- a/shared/src/slashCommands.ts	2026-12-31 23:34:28.166549545 +0000
++++ b/shared/src/slashCommands.ts	2026-12-31 23:25:14.734051231 +0000
+@@ -104,6 +104,10 @@
+         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
+         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
+     ],
++    // Fork-only flavour with no builtin slash commands. Upstream's
++    // `satisfies Record<AgentFlavor, ...>` makes every flavour a required key,
++    // and museai predates that constraint.
++    museai: [],
+ } as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
+ 
+ // metadata.flavor is a free-form string, so an unknown agent can reach this.
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx b/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
+--- a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx	2026-12-31 23:34:28.198551430 +0000
++++ b/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx	2026-12-31 23:33:13.782169403 +0000
+@@ -363,6 +363,9 @@
+         onCancelLoadMore: vi.fn()
+     }
+     let current: Partial<ThreadProps> = initial
++    // tailRevision is required by this fork's HappyThread, and the Partial
++    // spread above would otherwise widen it to `number | undefined`, so it is
++    // re-supplied after the spread.
+     const build = () => (
+         <QueryClientProvider client={queryClient}>
+             <I18nProvider>
+@@ -387,6 +390,7 @@
+                     outlineItems={[]}
+                     {...spies}
+                     {...current}
++                    tailRevision={current.tailRevision ?? 0}
+                 />
+             </I18nProvider>
+         </QueryClientProvider>
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.branch-gating.test.tsx b/web/src/components/SessionChat.branch-gating.test.tsx
+--- a/web/src/components/SessionChat.branch-gating.test.tsx	2026-12-31 23:34:28.226553079 +0000
++++ b/web/src/components/SessionChat.branch-gating.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -79,7 +79,8 @@
+                 <I18nProvider>
+                     <ToastProvider>
+                         <SessionChat
+-                        api={api}
++                                                sendSettlement={null}
++api={api}
+                         session={session}
+                         messages={[]}
+                         messagesWarning={null}
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.codex-question.test.tsx b/web/src/components/SessionChat.codex-question.test.tsx
+--- a/web/src/components/SessionChat.codex-question.test.tsx	2026-12-31 23:34:28.226553079 +0000
++++ b/web/src/components/SessionChat.codex-question.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -93,7 +93,8 @@
+     const app = () => <QueryClientProvider client={queryClient}><I18nProvider><App /></I18nProvider></QueryClientProvider>
+     const renderChat = (agentState: Session['agentState'], pendingRequestId?: string) => (
+         <SessionChat
+-            api={shell.api as unknown as ApiClient}
++                        sendSettlement={null}
++api={shell.api as unknown as ApiClient}
+             session={{ id: 'session-1', active: true, agentState } as Session}
+             messages={messages}
+             messagesWarning={null}
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.config-visibility.test.tsx b/web/src/components/SessionChat.config-visibility.test.tsx
+--- a/web/src/components/SessionChat.config-visibility.test.tsx	2026-12-31 23:34:29.286615519 +0000
++++ b/web/src/components/SessionChat.config-visibility.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -86,7 +86,8 @@
+             <I18nProvider>
+                 <ToastProvider>
+                     <SessionChat
+-                        api={api}
++                                                sendSettlement={null}
++api={api}
+                         session={session}
+                         messages={[]}
+                         messagesWarning={null}
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.model-effort-controls.test.tsx b/web/src/components/SessionChat.model-effort-controls.test.tsx
+--- a/web/src/components/SessionChat.model-effort-controls.test.tsx	2026-12-31 23:34:28.226553079 +0000
++++ b/web/src/components/SessionChat.model-effort-controls.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -93,7 +93,8 @@
+             <I18nProvider>
+                 <ToastProvider>
+                     <SessionChat
+-                        api={api}
++                                                sendSettlement={null}
++api={api}
+                         session={session}
+                         messages={[]}
+                         messagesWarning={null}
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.shortcuts.test.tsx b/web/src/components/SessionChat.shortcuts.test.tsx
+--- a/web/src/components/SessionChat.shortcuts.test.tsx	2026-12-31 23:34:28.226553079 +0000
++++ b/web/src/components/SessionChat.shortcuts.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -10,7 +10,7 @@
+ import type { DecryptedMessage, Session } from '@/types/api'
+ import { SessionChat } from './SessionChat'
+ 
+-const cachedTailFirstFrameProps = { cachedTailFirstFrame: false }
++const cachedTailFirstFrameProps = { cachedTailFirstFrame: false, sendSettlement: null }
+ 
+ vi.mock('@tanstack/react-router', async (importOriginal) => ({
+     ...(await importOriginal<Record<string, unknown>>()),
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+--- a/web/src/components/SessionChat.tsx	2026-12-31 23:34:29.414623060 +0000
++++ b/web/src/components/SessionChat.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -8,7 +8,7 @@
+ import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
+ import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
+ import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
+-import { ApiError, type ApiClient } from '@/api/client'
++import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
+ import type {
+     AgyModelSummary,
+     AttachmentMetadata,
+@@ -2180,8 +2180,16 @@
+         } catch (e) {
+             haptic.notification('error')
+             console.error('Failed to set model reasoning effort:', e)
++            addToast?.({
++                title: t('dialog.error.default'),
++                body: apiErrorMessage(e, e instanceof ApiError
++                    ? `${t('dialog.error.default')} (HTTP ${e.status})`
++                    : t('dialog.error.default')),
++                sessionId: props.session.id,
++                url: `/sessions/${props.session.id}`
++            })
+         }
+-    }, [setModelReasoningEffort, props.onRefresh, haptic])
++    }, [setModelReasoningEffort, props.onRefresh, haptic, addToast, props.session.id, t])
+ 
+     const handleEffortChange = useCallback(async (effort: string | null) => {
+         try {
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/components/SessionStatusPanel.test.tsx b/web/src/components/SessionStatusPanel.test.tsx
+--- a/web/src/components/SessionStatusPanel.test.tsx	2026-12-31 23:34:28.238553786 +0000
++++ b/web/src/components/SessionStatusPanel.test.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -8,7 +8,7 @@
+ afterEach(() => { cleanup(); vi.useRealTimers() })
+ 
+ function panel(subagent: Partial<SessionStatusSubagent>) {
+-    return render(<SessionStatusPanel data={{ goal: null, tasks: [], terminals: [], subagents: [{
++    return render(<SessionStatusPanel data={{ goal: null, tasks: [], terminals: [], undiscoveredTerminalCount: 0, possibleTerminalCommands: [], subagents: [{
+         id: 'child', title: 'Recovered agent', detail: null, state: 'running', startedAt: null, endedAt: null, ...subagent
+     }] }} />)
+ }
+diff -ruN '--exclude=node_modules' '--exclude=.git' a/web/src/router.tsx b/web/src/router.tsx
+--- a/web/src/router.tsx	2026-12-31 23:34:28.302557556 +0000
++++ b/web/src/router.tsx	2026-12-31 23:31:26.247842331 +0000
+@@ -1854,8 +1854,17 @@
+     // Must stay above the `if (!session)` early return below: declaring it
+     // after that branch changes the hook count once session data resolves.
+     const handleLoadNewerMessages = useCallback(async (
+-        resolvePreserveMessageId?: () => string | null
++        preserveMessageId?: string | null | (() => string | null | undefined)
+     ): Promise<boolean> => {
++        // Upstream widened onLoadNewer to accept a literal id or null as well
++        // as a thunk; this fork's useMessages still takes a thunk returning
++        // `string | null`. Normalize at the boundary so the hook keeps one
++        // calling shape.
++        const resolvePreserveMessageId = preserveMessageId === undefined
++            ? undefined
++            : typeof preserveMessageId === 'function'
++                ? () => preserveMessageId() ?? null
++                : () => preserveMessageId
+         const outcome = await loadNewerMessages(resolvePreserveMessageId)
+         return outcome.kind !== 'stopped'
+     }, [loadNewerMessages])
