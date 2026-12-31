@@ -1,6 +1,6 @@
 machineCache capability probes must use upstream's scoped rpcKey.
 
-Upstream #3044 scoped the RPC registry keys (rpcKey(scope, targetId, method),
+Upstream #3093 scoped the RPC registry keys (rpcKey(scope, targetId, method),
 a JSON array string). The fork's two capability probes still built the
 pre-scope `<machineId>:<method>` string, so every lookup missed:
 
@@ -32,7 +32,7 @@ index 72830a939..2a7b2ebd7 100644
              return false
          }
 -        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
-+        // Upstream #3044 scoped the registry keys; the fork's capability probes
++        // Upstream #3093 scoped the registry keys; the fork's capability probes
 +        // still built the pre-scope `<id>:<method>` string, which can never match.
 +        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
      }

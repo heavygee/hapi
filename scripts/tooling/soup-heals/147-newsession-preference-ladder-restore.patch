@@ -1,0 +1,48 @@
+# The absorb replaced the fork's permission-mode resolution ladder with
+# upstream's `hubMode ?? fallback`. That drops TWO things:
+#   1. the remembered-preference feature (a saved mode is ignored entirely —
+#      "restores remembered permission modes for kimi/opencode" fail), and
+#   2. the documented guard: an explicit saved mode that has left the launch
+#      catalog must fall back to Default and NEVER to hub yolo, which would
+#      upgrade a sandboxed session to unrestricted.
+#
+# Restores the ladder on top of upstream's renames
+# (getLaunchablePermissionModesForFlavor, isPermissionModeAvailableForSession),
+# so this is not a revert of upstream's refactor — only of the behaviour it lost.
+#
+# KNOWN REMAINING (2 of the file's 24): 'drops stale Safe Yolo preferences for
+# new Codex sessions' and 'falls back to Default for an unsupported saved mode
+# instead of hub yolo' still fail. Both are fork-only cases that need the codex
+# launch catalog to exclude safe-yolo; it currently includes it. NOT yet
+# diagnosed — do not read this heal as closing them.
+diff --git a/web/src/components/NewSession/preferences.ts b/web/src/components/NewSession/preferences.ts
+index 968f1c06e..4fe3fb399 100644
+--- a/web/src/components/NewSession/preferences.ts
++++ b/web/src/components/NewSession/preferences.ts
+@@ -244,10 +244,22 @@ export function resolvePreferredLaunchSettings(
+         })()
+         : undefined
+     const fallbackPermissionMode = resolvePermissionModeForFlavor('default', agent as AgentFlavor)
+-    const permissionMode = usesSharedPermissionModeState(agent)
+-        ? hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
+-            ? hubMode
+-            : fallbackPermissionMode
++    // Restored 2026-12-31: the absorb replaced this ladder with `hubMode ??
++    // fallback`, which drops BOTH the remembered-preference feature and the
++    // guard below. Upstream's renames (getLaunchablePermissionModesForFlavor,
++    // isPermissionModeAvailableForSession) are kept.
++    const permissionMode = usesSharedPermissionMode
++        ? preferredPermissionMode && availablePermissionModes.includes(preferredPermissionMode)
++            ? preferredPermissionMode
++            : preferredPermissionMode !== undefined
++                // Explicit saved mode that left the launch catalog → Default,
++                // never hub yolo (would upgrade sandboxed → unrestricted).
++                ? fallbackPermissionMode
++                : migratedYoloMode && availablePermissionModes.includes(migratedYoloMode)
++                    ? migratedYoloMode
++                    : hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
++                        ? hubMode
++                        : fallbackPermissionMode
+         : undefined
+ 
+     return {

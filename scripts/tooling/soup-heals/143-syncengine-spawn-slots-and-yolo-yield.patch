@@ -44,7 +44,7 @@ index ecd6985e6..24eb99791 100644
 +        const storedPermissionMode = opts?.permissionMode
 +            ?? session.permissionMode
 +            ?? session.metadata?.preferredPermissionMode
-         // Upstream #3044: only offer a mode the flavour actually advertises.
+         // Upstream #3093: only offer a mode the flavour actually advertises.
          const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
          const resumedStartingMode =
 @@ -8830,11 +8835,13 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
