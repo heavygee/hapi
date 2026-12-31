@@ -1,0 +1,39 @@
+# PRODUCT BUG, not a test fix. SessionList's own getSearchRows() queries
+# `[data-session-row-id] > button.session-list-item` — upstream's DOM. In the
+# fork, `session-list-item` sits on the OUTER shell, the same element that
+# carries data-session-row-id, and the focusable row is a role="button" DIV
+# classed `session-row-control` (there is a long contract comment at that
+# element saying exactly this, and naming a previous absorb for getting it
+# wrong). The child-combinator selector therefore matched NOTHING: search-result
+# highlighting, the result announcement, and Enter-to-open were all silently
+# dead in the fork build, with no error anywhere.
+#
+# Caught only because upstream's search tests arrived in the same absorb.
+diff --git a/web/src/components/SessionList.tsx b/web/src/components/SessionList.tsx
+index c79e5baa1..16f5fa0e4 100644
+--- a/web/src/components/SessionList.tsx
++++ b/web/src/components/SessionList.tsx
+@@ -5700,7 +5700,13 @@ export function SessionList(props: {
+     const getSearchRows = useCallback((includeContext = false) => {
+         const container = scrollContainerRef.current
+         if (!container) return []
+-        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
++        // Upstream queries `> button.session-list-item`. In the fork
++        // `session-list-item` is the OUTER shell — the same element that carries
++        // data-session-row-id — and the focusable control inside it is a
++        // role="button" DIV classed `session-row-control` (see the contract
++        // comment at the control). Upstream's selector therefore matched nothing
++        // here, silently disabling search-result highlighting and Enter-to-open.
++        return Array.from(container.querySelectorAll<HTMLElement>('[data-session-row-id] .session-row-control'))
+             .filter(row => {
+                 if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                 const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
+@@ -5709,7 +5715,7 @@ export function SessionList(props: {
+             })
+     }, [keyboardMatchIds])
+ 
+-    const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
++    const showSearchResult = useCallback((rows: HTMLElement[], index: number) => {
+         const row = rows[index] ?? null
+         if (searchResultRef.current !== row) {
+             searchResultRef.current?.removeAttribute('data-search-highlighted')
