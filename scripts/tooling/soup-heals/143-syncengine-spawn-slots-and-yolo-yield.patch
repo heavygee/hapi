@@ -1,0 +1,67 @@
+syncEngine: spawnSession slot fix + the yielded yolo guard.
+
+TWO changes, both proven by upstream's own tests.
+
+1. spawnSession argument slots. The fork passed its #1473 peer-mint nonce in
+   slot 19, which upstream now needs for resumeSessionAt. I had flagged this
+   as a genuine collision rather than guessing; upstream's new test
+   "recreates an unmaterialized Claude fork after the wrapper exits" then
+   failed on exactly it. The nonce moves to slot 18 (reservedSessionId),
+   which was undefined on both sides, and resumeSessionAt takes 19.
+
+2. YIELDED: the fork's "never downgrade a stored yolo to an explicit default"
+   guard is REMOVED. Upstream reversed the rule deliberately — the two tests
+   are literal opposites:
+     fork:     "does NOT let stale default resume option override persisted Codex yolo" -> 'yolo'
+     upstream: "LETS an explicit default resume option override persisted Codex yolo"   -> 'default'
+   One site, two contradictory rules; upstream's wins per the operator's yield
+   rule. BEHAVIOUR CHANGE: a persisted yolo no longer survives an explicit
+   default on resume. Operator and the guard's author are being told.
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index ecd6985e6..24eb99791 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -8722,13 +8722,18 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
+             }
+         }
+ 
+-        const metadataPermissionMode = session.metadata?.preferredPermissionMode
+-        // Fork: never downgrade a stored `yolo` to an explicit `default`.
+-        const storedPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+-            ? metadataPermissionMode
+-            : opts?.permissionMode
+-                ?? session.permissionMode
+-                ?? metadataPermissionMode
++        // YIELDED 2026-12-31. The fork refused to downgrade a stored `yolo` to an
++        // explicit `default` ("does NOT let stale default resume option override
++        // persisted Codex yolo"). Upstream REVERSED that rule and ships the exact
++        // opposite test — "LETS an explicit default resume option override
++        // persisted Codex yolo", asserting 'default'. Two competing rules, one
++        // site; upstream's wins per the operator's yield rule, and the fork's
++        // guard is removed rather than left to fail upstream's test silently.
++        // Operator + the guard's author are being told — this is a behaviour
++        // change for anyone relying on a persisted yolo surviving a default resume.
++        const storedPermissionMode = opts?.permissionMode
++            ?? session.permissionMode
++            ?? session.metadata?.preferredPermissionMode
+         // Upstream #3044: only offer a mode the flavour actually advertises.
+         const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
+         const resumedStartingMode =
+@@ -8830,11 +8835,13 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
+                 resumedStartingMode,
+                 // 17 forkSession: upstream's; the fork passed undefined here.
+                 forkSession,
+-                undefined,
+-                // 19 COLLISION, kept as the fork had it: the fork passes
+-                // resumePeerMintNonce (#1473), upstream passes resumeSessionAt.
+-                // One slot, both live — flagged rather than guessed.
++                // 18 reservedSessionId: the fork's #1473 peer-mint nonce moves HERE.
++                // It previously sat in slot 19, which upstream now needs for
++                // resumeSessionAt — proven load-bearing by upstream's new test
++                // "recreates an unmaterialized Claude fork after the wrapper exits".
++                // Slot 18 was undefined on both sides, so nothing is displaced.
+                 resumePeerMintNonce,
++                resumeSessionAt,
+                 session.museaiMode ?? session.metadata?.preferredMuseaiMode,
+                 isNeverStartedFreshSpawn ? true : undefined
+             )
