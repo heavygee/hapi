@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -16,6 +16,7 @@ import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOu
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -53,7 +54,7 @@ import { MessageService, type RetryIndeterminateMessageResult } from './messageS
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvokedTailRows, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -333,6 +334,19 @@ export function hashOpenCodeRewindTranscript(messages: StoredMessage[]): string 
     return createHash('sha256')
         .update(JSON.stringify(messages.map(hashableOpenCodeRewindFields)))
         .digest('hex')
+}
+
+/**
+ * The mode to start a process with for a session that uses `mode`. The runner
+ * rejects a mode that only a running session offers (agy `auto`), so that one
+ * resolves onto a launchable mode. Any other mode passes through: launch-only
+ * presets (dsh `read-only`) are not in the offered catalog and must be kept.
+ */
+function toLaunchPermissionMode(mode: PermissionMode | undefined, flavor: AgentFlavor): PermissionMode | undefined {
+    const isSessionOnlyMode = mode !== undefined
+        && isPermissionModeAllowedForFlavor(mode, flavor)
+        && !getLaunchablePermissionModesForFlavor(flavor).includes(mode)
+    return isSessionOnlyMode ? resolvePermissionModeForFlavor(mode, flavor) : mode
 }
 
 /** What the receipt service watches in a session; snapshotted before an in-place patch. */
@@ -4405,6 +4419,13 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is missing machine or path metadata' }
         }
 
+        // Rows added or edited while the runtime copies the conversation may be
+        // missing from its copy, so such a fork is refused below.
+        const tailRowsBeforeFork = messageLocalId === undefined
+            && getForkChild(this.resolveFlavor(source))?.stableTranscriptTail === true
+            ? invokedTailRows(this.store.messages.getAllMessages(sessionId))
+            : null
+
         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
         try {
             rpcResult = await this.rpcGateway.forkConversation(
@@ -4463,10 +4484,14 @@ export class SyncEngine {
                 || rpcResult.opencodeHistoryCheckpoint.localPublicationPending)) {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
+        const rowsAfterFork = this.store.messages.getAllMessages(sessionId)
+        if (tailRowsBeforeFork !== null && !sameInvokedTailRows(tailRowsBeforeFork, invokedTailRows(rowsAfterFork))) {
+            return { type: 'error', message: 'Session is busy' }
+        }
         const childId = randomUUID()
         let prefix
         try {
-            prefix = resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
+            prefix = resolveForkBoundary(rowsAfterFork, {
                 mode: messageLocalId ? 'message' : 'current',
                 messageLocalId
             }).prefix
@@ -4581,7 +4606,7 @@ export class SyncEngine {
                 undefined,
                 rpcResult.nativeSessionId,
                 forkEffort,
-                source.permissionMode,
+                toLaunchPermissionMode(source.permissionMode, flavor),
                 source.serviceTier ?? undefined,
                 childId,
                 source.collaborationMode,
@@ -7041,11 +7066,14 @@ export class SyncEngine {
         }
 
         const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+        // Fork: never downgrade a stored `yolo` to an explicit `default`.
+        const storedPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
             ? metadataPermissionMode
             : opts?.permissionMode
                 ?? session.permissionMode
                 ?? metadataPermissionMode
+        // Upstream #3044: only offer a mode the flavour actually advertises.
+        const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'
