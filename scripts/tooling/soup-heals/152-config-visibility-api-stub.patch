@@ -1,9 +1,15 @@
-# SessionChat.config-visibility.test.tsx is upstream's harness, so its api stub
-# has no setModelErrorAutoBridge — a fork-only method SessionChat calls on
-# mount. Without it all six tests die on "is not a function" AFTER the matrix
-# itself is satisfied, which is why this is separate from heal 151.
+# Two harness gaps in upstream's config-visibility file.
+#
+# 1. The api stub has no setModelErrorAutoBridge — a fork-only method
+#    SessionChat calls on mount. Without it all six tests die on "is not a
+#    function" AFTER the visibility matrix itself is already satisfied.
+# 2. Each matrix case renders SessionChat 26 times (13 flavours x local/shared)
+#    and comfortably exceeds vitest's 5s default under full-suite concurrency,
+#    while passing alone. That is a provisioning limit, not flake, so it gets a
+#    real 30s timeout rather than a quarantine entry — quarantining would stop
+#    the test blocking on a genuine regression, which is the whole point of it.
 diff --git a/web/src/components/SessionChat.config-visibility.test.tsx b/web/src/components/SessionChat.config-visibility.test.tsx
-index 6d6e8ba55..4c13784c4 100644
+index 6d6e8ba55..1f84c972f 100644
 --- a/web/src/components/SessionChat.config-visibility.test.tsx
 +++ b/web/src/components/SessionChat.config-visibility.test.tsx
 @@ -43,6 +43,9 @@ if (typeof Element.prototype.scrollTo !== 'function') {
@@ -16,3 +22,24 @@ index 6d6e8ba55..4c13784c4 100644
      getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
      getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
      getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
+@@ -174,7 +177,11 @@ describe('SessionChat config control visibility', () => {
+                     state.captured = null
+                 }
+             }
+-        })
++        // 26 full SessionChat renders in one case (13 flavours x local/shared).
++        // Comfortable alone, over vitest's 5s default under full-suite
++        // concurrency — a provisioning limit, not flake, so it gets a real
++        // timeout rather than a quarantine entry that would stop it blocking.
++        }, 30_000)
+ 
+         it(`keeps ${op} visible for a shared session even when controlledByUser is true`, async () => {
+             for (const flavor of FLAVORS) {
+@@ -184,6 +191,6 @@ describe('SessionChat config control visibility', () => {
+                 cleanup()
+                 state.captured = null
+             }
+-        })
++        }, 30_000)
+     }
+ })
