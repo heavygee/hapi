@@ -109,6 +109,18 @@ if git -C "$PRIMARY" rev-parse refs/remotes/upstream/main >/dev/null 2>&1; then
     : "${fork_behind:=0}" "${fork_ahead:=0}"
 fi
 
+# Open yields: upstream shipped a competing version of something this fork
+# authored, we adopted upstream's, and the operator has not yet said capitulate
+# or challenge. The standing rule is to KEEP BUGGING until they answer
+# (operator, 2026-12-31), so this is a kitchen condition rather than a note an
+# agent has to remember to repeat. Counted, not parsed: one grep, no yq.
+open_yields=0
+YIELDS_FILE="$PRIMARY/config/open-yields.yaml"
+if [[ -f "$YIELDS_FILE" ]]; then
+    open_yields="$(awk '/^awaiting:/{inblock=1;next} /^settled:/{inblock=0} inblock && /^  - id:/{n++} END{print n+0}' "$YIELDS_FILE")"
+    [[ "$open_yields" =~ ^[0-9]+$ ]] || open_yields=0
+fi
+
 # WORKING count: optional. Default off — GET /api/kitchen-status polls this often,
 # and sessions-health is multi-second; nesting it here stacked load on oos-linux
 # (2026-09-14). Set HAPI_KITCHEN_WORKING=1 to enable a timed probe.
@@ -207,6 +219,11 @@ if [[ "$hold_active" -eq 1 ]]; then
     exit_code=76
 elif [[ "$mirror_dirty" -eq 1 || "$mirror_wrong_branch" -eq 1 ]]; then
     exit_code=1
+elif [[ "${open_yields:-0}" -gt 0 ]]; then
+    # An unanswered yield is a decision the operator owes, not a chore an agent
+    # can finish — so it cannot be allowed to read as "green, exit 0" and end a
+    # turn quietly. Ranked below hold/dirt so it never masks them.
+    exit_code=1
 elif [[ "${fork_behind:-0}" -gt 0 ]]; then
     # 2026-12-30: fork_behind was COMPUTED (:108) and PRINTED (:221) but
     # referenced in NO condition — so the kitchen read "green, exit 0" while
@@ -233,8 +250,14 @@ status_word=green
 # Name it in the status word, not only in the trailing counts. "-65" buried
 # mid-line read as inventory; "+behind-65" reads as a state that owes work.
 (( ${fork_behind:-0} > 0 )) && status_word="${status_word}+behind-${fork_behind}"
+(( ${open_yields:-0} > 0 )) && status_word="${status_word}+yields-${open_yields}"
 
 oneliner="kitchen: ${status_word} | driver ${driver_head} (${driver_layers} layers) | mirror ${mirror_note} | branch ${mirror_branch} | fork +${fork_ahead}/-${fork_behind} | WORKING=${working} | remat-hold=$([[ $hold_active -eq 0 ]] && echo off || echo "$hold_reason") | lease ${lease_note} | backup ${backup_note}"
+if (( ${open_yields:-0} > 0 )); then
+    # Named in full, not just as a count in the status word: the operator has to
+    # be able to act on it from the one line the chip and the watchdog print.
+    oneliner="${oneliner} | DECISION OWED: ${open_yields} open yield(s) awaiting you — config/open-yields.yaml"
+fi
 
 case "$MODE" in
 json)
