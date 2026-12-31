@@ -163,16 +163,34 @@ except Exception: print('')
 fi
 fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining"
 
-prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""
+prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""; prev_moved_at=""
 if [[ -r "$STATE_FILE" ]]; then
     prev_fingerprint="$(sed -n '1p' "$STATE_FILE")"
     prev_rung="$(sed -n '2p' "$STATE_FILE")"
     prev_hold_set_at="$(sed -n '3p' "$STATE_FILE")"
+    prev_moved_at="$(sed -n '4p' "$STATE_FILE")"
 fi
 
+# 2026-12-31: ladder on TIME SINCE PROGRESS, not hold age.
+#
+# Keyed on age_h, the ladder had two holes that between them produced near
+# total silence:
+#   (1) the first rung was 2h, so stopping work bought two hours of quiet;
+#   (2) worse, once a hold aged past the last threshold the rung STOPPED
+#       CHANGING, and `rung != prev_rung` is what breaks silence — so a hold
+#       worked on for a few hours and then abandoned pinged NEVER AGAIN.
+# The operator had to prompt manually three times in one night because of
+# this. Hold age is not the question; "has anything moved lately" is.
+now_epoch="$(date -u +%s)"
+moved_at="$now_epoch"
+if [[ -n "$prev_moved_at" && "$prev_fingerprint" == "$fingerprint" ]]; then
+    moved_at="$prev_moved_at"      # unchanged since last check — carry the clock
+fi
+idle_min=$(( (now_epoch - moved_at) / 60 ))
+
 rung=0
-for threshold in 2 8 24; do
-    [[ "$age_h" -ge "$threshold" ]] && rung=$threshold
+for threshold in 30 120 480 1440; do
+    (( idle_min >= threshold )) && rung=$threshold
 done
 
 notify_operator=0
@@ -208,24 +226,31 @@ elif [[ "$fingerprint" != "$prev_fingerprint" ]]; then
     # breaks silence, and a hold that is genuinely progressing re-earns its
     # quiet every time it moves.
     should_ping=0
-elif [[ "$rung" != "$prev_rung" ]]; then
-    # Age crossed 2h / 8h / 24h with NOTHING having moved. That is the signal.
+elif (( rung > ${prev_rung:-0} )); then
+    # Strictly INCREASING only. `!=` also fired when the ladder dropped back to
+    # 0, i.e. on progress — the exact nagging this design exists to avoid. In
+    # practice the "state MOVED" arm above catches real progress first, so that
+    # was unreachable, but a guard that depends on an earlier branch to stay
+    # correct is one refactor away from being wrong.
+    # Nothing has moved for 30m / 2h / 8h / 24h. That is the signal. 30m is the
+    # first rung on purpose: the timer runs every 20m, so an owner who stopped
+    # hears about it within ~30-50m instead of the old 2h floor.
     should_ping=1
-    [[ "$rung" -ge 24 ]] && notify_operator=1
+    (( rung >= 1440 )) && notify_operator=1
 fi
 
-printf '%s\n%s\n%s\n' "$fingerprint" "$rung" "$hold_set_at" > "$STATE_FILE" 2>/dev/null || true
+printf '%s\n%s\n%s\n%s\n' "$fingerprint" "$rung" "$hold_set_at" "$moved_at" > "$STATE_FILE" 2>/dev/null || true
 
 if [[ "$should_ping" -eq 0 ]]; then
     if [[ "$fingerprint" != "$prev_fingerprint" ]]; then
         echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — state MOVED since the last check, ladder reset, staying quiet"
     else
-        echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — unchanged, already escalated at rung ${prev_rung}h, staying quiet"
+        echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — unchanged, already escalated at rung ${prev_rung}m (idle ${idle_min}m), staying quiet"
     fi
     exit 1
 fi
 
-msg="**Kitchen is DIRTY and you own it.** hapi-kitchen-status exits ${rc} (${reason}). Hold age **${age_h}h**, unresolved conflicts **${remaining}**.
+msg="**Kitchen is DIRTY and you own it.** hapi-kitchen-status exits ${rc} (${reason}). Hold age **${age_h}h**, **no progress for ${idle_min}m**, unresolved conflicts **${remaining}**.
 
 \`\`\`
 ${status_line}
@@ -282,7 +307,7 @@ send_ping() {
 if command -v hapi-ping-peer >/dev/null 2>&1; then
     send_ping "$owner" "$msg" \
         || { echo "kitchen-watchdog: ping to $owner FAILED" >&2; exit 2; }
-    echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining rung=${rung}h — pinged $owner [$owner_src]"
+    echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining rung=${rung}m idle=${idle_min}m — pinged $owner [$owner_src]"
 
     # Owner-only forever is how 41 hours passes without a human smelling it.
     # At the 24h rung, escalate to the seat that reports to the operator.

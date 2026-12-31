@@ -2608,6 +2608,38 @@ layers:
   # read as this layer's fingerprint was simply the live tip's own value — it
   # matched both and discriminated neither.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-rethin
+  #
+  # USURPED 2026-12-30 — MIGRATION NUMBER ONLY. Not a drop. Operator rule: we
+  # drop a layer only when upstream has already landed it, or upstream shipped a
+  # competing version (then we YIELD and tell the operator AND the authoring
+  # session so they can capitulate or challenge). Otherwise WE ALWAYS INCLUDE.
+  #
+  # What collided: this layer numbers 42->43 (idx_messages_session_created_at,
+  # footer recovery) and 43->44 (sessions.last_notify_message_id, introduced by
+  # cd76bcdec). Upstream's 12-27 drain shipped a DIFFERENT 42->43 — `ALTER TABLE
+  # messages ADD COLUMN joined_turn`. Upstream owns the NUMBER; this layer keeps
+  # the FEATURE and must be re-cut above it.
+  #
+  # Fleet exposure, measured on the live 6.2 GB hub DB (not inferred):
+  #   user_version = 44, idx_messages_session_created_at PRESENT, joined_turn ABSENT
+  # The version-gated runner sees 44 >= 43 and skips upstream's migration forever,
+  # so hub code would read a column that never arrives.
+  #
+  # Already mitigated by tooling/meta: ensureJoinedTurnColumn() in
+  # hub/src/store/messages.ts, called from the tolerate-ahead block in
+  # hub/src/store/index.ts — same idempotent shape as the existing
+  # ensureMessageDeliveryStateColumn (which exists for the identical situation at
+  # user_version 28). Proven on a .backup copy of the live DB: column added in
+  # 19ms across 2,565,912 rows, second call a 0ms no-op, footer index and
+  # user_version untouched. That guard stays correct after the renumber lands.
+  #
+  # OWED BY THIS LAYER'S OWNER: re-cut with migrations renumbered above upstream's
+  # 43 (i.e. 43->44, 44->45) so it stops claiming 43. Notified: /sessions/c85ebc18
+  # (live successor holding the #2967 chip; the original authoring seat is a
+  # Cursor flavour and is out of contact until 2027-01-07).
+  #
+  # NOTE: the Variant-A prose above ("persists NOTHING — no column") is STALE.
+  # cd76bcdec added sessions.last_notify_message_id; this layer does persist.
   - branch: driver/2966-blocker-resolution
     sentinel: migrateFromV43ToV44
     sentinel_path: hub/src/store/index.ts
