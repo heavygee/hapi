@@ -1,0 +1,33 @@
+Restore upstream's dropStalePluginStatus() call in claudeLocalLauncher.
+
+Upstream #3185 ("show Claude Code plugin status lines") clears a remote
+process's plugin status when it hands over to the terminal — the terminal
+draws its own plugins' lines. The 12-27 absorb kept the IMPORT of
+dropStalePluginStatus but lost the CALL: the import sat in a conflicted
+hunk (so it was resolved deliberately) while the call sat in a region that
+merged cleanly to the fork's shape, which has no such line.
+
+Nothing flagged it. Typecheck is happy with an unused import, and the
+sentinel for this layer is elsewhere. It was caught only by upstream's own
+test, claudeLocalLauncher.test.ts "drops the plugin status lines of a
+remote process that handed over to the terminal", which seeds
+claudePluginStatus and asserts it is gone:
+
+  - expected { controlledByUser: true }
+  + received { controlledByUser: true, claudePluginStatus: { ci: "build 1" } }
+
+Verified: 23/23 in that file pass with this applied.
+Retire when the fork's claudeLocalLauncher head converges with upstream's.
+diff --git a/cli/src/claude/claudeLocalLauncher.ts b/cli/src/claude/claudeLocalLauncher.ts
+index 76482cd7d..5f974c4e8 100644
+--- a/cli/src/claude/claudeLocalLauncher.ts
++++ b/cli/src/claude/claudeLocalLauncher.ts
+@@ -32,6 +32,8 @@ function isInterruptMarker(message: RawJSONLines): boolean {
+ }
+ 
+ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
++    // The terminal draws the lines of its own plugins.
++    dropStalePluginStatus(session.client);
+     // Restore a missing transcript before the scanner seeds its cursor. Writing
+     // after start() would make the next scan forward reconstituted history as
+     // brand-new hub messages (no localId / no uuid dedupe on the socket path).
