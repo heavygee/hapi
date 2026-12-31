@@ -40,41 +40,40 @@
 #     preview limit, so all four rendered and the Expand control never appeared.
 #     Those cases are about the limit, not about unread.
 #
-# STILL FAILING, 1 of 114 — 'dismisses a result menu before closing the search
-# dialog on Escape', and specifically its SECOND half (the PROJECT GROUP menu
-# opened with Shift+F10, line ~1692). The session-row half passes.
+# The Escape failure is CLOSED, and it was one line.
 #
-# Ruled out, by measurement rather than reading:
-#   * the two onEscapeKeyDown deliveries are the test's two halves, 96ms apart
-#     — NOT one event dispatched twice, which is why a timeStamp guard and a
-#     microtask-scoped flag both did nothing. Both were reverted.
-#   * in the failing half the handler sees menuId=undefined: the menu is gone
-#     before it runs, event.target is the dialog DIV (not the menu), and the
-#     querySelector fallback finds nothing to re-prevent on.
-#   * ProjectGroupRow.tsx, SessionActionMenu.tsx, ui/dialog.tsx AND the
-#     onEscapeKeyDown handler itself are all BYTE-IDENTICAL to origin/main.
+# A fork-only component, ProjectGroupActionMenu (absent from upstream and from
+# fork main — it arrives via a layer), renders the project-group menu and never
+# carried `data-session-list-action-menu`. SessionActionMenu and ProjectGroupRow
+# both do. The search dialog's onEscapeKeyDown finds the open row menu by that
+# attribute to decide "the reader closed my menu, not me" — so a project-group
+# menu took the whole dialog down with it.
 #
-# So it is not markup, not the selector, not the handler. The mechanism, traced:
-# both menus dismiss through useAnchoredMenu, which registers a DOCUMENT keydown
-# that calls dismiss() on Escape and neither prevents nor stops the event. In the
-# project-group case that listener wins the race, React flushes the unmount
-# (Escape is a discrete event), and by the time the dialog layer delivers its
-# escapeKeyDown there is no menu left for onEscapeKeyDown to find — so it does
-# not preventDefault and Radix closes the dialog.
+# Four theories were tried and REVERTED before measuring the DOM, none left in
+# the tree: an event.timeStamp guard, a microtask-scoped flag, preventDefault
+# inside useAnchoredMenu (inert — Radix checks its own synthetic event), and a
+# cross-component "menu took Escape" flag. All of them were elaborate answers to
+# a question I had not yet asked, which was simply: what IS the open menu? One
+# probe printing its attributes ended it.
 #
-# Attempted and REVERTED, three times, none left in the tree:
-#   * guard on event.timeStamp — the two deliveries are the test's two halves,
-#     96ms apart, so there is nothing to match.
-#   * microtask-scoped flag — same reason.
-#   * event.preventDefault() in useAnchoredMenu's Escape handler. Correct in
-#     principle (an open menu owns Escape) but INERT here: Radix checks its own
-#     synthetic escapeKeyDown event, not the native keydown, so preventing the
-#     native one is invisible to it.
-#
-# What would actually work is letting SessionList's onEscapeKeyDown know a menu
-# was dismissed on THIS keypress — the two run in the same tick on the same
-# native event. That is a cross-component signal and deserves designing rather
-# than being smuggled in at the end of an absorb.
+# SessionList.machine-filter 14 fail -> 0 (114/114).
+diff --git a/web/src/components/ProjectGroupActionMenu.tsx b/web/src/components/ProjectGroupActionMenu.tsx
+index c6e5574bf..b74cdaec9 100644
+--- a/web/src/components/ProjectGroupActionMenu.tsx
++++ b/web/src/components/ProjectGroupActionMenu.tsx
+@@ -113,6 +113,12 @@ export function ProjectGroupActionMenu(props: ProjectGroupActionMenuProps) {
+                 id={resolvedMenuId}
+                 role="menu"
+                 aria-labelledby={headingId}
++                // Joins the contract SessionActionMenu and ProjectGroupRow already
++                // follow. The search dialog's onEscapeKeyDown finds the open row
++                // menu by this attribute so Escape dismisses the MENU and not the
++                // dialog behind it; this fork-only component never carried it, so
++                // a project-group menu took the whole dialog down with it.
++                data-session-list-action-menu={resolvedMenuId}
+                 className="flex flex-col gap-1"
+             >
+                 <button
 diff --git a/web/src/components/SessionList.issue-chip.test.tsx b/web/src/components/SessionList.issue-chip.test.tsx
 index 5b98cfe64..610bc9880 100644
 --- a/web/src/components/SessionList.issue-chip.test.tsx
