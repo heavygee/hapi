@@ -90,4 +90,34 @@ awaiting:
       preserve an operator's yolo session.
     adopted_in: heal 143 (syncengine spawn slots and yolo yield)
 
+  - id: search-recentre-cancelled-by-any-scroll
+    upstream_pr: null
+    upstream_note: "upstream ships a test asserting the opposite; it has no such rule"
+    fork_ref: "#143"
+    fork_behaviour: >
+      HappyThread cancelled a pending search/outline re-centre on ANY scroll
+      past a 1px epsilon that the component had not marked as its own
+      ("any non-programmatic scroll cancels remaining re-centers").
+    upstream_behaviour: >
+      Cancellation is carried solely by operator INPUT — keydown, pointerdown,
+      wheel, touchstart. A scroll with no input behind it does not cancel.
+    what_changes: >
+      A delayed settle scroll no longer drops an outline realignment the reader
+      never asked to leave. Operator scrolls still cancel: every one of them is
+      preceded by one of the four input handlers, each of which already cancels
+      in this fork — which is why the removed rule was redundant for real
+      operator intent and only ever fired uniquely on the no-input case.
+    recommendation: capitulate
+    recommendation_why: >
+      #143's stated intent is "delayed settle scrolls must not fight the
+      operator". The rule it shipped did the reverse: a settle scroll IS the
+      no-input case, so cancelling there threw away the realignment rather than
+      protecting it. Removing it keeps the intent and satisfies upstream's test.
+      Challenge if there is a real operator scroll path in this fork that fires
+      NO keydown/pointerdown/wheel/touchstart — I could not find one.
+    adopted_in: heal 159 (happythread outline realignment)
+    removed_with_it: >
+      searchTargetProgrammaticScrollRef and its mark/clear callbacks, which had
+      no remaining reader once the rule went — a write-only mechanism.
+
 settled: []
