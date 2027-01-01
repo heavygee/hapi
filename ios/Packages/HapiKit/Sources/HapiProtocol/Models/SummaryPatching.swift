@@ -128,6 +128,7 @@ public enum SummaryPatching {
             case .kimi: flavorSessionId = metadata.kimiSessionId
             case .copilot: flavorSessionId = metadata.copilotSessionId
             case .pi: flavorSessionId = metadata.piSessionId
+            case .grokbot: flavorSessionId = metadata.grokbotSessionId
             case .other: flavorSessionId = nil
             }
             let trimmed = flavorSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)

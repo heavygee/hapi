@@ -96,7 +96,7 @@ extension AgentFlavor {
         switch self {
         case .codex:
             return [.default, .readOnly, .safeYolo, .autoReview, .yolo]
-        case .gemini, .kimi, .copilot:
+        case .gemini, .kimi, .copilot, .grokbot:
             return [.default, .readOnly, .safeYolo, .yolo]
         case .grok:
             return [.default, .auto, .plan, .bypassPermissions]

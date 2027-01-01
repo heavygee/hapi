@@ -49,6 +49,7 @@ data class SessionMetadata(
     val piSessionId: String? = null,
     val dshSessionId: String? = null,
     val museaiSessionId: String? = null,
+    val grokbotSessionId: String? = null,
     /**
      * `metadata.codexRuntime` — an attached external Codex runtime. Only the
      * binding is modeled: it is part of the Codex dedup identity

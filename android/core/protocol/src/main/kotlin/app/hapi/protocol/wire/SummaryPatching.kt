@@ -127,6 +127,7 @@ object SummaryPatching {
                 "copilot" -> metadata.copilotSessionId
                 "pi" -> metadata.piSessionId
                 "museai" -> metadata.museaiSessionId
+                "grokbot" -> metadata.grokbotSessionId
                 else -> null
             }
             return flavorSessionId?.trim()?.takeIf { it.isNotEmpty() }
