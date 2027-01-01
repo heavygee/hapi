@@ -1,0 +1,74 @@
+# A 766ms startup probe was silently dropping child-exit reports.
+#
+# The absorb added `await identifyGrokAliases()` at runner start, ahead of the
+# connect. Upstream's placement is deliberate -- "the availability RPC only
+# reads this result, so have it before the first one" -- and assumes a cheap
+# call. It is not cheap: it RESOLVES every grok alias on PATH and EXECUTES the
+# ones it finds (isUnifiedGrokCli). Measured on this box: 766ms, resolving
+# normally, no hang and no throw.
+#
+# Everything after it is pushed back by that much, including
+#
+#   reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice)
+#
+# and the call site is `reportChildExitToHub?.(notice)` -- optional-chained, so
+# while it is still null every unexpected child death is discarded in silence.
+# That is what broke run.intentionalStop's "reports a reused pid unexpected
+# exit after a stop that returned already_gone": the exit fired inside the
+# window and nothing was reported.
+#
+# Proven by controlled A/B, not inferred: the pre-absorb tip passes 3/3;
+# the composed tip fails; removing ONLY this await makes it pass 3/3 again.
+#
+# The fix starts the probe before the connect and awaits it after, so it
+# overlaps the connect rather than gating it. Upstream's ordering guarantee is
+# preserved where it matters -- the result is settled before the ready banner,
+# which is stronger than upstream's own version, where connect() is not awaited
+# at all.
+#
+# Side benefit worth naming: hubReadyAt is now written ~766ms earlier. That is
+# the exact margin heal 165 exists to survive -- resolveSessionMachine goes
+# blind while a runner is alive without hubReadyAt -- so this widens a gap that
+# was measured at ~300ms.
+#
+# Not moving the assignment above the connect instead: reportSessionChildExited
+# already returns early when there is no socket, so an earlier assignment would
+# drop those notices just as quietly, one line further up.
+#
+# Verified at this context: run.intentionalStop 3/3, full CLI suite 7980 pass.
+# Three unrelated files failed that full run and each passes in isolation
+# (claudeLocalLauncher 23/23, modeGate 5/5, kimiWireLocator 6/6); they vary
+# run-to-run on an unchanged tree, which is the known concurrency flake class,
+# not this change.
+#
+# Cut against the post-heal composed tip 3fde5bf1d.
+diff --git a/cli/src/runner/run.ts b/cli/src/runner/run.ts
+index 50c05fe66..54f3be851 100644
+--- a/cli/src/runner/run.ts
++++ b/cli/src/runner/run.ts
+@@ -2112,8 +2112,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}):
+       requestShutdown: () => requestShutdown('hapi-app')
+     });
+ 
+-    // The availability RPC only reads this result, so have it before the first one.
+-    await identifyGrokAliases();
++    // Started here, awaited below, so it overlaps the connect instead of
++    // gating it. This probe EXECUTES every resolved grok alias (~750ms on this
++    // box) and nothing the connect needs depends on it. Awaiting it HERE --
++    // upstream's placement, which assumes a cheap call -- pushed hubReadyAt
++    // and the reportChildExitToHub assignment that far later, and
++    // `reportChildExitToHub?.(notice)` silently DROPS child exits while it is
++    // still null. That is what broke run.intentionalStop's reused-pid case.
++    const grokAliasesReady = identifyGrokAliases().catch(() => { });
+     // hubReadyAt means RPCs are acknowledged, not merely that the socket
+     // connected. Handoff overlap retries registration (#288).
+     await apiMachine.connectUntilRpcReady()
+@@ -2121,6 +2127,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}):
+     writeRunnerState(fileState)
+     // Route unexpected child exits to the hub on the same machine socket.
+     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
++    // Settled before the ready banner: the availability RPC only reads it.
++    await grokAliasesReady;
+     scheduleCursorModelsPrewarm();
+ 
+     // Visible startup banner. Use console.log so it always appears on stdout,
