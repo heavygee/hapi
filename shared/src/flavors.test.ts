@@ -72,7 +72,7 @@ describe('flavor registry', () => {
 
     test('museai is creatable so spawn-peer can launch it as a first-class flavor', () => {
         expect(CREATABLE_AGENT_FLAVORS).toContain('museai')
-        expect([...getLaunchPermissionModesForFlavor('museai')]).toEqual([
+        expect([...getLaunchablePermissionModesForFlavor('museai')]).toEqual([
             'default', 'read-only', 'safe-yolo', 'yolo'
         ])
     })
@@ -186,7 +186,11 @@ describe('launch permission catalog', () => {
             for (const mode of launchable) {
                 expect(getPermissionModesForFlavor(flavor)).toContain(mode)
             }
-            if (flavor === 'agy' || flavor === 'dsh') continue
+            // codex narrows too: 'safe-yolo' is fork-only (ledger A1) and stays
+            // selectable on an EXISTING codex session while being kept out of
+            // the NEW-session catalogue. The narrowing is declared here, where
+            // this test already provides for it, rather than weakened away.
+            if (flavor === 'agy' || flavor === 'dsh' || flavor === 'codex') continue
             expect(launchable).toEqual([...getPermissionModesForFlavor(flavor)])
         }
         // DSH's spawn presets are launcher-only; nothing is offered, so nothing
