@@ -69,7 +69,14 @@ describe('portable branch lifecycle', () => {
         try {
             const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined, workspace: 'current' })
             expect(result.type).toBe('success')
-            expect(spawned[19]).toBe(false)
+            // Index by the FORK's spawnSession signature: museaiMode sits at 19
+            // and approvedNewDirectoryCreation at 20. This assertion used to
+            // read 19, which is main's layout (no museaiMode) -- so it passed
+            // while `false` was landing in museaiMode and
+            // approvedNewDirectoryCreation stayed undefined (= approved),
+            // leaving the very guard this test names inert.
+            expect(spawned[19]).toBeUndefined()
+            expect(spawned[20]).toBe(false)
         } finally { engine.stop() }
     })
     it('reports a deleted source workspace instead of a directory approval prompt', async () => {

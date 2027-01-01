@@ -8784,12 +8784,21 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
         }
 
         const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        // Fork: never downgrade a stored `yolo` to an explicit `default`.
-        const storedPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
-            ? metadataPermissionMode
-            : opts?.permissionMode
-                ?? session.permissionMode
-                ?? metadataPermissionMode
+        // YIELDED 2026-12-31 (config/open-yields.yaml,
+        // id: yolo-not-overridden-by-explicit-default; operator capitulated).
+        // The fork used to refuse to downgrade a stored `yolo` to an explicit
+        // `default` on resume:
+        //
+        //   metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+        //       ? metadataPermissionMode
+        //       : ...
+        //
+        // Upstream ships the opposite rule and the opposite test: an explicit
+        // argument wins. The direction is a permission DOWNGRADE, so it fails
+        // safe. Restore the branch above to challenge.
+        const storedPermissionMode = opts?.permissionMode
+            ?? session.permissionMode
+            ?? metadataPermissionMode
         // Upstream #3044: only offer a mode the flavour actually advertises.
         const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
         const resumedStartingMode =
