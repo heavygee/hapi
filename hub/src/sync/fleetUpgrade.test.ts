@@ -1,7 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { Store } from '../store'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { TransientArtifactBuildError } from '../upgrade/cliArtifact'
 import {
     resetFleetUpgradePolicyForTests,
@@ -14,7 +14,8 @@ import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
 function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
     registry.register(
         { id: `sock-${machineId}` } as never,
-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
+        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
+        () => true,
     )
 }
 

@@ -92,7 +92,7 @@ function setup(fromCache = false) {
     const queryClient = createQueryClient()
     const app = () => <QueryClientProvider client={queryClient}><I18nProvider><App /></I18nProvider></QueryClientProvider>
     const renderChat = (agentState: Session['agentState'], pendingRequestId?: string) => (
-        <SessionChat
+        <SessionChat sendSettlement={null}
             api={shell.api as unknown as ApiClient}
             session={{ id: 'session-1', active: true, agentState } as Session}
             messages={messages}

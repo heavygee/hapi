@@ -371,6 +371,7 @@ function renderThread(initial: Partial<ThreadProps> = {}) {
                     session={{ metadata: {} } as Session}
                     sessionId="window-paging-session"
                     metadata={null}
+                    tailRevision={0}
                     disabled={false}
                     onRefresh={vi.fn()}
                     isSyncingTail={false}

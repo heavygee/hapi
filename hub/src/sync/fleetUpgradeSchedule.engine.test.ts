@@ -5,7 +5,7 @@
 import { describe, expect, it, beforeEach, afterEach, mock } from 'bun:test'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { Store } from '../store'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
 import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
 import {
@@ -29,7 +29,8 @@ import { join } from 'node:path'
 function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
     registry.register(
         { id: `sock-${machineId}` } as never,
-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
+        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
+        () => true,
     )
 }
 

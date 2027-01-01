@@ -14,12 +14,13 @@ import type {
 import type { ProvenanceMessageScanOptions } from '@hapi/protocol/provenanceMessageAudit'
 import type { Machine, Session } from './syncEngine'
 import type { StoredMachine } from '../store/types'
+import type { RpcScope } from '../socket/rpcRegistry'
 
 type BuildProvenanceDiagnosticsInput = {
     sessions: Session[]
     machines: Machine[]
     getStoredMachine: (machineId: string) => StoredMachine | null
-    hasLiveRpcHandler: (method: string) => boolean
+    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
     unverifiedPeerMessages?: UnverifiedPeerMessageRow[]
     messageScan?: ProvenanceMessageScanMeta | null
     now?: () => number
@@ -39,11 +40,11 @@ function numberOrNull(value: unknown): number | null {
 
 function buildSessionRow(
     session: Session,
-    hasLiveRpcHandler: (method: string) => boolean
+    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
 ): SessionProvenanceRow {
     const meta = metadataRecord(session.metadata)
     const lifecycleState = stringOrNull(meta?.lifecycleState)
-    const hasKillSessionRpc = hasLiveRpcHandler(`${session.id}:${RPC_METHODS.KillSession}`)
+    const hasKillSessionRpc = hasLiveRpcHandler('session', session.id, RPC_METHODS.KillSession)
     const issues: ProvenanceIssueCode[] = []
 
     if (session.active && !hasKillSessionRpc) {
@@ -69,9 +70,9 @@ function buildSessionRow(
 function buildMachineRow(
     machine: Machine,
     stored: StoredMachine | null,
-    hasLiveRpcHandler: (method: string) => boolean
+    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
 ): MachineProvenanceRow {
-    const hasSpawnRpc = hasLiveRpcHandler(`${machine.id}:${RPC_METHODS.SpawnHappySession}`)
+    const hasSpawnRpc = hasLiveRpcHandler('machine', machine.id, RPC_METHODS.SpawnHappySession)
     const hasRunnerProof = Boolean(stored?.runnerProofHash)
     const capabilitySkew = isMachineCapabilitySkewed(machine.metadata?.capabilities)
     const cliBinaryStale = cliBinaryUpdatedOnDisk(machine.metadata)

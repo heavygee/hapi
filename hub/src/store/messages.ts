@@ -2336,3 +2336,23 @@ export function ensureMessageDeliveryStateColumn(db: Database): void {
         db.exec("ALTER TABLE messages ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
     }
 }
+
+/**
+ * Same defence for joined_turn. Fleet DBs reached user_version 44 under the
+ * #2967 layer's numbering, so upstream's version-gated 42->43 ADD COLUMN is
+ * skipped forever and those DBs would never get the column -- every message
+ * insert names joined_turn, so it is not optional. Idempotent, and a no-op
+ * once the renumber lands.
+ *
+ * Left behind by an earlier absorb: store/index.ts already called AND imported
+ * this, with a comment explaining why it is needed, but the function existed
+ * in neither parent, so the hub did not compile. Writing it is the repair;
+ * deleting the call would have left live fleet DBs without the column.
+ */
+export function ensureJoinedTurnColumn(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (cols.length === 0) return
+    if (!cols.some((col) => col.name === 'joined_turn')) {
+        db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
+    }
+}

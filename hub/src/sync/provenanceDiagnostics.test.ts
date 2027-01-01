@@ -76,7 +76,7 @@ describe('buildProvenanceDiagnostics', () => {
                 activeAt: 1,
                 seq: 1,
             }),
-            hasLiveRpcHandler: (method) => method === `machine-1:${RPC_METHODS.SpawnHappySession}`,
+            hasLiveRpcHandler: (scope, targetId, method) => scope === 'machine' && targetId === 'machine-1' && method === RPC_METHODS.SpawnHappySession,
             now: () => 100,
         })
 
@@ -90,7 +90,7 @@ describe('buildProvenanceDiagnostics', () => {
             sessions: [makeSession()],
             machines: [],
             getStoredMachine: () => null,
-            hasLiveRpcHandler: (method) => method === `session-1:${RPC_METHODS.KillSession}`,
+            hasLiveRpcHandler: (scope, targetId, method) => scope === 'session' && targetId === 'session-1' && method === RPC_METHODS.KillSession,
             now: () => 100,
         })
 

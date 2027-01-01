@@ -8,7 +8,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
 import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type {
     AgyModelSummary,
     AttachmentMetadata,

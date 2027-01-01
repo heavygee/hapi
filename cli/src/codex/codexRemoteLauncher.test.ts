@@ -1254,7 +1254,11 @@ function createSessionStub(
         if (isolateMessages) {
             queue.pushIsolated(message, mode);
         } else if (index === 0 && messages.length > 1) {
-            queue.pushIsolateAndClear(message, mode);
+            // #3128 (capitulated 2026-12-31): upstream removed
+            // pushIsolateAndClear because /compact and /clear emptied the queue
+            // before enqueueing themselves. Only the isolate mattered here --
+            // this helper is still filling the queue, so the clear was a no-op.
+            queue.pushIsolated(message, mode);
         } else {
             queue.push(message, mode);
         }

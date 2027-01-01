@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import type { Machine } from '@hapi/protocol/types'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { EventPublisher } from './eventPublisher'
 import { MachineCache } from './machineCache'
 import { Store } from '../store'
@@ -31,7 +31,8 @@ describe('MachineCache live capabilities', () => {
 
         registry.register(
             { id: 'sock-1' } as never,
-            `Teemo:${MACHINE_CAPABILITIES.CursorChatStoreStatus}`,
+            rpcKey('machine', 'Teemo', MACHINE_CAPABILITIES.CursorChatStoreStatus),
+            () => true,
         )
 
         const machine = cache.getMachine('Teemo') as Machine
@@ -58,7 +59,8 @@ describe('MachineCache live capabilities', () => {
 
         registry.register(
             { id: 'sock-1' } as never,
-            `cold:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
+            rpcKey('machine', 'cold', MACHINE_CAPABILITIES.RunnerSelfUpgrade),
+            () => true,
         )
 
         const refreshed = cache.refreshMachine('cold')

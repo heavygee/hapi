@@ -48,7 +48,7 @@ it('cycles DSH reasoning effort from the value applied to the session', async ()
             id: 'dsh-session', active: true, thinking: false, modelReasoningEffort: effort,
             metadata: { flavor: 'dsh', path: '/work', host: 'test' },
         } as Session
-        return <SessionChat
+        return <SessionChat sendSettlement={null}
             {...cachedTailFirstFrameProps}
             api={api}
             session={session}
@@ -127,7 +127,7 @@ it.each([false, true])('focuses a refreshed question and preserves its draft whe
     const loadMessageContext = vi.fn(async () => false)
     const chat = (requestId?: string, current = session, checkingSession = false) => (
         <QueryClientProvider client={client}>
-            <I18nProvider><ToastProvider><SessionChat
+            <I18nProvider><ToastProvider><SessionChat sendSettlement={null}
                 {...cachedTailFirstFrameProps}
                 api={api} session={current} checkingSession={checkingSession}
                 messages={messages} messagesWarning={null} hasMoreMessages={false}

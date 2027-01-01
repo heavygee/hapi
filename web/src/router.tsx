@@ -1854,8 +1854,15 @@ function SessionPage() {
     // Must stay above the `if (!session)` early return below: declaring it
     // after that branch changes the hook count once session data resolves.
     const handleLoadNewerMessages = useCallback(async (
-        resolvePreserveMessageId?: () => string | null
+        // This absorb widened the prop to accept a plain id or null as well as
+        // a resolver. useMessages.loadNewer still takes a resolver only, so
+        // normalise here rather than narrowing the prop back and dropping the
+        // new call shapes on the floor.
+        preserveMessageId?: string | (() => string | null | undefined) | null
     ): Promise<boolean> => {
+        const resolvePreserveMessageId = typeof preserveMessageId === 'function'
+            ? () => preserveMessageId() ?? null
+            : () => preserveMessageId ?? null
         const outcome = await loadNewerMessages(resolvePreserveMessageId)
         return outcome.kind !== 'stopped'
     }, [loadNewerMessages])

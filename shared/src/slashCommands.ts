@@ -104,6 +104,12 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
     ],
+    // Fork-only flavor, absent from main's AGENT_FLAVORS. This absorb brought
+    // main's `satisfies Record<AgentFlavor, ...>`, which our side did not have,
+    // and that is what surfaced the missing key. Empty is not a placeholder: it
+    // is the exact prior behaviour, since getBuiltinSlashCommands fell through
+    // to `?? []` while the key was absent.
+    museai: [],
 } as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
 
 // metadata.flavor is a free-form string, so an unknown agent can reach this.

@@ -78,7 +78,7 @@ function shell(session: Session): ReactNode {
             <AppContextProvider value={{ api, token: 'test', baseUrl: '' }}>
                 <I18nProvider>
                     <ToastProvider>
-                        <SessionChat
+                        <SessionChat sendSettlement={null}
                         api={api}
                         session={session}
                         messages={[]}
