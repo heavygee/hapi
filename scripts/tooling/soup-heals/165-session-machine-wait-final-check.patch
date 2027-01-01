@@ -1,0 +1,62 @@
+# The absorb's two CLI regressions were both timing/contract, not logic.
+#
+# resolveSessionMachine polls the hub for the machine, but skips that lookup
+# entirely while `registrationInProgress` is true — i.e. while a runner it just
+# started is alive without `hubReadyAt`. Measured on the composed tip, the
+# runner's POST /machines SUCCEEDS mid-wait (hub readback HIT) and the loop then
+# never looks again, so it throws "Machine <id> is not registered" about a
+# machine that IS registered. Probe, composed tip:
+#
+#   ...365920 POST id=72533f92 stored=72533f92 readback=HIT   <- registered
+#   ...365994 LOOP alive=true ready=false inProgress=true left=307   <- no GET
+#   ...366237 LOOP alive=true ready=false inProgress=true left=64    <- no GET
+#   -> deadline throw
+#
+# The same probe on the pre-absorb tip shows why it used to pass rather than any
+# difference in this code (it is byte-identical in both tips): there the runner
+# wrote hubReadyAt at left=277ms and the next poll resumed GETting. The margin
+# under VITEST's 1s budget was always ~300ms; this absorb's slower runner
+# startup crossed it.
+#
+# So the durable fix is not a bigger budget (SESSION_MACHINE_WAIT_MS also drives
+# isLegacyLiveRunner, so raising it changes legacy-runner semantics too): it is
+# to ask once more before declaring the machine absent. A false "not registered"
+# about live state is wrong at any budget.
+#
+# Corrects two earlier readings of mine on heavygee/hapi#434 — "the parent stops
+# polling at the POST" (an stderr-interleaving artifact) and "a read-after-write
+# gap in the machine store" (the store is fine; the GETs that missed ran BEFORE
+# the POST).
+#
+# Cut against the composed tip (4f2d46715).
+diff --git a/cli/src/agent/sessionFactory.ts b/cli/src/agent/sessionFactory.ts
+index 8599b2a93..0b48edbaa 100644
+--- a/cli/src/agent/sessionFactory.ts
++++ b/cli/src/agent/sessionFactory.ts
+@@ -527,6 +527,26 @@ async function resolveSessionMachine(
+         }
+         await delayMachineWait(200, signal)
+     }
++    // registrationInProgress suppresses the lookup above, so a runner that
++    // registered the machine but has not yet written hubReadyAt leaves the loop
++    // blind for its last polls. Ask once more before declaring it unregistered:
++    // the machine is frequently already there, and "not registered" would be a
++    // false report about live state.
++    try {
++        const existing = await api.getMachine(machineId)
++        if (existing) {
++            const tag = (await readSettings())?.machineTag?.trim()
++            if (tag) {
++                await api.confirmMachineTag(machineId, tag)
++            }
++            return existing.id
++        }
++    } catch (error) {
++        throwIfMachineWaitAborted(signal)
++        if (!isTransientMachineLookup(error)) {
++            throw error
++        }
++    }
+     throw new Error(
+         `Machine ${machineId} is not registered on the hub. `
+         + 'Start the runner so it can bind runnerProof, then retry.'
