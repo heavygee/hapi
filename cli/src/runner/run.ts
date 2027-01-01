@@ -2119,7 +2119,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // and the reportChildExitToHub assignment that far later, and
     // `reportChildExitToHub?.(notice)` silently DROPS child exits while it is
     // still null. That is what broke run.intentionalStop's reused-pid case.
-    const grokAliasesReady = identifyGrokAliases().catch(() => { });
+    // Detached on purpose. It must not gate startup (see below), and awaiting
+    // it AFTER the assignments leaves a continuation that can still be pending
+    // at teardown -- under full-suite load that stranded a second
+    // process.exit() sentinel rejection and failed the runner with every test
+    // passing. Upstream does not await its own connect() either, so the
+    // availability RPC already races this; ~766ms settles long before one.
+    void identifyGrokAliases().catch(() => { });
     // hubReadyAt means RPCs are acknowledged, not merely that the socket
     // connected. Handoff overlap retries registration (#288).
     await apiMachine.connectUntilRpcReady()
@@ -2127,8 +2133,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     writeRunnerState(fileState)
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
-    // Settled before the ready banner: the availability RPC only reads it.
-    await grokAliasesReady;
+
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,
