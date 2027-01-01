@@ -21,7 +21,9 @@ describe('forward history load scroll anchoring', () => {
             source.indexOf(').finally(() => { loadingNewerRef.current = false })')
         )
 
-        expect(forwardBranch).toContain('captureScrollAnchor')
+        // Upstream wrapped captureScrollAnchor as capturePagingAnchor, which adds
+        // group/reasoning fallbacks; paging must use the wrapper.
+        expect(forwardBranch).toContain('capturePagingAnchor')
         expect(forwardBranch).toContain('pendingForwardAnchorRef.current =')
         // Apply-time resolver — not a request-time string snapshot (#360 P2).
         expect(forwardBranch).toContain('() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)')
@@ -35,7 +37,7 @@ describe('forward history load scroll anchoring', () => {
 
         // Restoring the start-of-request anchor would drag a user who scrolled
         // away back to where they were.
-        expect(scrollHandler).toContain('pendingForwardAnchorRef.current = captureScrollAnchor(viewport)')
+        expect(scrollHandler).toContain('pendingForwardAnchorRef.current = capturePagingAnchor(viewport)')
     })
 
     it('restores that anchor once the loaded history version renders', () => {

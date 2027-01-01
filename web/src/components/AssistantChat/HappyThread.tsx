@@ -1699,8 +1699,12 @@ export function HappyThread(props: {
                 if (hasMoreNewerRef.current && !loadingNewerRef.current && onLoadNewerRef.current) {
                     loadingNewerRef.current = true
                     const forwardViewport = viewportRef.current
+                    // capturePagingAnchor, not captureScrollAnchor: upstream wraps
+                    // the latter with group/reasoning fallbacks for exactly this
+                    // paging case. The absorb left the scroll handler below on the
+                    // wrapper and this branch on the raw helper.
                     const forwardAnchor = forwardViewport
-                        ? captureScrollAnchor(forwardViewport)
+                        ? capturePagingAnchor(forwardViewport)
                         : null
                     pendingForwardAnchorRef.current = forwardAnchor
                     // Resolve the anchor at apply time — the reader can keep

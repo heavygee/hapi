@@ -77,6 +77,22 @@ export default function SettingsChatPage() {
         retry: false,
     })
 
+    // Restored 2026-12-31: the hub and shared sides of followUpDefault came
+    // through the absorb, but the web mutation and its control did not — a
+    // half-landed feature with no way to set it.
+    const followUpMutation = useMutation({
+        mutationFn: async (followUpDefault: 'queue' | 'steer') => {
+            if (!api) throw new Error('API unavailable')
+            return await api.updateHubSettings({ followUpDefault })
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.hubSettings, data)
+        },
+        onError: async () => {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
+        },
+    })
+
     const autoBridgeMutation = useMutation({
         mutationFn: async (enabled: boolean) => {
             if (!api) throw new Error('API unavailable')
@@ -103,6 +119,22 @@ export default function SettingsChatPage() {
                     options={getComposerEnterBehaviorOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setComposerEnterBehavior}
                 />
+                {isOwner && hubSettingsQuery.data ? (
+                    <SettingsChoiceGroup
+                        label={t('settings.chat.followUpDefault')}
+                        description={followUpMutation.error instanceof Error
+                            ? followUpMutation.error.message
+                            : t('settings.chat.followUpDefault.desc')}
+                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'queue'}
+                        options={[
+                            { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
+                            { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
+                        ]}
+                        onChange={(value) => {
+                            if (!followUpMutation.isPending) followUpMutation.mutate(value)
+                        }}
+                    />
+                ) : null}
                 <ComposerToolbarLayoutControl />
             </SettingsSection>
             <SettingsSection title={t('settings.chat.tools')}>

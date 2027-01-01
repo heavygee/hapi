@@ -213,9 +213,9 @@ describe('UserMessage historical fork affordance', () => {
     it('forks with or without a last message that nothing answered', async () => {
         const onForkConversation = vi.fn(async () => {})
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={{ id: null }} unansweredLast onForkConversation={onForkConversation} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         const last = within((await screen.findByText('Fixture user message 3'))
             .closest<HTMLElement>('[data-hapi-message-role="user"]')!)
@@ -229,9 +229,9 @@ describe('UserMessage historical fork affordance', () => {
 
     it('offers no fork before an unanswered last message that has no history point', async () => {
         render(
-            <I18nProvider>
+            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
                 <Harness boundaryProbe={{ id: null }} unansweredLast metadataOverrides={{ conversationHistoryPoints: {} }} />
-            </I18nProvider>,
+            </I18nProvider></QueryClientProvider>,
         )
         await screen.findByText('Fixture user message 3')
         expect(screen.queryByTestId('message-fork-before')).toBeNull()
