@@ -2,7 +2,7 @@ import type { Machine, MachinePatch } from '@hapi/protocol/types'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { MachineHealthSchema, MachineMetadataSchema, RunnerStateSchema } from '@hapi/protocol/schemas'
 import type { Store } from '../store'
-import type { RpcRegistry } from '../socket/rpcRegistry'
+import { rpcKey, type RpcRegistry } from '../socket/rpcRegistry'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 
@@ -231,7 +231,9 @@ export class MachineCache {
         if (!this.rpcRegistry) {
             return false
         }
-        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
+        // Upstream #3093 scoped the registry keys; the fork's capability probes
+        // still built the pre-scope `<id>:<method>` string, which can never match.
+        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
     }
 
     /** Overlay live RPC registrations onto advertised metadata capabilities for API/SSE consumers. */
@@ -241,7 +243,7 @@ export class MachineCache {
         }
         const advertised = machine.metadata.capabilities ?? []
         const live = CURRENT_MACHINE_CAPABILITIES.filter((cap) => (
-            this.rpcRegistry!.hasMethod(`${machine.id}:${cap}`)
+            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, cap))
         ))
         if (live.length === 0) {
             return machine
