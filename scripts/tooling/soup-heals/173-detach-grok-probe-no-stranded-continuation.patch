@@ -1,0 +1,60 @@
+# Finishes heal 171: the grok probe is now fully detached, not awaited later.
+#
+# 171 moved `await identifyGrokAliases()` off the startup critical path by
+# starting it before the connect and awaiting it after the assignments. The
+# bug it fixed stayed fixed, but the trailing await left a continuation that
+# can still be pending when the runner tears down. Under full-suite load that
+# stranded a SECOND process.exit() sentinel rejection:
+#
+#   Unhandled Rejection
+#   Error: runner stopped after control handlers captured
+#     at src/runner/run.intentionalStop.test.ts:121
+#
+# run.intentionalStop mocks process.exit to THROW that sentinel and its
+# afterAll consumes exactly one rejection via
+# `await expect(runnerPromise).rejects.toBe(captured)`. A second throw from a
+# later async path has no consumer, so vitest reports an unhandled error and
+# the runner exits 1 -- with every single test passing. The remat read that as
+# "tests failed" and rolled back a good tip.
+#
+# Controlled, not inferred: at the serving tip the full CLI suite reproduces
+# `Errors 1 error` with the Unhandled Rejection; with the trailing await
+# removed the same suite on the same box reports no Errors line at all, and
+# run.intentionalStop passes. In isolation it never reproduces either way --
+# this is load-dependent, which is why the isolated 3/3 in 171 did not catch it.
+#
+# Detaching is safe for the reason 171 already established: upstream does not
+# await its own connect() either, so the availability RPC already races this
+# probe, and ~766ms settles long before any such RPC arrives. Nothing in the
+# connect path reads the result.
+#
+# Cut against the serving composed tip f9c8d3f12.
+diff --git a/cli/src/runner/run.ts b/cli/src/runner/run.ts
+index 54f3be851..f3d61c566 100644
+--- a/cli/src/runner/run.ts
++++ b/cli/src/runner/run.ts
+@@ -2119,7 +2119,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}):
+     // and the reportChildExitToHub assignment that far later, and
+     // `reportChildExitToHub?.(notice)` silently DROPS child exits while it is
+     // still null. That is what broke run.intentionalStop's reused-pid case.
+-    const grokAliasesReady = identifyGrokAliases().catch(() => { });
++    // Detached on purpose. It must not gate startup (see below), and awaiting
++    // it AFTER the assignments leaves a continuation that can still be pending
++    // at teardown -- under full-suite load that stranded a second
++    // process.exit() sentinel rejection and failed the runner with every test
++    // passing. Upstream does not await its own connect() either, so the
++    // availability RPC already races this; ~766ms settles long before one.
++    void identifyGrokAliases().catch(() => { });
+     // hubReadyAt means RPCs are acknowledged, not merely that the socket
+     // connected. Handoff overlap retries registration (#288).
+     await apiMachine.connectUntilRpcReady()
+@@ -2127,8 +2133,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}):
+     writeRunnerState(fileState)
+     // Route unexpected child exits to the hub on the same machine socket.
+     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
+-    // Settled before the ready banner: the availability RPC only reads it.
+-    await grokAliasesReady;
++
+     scheduleCursorModelsPrewarm();
+ 
+     // Visible startup banner. Use console.log so it always appears on stdout,

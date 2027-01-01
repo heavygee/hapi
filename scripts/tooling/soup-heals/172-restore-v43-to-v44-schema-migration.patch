@@ -1,0 +1,84 @@
+# FLEET OUTAGE. The absorb dropped the fork's v43->v44 schema migration, and
+# the hub refused to start against every existing fleet database.
+#
+#   error: SQLite schema version mismatch for /var/lib/hapi/hapi.db.
+#          Expected 43, found 44. This build does not run compatibility
+#          migrations.
+#
+# hapi-hub-oos.service crash-looped in `activating` and :3006 refused
+# connections from the moment the remat restarted it.
+#
+# The pre-absorb tip carries BOTH
+#
+#   export const SCHEMA_VERSION: number = 44
+#   43: () => this.migrateFromV43ToV44(),          // sessions.last_notify_message_id
+#
+# and the composed tip had lost both: SCHEMA_VERSION came back as 43 and the
+# migration method was gone entirely. A clean merge, no markers, nothing in any
+# suite -- every hub test passes at 43 because the tests build their own DBs.
+# Only a REAL database, already at 44, can see this.
+#
+# Not cosmetic and not just a version number: sessionCache.ts still reads
+# `lastNotifyMessageId`, and store/types.ts still declares it. So the column is
+# load-bearing for live code while the only migration that creates it had been
+# deleted -- a fresh DB at 43 would also have been wrong, just silently.
+#
+# Restores the constant, the `43:` step, and migrateFromV43ToV44 verbatim from
+# 1d9fe18d7, including its rollback note (SQLite cannot DROP COLUMN portably).
+#
+# Deliberately NOT fixed with HAPI_STORE_ALLOW_NEWER_SCHEMA=1, which the error
+# path offers: that flag's own message says newer columns and tables are
+# INVISIBLE to the build, so it would have started the hub while hiding exactly
+# the column sessionCache reads. Service restored by being right, not by
+# silencing the guard that caught it.
+#
+# This is the third member of the same class in this absorb, after
+# ensureJoinedTurnColumn (heal 168) and the rpcKey scoping (168) -- merge drops
+# something with no conflict and no failing test, and only a live system
+# notices. Worth a dedicated schema-version check in the remat gate: compare
+# composed SCHEMA_VERSION against the live DB's user_version BEFORE promoting.
+#
+# Verified at this context: typecheck clean across five packages, hub suite
+# 4278 pass / 0 fail.
+#
+# Cut against the promoted composed tip f9c8d3f12.
+diff --git a/hub/src/store/index.ts b/hub/src/store/index.ts
+index c3a6042c5..fec93e5c4 100644
+--- a/hub/src/store/index.ts
++++ b/hub/src/store/index.ts
+@@ -85,7 +85,7 @@ export {
+     WorkGraphValidationError
+ } from './workGraph'
+ 
+-export const SCHEMA_VERSION: number = 43
++export const SCHEMA_VERSION: number = 44
+ const REQUIRED_TABLES = [
+     'sessions',
+     'machines',
+@@ -569,6 +569,7 @@ export class Store {
+             40: () => this.migrateFromV40ToV41(),
+             41: () => this.migrateFromV41ToV42(),
+             42: () => this.migrateFromV42ToV43(),
++            43: () => this.migrateFromV43ToV44(),
+         }
+ 
+         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
+@@ -1812,6 +1813,18 @@ export class Store {
+         }
+     }
+ 
++    /**
++     * Same `created_at` plus a clipped note is not identity; the message id is.
++     * Rollback: SQLite cannot DROP COLUMN portably; recreate from v43 instead.
++     */
++    private migrateFromV43ToV44(): void {
++        const columns = this.getSessionColumnNames()
++        if (columns.size === 0) return
++        if (!columns.has('last_notify_message_id')) {
++            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_message_id TEXT')
++        }
++    }
++
+     private getSessionColumnNames(): Set<string> {
+         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+         return new Set(rows.map((row) => row.name))
