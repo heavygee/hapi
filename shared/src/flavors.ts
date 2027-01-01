@@ -418,7 +418,12 @@ const codex = defineFlavor({
     // taking its traits table wholesale dropped it; 'autoReview' is upstream's
     // addition and is kept.
     permissionModes: ['default', 'read-only', 'safe-yolo', 'autoReview', 'yolo'],
-    launchPermissionModes: null,
+    // The comment above says safe-yolo is "filtered out for NEW ones by
+    // getLaunchPermissionModesForFlavor" — but with `null` here the trait
+    // builder falls back to permissionModes, so the filtering never happened
+    // and NEW codex sessions were offered safe-yolo anyway. Spelling the launch
+    // catalogue out implements the decision this fork already documented.
+    launchPermissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
     decisionToolNamePrefix: 'Codex',
     ownPermissionFormState: false,
     migratesYoloToggle: true,
