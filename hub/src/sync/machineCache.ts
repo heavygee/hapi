@@ -233,7 +233,11 @@ export class MachineCache {
         }
         // Upstream #3093 scoped the registry keys; the fork's capability probes
         // still built the pre-scope `<id>:<method>` string, which can never match.
-        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
+        // The CLI registers `${scopePrefix}:${method}` (RpcHandlerManager
+        // .getPrefixedMethod), and the hub stores THAT string as rpcKey's method
+        // component. Probing with the bare capability can never match — it is
+        // how fleet auto-upgrade died with `upgrade_unavailable`.
+        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, `${machineId}:${method}`))
     }
 
     /** Overlay live RPC registrations onto advertised metadata capabilities for API/SSE consumers. */
@@ -243,7 +247,7 @@ export class MachineCache {
         }
         const advertised = machine.metadata.capabilities ?? []
         const live = CURRENT_MACHINE_CAPABILITIES.filter((cap) => (
-            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, cap))
+            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, `${machine.id}:${cap}`))
         ))
         if (live.length === 0) {
             return machine

@@ -29,7 +29,7 @@ import { join } from 'node:path'
 function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
     registry.register(
         { id: `sock-${machineId}` } as never,
-        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
+        rpcKey('machine', machineId, `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`),
         () => true,
     )
 }

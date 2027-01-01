@@ -1063,7 +1063,8 @@ export class RpcGateway {
      * as dead rather than failing loudly.
      */
     hasLiveHandler(scope: RpcScope, targetId: string, method: string): boolean {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, method))
+        // Same prefixed-method convention as rpcCall's call sites below.
+        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, `${targetId}:${method}`))
         if (!socketId) {
             return false
         }

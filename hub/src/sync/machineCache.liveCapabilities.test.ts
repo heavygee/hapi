@@ -31,7 +31,7 @@ describe('MachineCache live capabilities', () => {
 
         registry.register(
             { id: 'sock-1' } as never,
-            rpcKey('machine', 'Teemo', MACHINE_CAPABILITIES.CursorChatStoreStatus),
+            rpcKey('machine', 'Teemo', `Teemo:${MACHINE_CAPABILITIES.CursorChatStoreStatus}`),
             () => true,
         )
 
@@ -59,7 +59,7 @@ describe('MachineCache live capabilities', () => {
 
         registry.register(
             { id: 'sock-1' } as never,
-            rpcKey('machine', 'cold', MACHINE_CAPABILITIES.RunnerSelfUpgrade),
+            rpcKey('machine', 'cold', `cold:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`),
             () => true,
         )
 
