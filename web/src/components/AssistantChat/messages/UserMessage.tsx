@@ -216,7 +216,22 @@ export function HappyUserMessage() {
                                 />
                             </div>
                         ) : null}
-                        {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {collapsible ? (
+                            <>
+                                {/* A search match or a link reached with the keyboard opens the preview, so neither stays hidden. */}
+                                <div data-hapi-collapsible="true" className={expanded ? undefined : 'max-h-60 overflow-hidden has-[[data-hapi-source-search-match],:focus-visible]:max-h-none'}>
+                                    <UserBubbleContent text={visibleText} />
+                                </div>
+                                <button
+                                    type="button"
+                                    aria-expanded={expanded}
+                                    onClick={() => setExpanded((value) => !value)}
+                                    className="mt-1 text-xs underline underline-offset-2"
+                                >
+                                    {t(expanded ? 'chat.longMessage.showLess' : 'chat.longMessage.showMore')}
+                                </button>
+                            </>
+                        ) : hasText ? <UserBubbleContent text={visibleText} /> : null}
                         {/* importedReference was computed above and never rendered: a
                             branched message's carried-over context got sliced off the
                             visible text and then discarded, so the reader saw only the
