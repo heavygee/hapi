@@ -1,0 +1,145 @@
+# FLEET AUTO-UPGRADE IS REFUSING ITSELF. My heal 168 probed the RPC registry
+# with the wrong key shape, so every live-capability check read as absent.
+#
+#   [fleet-upgrade] scheduled auto attempt {
+#     message: "Runner advertises self-upgrade but the RPC is not registered on
+#               the live socket; restart the runner (or wait for keepalive
+#               re-register) then retry"
+#     code: "upgrade_unavailable"
+#
+# The scheduler was firing correctly the whole time. It was being told, falsely,
+# that no runner has a live self-upgrade RPC — so `proxmox` and `personal-win`
+# sat on the pre-absorb tip with an Upgrade button the operator had to press,
+# for something that is supposed to be automatic.
+#
+# THE KEY SHAPE
+#
+# The CLI registers its PREFIXED method (RpcHandlerManager.getPrefixedMethod):
+#
+#   payload = { method: `${scopePrefix}:${method}` }     // e.g. "<machineId>:runner-self-upgrade"
+#
+# and the hub stores that whole string as rpcKey's method component:
+#
+#   rpcRegistry.register(socket, rpcKey('machine', machineId, method), …)
+#
+# rpcGateway agrees with this at its own call sites:
+#
+#   this.rpcCall('machine', machineId, `${machineId}:${method}`, …)   // line ~1055
+#
+# but heal 168 converted machineCache's two probes and hasLiveHandler to the
+# BARE capability:
+#
+#   rpcKey('machine', machineId, cap)          // never matches the stored key
+#
+# Before the absorb both sides used the same flat `${machineId}:${cap}` string,
+# so it matched. #3093 scoped the key and I scoped the probe with it — but
+# dropped the prefix that is still part of the method component. Right idea,
+# wrong component.
+#
+# Note the blast radius is exactly the probes: gateway RPC CALLS were always
+# fine, because they pass the prefixed form. That is why sessions worked
+# normally and only capability detection — self-upgrade, workspace access,
+# cursor chat-store, provenance — silently read false.
+#
+# TESTS
+#
+# The four existing tests registered with the bare capability, which no real
+# CLI ever sends, so they agreed with the broken probe and passed throughout.
+# Re-pointed at the prefixed form so they model the live protocol. That is the
+# actual lesson here: a test that mirrors the implementation's assumption
+# instead of the wire format cannot catch this class — it is the same shape as
+# heal 169's branchConversation test asserting its own positional bug.
+#
+# Verified: typecheck clean across five packages, hub suite 4279 pass. The one
+# failure (cliArtifact "invalidates the stats gate when same-size content is
+# rewritten") passes 28/28 in isolation — known load flake, untouched by this.
+#
+# Cut against the serving composed tip 12fc53889.
+diff --git a/hub/src/sync/fleetUpgrade.test.ts b/hub/src/sync/fleetUpgrade.test.ts
+index 84117b04d..1d23cc673 100644
+--- a/hub/src/sync/fleetUpgrade.test.ts
++++ b/hub/src/sync/fleetUpgrade.test.ts
+@@ -14,7 +14,7 @@ import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        rpcKey('machine', machineId, `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`),
+         () => true,
+     )
+ }
+diff --git a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
+index 8e7c0fbd6..4444f4618 100644
+--- a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
++++ b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
+@@ -29,7 +29,7 @@ import { join } from 'node:path'
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        rpcKey('machine', machineId, `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`),
+         () => true,
+     )
+ }
+diff --git a/hub/src/sync/machineCache.liveCapabilities.test.ts b/hub/src/sync/machineCache.liveCapabilities.test.ts
+index 5fba8a80e..24ab99b72 100644
+--- a/hub/src/sync/machineCache.liveCapabilities.test.ts
++++ b/hub/src/sync/machineCache.liveCapabilities.test.ts
+@@ -31,7 +31,7 @@ describe('MachineCache live capabilities', () => {
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            rpcKey('machine', 'Teemo', MACHINE_CAPABILITIES.CursorChatStoreStatus),
++            rpcKey('machine', 'Teemo', `Teemo:${MACHINE_CAPABILITIES.CursorChatStoreStatus}`),
+             () => true,
+         )
+ 
+@@ -59,7 +59,7 @@ describe('MachineCache live capabilities', () => {
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            rpcKey('machine', 'cold', MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++            rpcKey('machine', 'cold', `cold:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`),
+             () => true,
+         )
+ 
+diff --git a/hub/src/sync/machineCache.ts b/hub/src/sync/machineCache.ts
+index 8f49e122d..3e6576427 100644
+--- a/hub/src/sync/machineCache.ts
++++ b/hub/src/sync/machineCache.ts
+@@ -233,7 +233,11 @@ export class MachineCache {
+         }
+         // Upstream #3093 scoped the registry keys; the fork's capability probes
+         // still built the pre-scope `<id>:<method>` string, which can never match.
+-        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
++        // The CLI registers `${scopePrefix}:${method}` (RpcHandlerManager
++        // .getPrefixedMethod), and the hub stores THAT string as rpcKey's method
++        // component. Probing with the bare capability can never match — it is
++        // how fleet auto-upgrade died with `upgrade_unavailable`.
++        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, `${machineId}:${method}`))
+     }
+ 
+     /** Overlay live RPC registrations onto advertised metadata capabilities for API/SSE consumers. */
+@@ -243,7 +247,7 @@ export class MachineCache {
+         }
+         const advertised = machine.metadata.capabilities ?? []
+         const live = CURRENT_MACHINE_CAPABILITIES.filter((cap) => (
+-            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, cap))
++            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, `${machine.id}:${cap}`))
+         ))
+         if (live.length === 0) {
+             return machine
+diff --git a/hub/src/sync/rpcGateway.ts b/hub/src/sync/rpcGateway.ts
+index 56d43f964..467d6688b 100644
+--- a/hub/src/sync/rpcGateway.ts
++++ b/hub/src/sync/rpcGateway.ts
+@@ -1063,7 +1063,8 @@ export class RpcGateway {
+      * as dead rather than failing loudly.
+      */
+     hasLiveHandler(scope: RpcScope, targetId: string, method: string): boolean {
+-        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, method))
++        // Same prefixed-method convention as rpcCall's call sites below.
++        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, `${targetId}:${method}`))
+         if (!socketId) {
+             return false
+         }
