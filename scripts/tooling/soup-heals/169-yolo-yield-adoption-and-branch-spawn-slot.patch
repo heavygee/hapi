@@ -1,0 +1,88 @@
+# The absorb's last two hub test failures. Both were mine.
+#
+# 1. YOLO YIELD WAS NEVER ACTUALLY IMPLEMENTED.
+#
+# config/open-yields.yaml records id: yolo-not-overridden-by-explicit-default
+# as `disposition: capitulate`, decided by the operator on 2026-12-31, with
+# `adopted_in: heal 161`. THERE IS NO HEAL 161 -- it does not exist on main and
+# never ran. So the register claimed an adoption that had not happened, and the
+# composed tip still carried the fork guard:
+#
+#   metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+#       ? metadataPermissionMode
+#       : ...
+#
+# which is why upstream's "lets an explicit default resume option override
+# persisted Codex yolo" failed on every remat. The guard is removed here and
+# the removed branch is quoted at the site so a challenge can restore it. The
+# fork's opposite test is already absent from the tree -- checked, not assumed.
+#
+# 2. branchConversation asserted the POSITIONAL BUG it was named after.
+#
+# The test read `expect(spawned[19]).toBe(false)`. Index 19 is main's layout,
+# where approvedNewDirectoryCreation is the 20th argument. The fork's
+# spawnSession has museaiMode at 19 and approvedNewDirectoryCreation at 20, so
+# that assertion passed while `false` landed in museaiMode and
+# approvedNewDirectoryCreation stayed undefined (= approved) -- leaving the
+# "never recreate a missing source workspace" guard the test is named for
+# completely inert. The call was fixed in the merge; this re-indexes the test
+# to the fork's signature and now pins BOTH slots, so the next positional
+# drift fails loudly instead of silently re-arming the bug.
+#
+# Verified at this context: full hub suite 4278 pass / 0 fail.
+#
+# Cut against the post-heal composed tip 451df845b (the WIP HEAD of the run
+# whose verify produced these two failures) -- NOT the merge commit. See
+# heal 168's header for why that distinction matters.
+diff --git a/hub/src/sync/branchConversation.test.ts b/hub/src/sync/branchConversation.test.ts
+index 09493caf6..35472dac7 100644
+--- a/hub/src/sync/branchConversation.test.ts
++++ b/hub/src/sync/branchConversation.test.ts
+@@ -69,7 +69,14 @@ describe('portable branch lifecycle', () => {
+         try {
+             const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined, workspace: 'current' })
+             expect(result.type).toBe('success')
+-            expect(spawned[19]).toBe(false)
++            // Index by the FORK's spawnSession signature: museaiMode sits at 19
++            // and approvedNewDirectoryCreation at 20. This assertion used to
++            // read 19, which is main's layout (no museaiMode) -- so it passed
++            // while `false` was landing in museaiMode and
++            // approvedNewDirectoryCreation stayed undefined (= approved),
++            // leaving the very guard this test names inert.
++            expect(spawned[19]).toBeUndefined()
++            expect(spawned[20]).toBe(false)
+         } finally { engine.stop() }
+     })
+     it('reports a deleted source workspace instead of a directory approval prompt', async () => {
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index a50f14b17..0acd1ecc3 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -8784,12 +8784,21 @@ recordSessionActivity(sessionId: string, updatedAt: number): void {
+         }
+ 
+         const metadataPermissionMode = session.metadata?.preferredPermissionMode
+-        // Fork: never downgrade a stored `yolo` to an explicit `default`.
+-        const storedPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+-            ? metadataPermissionMode
+-            : opts?.permissionMode
+-                ?? session.permissionMode
+-                ?? metadataPermissionMode
++        // YIELDED 2026-12-31 (config/open-yields.yaml,
++        // id: yolo-not-overridden-by-explicit-default; operator capitulated).
++        // The fork used to refuse to downgrade a stored `yolo` to an explicit
++        // `default` on resume:
++        //
++        //   metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
++        //       ? metadataPermissionMode
++        //       : ...
++        //
++        // Upstream ships the opposite rule and the opposite test: an explicit
++        // argument wins. The direction is a permission DOWNGRADE, so it fails
++        // safe. Restore the branch above to challenge.
++        const storedPermissionMode = opts?.permissionMode
++            ?? session.permissionMode
++            ?? metadataPermissionMode
+         // Upstream #3044: only offer a mode the flavour actually advertises.
+         const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
+         const resumedStartingMode =

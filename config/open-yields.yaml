@@ -100,8 +100,13 @@ settled:
       Upstream's rule is the less surprising one (an explicit argument wins) and
       it fails safe. Challenge only if resume-with-default is being relied on to
       preserve an operator's yolo session.
-    adopted_in: heal 161 (cut against the composed tip; heal 143's context
-      no longer exists once the layers rewrite syncEngine)
+    adopted_in: heal 169 (syncengine yolo guard removed, quoted at the site)
+    adoption_correction: >
+      This field previously read "heal 161". No such heal ever existed -- not
+      on main, never applied in any remat -- so the capitulation the operator
+      approved on 2026-12-31 was NOT in the soup, and upstream's test kept
+      failing the remat verify until 2027-01-01. Recording an adoption is not
+      the same as making one; check the heal exists before writing this field.
     fork_test_removed: >
       hub/src/sync/sessionModel.test.ts "does not let stale default resume
       option override persisted Codex yolo" — the direct opposite of upstream's
