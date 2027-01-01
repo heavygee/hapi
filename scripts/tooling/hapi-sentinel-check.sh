@@ -553,7 +553,13 @@ fi
 
 # Walk the manifest line by line, same shape as parse-driver-manifest.mjs, so a
 # sentinel always binds to the branch entry directly above it.
-declared=0; missing=0; checked=0; queued=0; current=""; sentinels=(); spath=""
+declared=0; missing=0; checked=0; queued=0; stuck=0; current=""; sentinels=(); spath=""
+# Stuck-clock for queued layers: "not composed YET" is a claim about time,
+# so it gets one. See check_one() for why (grokbot, 3 days invisible).
+QUEUED_STATE="${HAPI_SENTINEL_QUEUED_STATE:-$HOME/.hapi/sentinel-queued.tsv}"
+QUEUED_STUCK_DAYS="${HAPI_SENTINEL_STUCK_DAYS:-3}"
+mkdir -p "$(dirname "$QUEUED_STATE")" 2>/dev/null || true
+touch "$QUEUED_STATE" 2>/dev/null || true
 
 # One layer may declare MANY sentinels. The operator's standing rule (2026-11-11)
 # is that everything the manifest claims to keep on the soup gets one, so a
@@ -636,10 +642,48 @@ check_one() {
             echo "         composed tip rather than the new one, and ask the owner to hold the branch" >&2
             echo "         still during a remat." >&2
         else
-            say "queued   $layer  ($sym not expected yet — branch is not an ancestor of HEAD)"
+            # STUCK vs QUEUED (added 2027-01-01). There is a THIRD state that
+            # layer_is_ancestor cannot see, and (a) swallowed it for three days:
+            #   (c) the layer is enrolled and CANNOT compose — rejected by a gate
+            #       before any merge is attempted, on every single remat.
+            # driver/grokbot-acp-flavor was 44 files against the 40-file
+            # tip-forward cap. The remat logged one ERROR line at line 141 of a
+            # 5,000-line log, exited 0, and this sweep reported it as "queued
+            # (not yet composed)" — which reads as fine. Enrolled 2026-12-29,
+            # found 2027-01-01 only because the operator asked about an
+            # unrelated warning.
+            #
+            # Ageing it out catches every cause of stuckness, not just the
+            # fatness gate: conflicts, a deleted branch, a typo'd branch name.
+            # "Not composed YET" is a claim about time, so give it a clock.
+            local first_seen now age_days
+            now="$(date +%s)"
+            first_seen="$(awk -F'\t' -v k="$layer" '$1==k{print $2; exit}' "$QUEUED_STATE" 2>/dev/null || true)"
+            if [[ -z "$first_seen" ]]; then
+                printf '%s\t%s\n' "$layer" "$now" >> "$QUEUED_STATE"
+                first_seen="$now"
+            fi
+            age_days=$(( (now - first_seen) / 86400 ))
+            if (( age_days >= QUEUED_STUCK_DAYS )); then
+                echo "STUCK    $layer" >&2
+                echo "         queued for ${age_days}d (threshold ${QUEUED_STUCK_DAYS}d) — this is not 'not yet'," >&2
+                echo "         it is 'never'. The layer is enrolled in the manifest and has failed to" >&2
+                echo "         compose on every remat since it was first seen." >&2
+                echo "         Check the remat log for a pre-merge rejection (most often:" >&2
+                echo "         'layer tip is too fat for tip-forward absorb'), then re-thin, split," >&2
+                echo "         or retire the manifest entry. Clear with: rm $QUEUED_STATE" >&2
+                stuck=$((stuck+1))
+            else
+                say "queued   $layer  ($sym not expected yet — branch is not an ancestor of HEAD, ${age_days}d)"
+            fi
             queued=$((queued+1))
             return
         fi
+    fi
+    # Progressed out of the queue — drop any stale stuck-clock entry.
+    if [[ -s "$QUEUED_STATE" ]] && grep -q "^${layer}	" "$QUEUED_STATE" 2>/dev/null; then
+        grep -v "^${layer}	" "$QUEUED_STATE" > "${QUEUED_STATE}.tmp" 2>/dev/null || true
+        mv -f "${QUEUED_STATE}.tmp" "$QUEUED_STATE" 2>/dev/null || true
     fi
     checked=$((checked+1))
     if [[ -n "$path" ]]; then
@@ -700,7 +744,13 @@ flush_sentinels
 
 total_layers="$(grep -c '^[[:space:]]*-[[:space:]]*branch:' "$MANIFEST" || echo 0)"
 say ""
-say "sentinels: $checked checked, $missing missing, $queued queued (not yet composed), $((total_layers - declared)) of $total_layers layers undeclared"
+say "sentinels: $checked checked, $missing missing, $queued queued (not yet composed), $stuck STUCK, $((total_layers - declared)) of $total_layers layers undeclared"
+if (( stuck > 0 )); then
+    echo "" >&2
+    echo "WARNING: $stuck layer(s) have been queued past ${QUEUED_STUCK_DAYS}d and are not composing." >&2
+    echo "         A manifest entry that never composes is a feature the estate believes it" >&2
+    echo "         has and does not. Treat as enrolled-but-absent, not as pending." >&2
+fi
 
 # --require-declared: ENFORCE the declaration rule, not just report the gap.
 #
