@@ -107,3 +107,66 @@ describe('rpc-register namespace access', () => {
         expect(await readMachine(machineId)).toBe('socket-new')
     })
 })
+
+/**
+ * Regression guard for the absorb that dropped this (#288 vs upstream #3093).
+ *
+ * RpcHandlerManager emits `rpc-register` WITH a socket.io ack callback and
+ * rejects with "RPC handlers not acknowledged within 30000ms" when it never
+ * fires. The runner's connectUntilRpcReady() is gated on that promise, so a
+ * hub that registers the method correctly but never acks makes every runner
+ * exit 1 after 30s and crash-loop under systemd — which is exactly what
+ * happened on prometheus-automation for ~2h (125 restarts).
+ *
+ * Nothing else catches it: registration itself still works, every hub test
+ * passed, and the failure only exists against a real CLI socket. These two
+ * assert the ACK, not the registration.
+ */
+describe('rpc-register acknowledgement (#288)', () => {
+    let store: Store
+
+    beforeEach(() => { store = new Store(':memory:') })
+    afterEach(() => store.close())
+
+    const connectAckable = (namespace: string, auth: { sessionId?: string; machineId?: string }) => {
+        const handlers = new Map<string, (data: unknown, ack?: (r: { registered: boolean }) => void) => void>()
+        const registry = new RpcRegistry()
+        const sockets = new Map<string, unknown>()
+        const io = { of: () => ({ sockets }) } as unknown as Server
+        const socket = {
+            id: 'socket-ack',
+            data: { namespace },
+            handshake: { auth },
+            on: (event: string, handler: (data: unknown, ack?: (r: { registered: boolean }) => void) => void) => handlers.set(event, handler),
+            join: () => { },
+            emit: () => { },
+            timeout: () => ({ emitWithAck: async () => JSON.stringify({ success: true, content: 'socket-ack' }) })
+        }
+        sockets.set('socket-ack', socket)
+        registerCliHandlers(socket as unknown as CliSocketWithData, {
+            io, store, rpcRegistry: registry, terminalRegistry: {} as never
+        } as unknown as Parameters<typeof registerCliHandlers>[1])
+        return (data: unknown, ack?: (r: { registered: boolean }) => void) => handlers.get('rpc-register')?.(data, ack)
+    }
+
+    it('acks a machine registration so connectUntilRpcReady can resolve', () => {
+        store.machines.getOrCreateMachine('machine-ack', null, null, 'a')
+        const register = connectAckable('a', { machineId: 'machine-ack' })
+
+        let response: { registered: boolean } | undefined
+        register({ method: 'workspace-read-file' }, (r) => { response = r })
+
+        // The ack must FIRE — a silent hub is the crash-loop.
+        expect(response).toBeDefined()
+        expect(response?.registered).toBe(true)
+    })
+
+    it('still acks when the payload is rejected, rather than going silent', () => {
+        const register = connectAckable('a', { machineId: 'machine-ack' })
+
+        let response: { registered: boolean } | undefined
+        register({ notAMethod: true }, (r) => { response = r })
+
+        expect(response).toEqual({ registered: false })
+    })
+})
