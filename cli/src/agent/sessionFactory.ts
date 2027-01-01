@@ -528,6 +528,26 @@ async function resolveSessionMachine(
         }
         await delayMachineWait(200, signal)
     }
+    // registrationInProgress suppresses the lookup above, so a runner that
+    // registered the machine but has not yet written hubReadyAt leaves the loop
+    // blind for its last polls. Ask once more before declaring it unregistered:
+    // the machine is frequently already there, and "not registered" would be a
+    // false report about live state.
+    try {
+        const existing = await api.getMachine(machineId)
+        if (existing) {
+            const tag = (await readSettings())?.machineTag?.trim()
+            if (tag) {
+                await api.confirmMachineTag(machineId, tag)
+            }
+            return existing.id
+        }
+    } catch (error) {
+        throwIfMachineWaitAborted(signal)
+        if (!isTransientMachineLookup(error)) {
+            throw error
+        }
+    }
     throw new Error(
         `Machine ${machineId} is not registered on the hub. `
         + 'Start the runner so it can bind runnerProof, then retry.'
