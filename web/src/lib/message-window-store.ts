@@ -1766,15 +1766,21 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
 
 function startTailSync(sessionId: string, controller: TailSyncController): Promise<void> {
     const runningPrefersLatest = getState(sessionId).preferLatestOnActivation
+    // The absorb dropped these three lines, so runningPendingRecovery was only
+    // ever assigned `false` and the guard that reads it downstream could never
+    // fire — a catch-up that briefly returned to the tail left a gap behind.
+    const runningPendingRecovery = getState(sessionId).pendingGapRecovery
     const running = runTailSync(controller.api, sessionId)
     controller.running = running
     controller.runningPrefersLatest = runningPrefersLatest
+    controller.runningPendingRecovery = runningPendingRecovery
     const finish = () => {
         if (tailSyncControllers.get(sessionId) !== controller || controller.running !== running) {
             return
         }
         controller.running = null
         controller.runningPrefersLatest = false
+        controller.runningPendingRecovery = false
         if (!controller.trailingRequested) {
             return
         }
@@ -2460,7 +2466,12 @@ export async function fetchNewerMessages(
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep
             // the window longer rather than moving them.
-            const preserveMessageId = options.resolvePreserveMessageId?.() ?? null
+            // The `?? options.preserveMessageId` arm was dropped by the absorb,
+            // which left the string form declared in the options type above but
+            // silently ignored — callers passing it got no anchor at all.
+            const preserveMessageId = options.resolvePreserveMessageId?.()
+                ?? options.preserveMessageId
+                ?? null
             const anchorIndex = preserveMessageId
                 ? merged.findIndex((message) => (
                     message.id === preserveMessageId

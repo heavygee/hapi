@@ -6815,8 +6815,16 @@ describe('live events while a page request is in flight', () => {
         ...(steered ? { steered: true } : {})
     })
     const textOf = (message: DecryptedMessage | undefined): unknown => {
-        const content = message?.content as { content?: { text?: unknown } } | undefined
-        return content?.content?.text
+        // Upstream's fixture is { type: 'text', text }; this fork's
+        // makeAgentMessage builds { type: 'codex', data: { message } } — changed
+        // by an earlier absorb repair (1aa165b1f), not a product decision, and
+        // plenty of fork tests read that shape now. Accept either, so an
+        // upstream assertion about WHICH row won is not defeated by HOW the
+        // fixture spells its text.
+        const content = message?.content as {
+            content?: { text?: unknown; data?: { message?: unknown } }
+        } | undefined
+        return content?.content?.text ?? content?.content?.data?.message
     }
     const heldIds = (id: string) => getMessageWindowState(id).messages.map((message) => message.id)
 
