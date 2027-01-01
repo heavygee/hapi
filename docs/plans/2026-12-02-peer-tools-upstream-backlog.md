@@ -1,7 +1,34 @@
 # Peer tools upstream backlog (orchestration)
 
-**Orchestrator session:** [Peer tools upstream backlog](/sessions/6384e438-bae4-4e31-b45c-00202e6b85d7)
+**Orchestrator session:** [upstream peer-tools backlog](/sessions/254b73e7-1521-4298-9892-6ac2e05c2063) (Claude)
+**Superseded orchestrator:** [Peer tools upstream backlog](/sessions/6384e438-bae4-4e31-b45c-00202e6b85d7) — Cursor, archived 2027-01-01.
 **Parent:** [tooling/meta bot](/sessions/cbd1073e-4fd3-4f4a-bff8-cf9ba97bca6d) (durable `ee885f68-b756-4498-8fdb-f824e7f02053`)
+
+**Why it stalled (2027-01-01, diagnosed on restart — TWO stacked failures, not one):**
+
+1. **Silent worktree drift.** `worktrees/upstream-peer-tools-backlog` sat checked
+   out on an unrelated branch, `feat/citation-steer-optional-tools`, for a full
+   month from 2026-12-02 — with an unpushed commit on it. That commit's content
+   was verified a duplicate of work already landed as PR #2737, so nothing was
+   lost, but the backlog's own branch
+   (`chore/upstream-peer-tools-backlog`) had not been touched since.
+2. **Cursor quota wall.** The seat then hit "Upgrade your plan to continue" and
+   could not run at all.
+
+The drift came FIRST. The quota wall is what made the stall visible, which is
+why it read as "stalled on a technical blocker" — it wasn't. Recorded plainly
+rather than dressed up: the honest cause is a month of lost attention on a
+worktree nobody checked, and nothing in the estate reports "this worktree is
+parked on a branch unrelated to its remit".
+
+Restarted on operator instruction 2027-01-01, with `hapi-layer-cost`
+(`scripts/tooling/hapi-layer-cost.sh`) now attaching a number to the argument
+below: `startHappyServer.ts` + its test rank **#3 and #4 of 111 diverged files,
+4704 of 31722 total fork rent (~15%)**. The ranking was not chosen to flatter
+this backlog — it fell out of the measurement and vindicated the target.
+
+**Completion test is not a merged PR link:** re-run `hapi-layer-cost` and
+confirm the number moved. If it did not, the divergence was not removed.
 **Model:** copy [Attention umbrella](/sessions/c89dc806-274d-4194-b61a-d64c0a69f12d) — triage → plan → per-item peers → dogfood → daily sweep → prepare-only. No six-PR spray.
 
 ## Why (operator argument)
