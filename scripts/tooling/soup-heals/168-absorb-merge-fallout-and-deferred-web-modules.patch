@@ -1,62 +1,53 @@
-# Tip-forward absorb: merge fallout that rerere CANNOT carry.
+# Tip-forward absorb: merge fallout + deferred web modules.
 #
-# The remat resets driver/integration-wip on every run, and rerere replays only
-# CONFLICTED hunks. This absorb's repairs are mostly in cleanly-merged regions,
-# so they evaporated with the WIP once already (merge 5a1429159, rolled back
-# when the web build failed). They live here instead.
+# CUT AGAINST THE POST-HEAL COMPOSED TIP (bd39d7892), NOT the merge commit.
+# The first version of this heal was cut against the raw post-merge tree and
+# was silently skipped every run ("apply -3 failed; tip-forward does not
+# heal_fail"), because heals 1..167 rewrite these same files before this one
+# runs. A heal's context is the composed tip, and a heal that misses it fails
+# SILENTLY rather than stopping the remat.
 #
-# Also carried here because rerere cannot record them at all: the two
-# delete/modify (DU) conflicts on web/src/lib/chatShortcuts.ts and
-# SessionChat.shortcuts.test.tsx. A DU has no recordable text resolution, so
-# those must be re-decided by hand on every single remat unless banked.
+# Banked here rather than left in the merge because the remat resets the WIP
+# on every run and rerere replays only CONFLICTED hunks. These repairs sit in
+# cleanly-merged regions, so they evaporated with the WIP twice already.
 #
-# WHAT IS IN HERE
-#
-# 1. Deferred web modules restored (the grouping-deferral block is over: the
-#    absorb brought the consumers in). Enumerated against origin/main rather
-#    than discovered one failed build at a time -- the web build died on
-#    ToolCard/codexPatch, a DYNAMIC import that typecheck cannot see, so
-#    "typecheck is clean" proved nothing about it. Sweeping web/src for
-#    main-present/tip-absent files found six more, including
-#    routes/settings/shortcuts.tsx, which is production code and would have
-#    been the next failure.
+# 1. Deferred web modules restored -- the grouping-deferral block is over, the
+#    absorb brought the consumers in. Enumerated by SWEEPING origin/main for
+#    main-present/tip-absent paths under web/src, not found one failed build
+#    at a time: the build died on ToolCard/codexPatch, a DYNAMIC import that
+#    typecheck cannot see, and the sweep found nine more including
+#    routes/settings/shortcuts.tsx, which is production code.
 #
 # 2. hub/src/store/messages.ts: ensureJoinedTurnColumn WRITTEN. store/index.ts
 #    already called and imported it, with a comment explaining that fleet DBs
 #    reached user_version 44 so upstream's version-gated 42->43 ADD COLUMN is
-#    skipped forever -- but the function existed in NEITHER parent. Deleting
+#    skipped forever -- but the function existed in NEITHER parent. Dropping
 #    the call would have left live fleet DBs without a column that every
 #    message insert names.
 #
-# 3. hub/src/sync/machineCache.ts: both hasMethod probes still built flat
-#    `${id}:${method}` keys after #3093 scoped the registry, so every live
-#    capability read as absent. This is heal 140's repair, lost the same way.
+# 3. provenanceDiagnostics (+test): the fork-only hasLiveRpcHandler threaded
+#    with scope+targetId. #3093 scoped the registry keys, so the old flat
+#    `${id}:${method}` string could never match -- it would have reported
+#    every handler as dead rather than failing loudly.
 #
-# 4. rpcGateway's fork-only hasLiveHandler is adapted to scope+targetId in the
-#    merge itself; the provenanceDiagnostics callers and their tests follow
-#    here.
+# 4. rpcRegistry.test.ts rewritten to the CAPITULATED #3093 semantics
+#    (last-write-wins, scoped keys), keeping fork-only hasMethod coverage;
+#    fleetUpgrade / machineCache tests moved to the 3-arg register + rpcKey;
+#    codexRemoteLauncher.test.ts -> pushIsolated (#3128, also capitulated).
 #
-# 5. rpcRegistry.test.ts rewritten to the CAPITULATED #3093 semantics
-#    (last-write-wins, scoped keys), keeping fork-only hasMethod coverage.
-#    codexRemoteLauncher.test.ts: pushIsolateAndClear -> pushIsolated (#3128,
-#    also capitulated; the clear was a no-op at that call site).
+# 5. shared/src/slashCommands.ts: museai key, demanded by upstream's new
+#    `satisfies Record<AgentFlavor, ...>`. Empty array is the exact prior
+#    behaviour (getBuiltinSlashCommands fell through to `?? []`), not a stub.
 #
-# 6. shared/src/slashCommands.ts: museai key. Upstream's
-#    `satisfies Record<AgentFlavor, ...>` arrived and our side had no such
-#    constraint, which is what surfaced the gap. Empty array is the exact
-#    prior behaviour, not a placeholder.
+# 6. Fork tests given props that became required (sendSettlement,
+#    tailRevision) and SessionStatusPanel's two new fixture fields;
+#    SessionChat re-imports apiErrorMessage; router.tsx's
+#    handleLoadNewerMessages widened to the widened prop rather than narrowing
+#    the prop back and dropping the new call shapes.
 #
-# 7. Fork tests given props that became required (sendSettlement,
-#    tailRevision) and the SessionStatusPanel fixture's two new fields;
-#    router.tsx's handleLoadNewerMessages widened to the widened prop rather
-#    than narrowing the prop back and dropping the new call shapes.
-#
-# Verified at this context: typecheck clean across five packages AND
-# `bun run build` in web/ succeeds -- the check that actually catches #1.
-#
-# Cut against the post-merge tree (1d9fe18d7 + origin/main 35cf4860c). Every
-# layer in the manifest was already an ancestor of the tip-forward WIP on the
-# last run, so that tree is the composed tip.
+# VERIFIED AT THIS CONTEXT: typecheck clean across five packages AND
+# `bun run build` in web/ succeeds. The build is the check that matters here
+# -- typecheck was clean while the dynamic import was still missing.
 diff --git a/cli/src/codex/codexRemoteLauncher.test.ts b/cli/src/codex/codexRemoteLauncher.test.ts
 index e67a72489..03c98b7c9 100644
 --- a/cli/src/codex/codexRemoteLauncher.test.ts
@@ -172,7 +163,7 @@ index a0da68efb..49c8718c5 100644
      })
  })
 diff --git a/hub/src/store/messages.ts b/hub/src/store/messages.ts
-index e59b4190e..9828f63e2 100644
+index e59b4190e..abe07ab79 100644
 --- a/hub/src/store/messages.ts
 +++ b/hub/src/store/messages.ts
 @@ -2336,3 +2336,23 @@ export function ensureMessageDeliveryStateColumn(db: Database): void {
@@ -188,9 +179,9 @@ index e59b4190e..9828f63e2 100644
 + * once the renumber lands.
 + *
 + * Left behind by an earlier absorb: store/index.ts already called AND imported
-+ * this, with a comment explaining exactly why it is needed, but the function
-+ * existed in neither parent, so the hub did not compile. Writing it is the
-+ * repair; deleting the call would have left live fleet DBs without the column.
++ * this, with a comment explaining why it is needed, but the function existed
++ * in neither parent, so the hub did not compile. Writing it is the repair;
++ * deleting the call would have left live fleet DBs without the column.
 + */
 +export function ensureJoinedTurnColumn(db: Database): void {
 +    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
@@ -278,37 +269,6 @@ index 521baaa4d..5fba8a80e 100644
          )
  
          const refreshed = cache.refreshMachine('cold')
-diff --git a/hub/src/sync/machineCache.ts b/hub/src/sync/machineCache.ts
-index 72830a939..cf36bfaeb 100644
---- a/hub/src/sync/machineCache.ts
-+++ b/hub/src/sync/machineCache.ts
-@@ -2,7 +2,7 @@ import type { Machine, MachinePatch } from '@hapi/protocol/types'
- import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
- import { MachineHealthSchema, MachineMetadataSchema, RunnerStateSchema } from '@hapi/protocol/schemas'
- import type { Store } from '../store'
--import type { RpcRegistry } from '../socket/rpcRegistry'
-+import { rpcKey, type RpcRegistry } from '../socket/rpcRegistry'
- import { clampAliveTime } from './aliveTime'
- import { EventPublisher } from './eventPublisher'
- 
-@@ -231,7 +231,7 @@ export class MachineCache {
-         if (!this.rpcRegistry) {
-             return false
-         }
--        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
-+        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
-     }
- 
-     /** Overlay live RPC registrations onto advertised metadata capabilities for API/SSE consumers. */
-@@ -241,7 +241,7 @@ export class MachineCache {
-         }
-         const advertised = machine.metadata.capabilities ?? []
-         const live = CURRENT_MACHINE_CAPABILITIES.filter((cap) => (
--            this.rpcRegistry!.hasMethod(`${machine.id}:${cap}`)
-+            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, cap))
-         ))
-         if (live.length === 0) {
-             return machine
 diff --git a/hub/src/sync/provenanceDiagnostics.test.ts b/hub/src/sync/provenanceDiagnostics.test.ts
 index d4b14991c..40fa2f58d 100644
 --- a/hub/src/sync/provenanceDiagnostics.test.ts
@@ -848,10 +808,10 @@ index 72b94bcd9..4f4dcb5b9 100644
                  api={api} session={current} checkingSession={checkingSession}
                  messages={messages} messagesWarning={null} hasMoreMessages={false}
 diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
-index e053f13ef..a6ba9b21c 100644
+index 3f246a5c0..7d32533a7 100644
 --- a/web/src/components/SessionChat.tsx
 +++ b/web/src/components/SessionChat.tsx
-@@ -7,7 +7,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+@@ -8,7 +8,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
  import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
  import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
  import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
