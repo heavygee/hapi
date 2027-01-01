@@ -35,6 +35,7 @@ import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { CloseIcon } from '@/components/icons'
 import { isLongMessage, type LongPaste } from '@/lib/longMessage'
 import { isDictateHotkeyBlockedTarget, shouldInvokeComposerDictateShortcut } from '@/lib/composerDictateShortcut'
+import { getCursorReasoningOptions } from '@/lib/cursorModelOptions'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { formatChatShortcut, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 import { isRichComposerMentionsEnabled, resolveComposerPlaceholderKey } from '@/lib/composerSegments'
@@ -240,6 +241,20 @@ export function resolveVisibleModelEffortSelectedValue(args: {
     return selectedVisibleVariant ?? cursorDrillDownDefaultVariant ?? model
 }
 
+function getNextEffortOption<T extends { value: string | null }>(
+    options: readonly T[], current: string | null | undefined, action: 'cycle' | 'decrease' | 'increase',
+): T | undefined {
+    const levels = action === 'cycle' ? options : options.filter((option) => option.value !== null)
+    if (levels.length < 2) return undefined
+    const currentIndex = levels.findIndex((option) => option.value === (current ?? null))
+    if (action === 'cycle') return levels[(currentIndex + 1) % levels.length]
+    // When a provider does not report its default level, choose the explicit limit in the requested direction.
+    if (currentIndex < 0) return action === 'decrease' ? levels[0] : levels.at(-1)
+
+    const nextIndex = action === 'decrease' ? currentIndex - 1 : currentIndex + 1
+    return levels[nextIndex] ?? levels[currentIndex]
+}
+
 export function ModelEffortSettingsSection(props: {
     agentFlavor?: string | null
     options: Array<{ value: string; label: string }>
@@ -341,6 +356,7 @@ export function HappyComposer(props: {
     museaiMode?: MuseaiOperatingMode
     model?: string | null
     modelReasoningEffort?: string | null
+    defaultModelReasoningEffort?: string | null
     effort?: string | null
     active?: boolean
     allowSendWhenInactive?: boolean
@@ -469,6 +485,7 @@ export function HappyComposer(props: {
         museaiMode: rawMuseaiMode,
         model: rawModel,
         modelReasoningEffort: rawModelReasoningEffort,
+        defaultModelReasoningEffort,
         effort: rawEffort,
         active = true,
         allowSendWhenInactive = false,
@@ -540,6 +557,7 @@ export function HappyComposer(props: {
     const displayedServiceTier = getDisplayedCodexServiceTier(serviceTier)
 
     const api = useAui()
+    const shortcuts = useChatShortcuts()
     const { composerEnterBehavior } = useComposerEnterBehavior()
     void codexUsage
     const composerText = useAuiState((s) => s.composer.text)
@@ -1967,6 +1985,89 @@ export function HappyComposer(props: {
     // Pi keeps its model/effort controls live mid-turn (#1442) — the generic
     // disable rule (controlsDisabled) would lock them for the entire turn.
     const modelEffortControlsDisabled = agentFlavor === 'pi' ? configurationControlsDisabled : controlsDisabled
+
+    // Restored 2026-12-31. The absorb dropped every call site of the chat
+    // shortcuts in this file while leaving the four imports behind, so the whole
+    // keyboard feature — send, permission cycle, plan mode, model cycle, effort
+    // cycle/increase/decrease — was inert with nothing to show it had ever
+    // worked. This is upstream's handler, verbatim apart from the comment.
+    useEffect(() => {
+        const handleGlobalKeyDown = (event: KeyboardEvent) => {
+            if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)
+                || isDictateHotkeyBlockedTarget(event.target)) return
+
+            if (matchesChatShortcut(event, shortcuts.planMode)) {
+                if (controlsDisabled) return
+                if (showCollaborationSettings) {
+                    event.preventDefault()
+                    handleCollaborationChange(collaborationMode === 'plan' ? 'default' : 'plan')
+                } else if (showCopilotAgentModeSettings) {
+                    event.preventDefault()
+                    handleCopilotAgentModeChange(copilotAgentMode === 'plan' ? 'interactive' : 'plan')
+                } else if (showPermissionSettings && permissionModes.includes('plan')) {
+                    const nextMode = permissionMode === 'plan' ? permissionModes.find((mode) => mode !== 'plan') : 'plan'
+                    if (!nextMode) return
+                    event.preventDefault()
+                    handlePermissionChange(nextMode)
+                }
+                return
+            }
+
+            // Pi requires provider-qualified IDs. Its model picker handles that selection.
+            if (matchesChatShortcut(event, shortcuts.model) && agentFlavor !== 'pi'
+                && onModelChange && supportsModelChange(agentFlavor)) {
+                event.preventDefault()
+                onModelChange(getNextModelForFlavor(agentFlavor, model, availableModelOptions))
+                haptic('light')
+                return
+            }
+            if (modelEffortControlsDisabled) return
+            const effortAction = matchesChatShortcut(event, shortcuts.effort) ? 'cycle'
+                : matchesChatShortcut(event, shortcuts.effortDecrease) ? 'decrease'
+                    : matchesChatShortcut(event, shortcuts.effortIncrease) ? 'increase' : null
+            if (!effortAction) return
+
+            const changeEffort = <T extends { value: string | null }>(
+                options: readonly T[], current: string | null | undefined, apply: (value: T['value']) => void,
+            ) => {
+                const next = getNextEffortOption(options, current, effortAction)
+                if (!next) return
+                event.preventDefault()
+                if (next.value !== current) apply(next.value)
+            }
+
+            if (showModelReasoningEffortSettings) {
+                // Codex cycles through concrete levels, starting at the reported default when unset.
+                const options = agentFlavor === 'codex'
+                    ? codexReasoningEffortOptions.filter((option) => option.value !== null)
+                    : codexReasoningEffortOptions
+                const current = effortAction === 'cycle' && agentFlavor !== 'codex'
+                    ? modelReasoningEffort
+                    : modelReasoningEffort ?? defaultModelReasoningEffort
+                changeEffort(options, current, handleModelReasoningEffortChange)
+            } else if (showEffortSettings) {
+                const current = agentFlavor === 'pi' && !effort
+                    ? getHighestThinkingLevel(selectedPiModel?.thinkingLevelMap)
+                    : effort
+                changeEffort(claudeEffortOptions, current, handleEffortChange)
+            } else if (showModelEffortSettings && modelEffortOptions) {
+                const current = resolveVisibleModelEffortSelectedValue({ options: modelEffortOptions, selectedModelVariant, model })
+                const options = agentFlavor === 'cursor'
+                    ? getCursorReasoningOptions(modelEffortOptions, current)
+                    : modelEffortOptions
+                changeEffort(options, current, handleModelEffortChange)
+            }
+        }
+
+        window.addEventListener('keydown', handleGlobalKeyDown)
+        return () => window.removeEventListener('keydown', handleGlobalKeyDown)
+    }, [shortcuts, agentFlavor, onModelChange, model, availableModelOptions, haptic, modelEffortControlsDisabled,
+        controlsDisabled, showCollaborationSettings, collaborationMode, handleCollaborationChange,
+        showCopilotAgentModeSettings, copilotAgentMode, handleCopilotAgentModeChange,
+        showPermissionSettings, permissionModes, permissionMode, handlePermissionChange,
+        showModelReasoningEffortSettings, codexReasoningEffortOptions, modelReasoningEffort, defaultModelReasoningEffort, handleModelReasoningEffortChange,
+        showEffortSettings, effort, selectedPiModel, claudeEffortOptions, handleEffortChange,
+        showModelEffortSettings, modelEffortOptions, selectedModelVariant, handleModelEffortChange])
     const modelValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined

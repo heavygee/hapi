@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { resolveCodexModel } from '@/lib/codexModelCapabilities'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
@@ -2778,7 +2779,16 @@ function SessionChatInner(props: SessionChatProps) {
                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={props.session.model}
-                        modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' ? props.session.modelReasoningEffort : undefined}
+                        // dsh was dropped from this list by the absorb while the
+                        // onModelReasoningEffortChange gate below kept it, so dsh could
+                        // receive an effort change but never saw its current value —
+                        // every cycle started from undefined.
+                        modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' || agentFlavor === 'dsh'
+                            ? props.session.modelReasoningEffort
+                            : undefined}
+                        defaultModelReasoningEffort={agentFlavor === 'codex'
+                            ? resolveCodexModel(codexModelsState.models, props.session.model)?.defaultReasoningEffort
+                            : undefined}
                         effort={props.session.effort}
                         agentFlavor={agentFlavor}
                         concurrentClients={props.session.metadata?.capabilities?.concurrentClients}
