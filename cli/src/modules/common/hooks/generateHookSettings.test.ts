@@ -51,7 +51,10 @@ describe('buildHookSettings', () => {
 
 describe('buildHookSettings PTY approvals', () => {
     it('adds a long-lived PreToolUse hook when includePreToolUse is set', () => {
-        const settings = buildHookSettings('forward-cmd', undefined, false, true);
+        // includePreToolUse is the 7th parameter: the absorb moved this fork-only
+        // flag after upstream's includeLocalPermissions/readableDirectories so
+        // upstream's positional calls would not shift.
+        const settings = buildHookSettings('forward-cmd', undefined, false, false, undefined, undefined, true);
         expect(settings.hooks.PreToolUse?.[0].matcher).toBe('*');
         expect(settings.hooks.PreToolUse?.[0].hooks[0]).toEqual({
             type: 'command',
@@ -63,7 +66,11 @@ describe('buildHookSettings PTY approvals', () => {
 
 describe('buildHookSettings local approvals', () => {
     it('adds a long-lived PermissionRequest hook and observation-only lifecycle hooks', () => {
-        const settings = buildHookSettings('forward-cmd', undefined, false, false, undefined, undefined, true);  // includePreToolUse is now 7th: the absorb moved it after upstream's readableDirectories
+        // includeLocalPermissions is the 4th parameter, unchanged by the absorb.
+        // The 7th-position fix belongs to the PreToolUse test above; applying it
+        // here set the wrong flag and left this test asserting a path it never
+        // enabled.
+        const settings = buildHookSettings('forward-cmd', undefined, false, true);
         expect(settings.hooks.PermissionRequest?.[0].matcher).toBe('*');
         expect(settings.hooks.PostToolUse).toBeDefined();
         expect(settings.hooks.PostToolUseFailure).toBeDefined();
