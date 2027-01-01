@@ -285,6 +285,7 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     }
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
+    if (metadata.grokCommand !== undefined) preserved.grokCommand = metadata.grokCommand
     if (metadata.codexUsage !== undefined) preserved.codexUsage = metadata.codexUsage
     if (metadata.geminiSessionId !== undefined) preserved.geminiSessionId = metadata.geminiSessionId
     if (metadata.opencodeSessionId !== undefined) preserved.opencodeSessionId = metadata.opencodeSessionId
