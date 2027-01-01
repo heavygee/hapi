@@ -244,10 +244,22 @@ export function resolvePreferredLaunchSettings(
         })()
         : undefined
     const fallbackPermissionMode = resolvePermissionModeForFlavor('default', agent as AgentFlavor)
-    const permissionMode = usesSharedPermissionModeState(agent)
-        ? hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
-            ? hubMode
-            : fallbackPermissionMode
+    // Restored 2026-12-31: the absorb replaced this ladder with `hubMode ??
+    // fallback`, which drops BOTH the remembered-preference feature and the
+    // guard below. Upstream's renames (getLaunchablePermissionModesForFlavor,
+    // isPermissionModeAvailableForSession) are kept.
+    const permissionMode = usesSharedPermissionMode
+        ? preferredPermissionMode && availablePermissionModes.includes(preferredPermissionMode)
+            ? preferredPermissionMode
+            : preferredPermissionMode !== undefined
+                // Explicit saved mode that left the launch catalog → Default,
+                // never hub yolo (would upgrade sandboxed → unrestricted).
+                ? fallbackPermissionMode
+                : migratedYoloMode && availablePermissionModes.includes(migratedYoloMode)
+                    ? migratedYoloMode
+                    : hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
+                        ? hubMode
+                        : fallbackPermissionMode
         : undefined
 
     return {
