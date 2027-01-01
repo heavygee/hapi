@@ -106,7 +106,7 @@ describe('SessionList scroll-anchor DOM invariant', () => {
             />
         )
         const row = screen.getByText('Fix the thing').closest('.session-list-item')!
-        const focusTarget = row.querySelector<HTMLElement>('[role="button"]')!
+        const focusTarget = row.querySelector<HTMLElement>('button.session-row-control')!
         focusTarget.focus()
         expect(document.activeElement).toBe(focusTarget)
 

@@ -56,7 +56,7 @@ function renderWithProviders(children: ReactNode) {
 // selected the session and the link was unreachable via keyboard/touch; (2)
 // switching to `role="button"` fixed the keyboard trap but WAI-ARIA still
 // forbids a focusable descendant of a button role, so the chip is now a true
-// DOM sibling of the row's role="button" div, not nested inside it — which
+// DOM sibling of the row's focusable control, not nested inside it — which
 // also means it never needs to stop event propagation to avoid
 // double-activating the row, since it's no longer inside the element
 // useLongPress binds its handlers to.
@@ -95,7 +95,7 @@ describe('SessionList issue-ref chip isolation', () => {
         )
 
         const chip = screen.getByTestId('issue-ref-chip')
-        const row = screen.getByText('Fix the thing').closest('[role="button"]')
+        const row = screen.getByText('Fix the thing').closest('button.session-row-control')
         expect(row).not.toBeNull()
         expect(row?.contains(chip)).toBe(false)
     })
@@ -233,12 +233,12 @@ describe('SessionList issue-ref chip isolation', () => {
             />
         )
 
-        const activeRow = screen.getByText('Active with issue').closest('[role="button"]')?.parentElement
+        const activeRow = screen.getByText('Active with issue').closest('button.session-row-control')?.parentElement
         const activeChip = activeRow?.querySelector('[data-testid="issue-ref-chip"]')
         expect(activeChip?.className).not.toContain('session-row-trailing')
         expect(activeRow).toHaveStyle({ paddingRight: 'var(--session-row-action-span)' })
 
-        const idleRow = screen.getByText('Idle with issue').closest('[role="button"]')?.parentElement
+        const idleRow = screen.getByText('Idle with issue').closest('button.session-row-control')?.parentElement
         const idleChip = idleRow?.querySelector('[data-testid="issue-ref-chip"]')
         expect(idleChip?.className).not.toContain('session-row-trailing')
         expect(idleRow?.className).toContain('pr-2')

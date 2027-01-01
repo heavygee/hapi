@@ -83,7 +83,18 @@ describe('SessionList pending request navigation', () => {
     it('activates an unselected row with Enter, same as a click', () => {
         const onSelect = vi.fn<SelectHandler>()
         renderList(onSelect)
-        fireEvent.keyDown(screen.getByRole('button', { name: /Pending question/ }), { key: 'Enter' })
+        const row = screen.getByRole('button', { name: /Pending question/ })
+        // The row control is a native <button> (upstream's change), so Enter is
+        // activated by the BROWSER, not by handleRowKeyDown — and jsdom does not
+        // synthesize that click. The invariant this test guards is that an
+        // UNSELECTED row does not let handleRowKeyDown hijack Enter into a
+        // pending-request answer, so the key must reach the browser unconsumed
+        // and the resulting activation must carry no pendingRequestId.
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        row.dispatchEvent(enter)
+        expect(enter.defaultPrevented).toBe(false)
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.click(row)
         expect(onSelect).toHaveBeenCalledOnce()
         expect(onSelect.mock.calls[0]?.[3]).toBeUndefined()
     })

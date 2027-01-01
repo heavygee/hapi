@@ -3234,7 +3234,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         longPressHandlers.onMouseLeave(event)
                         event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
                     }}
-                    data-session-scroll-anchor
+                    // NO data-session-scroll-anchor here: the contract comment on
+                    // the outer element requires the attribute and
+                    // `session-list-item` to sit on the SAME element. The absorb
+                    // added it to this inner control too, so closest() resolved to
+                    // the control and SessionListScrollAnchor could no longer tell
+                    // a row from a group header.
                     data-session-id={s.id}
                     data-search-result-key={JSON.stringify([s.id, targetMessageId ?? null])}
                     data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
@@ -3290,7 +3295,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     />
                     {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
                 </button>
-                {githubPrAwarenessEnabled && primaryPrRef ? (
+                {/* Restored 2026-12-31: the absorb replaced the fork's stacking
+                    predicate with a plain has-PR check, leaving
+                    shouldStackIssueAndPr imported but unused. A PR-only row then
+                    took the STACKED layout, whose inner chip wrapper carries no
+                    `session-row-refs` class. Stacking is for issue AND pr. */}
+                {shouldStackIssueAndPr(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef)) ? (
                     <div
                         data-testid="session-row-ref-stack"
                         data-stacked="1"
@@ -3693,13 +3703,19 @@ export function SessionList(props: {
         [listClockTick, githubPrAwarenessEnabled]
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
-    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+    const { showActiveSessionsOnly: sidebarActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
     const { sessionListStatusMode } = useSessionListStatusMode()
     const { view: sidebarView, setView: setListView } = useSessionListView()
     const listView = useMemo(
         () => searchDialogOpen ? { ...sidebarView, status: DEFAULT_SESSION_LIST_VIEW.status, unreadOnly: false } : sidebarView,
         [searchDialogOpen, sidebarView]
     )
+    // useShowActiveSessionsOnly derives from the SIDEBAR store, so the search
+    // dialog's override above (status -> all, unreadOnly -> false) did not reach
+    // it and an archived row stayed filtered out of a dialog that is supposed to
+    // search past the sidebar's lenses. The sidebar value is kept under its own
+    // name for the jump-reveal below, which must still clear the real preference.
+    const showActiveSessionsOnly = searchDialogOpen ? false : sidebarActiveSessionsOnly
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     // Pinned and Blocked pull sessions out of the regular active/stopped flow
     // for an operator-attention reason — a session disconnecting there must
@@ -5700,7 +5716,13 @@ export function SessionList(props: {
     const getSearchRows = useCallback((includeContext = false) => {
         const container = scrollContainerRef.current
         if (!container) return []
-        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
+        // Upstream queries `> button.session-list-item`. In the fork
+        // `session-list-item` is the OUTER shell — the same element that carries
+        // data-session-row-id — and the focusable control inside it is a
+        // role="button" DIV classed `session-row-control` (see the contract
+        // comment at the control). Upstream's selector therefore matched nothing
+        // here, silently disabling search-result highlighting and Enter-to-open.
+        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] .session-row-control'))
             .filter(row => {
                 if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
                 const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
@@ -6082,7 +6104,7 @@ export function SessionList(props: {
             // pinned-fold branch picked just below, stranding a pinned
             // blocker behind `pinnedSectionCollapsed` with nothing left to
             // open it.
-            if (showActiveSessionsOnly && !target.active) setShowActiveSessionsOnly(false)
+            if (sidebarActiveSessionsOnly && !target.active) setShowActiveSessionsOnly(false)
             setRevealBlockedSessionId(target.id)
         }
         // Only a globally pinned target needs Pinned open. Expand the fold

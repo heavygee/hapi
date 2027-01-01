@@ -113,6 +113,12 @@ export function ProjectGroupActionMenu(props: ProjectGroupActionMenuProps) {
                 id={resolvedMenuId}
                 role="menu"
                 aria-labelledby={headingId}
+                // Joins the contract SessionActionMenu and ProjectGroupRow already
+                // follow. The search dialog's onEscapeKeyDown finds the open row
+                // menu by this attribute so Escape dismisses the MENU and not the
+                // dialog behind it; this fork-only component never carried it, so
+                // a project-group menu took the whole dialog down with it.
+                data-session-list-action-menu={resolvedMenuId}
                 className="flex flex-col gap-1"
             >
                 <button
