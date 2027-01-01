@@ -3017,16 +3017,25 @@ layers:
   # grokbot ACP flavor (Grok Bot — unofficial grokbot-t3-bridge, NOT xAI's
   # Grok/"Grok Build" which is the existing `grok` flavor). Fork-dogfood-first
   # per tiann/hapi#2067 (operator: not gated on upstream maintainer acceptance).
-  # Touches cli/hub/shared/web — not web-only, needs hapi-restart-hub after
-  # compose. Worktree: ~/coding/hapi/worktrees/grokbot-acp-flavor
-  # Re-cut 2026-12-29 (Meta tooling finding): feat/grokbot-acp-flavor was cut
-  # from fork main, ~95 layers behind driver/integration — merge-tree showed
-  # 98 conflicts. Re-grafted as a thin driver/* branch cherry-picked onto the
-  # driver tip (1d9fe18d7); merge-tree against that tip is now clean.
-  # Tip: d5ac54e83 (origin/driver/grokbot-acp-flavor)
-  - branch: driver/grokbot-acp-flavor
+  # Worktree: ~/coding/hapi/worktrees/grokbot-acp-flavor
+  #
+  # Split 2026-12-29 (Meta tooling finding, 2nd round): the single
+  # driver/grokbot-acp-flavor layer never composed — 44 files vs merge-base
+  # exceeds the 40-file tip-forward absorb cap, failing silently before any
+  # merge was attempted (sentinel sweep misclassified "cannot compose" as
+  # "not yet composed", see heavygee/hapi#427 for the full finding). Split
+  # into two layers along the natural commit boundary, each re-cut onto the
+  # current driver tip (12fc53889) and confirmed under cap:
+  #   -backend: cli/hub/shared/web/docs, 25 files — needs hapi-restart-hub.
+  #   -native:  android/ios catalog parity, 19 files — no hub restart needed.
+  # Sentinels verified present in each branch's own tree (not inferred from
+  # a green remat) before this manifest edit.
+  - branch: driver/grokbot-acp-flavor-backend
     sentinel: Grok Bot
     sentinel_path: web/src/components/AgentFlavorIcon.tsx
+  - branch: driver/grokbot-acp-flavor-native
+    sentinel: Grok Bot
+    sentinel_path: android/core/protocol/src/main/kotlin/app/hapi/protocol/catalog/Flavors.kt
 
   # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
   # Operator-reported as "broken / not present"; it was in the DOM the whole
