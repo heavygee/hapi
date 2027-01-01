@@ -43,6 +43,9 @@ if (typeof Element.prototype.scrollTo !== 'function') {
 const ok = (extra: Record<string, unknown> = {}) => ({ success: true, ...extra })
 
 const api = {
+    // Fork-only: SessionChat calls this on mount. Upstream's harness, which this
+    // file came from, has no such method to stub.
+    setModelErrorAutoBridge: vi.fn(async () => ok({})),
     getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
     getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
     getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
@@ -173,7 +176,11 @@ describe('SessionChat config control visibility', () => {
                     state.captured = null
                 }
             }
-        })
+        // 26 full SessionChat renders in one case (13 flavours x local/shared).
+        // Comfortable alone, over vitest's 5s default under full-suite
+        // concurrency — a provisioning limit, not flake, so it gets a real
+        // timeout rather than a quarantine entry that would stop it blocking.
+        }, 30_000)
 
         it(`keeps ${op} visible for a shared session even when controlledByUser is true`, async () => {
             for (const flavor of FLAVORS) {
@@ -183,6 +190,6 @@ describe('SessionChat config control visibility', () => {
                 cleanup()
                 state.captured = null
             }
-        })
+        }, 30_000)
     }
 })
