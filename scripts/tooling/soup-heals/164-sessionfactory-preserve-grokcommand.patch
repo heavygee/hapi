@@ -1,0 +1,31 @@
+# One line, two failing tests.
+#
+# origin/main preserves grokCommand across a session reactivation:
+#   if (metadata.grokCommand !== undefined) preserved.grokCommand = metadata.grokCommand
+# The merge dropped exactly that line while keeping the rest of the preserved
+# list — which in the composed tip is otherwise a strict SUPERSET of the fork
+# tip's, so nothing looked missing. The absorb also brought main's new tests
+# for it (+51 lines), so the tests arrived and the implementation did not.
+#
+# Fixes both 'preserves existing native resume metadata when reactivating a
+# session' and claudeLocalLauncher's title-fallback test.
+#
+# Baseline was established under control before calling these regressions: the
+# same four files pass 80/80 on the pre-absorb tip run FROM A WORKTREE. My
+# first baseline ran them from the driver directory instead, which is a
+# different location as well as a different tree — and these tests read ambient
+# worktree metadata, so that comparison could not have separated the two.
+#
+# Cut against the composed tip (4f2d46715).
+diff --git a/cli/src/agent/sessionFactory.ts b/cli/src/agent/sessionFactory.ts
+index 8599b2a93..10747c0a1 100644
+--- a/cli/src/agent/sessionFactory.ts
++++ b/cli/src/agent/sessionFactory.ts
+@@ -285,6 +285,7 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
+     }
+     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
+     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
++    if (metadata.grokCommand !== undefined) preserved.grokCommand = metadata.grokCommand
+     if (metadata.codexUsage !== undefined) preserved.codexUsage = metadata.codexUsage
+     if (metadata.geminiSessionId !== undefined) preserved.geminiSessionId = metadata.geminiSessionId
+     if (metadata.opencodeSessionId !== undefined) preserved.opencodeSessionId = metadata.opencodeSessionId
