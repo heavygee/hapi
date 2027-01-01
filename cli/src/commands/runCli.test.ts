@@ -34,7 +34,14 @@ vi.mock('@/utils/cliArgs', () => ({ getCliArgs: getCliArgsMock }))
 vi.mock('./registry', () => ({ resolveCommand: resolveCommandMock }))
 vi.mock('@/ui/selectAgent', () => ({ selectAgent: selectAgentMock }))
 vi.mock('@/runtime/assets', () => ({ ensureRuntimeAssets: ensureRuntimeAssetsMock }))
-vi.mock('@/projectPath', () => ({ isBunCompiled: isBunCompiledMock }))
+// Spread the real module: this test only controls isBunCompiled, and listing
+// exports by hand silently breaks the whole file (a collection-time "No
+// <name> export is defined" error, not a test failure) the moment anything in
+// the import graph reaches for another one.
+vi.mock('@/projectPath', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/projectPath')>()),
+    isBunCompiled: isBunCompiledMock,
+}))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
 vi.mock('@/agent/cursorOriginEnv', () => ({
