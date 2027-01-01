@@ -73,9 +73,22 @@ vi.mock('@/components/ui/ConfirmDialog', () => ({
         isOpen ? <div role="dialog"><button onClick={() => void onConfirm()}>{confirmLabel}</button></div> : null
 }))
 
+function chatContextValue() {
+    return { ...ctx, sessionId: 'caller', metadata: { path: '/caller', host: '', ...ctx.metadata } } as HappyChatContextValue
+}
 function mount() {
-    const value = { ...ctx, sessionId: 'caller', metadata: { path: '/caller', host: '', ...ctx.metadata } } as HappyChatContextValue
-    render(<I18nProvider><HappyChatProvider value={value}><HappyUserMessage /></HappyChatProvider></I18nProvider>)
+    const value = chatContextValue()
+    // The fork's MessageActions calls useSessionPins -> useSessionSystemEvents
+    // -> useQuery. Upstream rewrote this helper to drop the context mock and
+    // use the real provider; upstream has no such hook, so its version needs no
+    // QueryClient. The fork's does.
+    render(
+        <I18nProvider>
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <HappyChatProvider value={value}><HappyUserMessage /></HappyChatProvider>
+            </QueryClientProvider>
+        </I18nProvider>
+    )
 }
 async function requestFork() {
     fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
@@ -276,7 +289,9 @@ describe('HAPI system notes', () => {
         }
         render(
             <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-                <I18nProvider><HappyUserMessage /></I18nProvider>
+                <I18nProvider>
+                    <HappyChatProvider value={chatContextValue()}><HappyUserMessage /></HappyChatProvider>
+                </I18nProvider>
             </QueryClientProvider>
         )
         const chip = screen.getByRole('button', { name: /Orchestrator/i })
