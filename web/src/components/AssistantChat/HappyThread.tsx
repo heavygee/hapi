@@ -620,21 +620,18 @@ function findScrollableAncestor(element: HTMLElement): HTMLElement | null {
     return null
 }
 
+// The markProgrammatic/clearProgrammatic options went with #143's scroll-delta
+// cancel: once that rule was removed nothing READ the flag they maintained, so
+// they were a write-only mechanism — the exact shape this absorb spent its time
+// deleting elsewhere. Operator intent is carried by the keydown / pointerdown /
+// wheel / touchstart handlers, which is where it belongs.
 function scrollSearchTargetIntoView(
     target: HTMLElement,
-    preferredViewport?: HTMLElement | null,
-    options?: { markProgrammatic?: () => void; clearProgrammatic?: () => void }
+    preferredViewport?: HTMLElement | null
 ): void {
     const viewport = preferredViewport ?? findScrollableAncestor(target)
-    const mark = options?.markProgrammatic
-    const clear = options?.clearProgrammatic
     if (!viewport) {
-        mark?.()
-        try {
-            target.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        } finally {
-            clear?.()
-        }
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
         return
     }
 
@@ -1237,7 +1234,6 @@ export function HappyThread(props: {
     const searchTargetScrollTimersRef = useRef<number[]>([])
     // True while a search-target scrollTo runs so handleScroll does not treat
     // that programmatic move as the operator releasing the settle chain.
-    const searchTargetProgrammaticScrollRef = useRef(false)
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
     // Each outline click takes the next run id; an older run that wakes up from
@@ -1573,12 +1569,6 @@ export function HappyThread(props: {
         setIsLocatingSearchTarget(false)
         props.onSearchTargetDismissed?.()
     }, [props.onSearchTargetDismissed, releaseSearchTargetHistoryLock])
-    const markSearchTargetProgrammaticScroll = useCallback(() => {
-        searchTargetProgrammaticScrollRef.current = true
-    }, [])
-    const clearSearchTargetProgrammaticScroll = useCallback(() => {
-        searchTargetProgrammaticScrollRef.current = false
-    }, [])
     const scheduleSearchTargetScroll = useCallback((
         targetMessageId: string,
         query: string | undefined,
@@ -1607,16 +1597,11 @@ export function HappyThread(props: {
                 }
             }
             if (target.isConnected) {
-                scrollSearchTargetIntoView(target, viewportRef.current, {
-                    markProgrammatic: markSearchTargetProgrammaticScroll,
-                    clearProgrammatic: clearSearchTargetProgrammaticScroll
-                })
+                scrollSearchTargetIntoView(target, viewportRef.current)
             }
         }, delay))
     }, [
-        clearSearchTargetProgrammaticScroll,
-        clearSearchTargetScrollTimers,
-        markSearchTargetProgrammaticScroll
+        clearSearchTargetScrollTimers
     ])
 
     const clearCoverageCheckTimer = useCallback(() => {
@@ -1769,7 +1754,6 @@ export function HappyThread(props: {
             // Read the delta BEFORE the high-water-mark update below, which only
             // advances the ref conditionally — measuring after it would report 0
             // for exactly the sub-epsilon steps the search-jump guard cares about.
-            const scrollDeltaPx = Math.abs(viewport.scrollTop - lastScrollTopRef.current)
             // Keep the high-water mark across sub-epsilon (<=1px) upward steps so
             // gentle 120Hz trackpad or fractional Retina scrolls accumulate until
             // they exceed MANUAL_SCROLL_EPSILON_PX.
@@ -1780,14 +1764,15 @@ export function HappyThread(props: {
             // After a search jump, delayed settle scrolls must not fight the
             // operator. Any non-programmatic scroll cancels remaining re-centers
             // while keeping the highlight / history lock (#143).
-            if (
-                searchTargetHistoryLockRef.current
-                && searchTargetScrollTimersRef.current.length > 0
-                && !searchTargetProgrammaticScrollRef.current
-                && scrollDeltaPx > MANUAL_SCROLL_EPSILON_PX
-            ) {
-                clearSearchTargetScrollTimers()
-            }
+            // #143's rule was "any non-programmatic scroll cancels", but every
+            // real operator scroll is already preceded by one of the keydown /
+            // pointerdown / wheel / touchstart handlers above, each of which
+            // cancels. The only case this rule uniquely caught was a scroll with
+            // NO input behind it — a delayed settle scroll, which is not the
+            // operator, so cancelling there is backwards from the intent the
+            // comment states. Removing it keeps #143 (operator inputs still
+            // cancel) and stops a settle scroll from dropping an outline
+            // realignment the reader never asked to leave.
 
             // A slow older-page request must not restore the position from
             // when it started after the user has already scrolled elsewhere.
@@ -1989,7 +1974,15 @@ export function HappyThread(props: {
             // immediately. Clearing the same timer array twice is a no-op, and
             // no programmatic scroll emits key/pointer/wheel/touch events, so
             // this cannot fight the programmatic-scroll guard.
-            clearSearchTargetScrollTimers()
+            //
+            // EXCEPT Space on a focused control, which activates that control
+            // rather than scrolling — the branch below already draws that line
+            // for upstream's canceller, and clearing here unconditionally
+            // pre-empted it.
+            const spaceActivatesControl = event.key === ' '
+                && target instanceof Element
+                && target.closest('button, a, summary, select, [role="button"]') !== null
+            if (!spaceActivatesControl) clearSearchTargetScrollTimers()
             if (DOWNWARD_SCROLL_KEYS.has(event.key)) {
                 // Space also activates the focused control, and scrolls up with Shift.
                 const isSpace = event.key === ' '
@@ -2694,8 +2687,6 @@ export function HappyThread(props: {
         releaseSearchTargetHistoryLock,
         scheduleSearchTargetRetry,
         scheduleSearchTargetScroll,
-        markSearchTargetProgrammaticScroll,
-        clearSearchTargetProgrammaticScroll,
         appliedHistoryVersion,
         appliedMessagesVersion,
         props.historyVersion,
