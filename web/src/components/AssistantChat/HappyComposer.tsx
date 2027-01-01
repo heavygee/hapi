@@ -583,10 +583,46 @@ export function HappyComposer(props: {
     ])
     const dictation = useDictation(dictationConfig)
     const dictationActive = voiceInput.voiceMode === 'dictation'
-    const effectiveVoiceStatus = dictationActive ? dictation.status : voiceStatus
-    const effectiveVoiceToggle = dictationActive
+    // Soup/dogfood subset of tiann/hapi#3224: long-press/right-click gesture
+    // + mode indicator only. The Ctrl/Cmd+Shift+A shortcut stays in the real
+    // PR (heavygee/hapi#429) — this driver tip predates the configurable
+    // chatShortcuts.ts the shortcut depends on, and a headset has no
+    // keyboard to use it with anyway.
+    //
+    // The alternate-mode gesture below can start whichever channel is NOT
+    // the stored default, so "is voice active" / "what does a tap stop" must
+    // track whichever channel is actually live — not just the default — or
+    // a plain tap after a long-press-started alternate session starts a
+    // second capture on top of the first instead of stopping it.
+    const dictationIsActive = dictation.status === 'connecting' || dictation.status === 'connected'
+    const assistantIsActive = voiceStatus === 'connecting' || voiceStatus === 'connected'
+    const bothVoiceModesIdle = !dictationIsActive && !assistantIsActive
+    // Idle: the stored default decides what a plain tap starts.
+    const idleVoiceStatus = dictationActive ? dictation.status : voiceStatus
+    const idleVoiceToggle = dictationActive
         ? (dictation.supported ? dictation.toggle : undefined)
         : onVoiceToggle
+    const effectiveVoiceStatus = dictationIsActive ? dictation.status
+        : assistantIsActive ? voiceStatus
+            : idleVoiceStatus
+    const effectiveVoiceToggle = dictationIsActive ? dictation.toggle
+        : assistantIsActive ? onVoiceToggle
+            : idleVoiceToggle
+    // Same "whichever channel is actually live" rule, for mode-DEPENDENT
+    // controls (icon, mute toggle) that must not silently point at the
+    // stored default once the alternate gesture has diverged from it.
+    const effectiveDictationMode = dictationIsActive ? true
+        : assistantIsActive ? false
+            : dictationActive
+    // One-shot "other mode" action for the mic's long-press / right-click
+    // gesture — never writes voiceInput.voiceMode, so it does not change
+    // what a plain tap starts next time. Withheld while either mode is
+    // already live: starting a second capture would fight the first one
+    // for the microphone.
+    const alternateVoiceToggle = dictationActive
+        ? onVoiceToggle
+        : (dictation.supported ? dictation.toggle : undefined)
+    const onVoiceAlternateToggle = bothVoiceModesIdle ? alternateVoiceToggle : undefined
     const previousVoiceModeRef = useRef(voiceInput.voiceMode)
     useEffect(() => {
         if (previousVoiceModeRef.current === voiceInput.voiceMode) return
@@ -2535,7 +2571,7 @@ export function HappyComposer(props: {
                         voiceStatus={effectiveVoiceStatus}
                     />
 
-                    {dictationActive && dictation.partialTranscript ? (
+                    {dictation.partialTranscript ? (
                         <div
                             role="status"
                             aria-live="polite"
@@ -2545,7 +2581,7 @@ export function HappyComposer(props: {
                         </div>
                     ) : null}
 
-                    {dictationActive && dictation.error ? (
+                    {dictation.error ? (
                         <div role="alert" className="mb-2 rounded-md bg-[var(--app-subtle-bg)] px-3 py-2 text-sm text-red-600">
                             {dictation.error}
                         </div>
@@ -2732,11 +2768,11 @@ export function HappyComposer(props: {
                                 isSwitching={isSwitching}
                                 onSwitch={handleSwitch}
                                 voiceEnabled={voiceEnabled}
-                                dictationEnabled={dictationActive}
+                                dictationEnabled={effectiveDictationMode}
                                 voiceStatus={effectiveVoiceStatus}
-                                voiceMicMuted={dictationActive ? false : voiceMicMuted}
+                                voiceMicMuted={effectiveDictationMode ? false : voiceMicMuted}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
-                                onVoiceMicToggle={dictationActive ? undefined : onVoiceMicToggle}
+                                onVoiceMicToggle={effectiveDictationMode ? undefined : onVoiceMicToggle}
                                 onSend={handleSend}
                                 pendingSchedule={pendingSchedule}
                                 onSchedule={handleUserSchedule}
@@ -2769,11 +2805,12 @@ export function HappyComposer(props: {
                                 canSend={canSend}
                                 voiceStatus={effectiveVoiceStatus}
                                 voiceEnabled={voiceEnabled}
-                                dictationEnabled={dictationActive}
+                                dictationEnabled={effectiveDictationMode}
                                 controlsDisabled={controlsDisabled}
                                 onSend={handleSend}
                                 sendMenu={sendMenu}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
+                                onVoiceAlternateToggle={onVoiceAlternateToggle}
                                 voiceLabel={dictationActive ? t('composer.dictate') : undefined}
                                 fillHeight={primaryFillHeight}
                                 routesToScratchlist={routesToScratchlist}

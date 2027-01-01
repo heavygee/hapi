@@ -75,6 +75,46 @@ function VoiceAssistantIcon(props: { size?: number }) {
 }
 
 /**
+ * Dictation-mode glyph: a plain microphone, distinct in SHAPE (not just
+ * color) from the assistant soundwave so the mode is legible without hover
+ * or color perception — the mic is idle/empty-composer only, never shown
+ * mid-recording (see VoiceModeIcon). Part of the tiann/hapi#3224 soup
+ * dogfood subset (gesture + indicator only, no keyboard shortcut).
+ */
+function DictationModeIcon(props: { size?: number }) {
+    const size = props.size ?? 18
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <rect x="9" y="2" width="6" height="11" rx="3" />
+            <path d="M5 10a7 7 0 0 0 14 0" />
+            <path d="M12 17v4" />
+            <path d="M8 21h8" />
+        </svg>
+    )
+}
+
+/**
+ * Idle-state mic icon: which glyph renders is the only indicator of what a
+ * tap will start (dictation vs. assistant conversation) — no hover, no
+ * color-only signal, so desktop/touch/Quest all read it identically.
+ */
+function VoiceModeIcon(props: { mode: 'dictation' | 'assistant'; size?: number }) {
+    return props.mode === 'dictation'
+        ? <DictationModeIcon size={props.size} />
+        : <VoiceAssistantIcon size={props.size} />
+}
+
+/**
  * Primary composer control fills the collapsed card height (Quest / touch).
  * Empty → giant voice/dictate; draft → giant Send. Draft voice stays a
  * compact toolbar circle (no width stolen from the text column).
@@ -729,6 +769,15 @@ export function UnifiedButton(props: {
     onVoiceToggle: () => void
     voiceLabel?: string
     /**
+     * Starts the OTHER voice mode (one-shot — does not change the stored
+     * default), reached via long-press (touch) or right-click / the
+     * ContextMenu key (desktop/keyboard — mirrors the queue/steer gesture
+     * below). Undefined when unavailable (controls disabled, draft
+     * present, a voice session already active, or no alternate mode
+     * configured). Part of tiann/hapi#3224's soup dogfood subset.
+     */
+    onVoiceAlternateToggle?: () => void
+    /**
      * When true, stretch to the composer card height (beside input + toolbar).
      * Default true — Quest / touch need a full-height primary control.
      */
@@ -804,7 +853,7 @@ export function UnifiedButton(props: {
         className = 'bg-black text-white'
         ariaLabel = t('composer.send')
     } else if (props.voiceEnabled) {
-        icon = <VoiceAssistantIcon size={iconSize} />
+        icon = <VoiceModeIcon mode={isDictation ? 'dictation' : 'assistant'} size={iconSize} />
         className = 'bg-black text-white'
         ariaLabel = props.voiceLabel ?? t('composer.voice')
     } else {
@@ -825,6 +874,10 @@ export function UnifiedButton(props: {
     )
 
     const menuEnabled = Boolean(props.sendMenu) && hasText && !isVoiceActive && !routesToScratchlist && !isDisabled
+    // Mutually exclusive with menuEnabled: the queue/steer menu only applies
+    // to a drafted Send, the alternate-mode gesture only to the idle mic.
+    const voiceAlternateAvailable = !isDisabled && !hasText && props.voiceEnabled
+        && !isVoiceActive && !routesToScratchlist && Boolean(props.onVoiceAlternateToggle)
     const buttonRef = useRef<HTMLButtonElement | null>(null)
     const [menuPoint, setMenuPoint] = useState<AnchoredMenuPoint | null>(null)
     const menuOpen = menuEnabled && menuPoint !== null
@@ -842,11 +895,16 @@ export function UnifiedButton(props: {
         onClose: closeMenu,
         anchorPoint: menuPoint ?? { x: 0, y: 0 },
     })
+    const longPressGestureEnabled = menuEnabled || voiceAlternateAvailable
+    const invokeLongPressGesture = useCallback(() => {
+        if (menuEnabled) { openMenu(); return }
+        if (voiceAlternateAvailable) props.onVoiceAlternateToggle?.()
+    }, [menuEnabled, voiceAlternateAvailable, openMenu, props.onVoiceAlternateToggle])
     const longPress = useLongPress({
         interaction: 'touch-only-native-click',
-        longPressEnabled: menuEnabled,
+        longPressEnabled: longPressGestureEnabled,
         disabled: isDisabled,
-        onLongPress: openMenu,
+        onLongPress: invokeLongPressGesture,
         onClick: handleClick,
     })
 
@@ -860,19 +918,19 @@ export function UnifiedButton(props: {
                 onTouchMove={longPress.onTouchMove}
                 onTouchEnd={longPress.onTouchEnd}
                 onTouchCancel={longPress.onTouchCancel}
-                onContextMenu={menuEnabled ? (event) => {
+                onContextMenu={longPressGestureEnabled ? (event) => {
                     event.preventDefault()
-                    openMenu()
+                    invokeLongPressGesture()
                 } : undefined}
-                onKeyDown={menuEnabled ? (event) => {
+                onKeyDown={longPressGestureEnabled ? (event) => {
                     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                         event.preventDefault()
-                        openMenu()
+                        invokeLongPressGesture()
                     }
                 } : undefined}
                 aria-haspopup={menuEnabled ? 'menu' : undefined}
                 aria-expanded={menuEnabled ? menuOpen : undefined}
-                style={menuEnabled ? { WebkitTouchCallout: 'none' } : undefined}
+                style={longPressGestureEnabled ? { WebkitTouchCallout: 'none' } : undefined}
                 disabled={isDisabled}
                 aria-label={ariaLabel}
                 title={ariaLabel}
@@ -959,6 +1017,7 @@ export function DictationButton(props: {
     enabled?: boolean
     canSend: boolean
     voiceEnabled: boolean
+    dictationEnabled?: boolean
     voiceStatus: ConversationStatus
     controlsDisabled: boolean
     onVoiceToggle: () => void
@@ -996,7 +1055,7 @@ export function DictationButton(props: {
                     : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50'
             }
         >
-            <VoiceAssistantIcon size={iconSize} />
+            <VoiceModeIcon mode={props.dictationEnabled ? 'dictation' : 'assistant'} size={iconSize} />
         </button>
     )
 }
@@ -1373,6 +1432,7 @@ export function ComposerButtons(props: {
                 enabled={props.voiceEnabled}
                 canSend={props.canSend}
                 voiceEnabled={props.voiceEnabled}
+                dictationEnabled={props.dictationEnabled}
                 voiceStatus={props.voiceStatus}
                 controlsDisabled={props.controlsDisabled}
                 onVoiceToggle={props.onVoiceToggle}
