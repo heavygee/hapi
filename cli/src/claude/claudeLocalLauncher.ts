@@ -32,6 +32,8 @@ function isInterruptMarker(message: RawJSONLines): boolean {
 }
 
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    // The terminal draws the lines of its own plugins.
+    dropStalePluginStatus(session.client);
     // Restore a missing transcript before the scanner seeds its cursor. Writing
     // after start() would make the next scan forward reconstituted history as
     // brand-new hub messages (no localId / no uuid dedupe on the socket path).
