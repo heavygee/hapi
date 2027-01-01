@@ -105,6 +105,20 @@ function createSessionStub() {
         expandSkillReference: (message: string) => message,
         getClaudeResumeSessionId: () => 'sess-1',
         armResumeGuard: () => {},
+        // Same shape as the getMetadata note above: the launcher gained these
+        // session calls while this fork-only stub stayed still, so every
+        // attempt died on a TypeError that isUnrecoverableClaudeResumeError()
+        // does not classify. The loop respawned until the test timed out,
+        // never reaching the resume error this test asserts on.
+        // false = "no fresh id awaiting a transcript", which is what a stub
+        // that never began an unmaterialized fresh start should report.
+        hasUnmaterializedFreshId: () => false,
+        beginUnmaterializedFreshStart: () => {},
+        noteResumeTranscriptFound: () => {},
+        noteTranscriptMaterialized: () => {},
+        acceptContextReset: () => {},
+        setPermissionMode: () => {},
+        pushKeepAlive: () => {},
     };
     return { session, events };
 }
