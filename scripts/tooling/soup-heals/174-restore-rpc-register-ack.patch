@@ -1,0 +1,169 @@
+# FLEET RUNNER CRASH-LOOP. The absorb dropped the hub's rpc-register ACK, and
+# every runner has been exiting 1 after 30s ever since.
+#
+#   [API MACHINE] Connected to bot
+#   [RUNNER RUN][FATAL] Failed somewhere unexpectedly - exiting with code 1
+#     Error: RPC handlers not acknowledged within 30000ms
+#
+# hapi-runner-oos.service on prometheus-automation: started 13:54:57, restart
+# counter at 125 by 16:02 — a ~33s crash-loop running for over two hours,
+# through the promote of 68b04d9d8 and past it.
+#
+# WHAT HAPPENED
+#
+# Upstream #3093 rewrote rpc-register to scope registry keys. The fork's
+# handler carried a socket.io ack (#288):
+#
+#   socket.on('rpc-register', (data, ack?: (r: {registered: boolean}) => void) => {
+#       ... ack?.({ registered })
+#
+# The absorb took upstream's rewrite whole, and the new handler's signature is
+# `(data: unknown)` — no ack parameter, no ack call. Registration still works
+# perfectly. Nothing else does, because cli/src/api/rpc/RpcHandlerManager.ts
+# emits with an ack callback:
+#
+#   withTimeout.emit('rpc-register', payload, onAck)
+#   reject(new Error(`RPC handlers not acknowledged within ${timeoutMs}ms`))
+#
+# and the runner's connectUntilRpcReady() is gated on that promise. A hub that
+# registers correctly but stays silent therefore kills every runner that
+# connects to it.
+#
+# WHY NOTHING CAUGHT IT
+#
+# Clean merge, no markers. Typecheck clean — the handler is still a valid
+# listener with one fewer parameter. All 4278 hub tests passed, because none of
+# them drives a real CLI socket or asserts the ack. The remat's own --verify
+# passed and promoted it. It is only observable against a live runner, which is
+# the same blind spot that shipped the v43->v44 schema drop (heal 172) earlier
+# in this absorb: verify never exercises the hub against a real client.
+#
+# THE FIX
+#
+# Keep upstream's scoped registration and hasAccess predicates — #3093 is a
+# settled capitulation (config/open-yields.yaml: rpc-registry-first-wins) and
+# is NOT being reverted here. Only the ack is restored, on top of it.
+# `registered` is derived via the fork-only hasMethod(), since upstream's
+# register() returns void: a denied registration leaves no entry, so hasMethod
+# is exactly the right probe and the ack stays truthful.
+#
+# AND A TEST WITH A PROVEN REVERT ARM
+#
+# rpcHandlers.test.ts gains two cases asserting the ACK rather than the
+# registration. Revert arm run before banking: with the two `ack?.(...)` calls
+# removed, both fail; with them restored, both pass. Without this, the next
+# absorb drops it again in silence — which is precisely how it got here.
+#
+# Verified: typecheck clean across five packages, hub suite 4280 pass / 0 fail.
+#
+# Cut against the serving composed tip 68b04d9d8.
+diff --git a/hub/src/socket/handlers/cli/rpcHandlers.test.ts b/hub/src/socket/handlers/cli/rpcHandlers.test.ts
+index 80aa58f70..2f6ea2437 100644
+--- a/hub/src/socket/handlers/cli/rpcHandlers.test.ts
++++ b/hub/src/socket/handlers/cli/rpcHandlers.test.ts
+@@ -107,3 +107,66 @@ describe('rpc-register namespace access', () => {
+         expect(await readMachine(machineId)).toBe('socket-new')
+     })
+ })
++
++/**
++ * Regression guard for the absorb that dropped this (#288 vs upstream #3093).
++ *
++ * RpcHandlerManager emits `rpc-register` WITH a socket.io ack callback and
++ * rejects with "RPC handlers not acknowledged within 30000ms" when it never
++ * fires. The runner's connectUntilRpcReady() is gated on that promise, so a
++ * hub that registers the method correctly but never acks makes every runner
++ * exit 1 after 30s and crash-loop under systemd — which is exactly what
++ * happened on prometheus-automation for ~2h (125 restarts).
++ *
++ * Nothing else catches it: registration itself still works, every hub test
++ * passed, and the failure only exists against a real CLI socket. These two
++ * assert the ACK, not the registration.
++ */
++describe('rpc-register acknowledgement (#288)', () => {
++    let store: Store
++
++    beforeEach(() => { store = new Store(':memory:') })
++    afterEach(() => store.close())
++
++    const connectAckable = (namespace: string, auth: { sessionId?: string; machineId?: string }) => {
++        const handlers = new Map<string, (data: unknown, ack?: (r: { registered: boolean }) => void) => void>()
++        const registry = new RpcRegistry()
++        const sockets = new Map<string, unknown>()
++        const io = { of: () => ({ sockets }) } as unknown as Server
++        const socket = {
++            id: 'socket-ack',
++            data: { namespace },
++            handshake: { auth },
++            on: (event: string, handler: (data: unknown, ack?: (r: { registered: boolean }) => void) => void) => handlers.set(event, handler),
++            join: () => { },
++            emit: () => { },
++            timeout: () => ({ emitWithAck: async () => JSON.stringify({ success: true, content: 'socket-ack' }) })
++        }
++        sockets.set('socket-ack', socket)
++        registerCliHandlers(socket as unknown as CliSocketWithData, {
++            io, store, rpcRegistry: registry, terminalRegistry: {} as never
++        } as unknown as Parameters<typeof registerCliHandlers>[1])
++        return (data: unknown, ack?: (r: { registered: boolean }) => void) => handlers.get('rpc-register')?.(data, ack)
++    }
++
++    it('acks a machine registration so connectUntilRpcReady can resolve', () => {
++        store.machines.getOrCreateMachine('machine-ack', null, null, 'a')
++        const register = connectAckable('a', { machineId: 'machine-ack' })
++
++        let response: { registered: boolean } | undefined
++        register({ method: 'workspace-read-file' }, (r) => { response = r })
++
++        // The ack must FIRE — a silent hub is the crash-loop.
++        expect(response).toBeDefined()
++        expect(response?.registered).toBe(true)
++    })
++
++    it('still acks when the payload is rejected, rather than going silent', () => {
++        const register = connectAckable('a', { machineId: 'machine-ack' })
++
++        let response: { registered: boolean } | undefined
++        register({ notAMethod: true }, (r) => { response = r })
++
++        expect(response).toEqual({ registered: false })
++    })
++})
+diff --git a/hub/src/socket/handlers/cli/rpcHandlers.ts b/hub/src/socket/handlers/cli/rpcHandlers.ts
+index db05d904c..21dd0e99b 100644
+--- a/hub/src/socket/handlers/cli/rpcHandlers.ts
++++ b/hub/src/socket/handlers/cli/rpcHandlers.ts
+@@ -23,19 +23,31 @@ export type RpcHandlersDeps = {
+ export function registerRpcHandlers(socket: CliSocketWithData, deps: RpcHandlersDeps): void {
+     const { rpcRegistry, sessionId, machineId, resolveSessionAccess, resolveMachineAccess } = deps
+ 
+-    socket.on('rpc-register', (data: unknown) => {
++    socket.on('rpc-register', (data: unknown, ack?: (response: { registered: boolean }) => void) => {
+         const parsed = rpcRegisterSchema.safeParse(data)
+         if (!parsed.success) {
++            ack?.({ registered: false })
+             return
+         }
+         // The CLI connects only after the hub has the row, so an unknown target is refused too.
+         const { method } = parsed.data
++        let registered = false
+         if (sessionId) {
+-            rpcRegistry.register(socket, rpcKey('session', sessionId, method), () => resolveSessionAccess(sessionId).ok)
++            const key = rpcKey('session', sessionId, method)
++            rpcRegistry.register(socket, key, () => resolveSessionAccess(sessionId).ok)
++            registered = registered || rpcRegistry.hasMethod(key)
+         }
+         if (machineId) {
+-            rpcRegistry.register(socket, rpcKey('machine', machineId, method), () => resolveMachineAccess(machineId).ok)
++            const key = rpcKey('machine', machineId, method)
++            rpcRegistry.register(socket, key, () => resolveMachineAccess(machineId).ok)
++            registered = registered || rpcRegistry.hasMethod(key)
+         }
++        // The ack is NOT optional decoration: RpcHandlerManager emits this with a
++        // socket.io ack callback and rejects with "RPC handlers not acknowledged
++        // within 30000ms" if it never fires. The runner's connectUntilRpcReady()
++        // (#288) is gated on that, so a hub that registers correctly but stays
++        // silent makes every runner FATAL after 30s and crash-loop under systemd.
++        ack?.({ registered })
+     })
+ 
+     socket.on('rpc-unregister', (data: unknown) => {
