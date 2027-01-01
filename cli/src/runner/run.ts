@@ -2112,8 +2112,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       requestShutdown: () => requestShutdown('hapi-app')
     });
 
-    // The availability RPC only reads this result, so have it before the first one.
-    await identifyGrokAliases();
+    // Started here, awaited below, so it overlaps the connect instead of
+    // gating it. This probe EXECUTES every resolved grok alias (~750ms on this
+    // box) and nothing the connect needs depends on it. Awaiting it HERE --
+    // upstream's placement, which assumes a cheap call -- pushed hubReadyAt
+    // and the reportChildExitToHub assignment that far later, and
+    // `reportChildExitToHub?.(notice)` silently DROPS child exits while it is
+    // still null. That is what broke run.intentionalStop's reused-pid case.
+    const grokAliasesReady = identifyGrokAliases().catch(() => { });
     // hubReadyAt means RPCs are acknowledged, not merely that the socket
     // connected. Handoff overlap retries registration (#288).
     await apiMachine.connectUntilRpcReady()
@@ -2121,6 +2127,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     writeRunnerState(fileState)
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
+    // Settled before the ready banner: the availability RPC only reads it.
+    await grokAliasesReady;
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,
