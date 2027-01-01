@@ -36,15 +36,8 @@ describe('resolvePermissionModeForFlavor', () => {
         expect(resolvePermissionModeForFlavor('default', 'agy')).toBe('request-review')
     })
 
-    it('keeps museai launch modes including stock yolo', () => {
-        expect(resolvePermissionModeForFlavor('yolo', 'museai')).toBe('yolo')
-        expect(resolvePermissionModeForFlavor('default', 'museai')).toBe('default')
-        expect(resolvePermissionModeForFlavor('read-only', 'museai')).toBe('read-only')
-        expect(resolvePermissionModeForFlavor('safe-yolo', 'museai')).toBe('safe-yolo')
-    })
-
-    it('maps Claude bypassPermissions onto museai launch yolo', () => {
-        expect(resolvePermissionModeForFlavor('bypassPermissions', 'museai')).toBe('yolo')
+    it('never resolves agy auto into a launch default (session-advertised only)', () => {
+        expect(resolvePermissionModeForFlavor('auto', 'agy')).toBe('request-review')
     })
 })
 

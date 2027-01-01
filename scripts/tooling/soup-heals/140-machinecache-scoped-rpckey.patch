@@ -1,0 +1,49 @@
+machineCache capability probes must use upstream's scoped rpcKey.
+
+Upstream #3093 scoped the RPC registry keys (rpcKey(scope, targetId, method),
+a JSON array string). The fork's two capability probes still built the
+pre-scope `<machineId>:<method>` string, so every lookup missed:
+
+  hasLiveRpc()          -> fleet upgrade reported "Runner advertises
+                           self-upgrade but the RPC is not registered on the
+                           live socket" for every machine
+  withLiveCapabilities() -> live capabilities never overlaid onto metadata
+
+Both sides are strings, so typecheck cannot see this. It cost 17 of the 20
+test failures in the 12-31 remat (SyncEngine fleet upgrade x13, A6.5 schedule
+wiring x2, MachineCache live capabilities x2).
+
+Retire when machineCache converges with upstream's own key handling.
+diff --git a/hub/src/sync/machineCache.ts b/hub/src/sync/machineCache.ts
+index 72830a939..2a7b2ebd7 100644
+--- a/hub/src/sync/machineCache.ts
++++ b/hub/src/sync/machineCache.ts
+@@ -2,7 +2,7 @@ import type { Machine, MachinePatch } from '@hapi/protocol/types'
+ import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import { MachineHealthSchema, MachineMetadataSchema, RunnerStateSchema } from '@hapi/protocol/schemas'
+ import type { Store } from '../store'
+-import type { RpcRegistry } from '../socket/rpcRegistry'
++import { rpcKey, type RpcRegistry } from '../socket/rpcRegistry'
+ import { clampAliveTime } from './aliveTime'
+ import { EventPublisher } from './eventPublisher'
+ 
+@@ -231,7 +231,9 @@ export class MachineCache {
+         if (!this.rpcRegistry) {
+             return false
+         }
+-        return this.rpcRegistry.hasMethod(`${machineId}:${method}`)
++        // Upstream #3093 scoped the registry keys; the fork's capability probes
++        // still built the pre-scope `<id>:<method>` string, which can never match.
++        return this.rpcRegistry.hasMethod(rpcKey('machine', machineId, method))
+     }
+ 
+     /** Overlay live RPC registrations onto advertised metadata capabilities for API/SSE consumers. */
+@@ -241,7 +243,7 @@ export class MachineCache {
+         }
+         const advertised = machine.metadata.capabilities ?? []
+         const live = CURRENT_MACHINE_CAPABILITIES.filter((cap) => (
+-            this.rpcRegistry!.hasMethod(`${machine.id}:${cap}`)
++            this.rpcRegistry!.hasMethod(rpcKey('machine', machine.id, cap))
+         ))
+         if (live.length === 0) {
+             return machine

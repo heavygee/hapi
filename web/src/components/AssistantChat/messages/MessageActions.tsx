@@ -43,6 +43,8 @@ type MessageActionsProps = {
     showRewind?: boolean
     historyActionPending?: boolean
     onFork?: () => Promise<void>
+    /** Second fork, offered next to a latest-turn fork: ends before this message. */
+    onForkBefore?: () => Promise<void>
     onRewind?: () => Promise<void>
 }
 
@@ -87,6 +89,7 @@ export function MessageActions({
     showRewind = false,
     historyActionPending = false,
     onFork,
+    onForkBefore,
     onRewind
 }: MessageActionsProps) {
     const { copied, copy } = useCopyToClipboard()
@@ -129,6 +132,17 @@ export function MessageActions({
                     onClick={() => { void onFork() }}
                 >
                     <ForkIcon className="h-3.5 w-3.5" />
+                </MessageActionButton>
+            ) : null}
+            {onForkBefore && !threadIsRunning ? (
+                <MessageActionButton
+                    label={t('message.forkBefore')}
+                    data-testid="message-fork-before"
+                    onClick={() => { void onForkBefore() }}
+                    className="w-auto gap-1 px-1"
+                >
+                    <ForkIcon className="h-3.5 w-3.5" />
+                    <span className="text-[10px]">{t('message.forkBefore.short')}</span>
                 </MessageActionButton>
             ) : null}
         </>

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { getForkWhileRunning } from '@hapi/protocol'
+import { getForkWhileRunning, parseSessionReceiptMessage } from '@hapi/protocol'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
@@ -11,7 +11,9 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
+import { isLongMessage } from '@/lib/longMessage'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
+import { SessionReceiptCard } from '@/components/AssistantChat/messages/SessionReceiptCard'
 
 type AuiMessageSnapshot = {
     message: {
@@ -95,6 +97,7 @@ export function HappyUserMessage() {
         s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.translationFailed === true)
     const [showSentText, setShowSentText] = useState(false)
+    const [expanded, setExpanded] = useState(false)
     const steered = useAuiState(({ message }) => (
         message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.steered === true)
@@ -105,19 +108,22 @@ export function HappyUserMessage() {
     })
     if (role !== 'user') return null
     if (isSystemNote) {
+        const receipt = parseSessionReceiptMessage(text)
         return (
             <MessagePrimitive.Root
                 id={elementId}
                 data-hapi-message-role="system-note"
                 className="happy-message scroll-mt-4 px-1"
             >
-                <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
-                    <span className="inline-flex items-center gap-1">
-                        <span aria-hidden="true">•</span>
-                        <span className="whitespace-pre-wrap text-left">{text}</span>
-                        <MessageTimestamp className="text-[10px]" />
-                    </span>
-                </div>
+                {receipt ? <SessionReceiptCard receipt={receipt} /> : (
+                    <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
+                        <span className="inline-flex items-center gap-1">
+                            <span aria-hidden="true">•</span>
+                            <span className="whitespace-pre-wrap text-left">{text}</span>
+                            <MessageTimestamp className="text-[10px]" />
+                        </span>
+                    </div>
+                )}
             </MessagePrimitive.Root>
         )
     }
@@ -154,6 +160,9 @@ export function HappyUserMessage() {
         && forkEnabled
         && ctx.onForkConversation
     )
+    // Nothing answered the latest message, so forking the latest turn keeps it.
+    // Leaving it out needs its own action.
+    const showForkBefore = Boolean(showCurrentFork && history?.forkAtMessage && hasNativePoint)
     const showFork = showCurrentFork || showHistoricalFork
     const showRewind = Boolean(
         history?.rewindToMessage
@@ -187,6 +196,7 @@ export function HappyUserMessage() {
     const isTranslated = typeof translatedFrom === 'string' && importIndex < 0
     const visibleText = isTranslated && !showSentText ? translatedFrom : sentText
     const hasText = visibleText.length > 0
+    const collapsible = isLongMessage(visibleText)
     const hasAttachments = attachments && attachments.length > 0
 
     return (
@@ -275,6 +285,9 @@ export function HappyUserMessage() {
                     : showHistoricalFork && localId
                         ? () => ctx.onForkConversation!(localId)
                         : undefined}
+                onForkBefore={showForkBefore && localId
+                    ? () => ctx.onForkConversation!(localId)
+                    : undefined}
                 onRewind={showRewind && localId
                     ? () => ctx.onRewindConversation!(localId)
                     : undefined}

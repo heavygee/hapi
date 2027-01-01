@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import {
     Navigate,
     Outlet,
@@ -18,11 +18,13 @@ import {
 import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
 import {
     getSessionListSelectionNavigation,
+    isSessionSidebarHidden,
     PRESERVE_SESSION_SIDEBAR_SCROLL,
+    shouldShowSessionSidebar,
 } from '@/lib/sessionNavigation'
+import { normalizeMessageSearchTarget } from '@/lib/messageSearchTarget'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
 import { AgentSessionImportDialog } from '@/components/AgentSessionImportDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { SessionsModeSwitch, type SessionsMode } from '@/components/SessionsModeSwitch'
@@ -40,7 +42,9 @@ import { findBoardItemForIssue, findSessionLinkedToIssue, getLinkedGithubIssue, 
 import { useLinkedIssueBoardItems } from '@/hooks/queries/useLinkedIssueBoardItems'
 import { IssueBoardLinkContext, useIssueBoardLink } from '@/lib/issueBoardLinkContext'
 import type { ExternalRef } from '@hapi/protocol/types'
-import type { BoardItem, CodexDuplicateSessionGroup, CodexLocalSessionSummary, ClaudeLocalSessionSummary, AgentImportFlavor, CursorImportableSessionSummary, CursorImportRowOutcome } from '@/types/api'
+import { type BoardItem, type CodexDuplicateSessionGroup, type CodexLocalSessionSummary, type ClaudeLocalSessionSummary, type AgentImportFlavor, type CursorImportableSessionSummary, type CursorImportRowOutcome, type Session } from '@/types/api'
+import { prepareSidebarSessions, ReopenStatus, SessionList, shouldShowSessionInSidebar } from '@/components/SessionList'
+import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
 import { LoadingState } from '@/components/LoadingState'
@@ -50,6 +54,17 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { useSplitViewport } from '@/hooks/useSplitViewport'
+import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+import { useSessionListView } from '@/hooks/useSessionListView'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut, matchesSessionSearchShortcut } from '@/lib/chatShortcuts'
+import { getSessionShortcutTarget, type SessionShortcutTarget } from '@/lib/sessionShortcutNavigation'
+import { createSessionComparator } from '@/lib/sessionListOrder'
+import {
+    SESSION_FILES_PANEL_QUERY,
+    SESSION_FILES_PANEL_RESIZE,
+    SessionFilesPanelProvider,
+    useSessionFilesPanelAvailable,
+} from '@/components/SessionFilesPanel'
 import { useMessages } from '@/hooks/queries/useMessages'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -72,7 +87,10 @@ import { useSlashCommands } from '@/hooks/queries/useSlashCommands'
 import { useSkills } from '@/hooks/queries/useSkills'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { buildSessionReferenceText, matchSessionsForMention } from '@/lib/sessionReference'
-import type { Suggestion } from '@/hooks/useActiveSuggestions'
+import { type Suggestion, type SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
+import { buildSessionMentionSuggestions } from '@/lib/sessionMentionSuggestions'
+import { createDeferredSuggestions } from '@/lib/deferredSuggestions'
+import { sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
@@ -236,10 +254,16 @@ function SettingsIcon(props: { className?: string }) {
     )
 }
 
+type SessionSearchDialog = {
+    element: HTMLElement | null
+    released?: boolean
+    afterClose?: () => void
+}
+
 function SessionsPage() {
     const { api, baseUrl, token, titleSuggestionAvailable = false } = useAppContext()
-    const navigate = useNavigate()
     const queryClient = useQueryClient()
+    const navigate = useNavigate()
     const router = useRouter()
     const pathname = useLocation({ select: location => location.pathname })
     const matchRoute = useMatchRoute()
@@ -247,7 +271,6 @@ function SessionsPage() {
     const addToast = useAddToast()
     const { sessions, isLoading, error, refetch } = useSessions(api)
     const [initializedHub, setInitializedHub] = useState<string | null>(null)
-    const { machines } = useMachines(api, true)
     const [isSyncingCodexSession, setIsSyncingCodexSession] = useState(false)
     const [codexSessions, setCodexSessions] = useState<CodexLocalSessionSummary[]>([])
     const [codexImportMachineId, setCodexImportMachineId] = useState<string | null>(null)
@@ -271,6 +294,7 @@ function SessionsPage() {
     const [isImportingCursorSessions, setIsImportingCursorSessions] = useState(false)
     const [cursorLastOutcomes, setCursorLastOutcomes] = useState<CursorImportRowOutcome[] | null>(null)
 
+    const { machines, listState: machineListState, refetch: refetchMachines } = useMachines(api, true)
     const handleRefresh = useCallback(() => {
         return (async () => {
             try {
@@ -336,6 +360,41 @@ function SessionsPage() {
         ? (selectedSession.metadata.claudeSessionId ?? null)
         : null
     const isSessionsIndex = pathname === '/sessions' || pathname === '/sessions/'
+    const sidebarSearch = useLocation({ select: location => location.search })
+    const [isSidebarVisible, setIsSidebarVisible] = useState(
+        () => shouldShowSessionSidebar(pathname, sidebarSearch)
+    )
+    useEffect(() => {
+        if (isSessionsIndex) {
+            setIsSidebarVisible(true)
+        } else if (!shouldShowSessionSidebar(pathname, sidebarSearch)) {
+            setIsSidebarVisible(false)
+        }
+    }, [isSessionsIndex, pathname, sidebarSearch])
+    const [searchDialogTrigger, setSearchDialogTrigger] = useState<SessionSearchDialog | null>(null)
+    const closeSearchDialog = useCallback((dialog: SessionSearchDialog) => {
+        setSearchDialogTrigger(current => current === dialog ? null : current)
+    }, [])
+    const sessionShortcutTarget = useRef<SessionShortcutTarget | null>(null)
+    const heldTerminalQuestionKey = useRef<string | null>(null)
+    const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
+    const { view: sessionListView } = useSessionListView()
+    const sidebarHidden = !isSidebarVisible
+    const shouldShowSidebar = isSessionsIndex || isSidebarVisible
+    useEffect(() => {
+        // Child routes and in-session actions can navigate without carrying
+        // the parent session search state. Keep the chat-focused URL explicit
+        // while this layout remains hidden so reloads do not restore the rail.
+        if (isSessionsIndex || !sidebarHidden) return
+        const { pathname: currentPathname, search, hash, state } = router.history.location
+        const searchParams = new URLSearchParams(search)
+        if (searchParams.get('sidebar') === 'hidden') return
+        searchParams.set('sidebar', 'hidden')
+        router.history.replace(
+            `${currentPathname}?${searchParams.toString()}${hash}`,
+            state,
+        )
+    }, [isSessionsIndex, pathname, router, sidebarHidden, sidebarSearch])
     const sidebar = useSidebarResize()
     // Shell onboarding tour — spotlights new-session/browse/settings for a
     // brand-new install. See use-onboarding-tour.ts for why this is scoped
@@ -699,13 +758,25 @@ function SessionsPage() {
         sessionId: string,
         targetMessageId?: string,
         targetMessageQuery?: string,
-        pendingRequestId?: string
+        pendingRequestId?: string,
+        focusQuestion?: boolean
     ) => {
         if (pendingRequestId) {
+            const chatPath = `/sessions/${sessionId}`
+            const queryKey = queryKeys.session(sessionId)
+            const cachedSession = queryClient.getQueryData<{ session: Session }>(queryKey)?.session
+            if (focusQuestion && cachedSession && !cachedSession.agentState?.requests?.[pendingRequestId]) {
+                void queryClient.invalidateQueries({ queryKey, exact: true })
+            }
             navigate({
                 to: '/sessions/$sessionId',
                 params: { sessionId },
-                search: { pendingRequestId },
+                search: {
+                    ...(isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' as const } : {}),
+                    pendingRequestId,
+                    ...(focusQuestion ? { focusQuestion: true } : {}),
+                },
+                replace: focusQuestion && (pathname === chatPath || pathname === `${chatPath}/`),
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,
             })
             return
@@ -726,6 +797,22 @@ function SessionsPage() {
             return
         }
         navigate(getSessionListSelectionNavigation(sessionId))
+        navigate(getSessionListSelectionNavigation(
+            sessionId,
+            isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
+        ))
+    }, [navigate, pathname, queryClient, sidebarSearch])
+    const runAfterSearchDialogCloses = useCallback((dialog: SessionSearchDialog, action: () => void) => {
+        if (dialog.released) {
+            action()
+            return
+        }
+        // Let the dialog release its focus trap before the destination chat mounts.
+        dialog.afterClose = action
+        closeSearchDialog(dialog)
+    }, [closeSearchDialog])
+    const handleNewSession = useCallback(() => {
+        void navigate({ to: '/sessions/new', ...PRESERVE_SESSION_SIDEBAR_SCROLL })
     }, [navigate])
     const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
         navigate({
@@ -1158,6 +1245,77 @@ function SessionsPage() {
         t
     ])
 
+    useEffect(() => {
+        if ((!sessionSearchShortcut && !nextUnreadSessionShortcut) || sessions.length === 0) return
+        const handleKeyDown = (event: globalThis.KeyboardEvent, fromAgentTerminal: boolean) => {
+            if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)) return
+            const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null
+            if (dialog && !dialog.hasAttribute('data-session-search-dialog')) return
+
+            if (matchesChatShortcut(event, nextUnreadSessionShortcut)) {
+                const compareSessions = createSessionComparator(sessionListView)
+                const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
+                    .sort(compareSessions)
+                const readableSessions = sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId))
+                    .sort(compareSessions)
+                const focusedQuestionId = event.target instanceof Element
+                    ? event.target.closest<HTMLElement>('[data-question-request-id]')?.dataset.questionRequestId
+                    : undefined
+                const currentSession = selectedSessionId
+                    ? queryClient.getQueryData<{ session: Session }>(queryKeys.session(selectedSessionId))?.session
+                    : undefined
+                const target = getSessionShortcutTarget(
+                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId, currentSession, readableSessions
+                )
+                if (fromAgentTerminal && !target?.questionId) return
+                event.preventDefault()
+                if (!target) return
+                if (fromAgentTerminal) {
+                    heldTerminalQuestionKey.current = event.code || event.key.toLowerCase()
+                    event.stopPropagation()
+                }
+                sessionShortcutTarget.current = target
+                const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
+                if (searchDialogTrigger) runAfterSearchDialogCloses(searchDialogTrigger, select)
+                else select()
+                return
+            }
+
+            if (fromAgentTerminal || dialog || !matchesSessionSearchShortcut(event, sessionSearchShortcut)) return
+
+            event.preventDefault()
+            const focused = document.activeElement
+            setSearchDialogTrigger({ element: focused instanceof HTMLElement ? focused : null })
+        }
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.target instanceof Element && event.target.closest('[data-agent-terminal]')) return
+            handleKeyDown(event, false)
+        }
+        const onTerminalKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.repeat && heldTerminalQuestionKey.current === (event.code || event.key.toLowerCase())) {
+                event.preventDefault()
+                event.stopPropagation()
+                return
+            }
+            if (event.target instanceof Element && event.target.closest('[data-agent-terminal]')) handleKeyDown(event, true)
+        }
+        const releaseTerminalKey = (event: globalThis.KeyboardEvent) => {
+            if (heldTerminalQuestionKey.current === (event.code || event.key.toLowerCase())) heldTerminalQuestionKey.current = null
+        }
+        const clearTerminalKey = () => { heldTerminalQuestionKey.current = null }
+        window.addEventListener('keydown', onKeyDown)
+        window.addEventListener('keydown', onTerminalKeyDown, true)
+        window.addEventListener('keyup', releaseTerminalKey, true)
+        window.addEventListener('blur', clearTerminalKey)
+        return () => {
+            window.removeEventListener('keydown', onKeyDown)
+            window.removeEventListener('keydown', onTerminalKeyDown, true)
+            window.removeEventListener('keyup', releaseTerminalKey, true)
+            window.removeEventListener('blur', clearTerminalKey)
+        }
+    }, [handleSelectSession, nextUnreadSessionShortcut, queryClient, runAfterSearchDialogCloses, searchDialogTrigger,
+        selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
+
     return (
         <IssueBoardLinkContext.Provider value={issueBoardLinkContextValue}>
             <div className="flex h-full min-h-0">
@@ -1250,11 +1408,9 @@ function SessionsPage() {
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
+                        keepSearchExpanded={searchDialogTrigger !== null}
                         onSelect={handleSelectSession}
-                        onNewSession={() => navigate({
-                            to: '/sessions/new',
-                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                        })}
+                        onNewSession={handleNewSession}
                         onNewSessionInDirectory={handleNewSessionInDirectory}
                         onBrowse={canBrowse ? () => navigate({ to: '/browse' }) : undefined}
                         onRefresh={handleRefresh}
@@ -1371,6 +1527,8 @@ function SessionsPage() {
                         machinesById={machinesById}
                         getBoardMatchForIssue={getBoardMatchForIssue}
                         onOpenBoardItem={handleOpenIssueBoardItem}
+                        machineListState={machineListState}
+                        onRetryMachines={refetchMachines}
                     />
                     )}
                     {visibleTourStep && sessionsMode === 'sessions' ? (
@@ -1511,6 +1669,9 @@ function SessionsPage() {
                         <Outlet />
                     )}
                 </div>
+                {!isSessionsIndex && (
+                    <ReopenStatus className={`pb-[calc(env(safe-area-inset-bottom)+0.25rem)] ${shouldShowSidebar ? 'split:hidden' : ''}`} />
+                )}
             </div>
             </div>
             {/* Upstream addition (f288d8511 / origin/main render it at router.tsx:392);
@@ -1519,6 +1680,36 @@ function SessionsPage() {
                 calls markPromoFirstSeen() never mounts — and shouldShowPromoModal
                 requires firstSeenAt — so the modal could never appear even once
                 mounted. The sheet self-gates on isPhone / Telegram / dismissal. */}
+            {searchDialogTrigger ? (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    searchDialog={{
+                        shortcut: sessionSearchShortcut,
+                        onClose: () => closeSearchDialog(searchDialogTrigger),
+                        onCloseAutoFocus: () => {
+                            const action = searchDialogTrigger.afterClose
+                            searchDialogTrigger.afterClose = undefined
+                            searchDialogTrigger.released = true
+                            if (searchDialogTrigger.element?.isConnected) {
+                                searchDialogTrigger.element.focus({ preventScroll: true })
+                            }
+                            action?.()
+                        },
+                    }}
+                    onSelect={(...args) => runAfterSearchDialogCloses(searchDialogTrigger, () => handleSelectSession(...args))}
+                    onNewSession={() => runAfterSearchDialogCloses(searchDialogTrigger, handleNewSession)}
+                    onNewSessionInDirectory={args => runAfterSearchDialogCloses(searchDialogTrigger, () => handleNewSessionInDirectory(args))}
+                    onRefresh={handleRefresh}
+                    renderHeader={false}
+                    isLoading={isLoading}
+                    api={api}
+                    machineLabelsById={machineLabelsById}
+                    machinesById={machinesById}
+                    machineListState={machineListState}
+                    onRetryMachines={refetchMachines}
+                />
+            ) : null}
             <NativeAppPromoSheet enabled={isSessionsIndex} />
             {/* Multi-agent session import: Codex + Cursor + Claude tabs. */}
             <AgentSessionImportDialog
@@ -1600,7 +1791,7 @@ function SessionPage() {
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
-    const { outline, log, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
+    const { outline, log, messageId, messageQuery, pendingRequestId, focusQuestion } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
@@ -1613,6 +1804,13 @@ function SessionPage() {
         consume: consumeMessageTarget,
         clear: clearConsumedMessageTarget,
     } = useConsumedMessageTarget(sessionId, messageId, messageQuery)
+    const questionJumpActive = Boolean(pendingRequestId && focusQuestion)
+    useEffect(() => {
+        if (questionJumpActive) clearConsumedMessageTarget()
+    }, [questionJumpActive, clearConsumedMessageTarget])
+    const hasCompleteInitialMessageTarget = !questionJumpActive && Boolean(
+        effectiveInitialMessageId?.trim() && effectiveInitialMessageQuery?.trim()
+    )
     const {
         session,
         error: sessionError,
@@ -1656,10 +1854,10 @@ function SessionPage() {
     // Must stay above the `if (!session)` early return below: declaring it
     // after that branch changes the hook count once session data resolves.
     const handleLoadNewerMessages = useCallback(async (
-        preserveMessageId?: string | null | (() => string | null | undefined)
+        resolvePreserveMessageId?: () => string | null
     ): Promise<boolean> => {
-        const outcome = await loadNewerMessages(preserveMessageId)
-        return outcome.kind === 'caught-up'
+        const outcome = await loadNewerMessages(resolvePreserveMessageId)
+        return outcome.kind !== 'stopped'
     }, [loadNewerMessages])
 
     // Tracks the most recent send the hub rejected (4xx/5xx/network), keyed
@@ -1674,11 +1872,7 @@ function SessionPage() {
     // it.  The bumped `id` still lets the composer dedupe restorations of
     // identical text.
     //
-    // We persist the classifier `code` (not the bound action) so the
-    // composer-visible action stays reactive to `reopeningSessionId` state
-    // changes -- the action is built fresh on each render from {raw error
-    // record} x {current reopen state}.  See classifySendError + the
-    // Reopen affordance below.
+    // Store the error code so the action reflects the current shared reopen state.
     type RawSendError = {
         id: number
         text: string
@@ -1690,7 +1884,8 @@ function SessionPage() {
         restoreSuppressed: boolean
     }
     const [sendErrors, setSendErrors] = useState<Record<string, RawSendError>>({})
-    const [reopeningSessionId, setReopeningSessionId] = useState<string | null>(null)
+    const { reopenSession } = useSessionActions(api, sessionId)
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true }) > 0
     const sendErrorIdRef = useRef(0)
     const clearSendError = useCallback(() => {
         setSendErrors((prev) => {
@@ -1712,54 +1907,29 @@ function SessionPage() {
         })
     }, [sessionId])
 
-    // Reopen recovery (#918): one-click affordance attached to the inline
-    // composer error when the rejected send was inactive-session.  Mirrors
-    // SessionList's Reopen UX -- POST /sessions/:id/reopen via
-    // api.reopenSession -- so the operator's mental model is consistent
-    // across surfaces.  We do NOT auto-replay the send: per #917 the reopen
-    // path has known fragility, so the operator re-clicks Send on the
-    // restored composer text once Reopen lands.
-    const reopenFromErrorAffordance = useCallback((errorSessionId: string) => {
-        if (!api) return
-        setReopeningSessionId((prev) => prev ?? errorSessionId)
-        void (async () => {
-            try {
-                const result = await api.reopenSession(errorSessionId)
-                // Clear the inline error -- the operator now has a live
-                // session to retry against.
-                setSendErrors((prev) => {
-                    if (!(errorSessionId in prev)) return prev
-                    const next = { ...prev }
-                    delete next[errorSessionId]
-                    return next
-                })
-                await queryClient.invalidateQueries({ queryKey: queryKeys.session(result.sessionId) })
-                await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-                if (result.sessionId && result.sessionId !== errorSessionId) {
-                    retargetSharePendingTransfer(errorSessionId, result.sessionId)
-                    await transferComposerDraftThenNavigate(
-                        errorSessionId,
-                        result.sessionId,
-                        () => navigate({
-                            to: '/sessions/$sessionId',
-                            params: { sessionId: result.sessionId },
-                            replace: true
-                        }),
-                    )
-                }
-            } catch (err) {
-                const message = err instanceof Error ? err.message : t('dialog.error.default')
-                addToast({
-                    title: t('resume.failed.title'),
-                    body: message,
-                    sessionId: errorSessionId,
-                    url: ''
-                })
-            } finally {
-                setReopeningSessionId(null)
-            }
-        })()
-    }, [api, queryClient, navigate, addToast, t])
+    // Recover the draft after a rejected send, leaving the retry to the operator (#918).
+    const reopenFromErrorAffordance = async () => {
+        try {
+            const result = await reopenSession(async targetId => {
+                await queryClient.invalidateQueries({ queryKey: queryKeys.session(targetId) })
+                retargetSharePendingTransfer(sessionId, targetId)
+                await transferComposerDraftThenNavigate(sessionId, targetId, () => navigate({
+                    to: '/sessions/$sessionId',
+                    params: { sessionId: targetId },
+                    replace: true,
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                }))
+            })
+            if (result) clearSendError()
+        } catch (err) {
+            addToast({
+                title: t('resume.failed.title'),
+                body: err instanceof Error ? err.message : t('dialog.error.default'),
+                sessionId,
+                url: ''
+            })
+        }
+    }
 
     const cursorReopenGate = resolveCursorReopenGate({
         applicable: cursorChatStoreApplicable,
@@ -1791,8 +1961,8 @@ function SessionPage() {
             action: rawSendError.code === 'session_inactive' && canOfferInactiveReopen
                 ? {
                     label: t('chat.sendError.sessionInactive.action'),
-                    onClick: () => reopenFromErrorAffordance(sessionId),
-                    pending: reopeningSessionId === sessionId
+                    onClick: reopenFromErrorAffordance,
+                    pending: reopening
                 }
                 : null
         }
@@ -1848,8 +2018,16 @@ function SessionPage() {
                 retargetSharePendingTransfer(session.id, resolvedSessionId)
                 seedMessageWindowFromSession(session.id, resolvedSessionId)
             }
+            // A replacement session has its own state and revision sequences.
+            const seed = resolvedSessionId === session.id ? session : {
+                ...session,
+                agentState: null,
+                agentStateVersion: 0,
+                contentRevision: 0,
+                readState: undefined
+            }
             queryClient.setQueryData(queryKeys.session(resolvedSessionId), (previous: { session?: typeof session } | undefined) => ({
-                session: { ...(previous?.session ?? session), id: resolvedSessionId, active: true }
+                session: { ...(previous?.session ?? seed), id: resolvedSessionId, active: true }
             }))
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
         }
@@ -2186,6 +2364,7 @@ function SessionPage() {
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
             initialPendingRequestId={pendingRequestId}
+            focusInitialQuestion={focusQuestion}
             onInitialPendingRequestConsumed={handleInitialPendingRequestConsumed}
             initialSessionLogOpen={log}
             onInitialSessionLogConsumed={handleInitialSessionLogConsumed}
@@ -2605,26 +2784,21 @@ const sessionsIndexRoute = createRoute({
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
-    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; log?: boolean; messageId?: string; messageQuery?: string; pendingRequestId?: string } => {
+    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; log?: boolean; messageId?: string; messageQuery?: string; pendingRequestId?: string; focusQuestion?: boolean } => {
         const outline = search.outline === true || search.outline === 'true'
         const sidebar = search.sidebar === 'hidden' ? 'hidden' as const : undefined
+        // Fork-only: `log` opens the session log pane; upstream has no such flag.
         const log = search.log === true || search.log === 'true'
+        const messageTarget = normalizeMessageSearchTarget(search.messageId, search.messageQuery)
         const pendingRequestId = typeof search.pendingRequestId === 'string' && search.pendingRequestId.trim()
             ? search.pendingRequestId.trim()
-            : undefined
-        const messageId = typeof search.messageId === 'string' && search.messageId.length > 0
-            ? search.messageId
-            : undefined
-        const messageQuery = typeof search.messageQuery === 'string' && search.messageQuery.length > 0
-            ? search.messageQuery
             : undefined
         return {
             ...(outline ? { outline: true } : {}),
             ...(sidebar ? { sidebar } : {}),
             ...(log ? { log: true } : {}),
-            ...(messageId ? { messageId } : {}),
-            ...(messageQuery ? { messageQuery } : {}),
-            ...(pendingRequestId ? { pendingRequestId } : {})
+            ...messageTarget,
+            ...(pendingRequestId ? { pendingRequestId, ...(search.focusQuestion === true || search.focusQuestion === 'true' ? { focusQuestion: true } : {}) } : {}),
         }
     },
     component: SessionDetailRoute,

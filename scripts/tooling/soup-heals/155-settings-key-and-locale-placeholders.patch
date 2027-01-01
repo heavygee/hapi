@@ -1,0 +1,49 @@
+# Two loose ends the absorb exposed rather than caused.
+#
+# * settingsTransfer: 'hapi-chat-shortcuts' (upstream #2620/#2963) was declared
+#   by chatShortcuts.ts but classified in neither bucket, so the fork's
+#   exhaustiveness test failed. It is a user preference and transfers.
+# * ja/uk 'dialog.archiveAll.description' interpolate {n}, which this fork's
+#   reworded English no longer supplies — SessionList calls it with {name}
+#   only, so Japanese and Ukrainian users saw a literal "{n}". Upstream's new
+#   placeholder-parity check is what surfaced it; the bug predates this absorb.
+diff --git a/web/src/lib/locales/ja.ts b/web/src/lib/locales/ja.ts
+index e713057b0..63b88aaae 100644
+--- a/web/src/lib/locales/ja.ts
++++ b/web/src/lib/locales/ja.ts
+@@ -520,7 +520,7 @@ export default {
+   'dialog.archive.cleaning': 'クリーンアップを確認中…',
+   'dialog.archive.cleanupDescription': 'セッションを切断しました。アーカイブとバックグラウンドのクリーンアップを確認しています。このウィンドウは閉じても構いません。アーカイブは続行されます。',
+   'dialog.archive.error': 'アーカイブを確認できませんでした',
+-  'dialog.archiveAll.description': '「{name}」内の {n} 件のセッションをアーカイブしますか？',
++  'dialog.archiveAll.description': '「{name}」内のアクティブなセッションをすべてアーカイブしますか？セッションは切断されます。',
+   'dialog.archiveAll.failed': '{total} 件中 {n} 件のセッションをアーカイブできませんでした。',
+   'dialog.reopen.errorTitle': 'セッションを再開できませんでした',
+   'dialog.sessionFork.title': 'セッションをフォーク',
+diff --git a/web/src/lib/locales/uk.ts b/web/src/lib/locales/uk.ts
+index 0818d8a2b..3b1fa46f4 100644
+--- a/web/src/lib/locales/uk.ts
++++ b/web/src/lib/locales/uk.ts
+@@ -624,7 +624,7 @@ export default {
+   'dialog.archive.cleaning': 'Підтвердження очищення…',
+   'dialog.archive.cleanupDescription': 'Сеанс розірвано. Підтвердження архіву та очищення фону. Ви можете закрити це вікно; архівування буде продовжено.',
+   'dialog.archive.error': 'Архів не підтверджено',
+-  'dialog.archiveAll.description': 'Архівувати сеанси в «{name}»? Кількість: {n}.',
++  'dialog.archiveAll.description': 'Архівувати всі активні сеанси в «{name}»? Їх буде від’єднано.',
+   'dialog.archiveAll.failed': '{n} із {total} сеансів не заархівовано.',
+   'dialog.dissolveGroup.description': 'Архівувати активні сеанси в групі «{name}»? Кількість: {n}.',
+   'dialog.dissolveGroup.working': 'Досі працюють: {n}.',
+diff --git a/web/src/lib/settingsTransfer.ts b/web/src/lib/settingsTransfer.ts
+index 25fdbee97..6716095e7 100644
+--- a/web/src/lib/settingsTransfer.ts
++++ b/web/src/lib/settingsTransfer.ts
+@@ -30,6 +30,9 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
+     'hapi-session-header-metadata',
+     'hapi.filePreview.markdownMode.v1',
+     // Chat and composer
++    // Customised chat shortcuts (upstream #2620/#2963). A user preference, so
++    // it transfers like the rest of this section.
++    'hapi-chat-shortcuts',
+     'hapi-composer-enter-behavior',
+     'hapi-composer-toolbar-layout',
+     'hapi.composer.richMentions',

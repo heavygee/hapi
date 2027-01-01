@@ -135,6 +135,9 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var codexRuntime: CodexRuntimeBinding?
     /// Pi model with its provider (`session.model` holds only the id).
     public var piSelectedModel: PiModelReference?
+    /// Mode ids the session's agy ACP build advertises (`MetadataSchema`);
+    /// gates agy's `auto` permission mode, which only some builds offer.
+    public var agyAvailableModes: [String]?
     /// User-message `localId`s with a native fork/rewind point.
     public var conversationHistoryPoints: [String: Bool]?
     /// Hub-owned toggle: translate the user's prompts to English before
@@ -171,6 +174,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         dshSessionId: String? = nil,
         museaiSessionId: String? = nil,
         piSelectedModel: PiModelReference? = nil,
+        agyAvailableModes: [String]? = nil,
         conversationHistoryPoints: [String: Bool]? = nil,
         translateInput: Bool? = nil,
         codexRuntime: CodexRuntimeBinding? = nil
@@ -204,6 +208,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.dshSessionId = dshSessionId
         self.museaiSessionId = museaiSessionId
         self.piSelectedModel = piSelectedModel
+        self.agyAvailableModes = agyAvailableModes
         self.conversationHistoryPoints = conversationHistoryPoints
         self.translateInput = translateInput
         self.codexRuntime = codexRuntime

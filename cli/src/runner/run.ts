@@ -19,7 +19,6 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
@@ -38,6 +37,7 @@ import {
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes'
 import { getRewindStopPreparation, RUNNER_CAPABILITIES } from '@hapi/protocol'
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes'
 import { withRetry, monotonicTimeMs } from '@/utils/time'
 import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils'
 
@@ -45,16 +45,19 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer'
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree'
 import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeCwdSpawnError } from './validateWorkspaceDirectory'
+import { basename, join } from 'path'
 import { buildSpawnAuthEnv } from './spawnAuth'
 import { resolveCursorSpawnSessionType } from '@/cursor/utils/cursorMcpOverlay'
 import { buildMachineMetadata } from '@/agent/sessionFactory'
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot'
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity'
 import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared/registry'
+import { readWindowsProcessTable } from '@/utils/windowsProcessStop'
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm'
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree'
 import { agentRequiresSpawnReady, resolveAgentReadyTimeoutMs } from './spawnReadyGate'
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability'
+import { identifyGrokAliases } from '@/agent/grokCommand'
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome'
 import { coalesceStopRequests } from './stopSessionRequests';
 
@@ -687,6 +690,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const isResumeSpawnRequest = isResumeSpawn(options);
       const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
+      if (agent === 'grok') await identifyGrokAliases();
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -739,6 +743,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
       const worktreeName = options.worktreeName;
       let directoryCreated = false;
+      let cursorNativeWorktree = false;
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
@@ -819,7 +824,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // (Fork keeps this over upstream's cursor-native --worktree preference.)
         const worktreeResult = await createWorktree({
           basePath: directory,
-          nameHint: worktreeName
+          nameHint: worktreeName,
+          // Adopted from upstream in the same hunk: the allow-list check is
+          // independent of the cursor-native preference this fork declines.
+          allowsPath: options.validateDirectory
         });
         if (!worktreeResult.ok) {
           logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
@@ -889,6 +897,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // After createWorktree, options.directory is still the primary checkout;
         // buildCliArgs must see the linked worktree so it skips --cursor-worktree
         // (nested Cursor worktree hangs ACP init — heavygee/hapi#152 / Codex P1).
+        // FORK WINS: upstream's variant is keyed on cursorNativeWorktree, the
+        // preference this fork declines in the hunk above. Same goal, different
+        // mechanism — taking upstream's here would reintroduce #152.
         const args = buildCliArgs(agent, { ...options, directory: spawnDirectory }, yolo);
 
         // sessionId reserved for future use
@@ -2101,6 +2112,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       requestShutdown: () => requestShutdown('hapi-app')
     });
 
+    // The availability RPC only reads this result, so have it before the first one.
+    await identifyGrokAliases();
     // hubReadyAt means RPCs are acknowledged, not merely that the socket
     // connected. Handoff overlap retries registration (#288).
     await apiMachine.connectUntilRpcReady()
@@ -2177,6 +2190,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     let nextHandoffAttemptAt = 0;
     const HANDOFF_RETRY_BACKOFF_MS = 5 * 60_000;
     const restartOnStaleVersionAndHeartbeat = setInterval(async () => {
+      // Picks up an in-place upgrade; an unchanged CLI is not run again.
+      void identifyGrokAliases();
       if (heartbeatRunning) {
         return;
       }
@@ -2444,6 +2459,29 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
   }
 }
 
+/**
+ * Nested Cursor --worktree inside an existing linked git worktree hangs ACP
+ * initialize (#1085), so those spawns use HAPI's sibling worktree instead.
+ */
+export function usesCursorNativeWorktree(agent: string, directory: string): boolean {
+  return agent === 'cursor' && !isLinkedGitWorktree(directory);
+}
+
+export async function cursorNativeWorktreeAllowed(
+  directory: string,
+  worktreeName: string | undefined,
+  allowsPath?: (path: string) => Promise<boolean>
+): Promise<boolean> {
+  const name = worktreeName?.trim();
+  // An unsafe explicit name is not passed to Cursor; HAPI's worktree normalizes it instead.
+  if (name && !SAFE_WORKTREE_NAME.test(name)) return false;
+  if (!allowsPath) return true;
+  // Cursor names the folder after its real cwd, so resolve symlinked checkouts.
+  const repo = await fs.realpath(directory).catch(() => directory);
+  const root = join(os.homedir(), '.cursor', 'worktrees', basename(repo));
+  return await allowsPath(name ? join(root, name) : root);
+}
+
 export function buildCliArgs(
   agent: string,
   options: SpawnSessionOptions,
@@ -2545,15 +2583,12 @@ export function buildCliArgs(
       args.push('--yolo');
     }
   }
-  if (agent === 'cursor' && options.sessionType === 'worktree') {
-    // Nested Cursor --worktree inside an existing linked git worktree hangs ACP
-    // initialize (banner ignored, but never reaches protocolVersion / cursorSessionId).
-    if (!isLinkedGitWorktree(options.directory)) {
-      args.push('--cursor-worktree');
-      const name = options.worktreeName?.trim();
-      if (name) {
-        args.push(name);
-      }
+  if (options.sessionType === 'worktree' && usesCursorNativeWorktree(agent, options.directory)) {
+    args.push('--cursor-worktree');
+    const name = options.worktreeName?.trim();
+    // The name reaches CLI flag parsing and, on Windows, a shell; otherwise the CLI names it.
+    if (name && SAFE_WORKTREE_NAME.test(name)) {
+      args.push(name);
     }
   }
   return args;

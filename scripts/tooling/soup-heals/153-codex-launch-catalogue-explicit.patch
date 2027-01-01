@@ -1,0 +1,35 @@
+# Implements a fork decision that was documented but never actually in force.
+#
+# flavors.ts says of codex's 'safe-yolo': "fork-only (ledger A1): selectable on
+# an EXISTING codex session and filtered out for NEW ones by
+# getLaunchPermissionModesForFlavor". But codex carried
+# `launchPermissionModes: null`, and the trait builder falls back to
+# permissionModes when that is null — so the filtering never happened and NEW
+# codex sessions were offered safe-yolo anyway, in both the old and new tips.
+#
+# Upstream removed safe-yolo from codex entirely (#2576, already an ancestor of
+# this tip — ancestry without presence) and its newly-arrived tests assert the
+# narrower launch set, which is exactly what this fork said it wanted. Spelling
+# the launch catalogue out satisfies both and keeps safe-yolo selectable on
+# existing sessions, which is the part the fork actually cares about.
+#
+# Closes 4 failures across 3 files: PermissionField, preferences,
+# newSessionFormDraft.
+diff --git a/shared/src/flavors.ts b/shared/src/flavors.ts
+index dbd0faae8..3297d69d2 100644
+--- a/shared/src/flavors.ts
++++ b/shared/src/flavors.ts
+@@ -399,7 +399,12 @@ const codex = defineFlavor({
+     // taking its traits table wholesale dropped it; 'autoReview' is upstream's
+     // addition and is kept.
+     permissionModes: ['default', 'read-only', 'safe-yolo', 'autoReview', 'yolo'],
+-    launchPermissionModes: null,
++    // The comment above says safe-yolo is "filtered out for NEW ones by
++    // getLaunchPermissionModesForFlavor" — but with `null` here the trait
++    // builder falls back to permissionModes, so the filtering never happened
++    // and NEW codex sessions were offered safe-yolo anyway. Spelling the launch
++    // catalogue out implements the decision this fork already documented.
++    launchPermissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
+     decisionToolNamePrefix: 'Codex',
+     ownPermissionFormState: false,
+     migratesYoloToggle: true,

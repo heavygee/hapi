@@ -1,5 +1,5 @@
-import { join } from 'node:path';
-import { writeFileSync, mkdirSync, unlinkSync, existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { writeFileSync, mkdirSync, unlinkSync, existsSync, realpathSync } from 'node:fs';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
@@ -50,6 +50,9 @@ type HookSettings = {
     hooksConfig?: {
         enabled?: boolean;
     };
+    permissions?: {
+        allow: string[];
+    };
     hooks: {
         SessionStart: HookCommandConfig[];
         UserPromptSubmit?: HookCommandConfig[];
@@ -88,21 +91,56 @@ export type HookSettingsOptions = {
     includeLocalPermissions?: boolean;
     /** When set and cwd resolves to hapi, inject project-scoped PreToolUse Bash guard. */
     workingDirectory?: string;
+    /** Absolute directories Claude may read without asking. */
+    readableDirectories?: string[];
 };
 
 /**
+ * Claude's rule syntax anchors absolute paths with `//` and matches Windows
+ * paths in POSIX form (`C:\Users` is `//c/Users`).
+ */
+export function buildReadRule(directory: string): string {
+    const posixPath = directory
+        .replace(/^([A-Za-z]):[\\/]/, (_, drive: string) => `/${drive.toLowerCase()}/`)
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '');
+    return `Read(/${posixPath}/**)`;
+}
+
+/**
+ * An allow rule must match both the requested path and the file it resolves to,
+ * so a directory under a symlinked parent (a relocated tmpdir) needs its real
+ * location too. Only the parent is resolved: the directory may not exist yet,
+ * and following a link planted in its place would grant access to the target.
+ */
+export function buildReadRules(directory: string): string[] {
+    const directories = new Set([directory]);
+    try {
+        directories.add(join(realpathSync(dirname(directory)), basename(directory)));
+    } catch (error) {
+        logger.debug(`[generateHookSettings] Could not resolve parent of ${directory}: ${error}`);
+    }
+    return [...new Set([...directories].map(buildReadRule))];
+}
+
+/**
  * Build Claude Code hook settings.
- * Soup union: upstream trackPermissionMode + includeLocalPermissions,
- * fork includePreToolUse + workingDirectory PreToolUse Bash guard
- * (shell-quoted when path has whitespace).
+ * Soup union: upstream trackPermissionMode + includeLocalPermissions +
+ * readableDirectories, plus fork workingDirectory PreToolUse Bash guard when
+ * cwd is under a hapi tree.
  */
 export function buildHookSettings(
     command: string,
     hooksEnabled?: boolean,
     trackPermissionMode?: boolean,
-    includePreToolUse?: boolean,
+    includeLocalPermissions?: boolean,
+    readableDirectories?: string[],
     workingDirectory?: string,
-    includeLocalPermissions?: boolean
+    // Fork-only, LAST on purpose: upstream's tests call this positionally
+    // (buildHookSettings('cmd', undefined, true, true, [dir])), so inserting a
+    // fork param before readableDirectories would silently shift their 5th
+    // argument into the wrong slot and still typecheck.
+    includePreToolUse?: boolean
 ): HookSettings {
     const commandHook = {
         hooks: [
@@ -165,6 +203,9 @@ export function buildHookSettings(
             enabled: hooksEnabled
         };
     }
+    if (readableDirectories?.length) {
+        settings.permissions = { allow: readableDirectories.flatMap(buildReadRules) };
+    }
 
     return settings;
 }
@@ -194,9 +235,10 @@ export function generateHookSettingsFile(
         hookCommand,
         options.hooksEnabled,
         options.trackPermissionMode,
-        options.includePreToolUse,
+        options.includeLocalPermissions,
+        options.readableDirectories,
         options.workingDirectory,
-        options.includeLocalPermissions
+        options.includePreToolUse
     );
 
     writeFileSync(filepath, JSON.stringify(settings, null, 4));

@@ -302,9 +302,12 @@ public func buildSessionConfigState(
         active: active,
         controlledByUser: controlledByUser,
         permissionMode: detail?.permissionMode,
-        permissionModes: permissionModeOptions(forFlavor: flavor).filter {
-            detail?.metadata?.capabilities?.concurrentClients != true || $0.mode.rawValue != "safe-yolo"
-        },
+        // Session-aware gating (web getPermissionModesForSession): agy auto
+        // appears only when the session's running ACP build advertises it.
+        permissionModes: permissionModeOptions(
+            forFlavor: flavor,
+            agyAvailableModes: active ? detail?.metadata?.agyAvailableModes : nil
+        ),
         collaborationMode: detail?.collaborationMode,
         canChangeCollaborationMode: detail != nil && flavor == "codex" && active && !controlledByUser,
         model: model,

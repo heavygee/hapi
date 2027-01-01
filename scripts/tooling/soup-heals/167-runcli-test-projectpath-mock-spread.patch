@@ -1,0 +1,40 @@
+# runCli.test.ts contributed ZERO tests, and said so only as a file-level error.
+#
+# The file mocks '@/projectPath' with a hand-listed export map containing just
+# isBunCompiled. The absorb widened runCli's import graph to a module that also
+# imports projectPath(), so vitest failed the whole file at COLLECTION time:
+#
+#   Error: [vitest] No "projectPath" export is defined on the "@/projectPath"
+#   mock. Did you forget to return it from "vi.mock"?
+#
+# Reported as `Tests  no tests` — all 30 of this file's tests silently stopped
+# running, and the suite summary counts it as one failing file rather than 30
+# missing assertions. Confirmed pre-existing: it fails identically with the
+# other heals in this absorb reverted, so it is not a side effect of 165/166.
+#
+# Spreading importOriginal() instead of listing exports keeps the test's actual
+# intent (control isBunCompiled, nothing else) and makes the file immune to the
+# next import-graph widening, which is the same failure this absorb already hit
+# twice elsewhere via stale hand-written stubs.
+#
+# Cut against the composed tip (4f2d46715).
+diff --git a/cli/src/commands/runCli.test.ts b/cli/src/commands/runCli.test.ts
+index 2ea42f980..11585d0ae 100644
+--- a/cli/src/commands/runCli.test.ts
++++ b/cli/src/commands/runCli.test.ts
+@@ -34,7 +34,14 @@ vi.mock('@/utils/cliArgs', () => ({ getCliArgs: getCliArgsMock }))
+ vi.mock('./registry', () => ({ resolveCommand: resolveCommandMock }))
+ vi.mock('@/ui/selectAgent', () => ({ selectAgent: selectAgentMock }))
+ vi.mock('@/runtime/assets', () => ({ ensureRuntimeAssets: ensureRuntimeAssetsMock }))
+-vi.mock('@/projectPath', () => ({ isBunCompiled: isBunCompiledMock }))
++// Spread the real module: this test only controls isBunCompiled, and listing
++// exports by hand silently breaks the whole file (a collection-time "No
++// <name> export is defined" error, not a test failure) the moment anything in
++// the import graph reaches for another one.
++vi.mock('@/projectPath', async (importOriginal) => ({
++    ...(await importOriginal<typeof import('@/projectPath')>()),
++    isBunCompiled: isBunCompiledMock,
++}))
+ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
+ vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
+ vi.mock('@/agent/cursorOriginEnv', () => ({

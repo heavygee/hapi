@@ -4,12 +4,15 @@ import { useNavigate } from '@tanstack/react-router'
 import {
     CREATABLE_AGENT_FLAVORS,
     getPermissionModeOptionsForFlavor,
+    getLaunchablePermissionModesForFlavor,
+    getPermissionModeLabel,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
 import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
+import { localeOptions } from '@/lib/locale-options'
 import { useAppContext } from '@/lib/app-context'
 import { isDefaultNamespaceToken } from '@/lib/tokenNamespace'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
@@ -29,6 +32,19 @@ const locales: ReadonlyArray<{ value: Locale; label: string }> = [
     { value: 'ru', label: 'Русский' },
     { value: 'ja', label: '日本語' },
 ]
+
+function getNamespace(token: string | null): string | null {
+    if (!token) return null
+    try {
+        const payload = token.split('.')[1]
+        if (!payload) return null
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '=')
+        const decoded = JSON.parse(atob(base64)) as { ns?: unknown }
+        return typeof decoded.ns === 'string' ? decoded.ns : null
+    } catch {
+        return null
+    }
+}
 
 export default function SettingsGeneralPage() {
     const { t, locale, setLocale } = useTranslation()
@@ -101,9 +117,11 @@ export default function SettingsGeneralPage() {
     // and main has no equivalent (0 references), so nothing re-supplied it.
     const currentModel = peerDefaults?.models[peerDefaults.agent] ?? ''
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
-    const permissionOptions = getPermissionModeOptionsForFlavor(peerDefaults?.agent).map((option) => ({
-        value: option.mode,
-        label: option.label
+    // A saved default is a launch default: offer the launch catalog only, so
+    // session-only modes (agy auto) are not selectable here.
+    const permissionOptions = getLaunchablePermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
+        value: mode,
+        label: getPermissionModeLabel(mode)
     }))
 
     function updatePeerSpawnDefaults(patch: PeerSpawnDefaults) {
@@ -114,19 +132,7 @@ export default function SettingsGeneralPage() {
     return (
         <SettingsPageContent description={t('settings.general.description')}>
             <SettingsSection title={t('settings.language.label')}>
-                <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
-
-                <SettingsSwitch
-                    label={t('settings.general.githubPrAwareness')}
-                    description={envPinned
-                        ? t('settings.general.githubPrAwareness.envPinned')
-                        : t('settings.general.githubPrAwareness.desc')}
-                    checked={Boolean(awareness?.enabled)}
-                    onChange={(checked) => {
-                        if (envPinned || isPending) return
-                        void setGithubPrAwareness(checked)
-                    }}
-                />
+                <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={localeOptions} onChange={setLocale} />
             </SettingsSection>
             <SettingsSection title={t('settings.notifications.title')}>
                 <PushNotificationsControl />

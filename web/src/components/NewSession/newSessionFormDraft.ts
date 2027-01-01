@@ -3,12 +3,13 @@ import {
     Flavors,
     getYoloToggleMigrationMode,
     getPermissionModesForFlavor,
-    getLaunchPermissionModesForFlavor,
+    isPermissionModeAvailableForSession,
     normalizeCopilotAgentMode,
     type CodexCollaborationMode,
     type CopilotAgentMode,
     type PermissionModeOf,
-    type PermissionMode
+    type PermissionMode,
+    getLaunchablePermissionModesForFlavor
 } from '@hapi/protocol'
 import type { AgentType, LaunchEffort, CodexReasoningEffort, NewSessionServiceTier, SessionType } from './types'
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
@@ -76,9 +77,10 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                 : 'interactive',
             yoloMode: Boolean(parsed.yoloMode),
             nativePermissionMode: (() => {
-                const modes = getLaunchPermissionModesForFlavor(restoredAgent)
+                const modes = getLaunchablePermissionModesForFlavor(restoredAgent)
                 const parsedMode = parsed.nativePermissionMode as PermissionMode | undefined
-                if (agentPreserved && parsedMode && modes.includes(parsedMode)) {
+                if (agentPreserved && parsedMode && modes.includes(parsedMode)
+                    && isPermissionModeAvailableForSession(parsedMode, { flavor: restoredAgent })) {
                     return parsedMode
                 }
                 const yoloMigrationMode = getYoloToggleMigrationMode(restoredAgent)

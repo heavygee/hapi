@@ -1,0 +1,137 @@
+# Three more half-landed pieces, each found by a test that arrived with the
+# absorb while its implementation did not.
+#
+# * UserMessage.fork.test.tsx — two renders missing QueryClientProvider, same
+#   cause as heal 144: the fork's MessageActions reaches useQuery via
+#   useSessionPins and upstream's harness has no such hook to provide for.
+# * routes/settings/chat.tsx — followUpDefault landed in the HUB and in shared
+#   (6 and 5 references) but its web mutation and control did not, so the
+#   setting existed with no way to set it. Restores main's SettingsChoiceGroup
+#   and the mutation beside the existing autoBridge one.
+# * HappyThread — the absorb left the forward-paging branch on the raw
+#   captureScrollAnchor while the scroll handler below it used upstream's
+#   capturePagingAnchor wrapper (which adds group/reasoning fallbacks). Mixed
+#   within one file, for one job. Both now use the wrapper, and the
+#   source-asserting forward-scroll test is updated to the wrapper's name.
+#   This also fixed HappyThread.window-paging, which was failing on the same
+#   inconsistency.
+diff --git a/web/src/components/AssistantChat/HappyThread.forward-scroll.test.ts b/web/src/components/AssistantChat/HappyThread.forward-scroll.test.ts
+index 0f00fbe33..f4c90b89a 100644
+--- a/web/src/components/AssistantChat/HappyThread.forward-scroll.test.ts
++++ b/web/src/components/AssistantChat/HappyThread.forward-scroll.test.ts
+@@ -21,7 +21,9 @@ describe('forward history load scroll anchoring', () => {
+             source.indexOf(').finally(() => { loadingNewerRef.current = false })')
+         )
+ 
+-        expect(forwardBranch).toContain('captureScrollAnchor')
++        // Upstream wrapped captureScrollAnchor as capturePagingAnchor, which adds
++        // group/reasoning fallbacks; paging must use the wrapper.
++        expect(forwardBranch).toContain('capturePagingAnchor')
+         expect(forwardBranch).toContain('pendingForwardAnchorRef.current =')
+         // Apply-time resolver — not a request-time string snapshot (#360 P2).
+         expect(forwardBranch).toContain('() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)')
+@@ -35,7 +37,7 @@ describe('forward history load scroll anchoring', () => {
+ 
+         // Restoring the start-of-request anchor would drag a user who scrolled
+         // away back to where they were.
+-        expect(scrollHandler).toContain('pendingForwardAnchorRef.current = captureScrollAnchor(viewport)')
++        expect(scrollHandler).toContain('pendingForwardAnchorRef.current = capturePagingAnchor(viewport)')
+     })
+ 
+     it('restores that anchor once the loaded history version renders', () => {
+diff --git a/web/src/components/AssistantChat/HappyThread.tsx b/web/src/components/AssistantChat/HappyThread.tsx
+index bed4de1b1..4d83a3bc1 100644
+--- a/web/src/components/AssistantChat/HappyThread.tsx
++++ b/web/src/components/AssistantChat/HappyThread.tsx
+@@ -1699,8 +1699,12 @@ export function HappyThread(props: {
+                 if (hasMoreNewerRef.current && !loadingNewerRef.current && onLoadNewerRef.current) {
+                     loadingNewerRef.current = true
+                     const forwardViewport = viewportRef.current
++                    // capturePagingAnchor, not captureScrollAnchor: upstream wraps
++                    // the latter with group/reasoning fallbacks for exactly this
++                    // paging case. The absorb left the scroll handler below on the
++                    // wrapper and this branch on the raw helper.
+                     const forwardAnchor = forwardViewport
+-                        ? captureScrollAnchor(forwardViewport)
++                        ? capturePagingAnchor(forwardViewport)
+                         : null
+                     pendingForwardAnchorRef.current = forwardAnchor
+                     // Resolve the anchor at apply time — the reader can keep
+diff --git a/web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx b/web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx
+index 7c658cee4..fafda2a1c 100644
+--- a/web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx
++++ b/web/src/components/AssistantChat/messages/UserMessage.fork.test.tsx
+@@ -213,9 +213,9 @@ describe('UserMessage historical fork affordance', () => {
+     it('forks with or without a last message that nothing answered', async () => {
+         const onForkConversation = vi.fn(async () => {})
+         render(
+-            <I18nProvider>
++            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
+                 <Harness boundaryProbe={{ id: null }} unansweredLast onForkConversation={onForkConversation} />
+-            </I18nProvider>,
++            </I18nProvider></QueryClientProvider>,
+         )
+         const last = within((await screen.findByText('Fixture user message 3'))
+             .closest<HTMLElement>('[data-hapi-message-role="user"]')!)
+@@ -229,9 +229,9 @@ describe('UserMessage historical fork affordance', () => {
+ 
+     it('offers no fork before an unanswered last message that has no history point', async () => {
+         render(
+-            <I18nProvider>
++            <QueryClientProvider client={forkTestQueryClient()}><I18nProvider>
+                 <Harness boundaryProbe={{ id: null }} unansweredLast metadataOverrides={{ conversationHistoryPoints: {} }} />
+-            </I18nProvider>,
++            </I18nProvider></QueryClientProvider>,
+         )
+         await screen.findByText('Fixture user message 3')
+         expect(screen.queryByTestId('message-fork-before')).toBeNull()
+diff --git a/web/src/routes/settings/chat.tsx b/web/src/routes/settings/chat.tsx
+index 0e676c652..21e384d82 100644
+--- a/web/src/routes/settings/chat.tsx
++++ b/web/src/routes/settings/chat.tsx
+@@ -77,6 +77,22 @@ export default function SettingsChatPage() {
+         retry: false,
+     })
+ 
++    // Restored 2026-12-31: the hub and shared sides of followUpDefault came
++    // through the absorb, but the web mutation and its control did not — a
++    // half-landed feature with no way to set it.
++    const followUpMutation = useMutation({
++        mutationFn: async (followUpDefault: 'queue' | 'steer') => {
++            if (!api) throw new Error('API unavailable')
++            return await api.updateHubSettings({ followUpDefault })
++        },
++        onSuccess: (data) => {
++            queryClient.setQueryData(queryKeys.hubSettings, data)
++        },
++        onError: async () => {
++            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
++        },
++    })
++
+     const autoBridgeMutation = useMutation({
+         mutationFn: async (enabled: boolean) => {
+             if (!api) throw new Error('API unavailable')
+@@ -103,6 +119,22 @@ export default function SettingsChatPage() {
+                     options={getComposerEnterBehaviorOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+                     onChange={setComposerEnterBehavior}
+                 />
++                {isOwner && hubSettingsQuery.data ? (
++                    <SettingsChoiceGroup
++                        label={t('settings.chat.followUpDefault')}
++                        description={followUpMutation.error instanceof Error
++                            ? followUpMutation.error.message
++                            : t('settings.chat.followUpDefault.desc')}
++                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'queue'}
++                        options={[
++                            { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
++                            { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
++                        ]}
++                        onChange={(value) => {
++                            if (!followUpMutation.isPending) followUpMutation.mutate(value)
++                        }}
++                    />
++                ) : null}
+                 <ComposerToolbarLayoutControl />
+             </SettingsSection>
+             <SettingsSection title={t('settings.chat.tools')}>

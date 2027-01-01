@@ -1,0 +1,78 @@
+# Heal 152 re-applied, because 168 restores the file 152 patches.
+#
+# Heal ordering is heal NUMBER order. 152-config-visibility-api-stub.patch
+# patches web/src/components/SessionChat.config-visibility.test.tsx, which the
+# grouping deferral had removed from the tip -- so 152 ran against a file that
+# did not exist yet and logged
+#
+#   skip 152-config-visibility-api-stub.patch (already applied or does not apply cleanly)
+#
+# on every remat. 168 then restores the file, AFTER 152 has already run, and
+# the restored upstream copy carries neither fix. Result: six failures in
+# SessionChat.config-visibility.test.tsx during verify, from a heal that
+# exists and is correct but can never reach its target.
+#
+# This is the same silent-skip shape as the first cut of 168. A heal whose
+# target is absent does not fail the remat; it is skipped with a message that
+# reads identically to a stale, no-longer-needed heal.
+#
+# 152's own reasoning, unchanged and still accurate:
+#   1. the api stub lacks setModelErrorAutoBridge, a fork-only method
+#      SessionChat calls on mount, so all six die on "is not a function" AFTER
+#      the visibility matrix is already satisfied;
+#   2. each matrix case renders SessionChat 26 times (13 flavours x
+#      local/shared) and exceeds vitest's 5s default under full-suite
+#      concurrency while passing alone -- a provisioning limit, not flake, so
+#      it gets a real 30s timeout rather than a quarantine entry.
+#
+# 152 is left in place rather than deleted: it is not wrong, and it may still
+# apply in a lineage where the file was never deferred.
+#
+# Checked for siblings rather than fixing this one alone: of the 36 heals
+# skipped in that run, exactly two touch any file 168 restores. The other is
+# 160-merge-resolution-repairs, which no longer applies because 168 now makes
+# those same repairs (codexRemoteLauncher pushIsolated, the rpcRegistry
+# rewrite, ensureJoinedTurnColumn) -- superseded, not broken.
+#
+# Verified at this context: SessionChat.config-visibility 6/6 pass, and the
+# full web suite is 557/558 files green. The one remaining failure,
+# shiki-loader "includes required HTML embeddings", passes 3/3 in isolation --
+# the known concurrency flake already in config/flaky-quarantine.yaml, and the
+# same provisioning class 152 describes above.
+#
+# Cut against the post-heal composed tip 214ac3954.
+diff --git a/web/src/components/SessionChat.config-visibility.test.tsx b/web/src/components/SessionChat.config-visibility.test.tsx
+index c97d1c4e6..dd67071e8 100644
+--- a/web/src/components/SessionChat.config-visibility.test.tsx
++++ b/web/src/components/SessionChat.config-visibility.test.tsx
+@@ -43,6 +43,9 @@ if (typeof Element.prototype.scrollTo !== 'function') {
+ const ok = (extra: Record<string, unknown> = {}) => ({ success: true, ...extra })
+ 
+ const api = {
++    // Fork-only: SessionChat calls this on mount. Upstream's harness, which this
++    // file came from, has no such method to stub.
++    setModelErrorAutoBridge: vi.fn(async () => ok({})),
+     getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
+     getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
+     getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
+@@ -173,7 +176,11 @@ describe('SessionChat config control visibility', () => {
+                     state.captured = null
+                 }
+             }
+-        })
++        // 26 full SessionChat renders in one case (13 flavours x local/shared).
++        // Comfortable alone, over vitest's 5s default under full-suite
++        // concurrency — a provisioning limit, not flake, so it gets a real
++        // timeout rather than a quarantine entry that would stop it blocking.
++        }, 30_000)
+ 
+         it(`keeps ${op} visible for a shared session even when controlledByUser is true`, async () => {
+             for (const flavor of FLAVORS) {
+@@ -183,6 +190,6 @@ describe('SessionChat config control visibility', () => {
+                 cleanup()
+                 state.captured = null
+             }
+-        })
++        }, 30_000)
+     }
+ })

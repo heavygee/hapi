@@ -1,0 +1,324 @@
+# SessionList: four absorb regressions plus the fork-test selector updates.
+# (Supersedes the earlier 148/149/154 split — one file, one heal.)
+#
+# 1. getSearchRows() queried `[data-session-row-id] > button.session-list-item`,
+#    which is upstream's DOM. Here `session-list-item` is on the OUTER shell —
+#    the same element carrying data-session-row-id — and the focusable row is a
+#    native <button class="session-row-control"> inside it. The child combinator
+#    matched NOTHING: search-result highlighting, the result announcement and
+#    Enter-to-open were all silently dead, with no error anywhere.
+# 2. data-session-scroll-anchor was ALSO put on that inner control, so the
+#    attribute sat on both divs and closest() resolved to the control —
+#    SessionListScrollAnchor could no longer tell a row from a group header. The
+#    outer element carries a contract comment demanding they stay together,
+#    which names an earlier absorb for the same break.
+# 3. The ref-chip stack lost its predicate: a plain has-PR check replaced
+#    shouldStackIssueAndPr, which stayed imported but UNUSED, so a PR-only row
+#    took the stacked layout whose inner wrapper has no `session-row-refs`.
+# 4. The search dialog deliberately searches past the sidebar's lenses — it
+#    overrides listView.status/unreadOnly. But the fork's showActiveSessionsOnly
+#    is DERIVED from the sidebar store, so the override never reached it and an
+#    archived row stayed filtered out of a dialog meant to find it. The sidebar
+#    value is kept under its own name for the jump-reveal, which must still
+#    clear the real preference.
+#
+# Test-side, all consequences of upstream changes this fork already took:
+#   * duplication by merge — upstream's copies of two tests landed at a
+#     different offset in the same describe, so the file ran both. The fork's
+#     are supersets, so upstream's thinner duplicates go.
+#   * `[role="button"]` row selectors cannot match an implicit role now that the
+#     control is a native <button>.
+#   * the Enter-activation test is rewritten, not re-selected: a native button is
+#     activated by the BROWSER, which jsdom does not synthesize, so it now guards
+#     what is actually ours — an unselected row leaving Enter unconsumed rather
+#     than hijacking it into a pending-request answer.
+#   * 'Filter sessions by machine' -> 'Filter by machine' (en.ts marks this
+#     FORK WINS, shortened for the #1772 combined menu).
+#   * the project-expansion cases mark their fixtures seen. This fork's
+#     makeSession seeds contentRevision from updatedAt so its unread-lens tests
+#     have something to compare against; unread rows stay visible PAST the
+#     preview limit, so all four rendered and the Expand control never appeared.
+#     Those cases are about the limit, not about unread.
+#
+# The Escape failure is CLOSED, and it was one line.
+#
+# A fork-only component, ProjectGroupActionMenu (absent from upstream and from
+# fork main — it arrives via a layer), renders the project-group menu and never
+# carried `data-session-list-action-menu`. SessionActionMenu and ProjectGroupRow
+# both do. The search dialog's onEscapeKeyDown finds the open row menu by that
+# attribute to decide "the reader closed my menu, not me" — so a project-group
+# menu took the whole dialog down with it.
+#
+# Four theories were tried and REVERTED before measuring the DOM, none left in
+# the tree: an event.timeStamp guard, a microtask-scoped flag, preventDefault
+# inside useAnchoredMenu (inert — Radix checks its own synthetic event), and a
+# cross-component "menu took Escape" flag. All of them were elaborate answers to
+# a question I had not yet asked, which was simply: what IS the open menu? One
+# probe printing its attributes ended it.
+#
+# SessionList.machine-filter 14 fail -> 0 (114/114).
+diff --git a/web/src/components/ProjectGroupActionMenu.tsx b/web/src/components/ProjectGroupActionMenu.tsx
+index c6e5574bf..b74cdaec9 100644
+--- a/web/src/components/ProjectGroupActionMenu.tsx
++++ b/web/src/components/ProjectGroupActionMenu.tsx
+@@ -113,6 +113,12 @@ export function ProjectGroupActionMenu(props: ProjectGroupActionMenuProps) {
+                 id={resolvedMenuId}
+                 role="menu"
+                 aria-labelledby={headingId}
++                // Joins the contract SessionActionMenu and ProjectGroupRow already
++                // follow. The search dialog's onEscapeKeyDown finds the open row
++                // menu by this attribute so Escape dismisses the MENU and not the
++                // dialog behind it; this fork-only component never carried it, so
++                // a project-group menu took the whole dialog down with it.
++                data-session-list-action-menu={resolvedMenuId}
+                 className="flex flex-col gap-1"
+             >
+                 <button
+diff --git a/web/src/components/SessionList.issue-chip.test.tsx b/web/src/components/SessionList.issue-chip.test.tsx
+index 5b98cfe64..610bc9880 100644
+--- a/web/src/components/SessionList.issue-chip.test.tsx
++++ b/web/src/components/SessionList.issue-chip.test.tsx
+@@ -56,7 +56,7 @@ function renderWithProviders(children: ReactNode) {
+ // selected the session and the link was unreachable via keyboard/touch; (2)
+ // switching to `role="button"` fixed the keyboard trap but WAI-ARIA still
+ // forbids a focusable descendant of a button role, so the chip is now a true
+-// DOM sibling of the row's role="button" div, not nested inside it — which
++// DOM sibling of the row's focusable control, not nested inside it — which
+ // also means it never needs to stop event propagation to avoid
+ // double-activating the row, since it's no longer inside the element
+ // useLongPress binds its handlers to.
+@@ -95,7 +95,7 @@ describe('SessionList issue-ref chip isolation', () => {
+         )
+ 
+         const chip = screen.getByTestId('issue-ref-chip')
+-        const row = screen.getByText('Fix the thing').closest('[role="button"]')
++        const row = screen.getByText('Fix the thing').closest('button.session-row-control')
+         expect(row).not.toBeNull()
+         expect(row?.contains(chip)).toBe(false)
+     })
+@@ -233,12 +233,12 @@ describe('SessionList issue-ref chip isolation', () => {
+             />
+         )
+ 
+-        const activeRow = screen.getByText('Active with issue').closest('[role="button"]')?.parentElement
++        const activeRow = screen.getByText('Active with issue').closest('button.session-row-control')?.parentElement
+         const activeChip = activeRow?.querySelector('[data-testid="issue-ref-chip"]')
+         expect(activeChip?.className).not.toContain('session-row-trailing')
+         expect(activeRow).toHaveStyle({ paddingRight: 'var(--session-row-action-span)' })
+ 
+-        const idleRow = screen.getByText('Idle with issue').closest('[role="button"]')?.parentElement
++        const idleRow = screen.getByText('Idle with issue').closest('button.session-row-control')?.parentElement
+         const idleChip = idleRow?.querySelector('[data-testid="issue-ref-chip"]')
+         expect(idleChip?.className).not.toContain('session-row-trailing')
+         expect(idleRow?.className).toContain('pr-2')
+diff --git a/web/src/components/SessionList.machine-filter.test.tsx b/web/src/components/SessionList.machine-filter.test.tsx
+index 7f74df774..efc3ede80 100644
+--- a/web/src/components/SessionList.machine-filter.test.tsx
++++ b/web/src/components/SessionList.machine-filter.test.tsx
+@@ -793,6 +793,12 @@ describe('SessionList machine filter', () => {
+                 updatedAt: 100 - index,
+                 metadata: { path: '/work/hapi', name: `Task ${index + 1}`, machineId: 'machine-1' }
+             }))
++            // This fork's makeSession seeds contentRevision from updatedAt (see the
++            // comment on the helper) so its unread-lens tests have something to
++            // compare against. Unread rows stay visible PAST the preview limit, so
++            // without marking these seen all four render and the Expand control
++            // never appears — this test is about the limit, not about unread.
++            for (const session of sessions) markSessionSeen(session.id, session.updatedAt ?? 0)
+             const machines = { 'machine-1': makeMachine({ id: 'machine-1' }) }
+             const { update } = renderSessionList(sessions, machines)
+             fireEvent.click(screen.getByTitle('/work/hapi'))
+@@ -860,7 +866,7 @@ describe('SessionList machine filter', () => {
+         expect(screen.getByTitle('/work/live')).toBeTruthy()
+         expect(screen.queryByTitle('/work/docs')).toBeNull()
+         expect(screen.queryByTitle('/work/unknown')).toBeNull()
+-        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
++        expect(screen.queryByRole('group', { name: 'Filter by machine' })).toBeNull()
+         fireEvent.click(screen.getByRole('menuitemradio', { name: 'Archived only' }))
+         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+         expect(screen.queryByTitle('/work/live')).toBeNull()
+@@ -1563,47 +1569,11 @@ describe('SessionList session filter menu', () => {
+         expect(within(menu).getByRole('menuitemradio', { name: /Teemo \(1\)/ })).toBeTruthy()
+     })
+ 
+-    it('lists unread, date, active, working, scratchlist, and blocked and closes when clicking outside', () => {
+-        renderSessionList([
+-            makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
+-        ])
+-
+-        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+-
+-        const menu = screen.getByRole('menu', { name: 'Sort and filter' })
+-        expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent)).toEqual([
+-            'Last message',
+-            'Date created',
+-            'Active first',
+-            'All sessions',
+-            'Active only',
+-            'Archived only',
+-            'Unread only',
+-            'Updated date',
+-            'Active now',
+-            'Working only',
+-            'With drafts only',
+-            'Blocked only'
+-        ])
+-
+-        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+-        expect(screen.queryByRole('menu', { name: 'Sort and filter' })).toBeNull()
+-    })
+-
+-    it('opens the existing date picker from the unified filter menu', () => {
+-        renderSessionList([
+-            makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
+-        ])
+-
+-        expect(screen.queryByRole('button', { name: 'Filter sessions by update date' })).toBeNull()
+-        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+-
+-        const menu = screen.getByRole('menu', { name: 'Sort and filter' })
+-        fireEvent.click(within(menu).getByRole('menuitem', { name: 'Updated date' }))
+-
+-        expect(screen.getByRole('menu', { name: 'Sort and filter' })).toBeTruthy()
+-        expect(screen.getByRole('dialog', { name: 'Filter sessions by update date' })).toBeTruthy()
+-    })
++    // DUPLICATION BY MERGE: upstream's copies of the two tests above
++    // ('lists unread…' and 'opens the existing date picker…') merged in at a
++    // different offset, so both survived. The fork's versions are supersets
++    // (they also assert 'Online machines only', the z-[60] stacking context
++    // and month navigation), so upstream's thinner duplicates are removed.
+ 
+     it('ANDs text search with the unread lens instead of replacing it', () => {
+         markSessionSeen('home-unread', 0)
+@@ -1665,7 +1635,7 @@ describe('session search keyboard navigation', () => {
+         fireEvent.change(input, { target: { value: 'vela' } })
+         expect(within(dialog).queryByRole('button', { name: /^other\b/i })).toBeNull()
+ 
+-        const rows = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
++        const rows = Array.from(dialog.querySelectorAll<HTMLElement>('.session-row-control'))
+         expect(rows).toHaveLength(2)
+         fireEvent.keyDown(input, { key: 'ArrowDown' })
+         expect(rows[0].hasAttribute('data-search-highlighted')).toBe(true)
+@@ -1941,7 +1911,7 @@ describe('session search keyboard navigation', () => {
+             />
+         )
+         const dialog = within(screen.getByRole('dialog'))
+-        const machineBar = dialog.getByRole('group', { name: 'Filter sessions by machine' })
++        const machineBar = dialog.getByRole('group', { name: 'Filter by machine' })
+         expect(machineBar.classList.contains('max-md:hidden')).toBe(false)
+         const input = dialog.getByRole('searchbox')
+         fireEvent.change(input, { target: { value: 'project' } })
+diff --git a/web/src/components/SessionList.pending-request.test.tsx b/web/src/components/SessionList.pending-request.test.tsx
+index 7a997ea0a..eedba0337 100644
+--- a/web/src/components/SessionList.pending-request.test.tsx
++++ b/web/src/components/SessionList.pending-request.test.tsx
+@@ -83,7 +83,18 @@ describe('SessionList pending request navigation', () => {
+     it('activates an unselected row with Enter, same as a click', () => {
+         const onSelect = vi.fn<SelectHandler>()
+         renderList(onSelect)
+-        fireEvent.keyDown(screen.getByRole('button', { name: /Pending question/ }), { key: 'Enter' })
++        const row = screen.getByRole('button', { name: /Pending question/ })
++        // The row control is a native <button> (upstream's change), so Enter is
++        // activated by the BROWSER, not by handleRowKeyDown — and jsdom does not
++        // synthesize that click. The invariant this test guards is that an
++        // UNSELECTED row does not let handleRowKeyDown hijack Enter into a
++        // pending-request answer, so the key must reach the browser unconsumed
++        // and the resulting activation must carry no pendingRequestId.
++        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
++        row.dispatchEvent(enter)
++        expect(enter.defaultPrevented).toBe(false)
++        expect(onSelect).not.toHaveBeenCalled()
++        fireEvent.click(row)
+         expect(onSelect).toHaveBeenCalledOnce()
+         expect(onSelect.mock.calls[0]?.[3]).toBeUndefined()
+     })
+diff --git a/web/src/components/SessionList.scroll-anchor-dom.test.tsx b/web/src/components/SessionList.scroll-anchor-dom.test.tsx
+index 82c7399cb..269acaf10 100644
+--- a/web/src/components/SessionList.scroll-anchor-dom.test.tsx
++++ b/web/src/components/SessionList.scroll-anchor-dom.test.tsx
+@@ -106,7 +106,7 @@ describe('SessionList scroll-anchor DOM invariant', () => {
+             />
+         )
+         const row = screen.getByText('Fix the thing').closest('.session-list-item')!
+-        const focusTarget = row.querySelector<HTMLElement>('[role="button"]')!
++        const focusTarget = row.querySelector<HTMLElement>('button.session-row-control')!
+         focusTarget.focus()
+         expect(document.activeElement).toBe(focusTarget)
+ 
+diff --git a/web/src/components/SessionList.tsx b/web/src/components/SessionList.tsx
+index c79e5baa1..bbabd7866 100644
+--- a/web/src/components/SessionList.tsx
++++ b/web/src/components/SessionList.tsx
+@@ -3234,7 +3234,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+                         longPressHandlers.onMouseLeave(event)
+                         event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
+                     }}
+-                    data-session-scroll-anchor
++                    // NO data-session-scroll-anchor here: the contract comment on
++                    // the outer element requires the attribute and
++                    // `session-list-item` to sit on the SAME element. The absorb
++                    // added it to this inner control too, so closest() resolved to
++                    // the control and SessionListScrollAnchor could no longer tell
++                    // a row from a group header.
+                     data-session-id={s.id}
+                     data-search-result-key={JSON.stringify([s.id, targetMessageId ?? null])}
+                     data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
+@@ -3290,7 +3295,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+                     />
+                     {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
+                 </button>
+-                {githubPrAwarenessEnabled && primaryPrRef ? (
++                {/* Restored 2026-12-31: the absorb replaced the fork's stacking
++                    predicate with a plain has-PR check, leaving
++                    shouldStackIssueAndPr imported but unused. A PR-only row then
++                    took the STACKED layout, whose inner chip wrapper carries no
++                    `session-row-refs` class. Stacking is for issue AND pr. */}
++                {shouldStackIssueAndPr(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef)) ? (
+                     <div
+                         data-testid="session-row-ref-stack"
+                         data-stacked="1"
+@@ -3693,13 +3703,19 @@ export function SessionList(props: {
+         [listClockTick, githubPrAwarenessEnabled]
+     )
+     const { sessionPreviewLimit } = useSessionPreviewLimit()
+-    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
++    const { showActiveSessionsOnly: sidebarActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+     const { sessionListStatusMode } = useSessionListStatusMode()
+     const { view: sidebarView, setView: setListView } = useSessionListView()
+     const listView = useMemo(
+         () => searchDialogOpen ? { ...sidebarView, status: DEFAULT_SESSION_LIST_VIEW.status, unreadOnly: false } : sidebarView,
+         [searchDialogOpen, sidebarView]
+     )
++    // useShowActiveSessionsOnly derives from the SIDEBAR store, so the search
++    // dialog's override above (status -> all, unreadOnly -> false) did not reach
++    // it and an archived row stayed filtered out of a dialog that is supposed to
++    // search past the sidebar's lenses. The sidebar value is kept under its own
++    // name for the jump-reveal below, which must still clear the real preference.
++    const showActiveSessionsOnly = searchDialogOpen ? false : sidebarActiveSessionsOnly
+     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
+     // Pinned and Blocked pull sessions out of the regular active/stopped flow
+     // for an operator-attention reason — a session disconnecting there must
+@@ -5700,7 +5716,13 @@ export function SessionList(props: {
+     const getSearchRows = useCallback((includeContext = false) => {
+         const container = scrollContainerRef.current
+         if (!container) return []
+-        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
++        // Upstream queries `> button.session-list-item`. In the fork
++        // `session-list-item` is the OUTER shell — the same element that carries
++        // data-session-row-id — and the focusable control inside it is a
++        // role="button" DIV classed `session-row-control` (see the contract
++        // comment at the control). Upstream's selector therefore matched nothing
++        // here, silently disabling search-result highlighting and Enter-to-open.
++        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] .session-row-control'))
+             .filter(row => {
+                 if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                 const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
+@@ -6082,7 +6104,7 @@ export function SessionList(props: {
+             // pinned-fold branch picked just below, stranding a pinned
+             // blocker behind `pinnedSectionCollapsed` with nothing left to
+             // open it.
+-            if (showActiveSessionsOnly && !target.active) setShowActiveSessionsOnly(false)
++            if (sidebarActiveSessionsOnly && !target.active) setShowActiveSessionsOnly(false)
+             setRevealBlockedSessionId(target.id)
+         }
+         // Only a globally pinned target needs Pinned open. Expand the fold

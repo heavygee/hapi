@@ -24,6 +24,7 @@ import {
     getPermissionModesForFlavor,
     HAPI_PEER_DELIVERY_HEADER,
     HAPI_PEER_DELIVERY_HEADER_VALUE,
+    getPermissionModesForSession,
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
@@ -90,6 +91,8 @@ export type PingPeerSessionSummary = {
         agentSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
+        /** Mode ids the session's agy ACP build advertises (gates agy `auto`). */
+        agyAvailableModes?: string[] | null
         summary?: { text?: string } | null
         promptTitle?: string
         capabilities?: { concurrentClients?: boolean } | null
@@ -977,7 +980,7 @@ function getSteeringIneligibility(session: PingPeerSessionSummary): SteeringInel
 // Explicit steer refuses before sending, so these texts say no message was sent.
 const EXPLICIT_STEER_REFUSAL: Record<SteeringIneligibility, string> = {
     inactive: 'Steering requires an active turn; target is inactive, no message sent. Use queue with wake to resume it',
-    unsupported: 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions; no message sent',
+    unsupported: 'Steering is not available for this session; no message sent',
     local: 'Steering is only available for remote sessions; no message sent',
     idle: 'Steering requires an active turn; target is idle, no message sent. Use queue to start a turn'
 }
@@ -1215,6 +1218,8 @@ const MAX_INSPECT_MESSAGE_LIMIT = 100
 const MAX_SNIPPET_CHARS = 1_200
 /** Cap how many hub pages we walk while hunting for text snippets. */
 const MAX_INSPECT_PAGES = 8
+/** Fetch size is independent of the snippet quota so --limit 1 still scans past tool rows. */
+const INSPECT_FETCH_PAGE_SIZE = 100
 
 function clampInspectMessageLimit(raw: number | undefined): number {
     const n = raw ?? DEFAULT_INSPECT_MESSAGE_LIMIT
@@ -1259,12 +1264,6 @@ export function extractInspectMessageSnippet(content: unknown, full = false): In
     }
 }
 
-/** Launchers post `{ type: 'event', data: { type: 'ready' } }` when a turn ends and their queue is empty. */
-function isReadyEvent(content: unknown): boolean {
-    return isObject(content) && isObject(content.content) && content.content.type === 'event'
-        && isObject(content.content.data) && content.content.data.type === 'ready'
-}
-
 type InspectMessagesFetch = {
     messages: InspectPeerMessage[]
     messageTotal: number | null
@@ -1274,10 +1273,192 @@ type InspectMessagesFetch = {
     hasMore: boolean
 }
 
-/** Upstream #2167 single-page cursor fetch for waitForReply. Kept beside
- *  the fork's paged fetchSessionMessages: different contract, different
- *  callers — merging them would silently break one or the other. */
-async function fetchSessionMessagesPage(
+function isOlderThanPageCursor(row: Record<string, unknown>, page: Record<string, unknown> | null): boolean {
+    if (!page) return false
+    if (typeof page.nextBeforeAt !== 'number' || typeof page.nextBeforeSeq !== 'number') return false
+    const at = typeof row.invokedAt === 'number'
+        ? row.invokedAt
+        : typeof row.createdAt === 'number'
+            ? row.createdAt
+            : null
+    const seq = typeof row.seq === 'number' ? row.seq : null
+    if (at === null || seq === null) return false
+    if (at < page.nextBeforeAt) return true
+    if (at > page.nextBeforeAt) return false
+    return seq < page.nextBeforeSeq
+}
+
+/** Launchers post `{ type: 'event', data: { type: 'ready' } }` when a turn ends and their queue is empty. */
+function isReadyEvent(content: unknown): boolean {
+    return isObject(content) && isObject(content.content) && content.content.type === 'event'
+        && isObject(content.content.data) && content.content.data.type === 'ready'
+}
+
+async function fetchInspectSessionMessages(
+    apiUrl: string,
+    jwt: string,
+    sessionId: string,
+    limit: number,
+    http: AxiosInstance
+): Promise<InspectMessagesFetch> {
+    const out: InspectPeerMessage[] = []
+    const deferred: InspectPeerMessage[] = []
+    const seenIds = new Set<string>()
+    const countedIds = new Set<string>()
+    let rowsScanned = 0
+    let snippetsSkipped = 0
+    let messageTotal: number | null = null
+    let snapshotHeadSeq: number | null = null
+    let hasMore = false
+    let beforeAt: number | undefined
+    let beforeSeq: number | undefined
+    let epoch: number | null = null
+    let epochRestarts = 0
+
+    for (let pageIndex = 0; pageIndex < MAX_INSPECT_PAGES; pageIndex++) {
+        const params: Record<string, unknown> = { limit: INSPECT_FETCH_PAGE_SIZE }
+        if (beforeAt !== undefined && beforeSeq !== undefined) {
+            params.beforeAt = beforeAt
+            params.beforeSeq = beforeSeq
+        }
+        const response = await http.get(
+            `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+            {
+                headers: authHeaders(jwt),
+                params,
+                timeout: 20_000,
+                validateStatus: () => true
+            }
+        )
+        if (response.status < 200 || response.status >= 300) {
+            const detail = typeof response.data?.error === 'string'
+                ? response.data.error
+                : `HTTP ${response.status}`
+            throw new PingPeerError('not_found', `failed to load messages for ${sessionId} (${detail})`)
+        }
+
+        const rows = Array.isArray(response.data?.messages) ? response.data.messages : []
+        const page = isObject(response.data?.page) ? response.data.page : null
+        if (typeof page?.epoch === 'number') {
+            if (epoch === null) {
+                epoch = page.epoch
+            } else if (page.epoch !== epoch) {
+                if (epochRestarts >= 1) {
+                    throw new PingPeerError('not_found', `message epoch changed again while inspecting ${sessionId}`)
+                }
+                epochRestarts += 1
+                out.length = 0
+                deferred.length = 0
+                seenIds.clear()
+                countedIds.clear()
+                rowsScanned = 0
+                snippetsSkipped = 0
+                messageTotal = null
+                snapshotHeadSeq = null
+                hasMore = false
+                beforeAt = undefined
+                beforeSeq = undefined
+                epoch = null
+                pageIndex = -1
+                continue
+            }
+        }
+        if (typeof page?.totalCount === 'number') {
+            messageTotal = page.totalCount
+        }
+        if (typeof page?.snapshotHeadSeq === 'number') {
+            snapshotHeadSeq = page.snapshotHeadSeq
+        }
+        hasMore = page?.hasMore === true
+
+        // Hub returns oldest→newest within a page; walk newest first for snippets.
+        for (let i = rows.length - 1; i >= 0; i--) {
+            const row = rows[i]
+            if (!isObject(row)) continue
+            const rowId = typeof row.id === 'string' ? row.id : null
+            const alreadyCounted = Boolean(rowId && countedIds.has(rowId))
+            if (!alreadyCounted) {
+                rowsScanned += 1
+                if (rowId) countedIds.add(rowId)
+            }
+            // Hub may re-include uninvoked queued messages on older pages.
+            if (rowId && seenIds.has(rowId)) {
+                continue
+            }
+            const snippet = extractInspectMessageSnippet(row.content)
+            // Latest pages pin queued rows even when their position is older
+            // than the page cursor. Defer those until pagination reaches them
+            // so they cannot consume snippet slots ahead of newer text.
+            if (isOlderThanPageCursor(row, page)) {
+                if (snippet && !(rowId && deferred.some((item) => item.id === rowId))) {
+                    deferred.push({
+                        ...snippet,
+                        id: rowId ?? snippet.id,
+                        createdAt: typeof row.createdAt === 'number' ? row.createdAt : null
+                    })
+                } else if (!snippet && !alreadyCounted) {
+                    snippetsSkipped += 1
+                }
+                continue
+            }
+            if (!snippet) {
+                if (!alreadyCounted) snippetsSkipped += 1
+                continue
+            }
+            // A deferred text row can reappear on its ordinary cursor page.
+            // Count it once, then collect it here at the correct position.
+            if (out.length >= limit) {
+                // Still count remaining rows on this page as scanned/skipped? No —
+                // stop once quota is filled; hasMore may still be true for older text.
+                hasMore = true
+                break
+            }
+            if (rowId) {
+                seenIds.add(rowId)
+            }
+            out.push({
+                ...snippet,
+                id: rowId ?? snippet.id,
+                createdAt: typeof row.createdAt === 'number' ? row.createdAt : null
+            })
+        }
+
+        if (out.length >= limit || !hasMore) {
+            break
+        }
+
+        if (typeof page?.nextBeforeAt !== 'number' || typeof page?.nextBeforeSeq !== 'number') {
+            break
+        }
+        beforeAt = page.nextBeforeAt
+        beforeSeq = page.nextBeforeSeq
+    }
+
+    // Newer scanned text wins. If the page budget ends before older queued
+    // rows are reached, fill remaining slots from the deferred latest-page pins.
+    if (out.length < limit) {
+        for (const item of deferred) {
+            if (out.length >= limit) break
+            if (seenIds.has(item.id)) continue
+            seenIds.add(item.id)
+            out.push(item)
+        }
+    }
+
+    // Present oldest→newest for readable reports (we collected newest-first).
+    out.reverse()
+
+    return {
+        messages: out,
+        messageTotal,
+        snapshotHeadSeq,
+        rowsScanned,
+        snippetsSkipped,
+        hasMore: hasMore && out.length >= limit ? true : hasMore
+    }
+}
+
+async function fetchSessionMessages(
     apiUrl: string,
     jwt: string,
     sessionId: string,
@@ -1331,110 +1512,6 @@ async function fetchSessionMessagesPage(
     return { messages: out, next }
 }
 
-async function fetchSessionMessages(
-    apiUrl: string,
-    jwt: string,
-    sessionId: string,
-    limit: number,
-    http: AxiosInstance
-): Promise<InspectMessagesFetch> {
-    const out: InspectPeerMessage[] = []
-    const seenIds = new Set<string>()
-    let rowsScanned = 0
-    let snippetsSkipped = 0
-    let messageTotal: number | null = null
-    let snapshotHeadSeq: number | null = null
-    let hasMore = false
-    let beforeAt: number | undefined
-    let beforeSeq: number | undefined
-
-    for (let pageIndex = 0; pageIndex < MAX_INSPECT_PAGES; pageIndex++) {
-        const params: Record<string, unknown> = { limit }
-        if (beforeAt !== undefined && beforeSeq !== undefined) {
-            params.beforeAt = beforeAt
-            params.beforeSeq = beforeSeq
-        }
-        const response = await http.get(
-            `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-            {
-                headers: authHeaders(jwt),
-                params,
-                timeout: 20_000,
-                validateStatus: () => true
-            }
-        )
-        if (response.status < 200 || response.status >= 300) {
-            const detail = typeof response.data?.error === 'string'
-                ? response.data.error
-                : `HTTP ${response.status}`
-            throw new PingPeerError('not_found', `failed to load messages for ${sessionId} (${detail})`)
-        }
-
-        const rows = Array.isArray(response.data?.messages) ? response.data.messages : []
-        const page = isObject(response.data?.page) ? response.data.page : null
-        if (typeof page?.totalCount === 'number') {
-            messageTotal = page.totalCount
-        }
-        if (typeof page?.snapshotHeadSeq === 'number') {
-            snapshotHeadSeq = page.snapshotHeadSeq
-        }
-        hasMore = page?.hasMore === true
-
-        // Hub returns oldest→newest within a page; walk newest first for snippets.
-        for (let i = rows.length - 1; i >= 0; i--) {
-            const row = rows[i]
-            if (!isObject(row)) continue
-            rowsScanned += 1
-            const rowId = typeof row.id === 'string' ? row.id : null
-            // Hub may re-include uninvoked queued messages on older pages.
-            if (rowId && seenIds.has(rowId)) {
-                continue
-            }
-            const snippet = extractInspectMessageSnippet(row.content)
-            if (!snippet) {
-                snippetsSkipped += 1
-                continue
-            }
-            if (out.length >= limit) {
-                // Still count remaining rows on this page as scanned/skipped? No —
-                // stop once quota is filled; hasMore may still be true for older text.
-                hasMore = true
-                break
-            }
-            if (rowId) {
-                seenIds.add(rowId)
-            }
-            out.push({
-                ...snippet,
-                id: rowId ?? snippet.id,
-                createdAt: typeof row.createdAt === 'number' ? row.createdAt : null
-            })
-        }
-
-        if (out.length >= limit || !hasMore) {
-            break
-        }
-
-        if (typeof page?.nextBeforeAt !== 'number' || typeof page?.nextBeforeSeq !== 'number') {
-            break
-        }
-        beforeAt = page.nextBeforeAt
-        beforeSeq = page.nextBeforeSeq
-    }
-
-    // Present oldest→newest for readable reports (we collected newest-first).
-    out.reverse()
-
-    return {
-        messages: out,
-        messageTotal,
-        snapshotHeadSeq,
-        rowsScanned,
-        snippetsSkipped,
-        hasMore: hasMore && out.length >= limit ? true : hasMore
-    }
-}
-
 /**
  * Resolve a peer by id/prefix and return metadata + recent text messages.
  * Read-only: never resumes inactive sessions (unlike `pingPeer`).
@@ -1457,7 +1534,7 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
     const live = await getSession(apiUrl, jwt, matched.id, http)
     const meta = live.metadata ?? matched.metadata ?? null
     const [fetched, machineLabels] = await Promise.all([
-        fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),
+        fetchInspectSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),
         fetchMachineLabels(apiUrl, jwt, http)
     ])
 
@@ -1562,7 +1639,12 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
     // Shared (concurrentClients) sessions cannot launch with Safe Yolo; same filter as the web picker.
     const shared = Boolean(live.metadata?.capabilities?.concurrentClients)
-    const allowed: readonly string[] = getPermissionModesForFlavor(flavor).filter((m) => !shared || m !== 'safe-yolo')
+    // Same session-aware gate as the web picker (hub /permission-mode): agy
+    // auto counts only when the session advertises it.
+    const allowed: readonly string[] = getPermissionModesForSession({
+        flavor,
+        agyAvailableModes: live.metadata?.agyAvailableModes
+    }).filter((m) => !shared || m !== 'safe-yolo')
     if (allowed.length === 0) {
         throw new PingPeerError('bad_args', `${flavor} sessions do not support permission modes`)
     }
@@ -1650,7 +1732,7 @@ async function fetchRowsAfter(
 ): Promise<InspectPeerMessage[]> {
     const rows: InspectPeerMessage[] = []
     for (let cursor: typeof after | null = after; cursor;) {
-        const page = await fetchSessionMessagesPage(apiUrl, jwt, sessionId, ROWS_PAGE, http, true, cursor)
+        const page = await fetchSessionMessages(apiUrl, jwt, sessionId, ROWS_PAGE, http, true, cursor)
         rows.push(...page.messages)
         cursor = page.next
     }
@@ -1701,7 +1783,7 @@ export async function forwardPeerReply(options: ForwardPeerReplyOptions): Promis
             // Anchor once on the task row, then page forward from it. Queued rows are always on the latest
             // page; a consumed row sits at its invokedAt.
             if (!anchor) {
-                const { messages: latest } = await fetchSessionMessagesPage(apiUrl, jwt, options.peerSessionId, 50, http, true)
+                const { messages: latest } = await fetchSessionMessages(apiUrl, jwt, options.peerSessionId, 50, http, true)
                 const row = latest.find((m) => m.localId === options.taskLocalId)
                 if (row?.createdAt != null) anchor = cursorBefore(row.createdAt)
             }

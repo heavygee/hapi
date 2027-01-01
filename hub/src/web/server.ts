@@ -541,7 +541,11 @@ export function createWebApp(options: {
     app.route('/api', createFeaturesRoutes())
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
-    app.route('/api', createSessionsRoutes(options.getSyncEngine))
+    // Union: upstream #2516 added the schedule-cursor argument; createFerryRoutes
+    // is fork-only and unrelated to it.
+    app.route('/api', createSessionsRoutes(options.getSyncEngine, {
+        getSessionScheduleCursor: (namespace) => options.getSseManager()?.getSnapshotCursor(namespace)
+    }))
     app.route('/api', createFerryRoutes(options.getSyncEngine))
     app.route('/api', createSessionReceiptRoutes(options.getSyncEngine))
     app.route('/api', createMessagesRoutes(options.getSyncEngine))

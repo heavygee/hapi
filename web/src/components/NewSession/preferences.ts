@@ -1,11 +1,12 @@
 import {
     CREATABLE_AGENT_FLAVORS,
-    getLaunchPermissionModesForFlavor,
-    getYoloToggleMigrationMode,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
+    isPermissionModeAvailableForSession,
     usesSharedPermissionModeState,
     type AgentFlavor,
-    type PermissionMode
+    type PermissionMode,
+    getLaunchablePermissionModesForFlavor,
+    getYoloToggleMigrationMode
 } from '@hapi/protocol'
 import {
     resolvePermissionModeForFlavor,
@@ -62,9 +63,11 @@ export function seedNewSessionFromPeerSpawnDefaults(
     const agent = VALID_AGENTS.includes(defaults.agent as AgentType)
         ? defaults.agent as AgentType
         : 'claude'
-    const permissionMode = getPermissionModesForFlavor(agent).includes(defaults.permissionMode)
+    const permissionMode = getPermissionModesForSession({ flavor: agent }).includes(defaults.permissionMode)
         ? defaults.permissionMode
-        : (isYoloStylePermissionMode(defaults.permissionMode) ? defaults.permissionMode : 'default')
+        : isYoloStylePermissionMode(defaults.permissionMode)
+            ? defaults.permissionMode
+            : resolvePermissionModeForFlavor('default', agent as AgentFlavor)
     const model = defaults.models[agent]?.trim() || undefined
     return {
         agent,
@@ -142,7 +145,7 @@ export function loadPreferredLaunchSettings(
             return null
         }
         const permissionMode = typeof parsed.permissionMode === 'string'
-            ? getLaunchPermissionModesForFlavor(agent).includes(parsed.permissionMode as PermissionMode)
+            ? getLaunchablePermissionModesForFlavor(agent).includes(parsed.permissionMode as PermissionMode)
                 ? parsed.permissionMode as PermissionMode
                 : 'default'
             : undefined
@@ -219,7 +222,7 @@ export function resolvePreferredLaunchSettings(
         )
         : (preferred?.modelReasoningEffort ?? 'default')
     const usesSharedPermissionMode = usesSharedPermissionModeState(agent)
-    const availablePermissionModes = getLaunchPermissionModesForFlavor(agent)
+    const availablePermissionModes = getLaunchablePermissionModesForFlavor(agent)
     const preferredPermissionMode = preferred?.permissionMode
     // Migrate a saved HAPI YOLO toggle into the native select (true → yolo-equivalent,
     // false → Default). Absent key leaves hub/stock defaults in place.
@@ -240,16 +243,11 @@ export function resolvePreferredLaunchSettings(
             return availablePermissionModes.includes(mapped) ? mapped : undefined
         })()
         : undefined
-    const permissionMode = usesSharedPermissionMode
-        ? preferredPermissionMode && availablePermissionModes.includes(preferredPermissionMode)
-            ? preferredPermissionMode
-            : preferredPermissionMode !== undefined
-                // Explicit saved mode that left the launch catalog → Default,
-                // never hub yolo (would upgrade sandboxed → unrestricted).
-                ? resolvePermissionModeForFlavor('default', agent as AgentFlavor)
-                : migratedYoloMode && availablePermissionModes.includes(migratedYoloMode)
-                    ? migratedYoloMode
-                    : hubMode ?? resolvePermissionModeForFlavor('default', agent as AgentFlavor)
+    const fallbackPermissionMode = resolvePermissionModeForFlavor('default', agent as AgentFlavor)
+    const permissionMode = usesSharedPermissionModeState(agent)
+        ? hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
+            ? hubMode
+            : fallbackPermissionMode
         : undefined
 
     return {

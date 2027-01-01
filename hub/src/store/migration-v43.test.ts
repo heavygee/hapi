@@ -1,70 +1,43 @@
-import { expect, it } from 'bun:test'
+import { expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SCHEMA_VERSION, Store } from './index'
+import { Store } from '.'
 
-/**
- * v42→v43: messages(session_id, created_at, seq) for exact footer recovery
- * (#2967 / #2966). Peer confirmed_at column deliberately omitted (#2992).
- * SCHEMA_VERSION is 44 after the footer source-message id column.
- * Live fleet was verified at user_version=42.
- */
-it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-messages-created-at-v43-migration-'))
+it('adds joined_turn to messages when upgrading a v42 database, unknown for what is there', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-joined-turn-v43-migration-'))
+    const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
         const path = join(dir, 'hub.db')
+        const prompt = { role: 'user', content: { type: 'text', text: 'hi' } }
         const seed = new Store(path)
+        const { id } = seed.sessions.getOrCreateSession('s', { path: '/p', host: 'h' }, null, 'default')
+        seed.messages.addMessage(id, prompt, 'before')
+        seed.messages.markMessagesInvoked(id, ['before'], 1)
         seed.close()
-
         const legacy = new Database(path)
-        legacy.exec(`
-            DROP INDEX IF EXISTS idx_messages_session_created_at;
-            PRAGMA user_version = 42;
-        `)
+        legacy.exec('ALTER TABLE messages DROP COLUMN joined_turn; PRAGMA user_version = 42;')
         legacy.close()
 
         const migrated = new Store(path)
         try {
-            const db = (migrated as unknown as { db: Database }).db
-            expect(
-                (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-            ).toBe(SCHEMA_VERSION)
-            expect(SCHEMA_VERSION).toBe(44)
-            const indexes = (
-                db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
-            ).map((row) => row.name)
-            expect(indexes).toContain('idx_messages_session_created_at')
-            const turnCols = (
-                db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>
-            ).map((row) => row.name)
-            expect(turnCols).not.toContain('confirmed_at')
+            for (const [localId, joinedTurn] of [['steered', true], ['queued', false]] as const) {
+                migrated.messages.addMessage(id, prompt, localId)
+                migrated.messages.markMessagesInvoked(id, [localId], 2, { joinedTurn })
+            }
+            const rows = migrated.messages.getAllMessages(id)
+            expect(rows.map((row) => [row.localId, row.joinedTurn])).toEqual([['before', null], ['steered', 1], ['queued', 0]])
+
+            // A copied transcript keeps what is known about its prompts.
+            const copy = migrated.sessions.getOrCreateSession('copy', { path: '/p', host: 'h' }, null, 'default').id
+            migrated.messages.copyMessagesToSession(copy, rows)
+            expect(migrated.messages.getAllMessages(copy).map((row) => row.joinedTurn)).toEqual([null, 1, 0])
         } finally {
             migrated.close()
         }
     } finally {
-        Bun.gc(true)
-        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    }
-})
-
-it('creates idx_messages_session_created_at on a fresh database', () => {
-    const store = new Store(':memory:')
-    try {
-        const db = (store as unknown as { db: Database }).db
-        const indexes = (
-            db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
-        ).map((row) => row.name)
-        expect(indexes).toContain('idx_messages_session_created_at')
-        expect(
-            (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-        ).toBe(SCHEMA_VERSION)
-        const turnCols = (
-            db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>
-        ).map((row) => row.name)
-        expect(turnCols).not.toContain('confirmed_at')
-    } finally {
-        store.close()
+        log.mockRestore()
+        rmSync(dir, { recursive: true, force: true })
     }
 })

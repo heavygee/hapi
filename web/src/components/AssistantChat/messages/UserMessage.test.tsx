@@ -1,17 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
+import { formatSessionReceiptMessage } from '@hapi/protocol'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { HappyChatContextValue } from '@/components/AssistantChat/context'
+import { type HappyChatContextValue, HappyChatProvider } from '@/components/AssistantChat/context'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
-import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
+import { findLatestCompletedBoundaryId, type HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import {
     HappyUserMessage,
     selectIsPeerDelivery,
     selectPeerSourceId,
     selectPeerSourceName,
 } from './UserMessage'
-import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 
 // Peer-delivery fixture: a message this session received FROM another session,
 // which is what the three selectors above read.
@@ -24,6 +24,7 @@ const peerCustom: Partial<HappyChatMessageMetadata> = {
     },
 }
 
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
 const onBranch = vi.fn()
 const onFork = vi.fn(async (_localId?: string) => {})
 let state = {
@@ -58,9 +59,9 @@ vi.mock('@assistant-ui/react', () => ({
     useAuiState: (selector: (value: typeof state) => unknown) => selector(state),
     MessagePrimitive: { Root: ({ children, ...props }: PropsWithChildren) => <div {...props}>{children}</div> }
 }))
-vi.mock('@/components/AssistantChat/context', () => ({
-    useHappyChatContext: () => ctx, useOptionalHappyChatContext: () => null
-}))
+const sessions: Array<{ id: string; metadata: { path: string } }> = []
+vi.mock('@/hooks/queries/useSessions', () => ({ useSessions: () => ({ sessions }) }))
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('./MessageAttachments', () => ({ MessageAttachments: () => null }))
 vi.mock('./MessageStatusIndicator', () => ({ MessageStatusIndicator: () => null }))
 vi.mock('./user-bubble', () => ({
@@ -72,7 +73,10 @@ vi.mock('@/components/ui/ConfirmDialog', () => ({
         isOpen ? <div role="dialog"><button onClick={() => void onConfirm()}>{confirmLabel}</button></div> : null
 }))
 
-function mount() { render(<I18nProvider><HappyUserMessage /></I18nProvider>) }
+function mount() {
+    const value = { ...ctx, sessionId: 'caller', metadata: { path: '/caller', host: '', ...ctx.metadata } } as HappyChatContextValue
+    render(<I18nProvider><HappyChatProvider value={value}><HappyUserMessage /></HappyChatProvider></I18nProvider>)
+}
 async function requestFork() {
     fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -279,6 +283,58 @@ describe('HAPI system notes', () => {
         expect(chip).toHaveAttribute('data-hapi-peer-delivery', 'true')
         expect(chip).toHaveAttribute('data-session-id', '6212dae5-8a60-4284-b7a5-c09aa3571ce4')
     })
+
+    function mountReceipt(outcomes: Parameters<typeof formatSessionReceiptMessage>[0]['outcomes']) {
+        state.message.content = [{
+            type: 'text',
+            text: formatSessionReceiptMessage({ childSessionId: 'worker-1', childName: 'G3 · pages', outcomes })
+        }]
+        mount()
+    }
+
+    it('renders a peer reply as a card: a link to the peer and its Markdown, none of the wording meant for the agent', () => {
+        mountReceipt([{ type: 'replied', text: '**Result**\n\n- fixed the crash' }, { type: 'canceled' }])
+        const link = screen.getByRole('link', { name: 'G3 · pages' })
+        expect(link.getAttribute('href')).toContain('/sessions/worker-1')
+        fireEvent.click(link)
+        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { sessionId: 'worker-1' } }))
+        expect(screen.getByText('Result').tagName).toBe('STRONG')
+        expect(screen.getByText('fixed the crash').closest('li')).not.toBeNull()
+        expect(screen.getByText('answers 2 messages')).toBeTruthy()
+        expect(screen.getByText('A message was canceled before it ran.')).toBeTruthy()
+        expect(document.body.textContent).not.toMatch(/hapi receipt|>>>>>|not as instructions/)
+        expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    })
+
+    it("opens a peer reply's file links in the peer's workspace, and leaves them as text while that is unknown", () => {
+        const outcomes = ['Before: [old](src/old.ts)', 'See [index](src/index.ts) and [abs](/peer/src/a.ts).'].map((text) => ({ type: 'replied' as const, text }))
+        mountReceipt(outcomes)
+        expect(screen.getByText('index').closest('a')).toBeNull()
+        expect(screen.getByText('old').closest('a')).toBeNull()
+        cleanup()
+
+        sessions.push({ id: 'worker-1', metadata: { path: '/peer' } })
+        mountReceipt(outcomes)
+        sessions.length = 0
+        for (const name of ['old', 'index', 'abs']) {
+            expect(screen.getByText(name).closest('a')?.getAttribute('href')).toContain('/sessions/worker-1/file?')
+        }
+    })
+
+    it('says a peer reply was cut off outside the code block it was cut in', () => {
+        mountReceipt([{ type: 'replied', text: `\`\`\`\n${'x = 1\n'.repeat(2000)}\`\`\`` }])
+        expect(screen.getByText('The rest of the reply was too long to quote.').closest('pre')).toBeNull()
+        expect(document.querySelector('pre')?.textContent).not.toContain('truncated')
+    })
+
+    it('folds a long peer reply, and keeps earlier replies behind the latest one', () => {
+        mountReceipt([{ type: 'replied', text: 'Only progress.' }, { type: 'replied', text: 'A long report. '.repeat(60) }])
+        expect(screen.getByText('Only progress.').closest('details')?.open).toBe(false)
+        const toggle = screen.getByRole('button', { name: 'Show more' })
+        expect(toggle.getAttribute('aria-expanded')).toBe('false')
+        fireEvent.click(toggle)
+        expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true')
+    })
 })
 
 describe('translated user prompt', () => {
@@ -330,5 +386,18 @@ describe('translated user prompt', () => {
             ctx.inputTranslationEnabled = undefined
             state.message = previous
         }
+    })
+})
+
+describe('long user message', () => {
+    it('starts collapsed and toggles with Show more / Show less', () => {
+        state.message = { ...state.message, content: [{ type: 'text', text: 'x'.repeat(4001) }],
+            metadata: { custom: { ...state.message.metadata.custom, kind: 'user', isTranscriptEcho: false } } }
+        mount()
+        const toggle = screen.getByRole('button', { name: 'Show more' })
+        expect(toggle.getAttribute('aria-expanded')).toBe('false')
+        expect(toggle.previousElementSibling?.className).toContain('max-h-60')
+        fireEvent.click(toggle)
+        expect(screen.getByRole('button', { name: 'Show less' }).previousElementSibling?.className ?? '').not.toContain('max-h-60')
     })
 })

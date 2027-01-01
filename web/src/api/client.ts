@@ -1,5 +1,6 @@
 import { HubClock } from '@/lib/hubClock'
-import type { AttachedJob } from '@hapi/protocol'
+import { type AttachedJob, FOLLOW_SESSION_REDIRECTS_HEADER, type SessionReadState, type SessionReadStateRequest, type AgentFlavor, type MessageDeliveryMode, type PasskeyListResponse, type PasskeyBrowserStartRequest, type PasskeyBrowserStartResponse, type PasskeyBrowserExchangeResponse } from '@hapi/protocol'
+import { type BranchConversationRequest, type BranchConversationResponse, type PermissionDecisionResponse, type AgentAvailabilityResponse, type AgentQuotasResponse, type AgyModelsResponse, type ClaudeModelsResponse, type CodexModelsResponse, type CopilotModelsResponse, type CopilotReasoningEffortResponse, type CursorChatStoreStatus, type CursorMigrateOutcome, type CursorMigrateToAcpRequest, type CursorModelsResponse, type DeleteUploadResponse, type DshModelsResponse, type FileReadResponse, type GitCommandResponse, type GrokModelsResponse, type GrokReasoningEffortResponse, type HubSettingsResponse, type KimiModelsResponse, type KimiReasoningEffortResponse, type KitchenStatusResponse, type ListDirectoryResponse, type MachineListDirectoryResponse, type MachinePathsExistsResponse, type OpencodeModelVariantsResponse, type OpencodeModelsResponse, type OpencodeReasoningEffortResponse, type PiModelsResponse, type QueuedStateResponse, type ReopenSessionResponse, type SqliteStorageUsageResponse, type UpdateHubSettingsRequest, type UploadFileResponse, type UsageQuotasResponse, type UsageSummaryResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -63,48 +64,7 @@ import type {
     SessionsResponse,
     SessionContentSearchResponse
 } from '@/types/api'
-import type {
-    AgentAvailabilityResponse,
-    AgentQuotasResponse,
-    AgyModelsResponse,
-    BranchConversationRequest,
-    BranchConversationResponse,
-    ClaudeModelsResponse,
-    CodexModelsResponse,
-    CopilotModelsResponse,
-    CopilotReasoningEffortResponse,
-    CursorChatStoreStatus,
-    CursorMigrateOutcome,
-    CursorMigrateToAcpRequest,
-    CursorModelsResponse,
-    DeleteUploadResponse,
-    DshModelsResponse,
-    FileReadResponse,
-    GitCommandResponse,
-    GrokModelsResponse,
-    GrokReasoningEffortResponse,
-    HubSettingsResponse,
-    KimiModelsResponse,
-    KimiReasoningEffortResponse,
-    KitchenStatusResponse,
-    ListDirectoryResponse,
-    MachineListDirectoryResponse,
-    MachinePathsExistsResponse,
-    OpencodeModelVariantsResponse,
-    OpencodeModelsResponse,
-    OpencodeReasoningEffortResponse,
-    PiModelsResponse,
-    QueuedStateResponse,
-    ReopenSessionResponse,
-    SqliteStorageUsageResponse,
-    UpdateHubSettingsRequest,
-    UploadFileResponse,
-    UsageQuotasResponse,
-    UsageSummaryResponse
-} from '@hapi/protocol/apiTypes'
 import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin } from '@/api/authProxy'
-import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
-import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode, PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
 
 import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
@@ -1405,12 +1365,13 @@ export class ApiClient {
             allowTools?: string[]
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
             answers?: Record<string, string[]> | Record<string, { answers: string[] }>
+            instanceId?: string
         }
-    ): Promise<void> {
+    ): Promise<PermissionDecisionResponse> {
         const body = typeof modeOrOptions === 'string' || modeOrOptions === undefined
             ? { mode: modeOrOptions }
             : modeOrOptions
-        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`, {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`, {
             method: 'POST',
             body: JSON.stringify(body)
         })
@@ -1421,16 +1382,17 @@ export class ApiClient {
         requestId: string,
         options?: {
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
+            instanceId?: string
         }
-    ): Promise<void> {
-        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/deny`, {
+    ): Promise<PermissionDecisionResponse> {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/deny`, {
             method: 'POST',
             body: JSON.stringify(options ?? {})
         })
     }
 
-    async getMachines(): Promise<MachinesResponse> {
-        return await this.request<MachinesResponse>('/api/machines')
+    async getMachines(signal?: AbortSignal): Promise<MachinesResponse> {
+        return await this.request<MachinesResponse>('/api/machines', { signal, cache: 'no-store' })
     }
 
     async getBoards(): Promise<BoardsResponse> {

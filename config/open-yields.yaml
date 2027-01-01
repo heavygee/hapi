@@ -1,0 +1,149 @@
+# Open yields — upstream shipped a competing version of something this fork
+# authored, we adopted upstream's, and the operator has NOT yet said whether to
+# capitulate or challenge.
+#
+# The standing rule (operator, 2026-12-30):
+#   "the only time we drop something is if it's already made it upstream - OR a
+#    competing thing FROM upstream has arrived in which case we yield and you
+#    must make a note to inform me AND the session that created our (now)
+#    conflicting version about the usurper so we can decide if we want to
+#    capitulate or challenge. otherwise WE ALWAYS INCLUDE"
+#
+# And (operator, 2026-12-31): "you do need to KEEP BUGGING ME about this until I
+# respond with what to do."
+#
+# So an entry here is not a record of a closed decision. It is an OPEN one, and
+# `hapi-kitchen-status` reports a non-zero exit while any entry is `awaiting`,
+# which means the kitchen watchdog keeps raising it on its own schedule instead
+# of relying on an agent to remember.
+#
+# To close one: set `disposition:` to `capitulate` or `challenge`, add
+# `decided: <date>`, and move it under `settled:`.
+
+awaiting: []
+
+# Settled. `disposition: capitulate` means we keep upstream's version, which is
+# what the tree already does — these entries record the DECISION, not a pending
+# change. A later challenge starts by reading the `recommendation_why` and the
+# `fork_test_removed` note on each.
+settled:
+  - id: rpc-registry-first-wins
+    upstream_pr: 3093
+    upstream_title: "fix(hub): only register RPC methods of accessible sessions and machines"
+    fork_commit: 842d3b784
+    fork_author_date: 2026-08-09
+    fork_behaviour: >
+      RpcRegistry.register was first-wins: it returned a boolean and refused to
+      overwrite a method another socket already owned.
+    upstream_behaviour: >
+      Last-write-wins, returns void, plus a hasAccess() predicate re-asked on
+      every lookup.
+    what_changes: >
+      Authorization replaces arrival order. Against an UNAUTHORIZED squatter
+      upstream is strictly stronger — the fork's guard only ever asked who got
+      there first. But an AUTHORIZED second socket now takes a method the fork
+      would have refused it.
+    recommendation: capitulate
+    recommendation_why: >
+      The fork's guard answered a weaker question than upstream's. Worth a
+      challenge ONLY if something relies on a live RPC registration being
+      un-stealable by another authorized socket on the same machine.
+    adopted_in: heal 140 (machinecache scoped rpcKey), merge 94f4bc4bb
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
+
+  - id: push-isolate-and-clear-removed
+    upstream_pr: 3128
+    upstream_title: "fix(claude): keep waiting messages when /compact or /clear is sent"
+    fork_commit: null
+    fork_behaviour: >
+      MessageQueue2.pushIsolateAndClear emptied the queue before enqueueing the
+      command, so /compact and /clear discarded messages already waiting.
+    upstream_behaviour: >
+      Method removed; the command queues behind the waiting messages on its own
+      turn instead.
+    what_changes: >
+      Nothing the fork authored. The method AND its cancelReservations line both
+      arrived from upstream PRs (f0e5ba9c0, #888/#1606) — upstream removed its
+      own work.
+    recommendation: capitulate
+    recommendation_why: >
+      No fork authorship to defend. Listed only because the rule says every
+      yield gets recorded, and because the operator should see the behaviour
+      change: /clear no longer drops queued messages.
+    adopted_in: merge 94f4bc4bb (codexRemoteLauncher.test.ts repointed to pushIsolated)
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
+
+  - id: yolo-not-overridden-by-explicit-default
+    upstream_pr: null
+    upstream_note: "upstream ships the opposite test"
+    fork_commits: [45cf00251, 3cc03eb9d]
+    fork_commit_titles:
+      - "fix(hub): persist permissionMode across hub restart (#710)"
+      - "fix(hub): skip redundant set-session-config RPC on resume (#740)"
+    fork_behaviour: >
+      The fork refused to downgrade a stored `yolo` to an explicit `default` on
+      resume — a persisted yolo survived.
+    upstream_behaviour: >
+      The explicit option wins. A persisted yolo does NOT survive an explicit
+      default on resume.
+    what_changes: >
+      A session resumed with an explicit `default` now really is default, where
+      this fork would have kept yolo. That is a permission DOWNGRADE, so the
+      direction is safe — but it is a behaviour change on a permission path and
+      the operator should say so out loud rather than inherit it silently.
+    recommendation: capitulate
+    recommendation_why: >
+      Upstream's rule is the less surprising one (an explicit argument wins) and
+      it fails safe. Challenge only if resume-with-default is being relied on to
+      preserve an operator's yolo session.
+    adopted_in: heal 169 (syncengine yolo guard removed, quoted at the site)
+    adoption_correction: >
+      This field previously read "heal 161". No such heal ever existed -- not
+      on main, never applied in any remat -- so the capitulation the operator
+      approved on 2026-12-31 was NOT in the soup, and upstream's test kept
+      failing the remat verify until 2027-01-01. Recording an adoption is not
+      the same as making one; check the heal exists before writing this field.
+    fork_test_removed: >
+      hub/src/sync/sessionModel.test.ts "does not let stale default resume
+      option override persisted Codex yolo" — the direct opposite of upstream's
+      test. Quoted in heal 161 so it can be restored verbatim if challenged.
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator
+
+  - id: search-recentre-cancelled-by-any-scroll
+    upstream_pr: null
+    upstream_note: "upstream ships a test asserting the opposite; it has no such rule"
+    fork_ref: "#143"
+    fork_behaviour: >
+      HappyThread cancelled a pending search/outline re-centre on ANY scroll
+      past a 1px epsilon that the component had not marked as its own
+      ("any non-programmatic scroll cancels remaining re-centers").
+    upstream_behaviour: >
+      Cancellation is carried solely by operator INPUT — keydown, pointerdown,
+      wheel, touchstart. A scroll with no input behind it does not cancel.
+    what_changes: >
+      A delayed settle scroll no longer drops an outline realignment the reader
+      never asked to leave. Operator scrolls still cancel: every one of them is
+      preceded by one of the four input handlers, each of which already cancels
+      in this fork — which is why the removed rule was redundant for real
+      operator intent and only ever fired uniquely on the no-input case.
+    recommendation: capitulate
+    recommendation_why: >
+      #143's stated intent is "delayed settle scrolls must not fight the
+      operator". The rule it shipped did the reverse: a settle scroll IS the
+      no-input case, so cancelling there threw away the realignment rather than
+      protecting it. Removing it keeps the intent and satisfies upstream's test.
+      Challenge if there is a real operator scroll path in this fork that fires
+      NO keydown/pointerdown/wheel/touchstart — I could not find one.
+    adopted_in: heal 159 (happythread outline realignment)
+    removed_with_it: >
+      searchTargetProgrammaticScrollRef and its mark/clear callbacks, which had
+      no remaining reader once the rule went — a write-only mechanism.
+    disposition: capitulate
+    decided: "2026-12-31"
+    decided_by: operator

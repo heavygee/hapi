@@ -6,6 +6,7 @@ import {
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
+    SAFE_WORKTREE_NAME,
     SendMessageRequestSchema,
     UpdateHubSettingsRequestSchema,
     isSessionId
@@ -212,6 +213,13 @@ describe('isSessionId', () => {
         expect(isSessionId('6212dae5-8a60-4284-b7a5-c09aa3571ce4')).toBe(true)
         expect(isSessionId('not-a-uuid')).toBe(false)
         expect(isSessionId('')).toBe(false)
+    })
+})
+
+describe('SAFE_WORKTREE_NAME', () => {
+    it('accepts plain names and rejects a leading separator, trailing dot and path parts', () => {
+        for (const ok of ['a', 'release-1', 'v1.2_x', 'a'.repeat(100)]) expect(SAFE_WORKTREE_NAME.test(ok)).toBe(true)
+        for (const bad of ['', '_x', '-x', 'feature.', '../x', 'a b', 'a/b', 'a'.repeat(101)]) expect(SAFE_WORKTREE_NAME.test(bad)).toBe(false)
     })
 })
 

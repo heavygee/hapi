@@ -1,25 +1,5 @@
-import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import {
-    Children,
-    cloneElement,
-    createContext,
-    Fragment,
-    isValidElement,
-    memo,
-    useCallback,
-    useContext,
-    useEffect,
-    useEffectEvent,
-    useLayoutEffect,
-    useMemo,
-    useRef,
-    useState,
-    type MutableRefObject,
-    type KeyboardEvent,
-    type MouseEvent,
-    type ReactElement,
-    type ReactNode
-} from 'react'
+import { isLiveLifecycleState, canArchiveSession } from '@hapi/protocol/sessionLifecycle'
+import { Children, cloneElement, createContext, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, useId } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary, Machine } from '@/types/api'
@@ -40,8 +20,9 @@ import { useHoldToTalk } from '@/hooks/useHoldToTalk'
 import { useDictation } from '@/hooks/useDictation'
 import { useVoiceInputPreferences } from '@/hooks/useVoiceInputPreferences'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions, archiveToastId, sessionReopenMutationPrefix } from '@/hooks/mutations/useSessionActions'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
+import type { MachineListState } from '@/hooks/queries/useMachines'
 import { useIsMutating, useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { ProjectGroupActionMenu } from '@/components/ProjectGroupActionMenu'
@@ -54,11 +35,14 @@ import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { useProjectGroupActions } from '@/hooks/mutations/useProjectGroupActions'
 import { getProjectGroupActionAvailability } from '@/lib/projectGroupActions'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesSessionSearchShortcut } from '@/lib/chatShortcuts'
+
 function PinnedSectionIcon(props: { className?: string }) {
     return (
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className={props.className} aria-hidden="true">
@@ -75,21 +59,17 @@ import { DEFAULT_SESSION_PREVIEW_LIMIT, useSessionPreviewLimit } from '@/hooks/u
 import { useSessionListStatusMode } from '@/hooks/useSessionListStatusMode'
 import { DEFAULT_SESSION_LIST_VIEW, useSessionListView, type SessionListView } from '@/hooks/useSessionListView'
 import { SessionListViewMenu } from '@/components/SessionListViewMenu'
-import {
-    BLOCKED_ALERT_PULSE_MS,
-    useBlockedAlertMode,
-    type BlockedAlertMode
-} from '@/hooks/useBlockedAlertMode'
+import { BLOCKED_ALERT_PULSE_MS, useBlockedAlertMode, type BlockedAlertMode } from '@/hooks/useBlockedAlertMode'
 import { playBlockedAlertSound, unlockBlockedAlertAudioContext } from '@/lib/blockedAlertSound'
 import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
 import { usePinInProgressSessions, type PinInProgressMode } from '@/hooks/usePinInProgressSessions'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { createSessionComparator, getSessionSortKey } from '@/lib/sessionListOrder'
-import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread } from '@/lib/sessionAttention'
+import { classifySessionAttention, getSessionBlockedLabelKey, getSessionBlockedState, sessionBlockedIsError, sessionIsBlocked, sessionIsUnread, isSessionUnreadInList } from '@/lib/sessionAttention'
 import { hasAgentForegroundWork, hasRunningAttachedJob, hasInProgressJobSession, hasUnarchivedJob } from '@/lib/sessionInProgress'
 import { getSessionLastSeenAt, getSessionLastSeenSnapshot, getSessionManualUnreadAt, getUnreadSessionCount, markAllSessionsSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { formatReopenError, reopenErrorFeedback } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -112,7 +92,7 @@ import { sessionRowRefChips, shouldStackIssueAndPr } from '@/lib/sessionRowDensi
 import { getLinkedGithubIssue, type BoardItemMatch } from '@/lib/externalRefs'
 import { Spinner } from '@/components/Spinner'
 import { useToast, useAddToast } from '@/lib/toast-context'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { transferComposerDraftThenNavigate, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 import { getPathDisplayName } from '@/utils/path'
 import { shedToolbarSlots, toolbarActionBudget, TOOLBAR_GAP_PX, TOOLBAR_ICON_PX, TOOLBAR_MORE_PX, type ToolbarShedSlot } from '@/components/sessionToolbarShed'
 function MoreHorizontalIcon(props: { className?: string }) {
@@ -173,15 +153,6 @@ function SessionListHeaderOverflow(props: { children: ReactNode }) {
         </Popover.Root>
     )
 }
-
-
-
-
-
-
-
-
-
 import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
 
 
@@ -1981,10 +1952,14 @@ export function SessionListSearch(props: {
     onDateRangeChange?: (start: string, end: string) => void
     expanded: boolean
     onExpandedChange: (expanded: boolean) => void
+    keepExpandedOnBlur?: boolean
+    onSearchKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
+    onSearchKeyUp?: (event: KeyboardEvent<HTMLInputElement>) => void
     showDateFilter?: boolean
     /** Fork-only (voice input + content search). Optional: upstream's own
      * SessionListSearch has no api prop, so its tests render without one. */
     api?: ApiClient | null
+    hideScopeTip?: boolean
     searchMode?: 'metadata' | 'content'
     onSearchModeChange?: (mode: 'metadata' | 'content') => void
     searchMatchMode?: SessionSearchMode
@@ -2173,7 +2148,7 @@ export function SessionListSearch(props: {
                 data-testid="session-list-search-scope"
                 data-search-scope={searchMode}
                 onClick={() => {
-                    scopeFue.engage()
+                    if (!props.hideScopeTip) scopeFue.engage()
                     props.onSearchModeChange?.(otherSearchMode)
                 }}
                 // Hit target matches the clear endcap so the scope is as tappable
@@ -2190,14 +2165,14 @@ export function SessionListSearch(props: {
                 aria-label={scopeHint}
             >
                 <ScopeIcon className="h-5 w-5 shrink-0" />
-                {scopeFue.status !== 'acknowledged' ? (
+                {!props.hideScopeTip && scopeFue.status !== 'acknowledged' ? (
                     <FueDot
                         pulsing={scopeFue.status === 'unseen'}
                         ariaLabel={t('fue.newFeatureDot')}
                     />
                 ) : null}
             </button>
-            {scopeFue.status === 'engaging' ? (
+            {!props.hideScopeTip && scopeFue.status === 'engaging' ? (
                 <FueCallout
                     title={t('sessions.search.scope.fueTitle')}
                     body={t('sessions.search.scope.fueBody')}
@@ -2459,6 +2434,7 @@ export function SessionListSearch(props: {
             onBlur={(event) => {
                 // Losing focus while a hold's transcript is still being applied
                 // must not collapse the field out from under it.
+                if (props.keepExpandedOnBlur) return
                 const related = event.relatedTarget as Element | null
                 if (dictationListening) return
                 // The scope FueCallout portals to document.body, so it is never a
@@ -2498,6 +2474,8 @@ export function SessionListSearch(props: {
                     onChange={(event) => props.onChange(event.target.value)}
                     disabled={dictationListening}
                     aria-busy={dictationListening}
+                    onKeyDown={props.onSearchKeyDown}
+                    onKeyUp={props.onSearchKeyUp}
                     placeholder={dictationListening
                         ? t('sessions.search.dictationProcessing')
                         : searchMode === 'content'
@@ -2590,7 +2568,12 @@ const UnblockDialogRequestContext = createContext<((target: UnblockDialogTarget)
 const BlockedDialogOpenContext = createContext<string | null>(null)
 const CollapsiblePanelOpenContext = createContext(true)
 
-type QuickUnpinFocusTarget = { sessionId: string; pending: boolean }
+type QuickUnpinFocusTarget = {
+    sessionId: string
+    pending: boolean
+    /** The list has shown the row unpinned; until then it is still in its old place. */
+    unpinned: boolean
+}
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
 
@@ -2626,62 +2609,40 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
 
 const SESSION_PIN_MUTATION_KEY_PREFIX = sessionPinMutationKey(null)[0]
 const SESSION_ARCHIVE_MUTATION_KEY_PREFIX = sessionArchiveMutationKey(null)[0]
-const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set()
-
-function extractExactSessionMutationId(
-    mutationKey: readonly unknown[] | undefined,
-    prefix: string
-): string | null {
-    if (!Array.isArray(mutationKey) || mutationKey.length !== 2) {
-        return null
-    }
-    if (mutationKey[0] !== prefix || typeof mutationKey[1] !== 'string') {
-        return null
-    }
-    return mutationKey[1]
-}
-
 // Subscribe at the list level rather than inside each SessionItem row so
 // mutation cache notifications stay O(1) instead of scaling with row count.
 // Reading from the shared mutation cache also preserves spinners when a row
 // remounts across sections (e.g. leaving Pinned or Active) before settling.
-function usePendingSessionQuickActions(): {
-    quickUnpinPendingIds: ReadonlySet<string>
-    quickArchivePendingIds: ReadonlySet<string>
-} {
-    const pendingUnpinIds = useMutationState({
+function usePendingSessionQuickActions() {
+    const pendingKeys = useMutationState({
         filters: {
-            mutationKey: [SESSION_PIN_MUTATION_KEY_PREFIX],
             status: 'pending',
-            predicate: (mutation) =>
-                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_PIN_MUTATION_KEY_PREFIX) !== null
-                && mutation.state.variables === 'none',
+            predicate: (mutation) => {
+                const key = mutation.options.mutationKey
+                if (key?.length !== 2 || typeof key[1] !== 'string') return false
+                return key[0] === SESSION_ARCHIVE_MUTATION_KEY_PREFIX
+                    || key[0] === sessionReopenMutationPrefix[0]
+                    || (key[0] === SESSION_PIN_MUTATION_KEY_PREFIX && mutation.state.variables === 'none')
+            },
         },
-        select: (mutation) => mutation.options.mutationKey?.[1] as string,
-    })
-    const pendingArchiveIds = useMutationState({
-        filters: {
-            mutationKey: [SESSION_ARCHIVE_MUTATION_KEY_PREFIX],
-            status: 'pending',
-            predicate: (mutation) =>
-                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_ARCHIVE_MUTATION_KEY_PREFIX) !== null,
-        },
-        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+        select: (mutation) => mutation.options.mutationKey as readonly [string, string],
     })
 
-    const quickUnpinPendingIds = useMemo(
-        () => (pendingUnpinIds.length > 0 ? new Set(pendingUnpinIds) : EMPTY_SESSION_ID_SET),
-        [pendingUnpinIds]
-    )
-    const quickArchivePendingIds = useMemo(
-        () => (pendingArchiveIds.length > 0 ? new Set(pendingArchiveIds) : EMPTY_SESSION_ID_SET),
-        [pendingArchiveIds]
-    )
-
-    return { quickUnpinPendingIds, quickArchivePendingIds }
+    return useMemo(() => {
+        const quickUnpinPendingIds = new Set<string>()
+        const quickArchivePendingIds = new Set<string>()
+        const reopeningIds = new Set<string>()
+        for (const [action, id] of pendingKeys) {
+            if (action === SESSION_PIN_MUTATION_KEY_PREFIX) quickUnpinPendingIds.add(id)
+            if (action === SESSION_ARCHIVE_MUTATION_KEY_PREFIX) quickArchivePendingIds.add(id)
+            if (action === sessionReopenMutationPrefix[0]) reopeningIds.add(id)
+        }
+        return { quickUnpinPendingIds, quickArchivePendingIds, reopeningIds }
+    }, [pendingKeys])
 }
 
 type SessionItemProps = {
+    getSelectedSessionId: () => string | null | undefined
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2713,6 +2674,7 @@ type SessionItemProps = {
     /** Stopped rows show the stop time they are ordered by (Active first). */
     showStoppedTime?: boolean
     quickUnpinPending: boolean
+    reopening: boolean
     quickArchivePending: boolean
 }
 
@@ -2827,10 +2789,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         groupMembers,
         onToggleGroup,
         quickUnpinPending,
+        reopening,
         quickArchivePending
     } = props
     const { haptic, isTouch } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
+    const actionMenuId = useId()
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
@@ -2847,7 +2811,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const forkFlowOpen = forkFlow.flowOpen
     const pendingRequestPressedRef = useRef(false)
     const rowRef = useRef<HTMLDivElement>(null)
-    const rowButtonRef = useRef<HTMLDivElement>(null)
+    const rowButtonRef = useRef<HTMLButtonElement>(null)
     useLayoutEffect(() => {
         const row = rowRef.current
         if (!row) return
@@ -2904,12 +2868,11 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         s.id,
         s.metadata?.flavor ?? null
     )
-    const [reopenError, setReopenError] = useState<string | null>(null)
     const holdPanel = useContext(CollapsiblePanelHoldContext)
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2929,23 +2892,42 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
+    // Fork-only: inline reopen error surfaced on the row (upstream toasts instead).
+    const [reopenError, setReopenError] = useState<string | null>(null)
     const handleReopen = async () => {
         setReopenError(null)
+        // An archive toast can outlive its row, so check the shared state at click time.
+        if (composerDraftWasHandedOff(s.id)) return
+        let targetId: string
         try {
-            const result = await reopenSession()
-            // resumeSession may merge the row into a freshly-spawned sessionId.
-            // Follow it so the operator lands on the live session.
-            if (result.sessionId && result.sessionId !== s.id) {
-                retargetSharePendingTransfer(s.id, result.sessionId)
-                await transferComposerDraftThenNavigate(
-                    s.id,
-                    result.sessionId,
-                    () => onSelect(result.sessionId),
-                )
-            }
+            const result = await reopenSession((id) => {
+                retargetSharePendingTransfer(s.id, id)
+                return transferComposerDraftThenNavigate(s.id, id, () => {
+                    if (props.getSelectedSessionId() === s.id) onSelect(id)
+                })
+            })
+            if (!result) return
+            targetId = result.sessionId
         } catch (error) {
-            setReopenError(formatReopenError(error))
+            const feedback = reopenErrorFeedback(error, t)
+            addToast({
+                title: `${sessionName} · ${feedback.title}`,
+                body: feedback.description,
+                sessionId: '', url: ''
+            })
+            return
         }
+
+        const currentId = props.getSelectedSessionId()
+        addToast({
+            title: t('session.reopen.success'),
+            body: sessionName,
+            sessionId: '', url: '',
+            action: currentId === s.id || currentId === targetId ? undefined : {
+                label: t('session.reopen.enter'),
+                onClick: () => onSelect(targetId)
+            }
+        })
     }
 
 
@@ -2955,28 +2937,38 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const showQuickUnpin = isPinned || quickUnpinPending
     const handleQuickUnpin = async (event: MouseEvent<HTMLButtonElement>) => {
         const hadFocus = rowRef.current?.contains(document.activeElement) ?? false
+        let focusTarget: QuickUnpinFocusTarget | null = null
+        // A later unpin installs its own target, which this one must not clear.
+        const dropFocusTarget = () => {
+            if (focusTarget && quickUnpinFocusRef?.current === focusTarget) {
+                quickUnpinFocusRef.current = null
+            }
+        }
         if (event.detail === 0 && hadFocus && quickUnpinFocusRef) {
-            quickUnpinFocusRef.current = { sessionId: s.id, pending: true }
+            focusTarget = { sessionId: s.id, pending: true, unpinned: false }
+            quickUnpinFocusRef.current = focusTarget
             // Keep focus on the row button before disabling or removing the
             // unpin button drops focus to document.body.
             rowButtonRef.current?.focus({ preventScroll: true })
         }
         try {
-            await setPinMode('none')
-        } catch (error) {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current = null
+            const { pinnedAfterRefresh } = await setPinMode('none')
+            if (focusTarget) {
+                focusTarget.pending = false
+                // Re-pinned elsewhere, or the refresh failed: stop following,
+                // so a much later unpin cannot open a section or move focus.
+                void pinnedAfterRefresh.then((pinned) => {
+                    if (pinned) dropFocusTarget()
+                })
             }
+        } catch (error) {
+            dropFocusTarget()
             addToast({
                 title: t('session.action.pinFailed'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
                 sessionId: s.id,
                 url: `/sessions/${s.id}`
             })
-        } finally {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current.pending = false
-            }
         }
     }
 
@@ -3005,7 +2997,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
-    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
+    const canArchive = canArchiveSession(s)
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
@@ -3025,7 +3017,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     label: t('session.action.reopen'),
                     onClick: () => void handleReopen()
                 }
-            })
+            }, archiveToastId(s.id))
         } catch (error) {
             addToast({
                 title: t('dialog.archive.error'),
@@ -3066,8 +3058,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         threshold: 500
     })
 
-    const handleRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.target !== event.currentTarget || !selected) return
+    const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+        if (event.defaultPrevented || event.target !== event.currentTarget || !selected) return
         const pendingRequestId = s.pendingRequests?.[0]?.id
         if (!pendingRequestId || (event.key !== 'Enter' && event.key !== ' ')) return
         event.preventDefault()
@@ -3223,27 +3215,15 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     flashHighlight ? 'ring-2 ring-[var(--app-badge-warning-text)]' : ''
                 )}
             >
-                <div
-                    role="button"
-                    tabIndex={0}
+                {/* Upstream made this a native button (was a div with role=button
+                    and tabIndex). The fork composed longPressHandlers.onKeyDown here
+                    because a div gets no browser-synthesized click on Enter/Space; a
+                    native button does, so handleRowKeyDown now stands alone. */}
+                <button
                     ref={rowButtonRef}
-                    data-session-id={s.id}
-                    data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
+                    type="button"
                     {...longPressHandlers}
-                    onKeyDown={(event) => {
-                        // handleRowKeyDown only preventDefaults in its own
-                        // narrow case (selected row, pending request, Enter/
-                        // Space) — otherwise it's a no-op, so falling through
-                        // to longPressHandlers.onKeyDown is safe and keeps
-                        // this a real <div role="button">'s only path to
-                        // keyboard activation (unlike a native <button>,
-                        // this div gets no browser-synthesized click on
-                        // Enter/Space, so overriding rather than composing
-                        // the hook's own onKeyDown would silently break
-                        // keyboard selection for every ordinary row).
-                        handleRowKeyDown(event)
-                        if (!event.defaultPrevented) longPressHandlers.onKeyDown(event)
-                    }}
+                    onKeyDown={handleRowKeyDown}
                     onPointerDownCapture={(event) => {
                         pendingRequestPressedRef.current = event.target instanceof Element
                             && event.target.closest('[data-session-pending-request-id]') !== null
@@ -3254,6 +3234,11 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         longPressHandlers.onMouseLeave(event)
                         event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
                     }}
+                    data-session-scroll-anchor
+                    data-session-id={s.id}
+                    data-search-result-key={JSON.stringify([s.id, targetMessageId ?? null])}
+                    data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
+                    data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                     className={cn(
                         // Upstream layout classes kept verbatim; pl-2.5 becomes pl-2
                         // because the outer blocked rail adds the missing 2px.
@@ -3277,6 +3262,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     )}
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
+                    aria-controls={menuOpen ? actionMenuId : undefined}
                     aria-describedby={describedBy}
                 >
                     <SessionRowSummary
@@ -3302,8 +3288,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
-                </div>
-                {shouldStackIssueAndPr(Boolean(linkedIssue), Boolean(githubPrAwarenessEnabled && primaryPrRef)) ? (
+                    {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
+                </button>
+                {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-row-ref-stack"
                         data-stacked="1"
@@ -3398,6 +3385,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             </div>
 
             <SessionActionMenu
+                menuId={actionMenuId}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={s.id}
@@ -3436,7 +3424,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
-                reopenDisabledReason={cursorReopenDisabledReason}
+                reopenDisabledReason={reopening ? t('session.reopen.pending') : cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
                 anchorPoint={menuAnchorPoint}
@@ -3617,6 +3605,39 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+function SessionFilterError({ message, onRetry, compact }: {
+    message: string
+    onRetry?: () => Promise<unknown> | void
+    compact?: boolean
+}) {
+    const { t } = useTranslation()
+    return (
+        <div role="alert" className={`flex items-center gap-2 px-4 text-center text-sm text-[var(--app-hint)] ${compact ? 'justify-center py-2' : 'flex-col py-8'}`}>
+            {message}
+            {onRetry ? (
+                <button
+                    type="button"
+                    onClick={() => { void onRetry() }}
+                    className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    {t('sessions.filter.retry')}
+                </button>
+            ) : null}
+        </div>
+    )
+}
+
+// Reopen can outlive the source row and the sidebar can be hidden while switching chats.
+export function ReopenStatus({ className }: { className?: string }) {
+    const { t } = useTranslation()
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
+    if (!reopening) return null
+    return (
+        <div role="status" className={cn('shrink-0 px-3 py-1 text-xs text-[var(--app-link)]', className)}>
+            {t('session.reopen.pending')}
+        </div>
+    )
+}
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -3633,10 +3654,14 @@ export function SessionList(props: {
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
+    machineListState?: MachineListState
+    onRetryMachines?: () => Promise<unknown> | void
     selectedSessionId?: string | null
     /** The board item (if any) a session's linked GitHub issue is tracked on — null/absent when Boards isn't configured or the issue isn't on any board. */
     getBoardMatchForIssue?: (ref: ExternalRef) => BoardItemMatch | null
     onOpenBoardItem?: (match: BoardItemMatch) => void
+    searchDialog?: { shortcut: string | null; onClose: () => void; onCloseAutoFocus: () => void }
+    keepSearchExpanded?: boolean
 }) {
     const { t } = useTranslation()
     const {
@@ -3648,6 +3673,14 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    const searchDialogOpen = props.searchDialog !== undefined
+    // A row may move or disappear while the request or draft transfer is in flight.
+    const selectedIdRef = useRef(selectedSessionId)
+    useLayoutEffect(() => {
+        selectedIdRef.current = selectedSessionId
+        return () => { selectedIdRef.current = null }
+    }, [selectedSessionId])
+    const getSelectedSessionId = useCallback(() => selectedIdRef.current, [])
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -3660,9 +3693,13 @@ export function SessionList(props: {
         [listClockTick, githubPrAwarenessEnabled]
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
-    const { view: listView, setView: setListView } = useSessionListView()
-    const { sessionListStatusMode } = useSessionListStatusMode()
     const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+    const { sessionListStatusMode } = useSessionListStatusMode()
+    const { view: sidebarView, setView: setListView } = useSessionListView()
+    const listView = useMemo(
+        () => searchDialogOpen ? { ...sidebarView, status: DEFAULT_SESSION_LIST_VIEW.status, unreadOnly: false } : sidebarView,
+        [searchDialogOpen, sidebarView]
+    )
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     // Pinned and Blocked pull sessions out of the regular active/stopped flow
     // for an operator-attention reason — a session disconnecting there must
@@ -3679,7 +3716,7 @@ export function SessionList(props: {
     // preferences, cleared on reload, same as today).
     const [showScratchlistOnly, setShowScratchlistOnly] = useState(false)
     const [showBlockedOnly, setShowBlockedOnly] = useState(false)
-    const { quickUnpinPendingIds, quickArchivePendingIds } = usePendingSessionQuickActions()
+    const { quickUnpinPendingIds, quickArchivePendingIds, reopeningIds } = usePendingSessionQuickActions()
 
     // Date, scratchlist, active, and working are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
@@ -3707,10 +3744,7 @@ export function SessionList(props: {
     // Unread rows stay visible without a filter: collapsed project groups still
     // show them, and the preview limit never hides them.
     const isSessionUnread = useCallback(
-        (session: SessionSummary) => sessionIsUnread(session, {
-            lastSeenAt: getSessionLastSeenAt(session.id),
-            manualUnreadAt: getSessionManualUnreadAt(session.id, session.readState)
-        }),
+        (session: SessionSummary) => isSessionUnreadInList(session),
         [lastSeenVersion] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const { keepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
@@ -3780,7 +3814,10 @@ export function SessionList(props: {
     const blockedJumpViaKeyboardRef = useRef(false)
     // List sort/filter lives in SessionListView (#2263); jobs mode is #1404.
     const effectivePinInProgressMode: PinInProgressMode = pinInProgressMode
-    const { machineFilter, setMachineFilter } = useSessionListMachineFilter()
+    const { machineFilter: sidebarMachineFilter, setMachineFilter: setSidebarMachineFilter } = useSessionListMachineFilter()
+    const [dialogMachineFilter, setDialogMachineFilter] = useState(sidebarMachineFilter)
+    const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
+    const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
     const [searchQuery, setSearchQuery] = useState('')
     // Header container width — fold primaries into More only when a query chip
@@ -3790,7 +3827,9 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
-    const [searchExpanded, setSearchExpanded] = useState(false)
+    const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
+    const searchExpanded = searchDialogOpen || sidebarSearchExpanded
+    const searchDialogRef = useRef<HTMLDivElement>(null)
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
     const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
@@ -3982,6 +4021,21 @@ export function SessionList(props: {
         () => prepareSidebarSessions(props.sessions, selectedSessionId),
         [props.sessions, selectedSessionId]
     )
+    const machineListState = listView.onlineMachinesOnly ? props.machineListState ?? 'ready' : 'ready'
+    const onlineMachines = listView.onlineMachinesOnly ? props.machinesById : undefined
+    const filterByOnlineMachine = useCallback((sessions: SessionSummary[]) => {
+        if (!listView.onlineMachinesOnly) return sessions
+        return sessions.filter(session => {
+            const machineId = session.metadata?.machineId
+            return machineId && onlineMachines?.[machineId]?.active
+        })
+    }, [listView.onlineMachinesOnly, onlineMachines])
+    const machineScopedSessions = useMemo(
+        () => listView.onlineMachinesOnly
+            ? prepareSidebarSessions(filterByOnlineMachine(props.sessions), selectedSessionId)
+            : sidebarSessions,
+        [listView.onlineMachinesOnly, props.sessions, selectedSessionId, sidebarSessions, filterByOnlineMachine]
+    )
     const readableSessions = useMemo(
         () => props.sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId)),
         [props.sessions, selectedSessionId]
@@ -4016,14 +4070,14 @@ export function SessionList(props: {
         setRevealBlockedSessionId(null)
     }, [blockedDialogSessionId, revealBlockedSessionId, flashBlockedSessionId, pendingBlockedScrollId])
     const allSessions = useMemo(() => {
-        const byStatus = filterSessionsForListStatus(sidebarSessions, listView.status, filterExemptId)
+        const byStatus = filterSessionsForListStatus(machineScopedSessions, listView.status, filterExemptId)
         // Fork-only: active-only is a persisted preference, not one of upstream's
         // transient lenses, but it narrows this base list the same way. Uses
         // filterExemptId so the jump-reveal exemption applies here too.
         return showActiveSessionsOnly
             ? filterActiveSessionsOnly(byStatus, filterExemptId)
             : byStatus
-    }, [sidebarSessions, filterExemptId, listView.status, showActiveSessionsOnly])
+    }, [machineScopedSessions, filterExemptId, listView.status, showActiveSessionsOnly])
     const unreadSessionCount = useMemo(
         () => getUnreadSessionCount(readableSessions),
         [lastSeenVersion, readableSessions]
@@ -4062,13 +4116,13 @@ export function SessionList(props: {
                 const results = (contentSearchResponse?.results ?? []).map(
                     (result) => sessionsById.get(result.session.id) ?? result.session
                 )
-                const prepared = prepareSidebarSessions(results, filterExemptId)
+                const prepared = prepareSidebarSessions(filterByOnlineMachine(results), filterExemptId)
                 // Fork-only: persisted active-only preference, grafted into upstream's
-        // exemption pipeline so it uses filterExemptId like every filter here.
-        const activeFiltered = showActiveSessionsOnly
-            ? filterActiveSessionsOnly(prepared, filterExemptId)
-            : prepared
-        const byStatus = filterSessionsForListStatus(activeFiltered, listView.status, filterExemptId)
+                // exemption pipeline so it uses filterExemptId like every filter here.
+                const activeFiltered = showActiveSessionsOnly
+                    ? filterActiveSessionsOnly(prepared, filterExemptId)
+                    : prepared
+                const byStatus = filterSessionsForListStatus(activeFiltered, listView.status, filterExemptId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, filterExemptId)
                     : byStatus
@@ -4094,7 +4148,7 @@ export function SessionList(props: {
             }
             return matched
         },
-        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end, isSearchFiltering, selectedSessionId, showActiveSessionsOnly]
+        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, filterByOnlineMachine, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end, isSearchFiltering, selectedSessionId, showActiveSessionsOnly] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
@@ -4151,7 +4205,7 @@ export function SessionList(props: {
         : null
     const singleMachineItem = machineFilters.length === 1
         ? machineFilterItems[0]
-        : soleRegisteredMachine
+        : soleRegisteredMachine && (!listView.onlineMachinesOnly || soleRegisteredMachine.active)
             ? {
                 id: soleRegisteredMachine.id,
                 label: resolveMachineLabel(soleRegisteredMachine.id),
@@ -4356,14 +4410,18 @@ export function SessionList(props: {
         }
         // `filterExemptId` is `revealBlockedSessionId ?? selectedSessionId`
         // — see `restoreSelectedSessionExemption`'s own doc comment for why
-        // the two are not interchangeable. Restoring from `sidebarSessions`,
+        // the two are not interchangeable. Restoring from `machineScopedSessions`,
         // not `visibleSessions`: the saved "Active sessions only" status
         // filter (`listView.status`) already ran against the CURRENT
         // `filterExemptId` upstream of `visibleSessions`, so a jump that
         // just replaced the selected session's exemption can have already
         // erased it from `visibleSessions` too, with nothing left there to
         // restore (#1717 cold-review round 29).
-        return restoreSelectedSessionExemption(filtered, sidebarSessions, selectedSessionId, filterExemptId)
+        if (listView.onlineMachinesOnly && revealBlockedSessionId && !filtered.some(session => session.id === revealBlockedSessionId)) {
+            const target = sidebarSessions.find(session => session.id === revealBlockedSessionId)
+            if (target) filtered = [...filtered, target]
+        }
+        return restoreSelectedSessionExemption(filtered, machineScopedSessions, selectedSessionId, filterExemptId)
     }, [
         showBlockedOnly,
         isScratchlistStatusLoading,
@@ -4378,6 +4436,9 @@ export function SessionList(props: {
         showActiveOnly,
         listView.unreadOnly,
         visibleSessions,
+        listView.onlineMachinesOnly,
+        revealBlockedSessionId,
+        machineScopedSessions,
         sidebarSessions
     ])
     const machineFilteredSessions = useMemo(
@@ -4404,44 +4465,6 @@ export function SessionList(props: {
         }
             return { pinned: [...pinned].sort(compareSessionsByOrderKeyDesc), unpinned }
     }, [machineFilteredSessions, searchScoreIndex, hasTextQuery])
-    // Fleet-wide count, deliberately computed BEFORE search / time / unread /
-    // machine narrowing: the pill exists to tell the operator how much blocked
-    // work exists, and a count that silently shrank behind a filter would be
-    // worse than no count at all. `jumpToNextBlocked` drops those filters when
-    // it has to reach one of these rows.
-    const blockedSessions = useMemo(() => {
-        const now = Date.now()
-        // `sidebarSessions` is this tree's name for the pre-narrowing list the
-        // fork called `preparedSessions`; the intent in the comment above (count
-        // BEFORE search / time / unread / machine narrowing) is unchanged.
-        return sidebarSessions
-            .filter(session => sessionIsBlocked(session, { now }))
-            .sort((a, b) => b.updatedAt - a.updatedAt)
-    }, [sidebarSessions])
-    const blockedCount = blockedSessions.length
-    const resolvedHintCount = useMemo(
-        () => blockedSessions.filter((session) => session.blockerResolutionHint).length,
-        [blockedSessions]
-    )
-    const blockedAlerting = useBlockedArrivalAlert(
-        useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
-        blockedAlertMode,
-        props.sessions.length > 0
-    )
-
-    // Rows for the pinned Blocked section. Globally pinned rows keep their own
-    // section (the operator put them there on purpose) and still carry the
-    // rail + chip where they sit.
-    const blockedSectionSessions = useMemo(() => {
-        const now = Date.now()
-        return unpinnedMachineSessions
-            .filter(session => sessionIsBlocked(session, { now }))
-            .sort(compareSessionsByOrderKeyDesc)
-    }, [unpinnedMachineSessions])
-    const blockedSectionIds = useMemo(
-        () => new Set(blockedSectionSessions.map(session => session.id)),
-        [blockedSectionSessions]
-    )
     // Members of a session group render under their leader, so every section
     // below works with leaders and ungrouped sessions only.
     const sessionGroupLayout = useMemo(
@@ -4488,6 +4511,49 @@ export function SessionList(props: {
         }
         return [...pinned].sort(attentionSectionComparator)
     }, [topLevelSessions, rowSearchScoreIndex, hasTextQuery, attentionSectionComparator])
+    // Fleet-wide count, deliberately computed BEFORE search / time / unread /
+    // machine narrowing: the pill exists to tell the operator how much blocked
+    // work exists, and a count that silently shrank behind a filter would be
+    // worse than no count at all. `jumpToNextBlocked` drops those filters when
+    // it has to reach one of these rows.
+    const blockedSessions = useMemo(() => {
+        const now = Date.now()
+        return sidebarSessions
+            .filter(session => sessionIsBlocked(session, { now }))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+    }, [sidebarSessions])
+    const blockedCount = blockedSessions.length
+    const resolvedHintCount = useMemo(
+        () => blockedSessions.filter((session) => session.blockerResolutionHint).length,
+        [blockedSessions]
+    )
+    const blockedAlerting = useBlockedArrivalAlert(
+        useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
+        searchDialogOpen ? 'count' : blockedAlertMode,
+        !searchDialogOpen && props.sessions.length > 0
+    )
+
+    // Rows for the pinned Blocked section. Globally pinned rows keep their own
+    // section (the operator put them there on purpose) and still carry the
+    // rail + chip where they sit.
+    const blockedSectionSessions = useMemo(() => {
+        const now = Date.now()
+        const blocked = machineFilteredSessions
+            .filter(session => !session.globalPinned && sessionIsBlocked(session, { now }))
+        // Same ordering rule as the global-pinned section. A bare `updatedAt`
+        // sort discarded the search ranking the matches had already been
+        // given, so a recently touched path-only match outranked an older
+        // exact title match — and outside search it silently overrode the
+        // operator's configured list order too.
+        if (searchScoreIndex && hasTextQuery) {
+            return sortSessionsBySearchRelevance(blocked, searchScoreIndex)
+        }
+        return [...blocked].sort(attentionSectionComparator)
+    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, attentionSectionComparator])
+    const blockedSectionIds = useMemo(
+        () => new Set(blockedSectionSessions.map(session => session.id)),
+        [blockedSectionSessions]
+    )
     // Globally pinned blockers stay in Pinned rather than moving to Blocked,
     // so their collapsed rows are attributed to THAT header (#1717).
     const pinnedBlockedIds = useMemo(() => {
@@ -4642,7 +4708,7 @@ export function SessionList(props: {
     // temporary filter fold.
     const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
     const pinnedFilterAfterJump = showBlockedOnly || listView.unreadOnly || timeRange !== null
-        || activeMachineFilter !== null || listView.status !== 'all'
+        || activeMachineFilter !== null || listView.status !== 'all' || listView.onlineMachinesOnly
     const pinnedFiltering = ephemeralFilter || pinnedFilterAfterJump
     const [foldedPinnedIds, setFoldedPinnedIds] = useState<ReadonlySet<string> | null>(null)
     const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
@@ -4664,6 +4730,7 @@ export function SessionList(props: {
         isFiltering,
         listView.unreadOnly,
         listView.status,
+        listView.onlineMachinesOnly,
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
@@ -4672,8 +4739,8 @@ export function SessionList(props: {
     ])
     useEffect(() => {
         setFoldedPinnedIds(null)
-    }, [pinnedFiltering, listView.unreadOnly, listView.status, showScratchlistOnly, showActiveOnly,
-        showWorkingOnly, showBlockedOnly, activeMachineFilter])
+    }, [pinnedFiltering, listView.unreadOnly, listView.status, listView.onlineMachinesOnly,
+        showScratchlistOnly, showActiveOnly, showWorkingOnly, showBlockedOnly, activeMachineFilter])
     useEffect(() => {
         // Applying or editing a date range starts a new search even without text.
         if (timeRange?.start !== undefined) setFoldedPinnedIds(null)
@@ -4750,7 +4817,7 @@ export function SessionList(props: {
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
-        if (foldKey && !ephemeralFilter) {
+        if (foldKey && !ephemeralFilter && !searchDialogOpen) {
             const closed = readClosedProjects(foldKey)
             if (isCollapsed) closed.delete(groupKey)
             else closed.add(groupKey)
@@ -4777,6 +4844,23 @@ export function SessionList(props: {
     const [sessionVisibleCounts, setSessionVisibleCounts] = useState<Map<string, number>>(
         () => new Map()
     )
+
+    // Opening a member reopens a list that was folded by hand earlier.
+    const lastSelectedMember = useRef<{ id: string; leaderId: string } | null>(null)
+    const selectedMemberLeaderId = selectedSessionId
+        ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId)
+        : undefined
+    useEffect(() => {
+        if (lastSelectedMember.current?.id !== selectedSessionId) lastSelectedMember.current = null
+        if (!selectedSessionId || !selectedMemberLeaderId || lastSelectedMember.current?.leaderId === selectedMemberLeaderId) return
+        lastSelectedMember.current = { id: selectedSessionId, leaderId: selectedMemberLeaderId }
+        setMemberListOverrides(prev => {
+            if (prev.get(selectedMemberLeaderId) !== false) return prev
+            const next = new Map(prev)
+            next.delete(selectedMemberLeaderId)
+            return next
+        })
+    }, [selectedSessionId, selectedMemberLeaderId])
 
     const getGroupVisibleCount = (group: SessionGroup): number => {
         return sessionVisibleCounts.get(group.key) ?? sessionPreviewLimit
@@ -4904,6 +4988,7 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -4925,6 +5010,7 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
@@ -5000,7 +5086,7 @@ export function SessionList(props: {
             setFilterMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
             return
         }
-        if (memberListKey) {
+        if (memberListKey && !searchDialogOpen) {
             const open = readClosedProjects(memberListKey)
             if (isOpen) open.delete(leaderId)
             else open.add(leaderId)
@@ -5047,6 +5133,7 @@ export function SessionList(props: {
             onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
+            getSelectedSessionId={getSelectedSessionId}
             showPath={false}
             api={api}
             features={features}
@@ -5067,6 +5154,7 @@ export function SessionList(props: {
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+            reopening={reopeningIds.has(s.id)}
             quickArchivePending={quickArchivePendingIds.has(s.id)}
         />
     )
@@ -5309,8 +5397,15 @@ export function SessionList(props: {
             return
         }
 
+        // The request can settle before the refetched list renders. Keep the
+        // target until the list shows the row unpinned; if the refresh leaves
+        // it pinned, `handleQuickUnpin` drops the target instead.
+        const targetSession = props.sessions.find((session) => session.id === target.sessionId)
+        if (targetSession && !targetSession.pinned && !targetSession.globalPinned) target.unpinned = true
+        const settled = !target.pending && target.unpinned
+
         if (globalPinnedSessions.some((session) => session.id === target.sessionId)) {
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -5330,7 +5425,7 @@ export function SessionList(props: {
                 return
             }
             if (globalPinnedSessions.some((session) => session.id === targetLeaderId)) {
-                if (!target.pending) quickUnpinFocusRef.current = null
+                if (settled) quickUnpinFocusRef.current = null
                 return
             }
         }
@@ -5354,7 +5449,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -5388,7 +5483,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -5415,7 +5510,7 @@ export function SessionList(props: {
                     return next
                 })
             }
-            if (!expanding && !target.pending) {
+            if (!expanding && settled) {
                 quickUnpinFocusRef.current = null
             }
             return
@@ -5453,15 +5548,19 @@ export function SessionList(props: {
         sessionGroupLayout, memberListOverrides, filterMemberListOverrides, savedOpenMemberLists,
     ])
 
+    const projectSessionsByKey = useMemo(
+        () => new Map(groupSessionsByDirectory(props.sessions).map((group) => [group.key, group.sessions])),
+        [props.sessions]
+    )
     // Clean up stale collapse overrides
     useEffect(() => {
         setCollapseOverrides(prev => {
             if (prev.size === 0) return prev
             const next = new Map(prev)
             const knownKeys = new Set<string>()
-            for (const g of allGroups) {
-                knownKeys.add(g.key)
-                knownKeys.add(`sessions::${g.key}`)
+            for (const projectKey of projectSessionsByKey.keys()) {
+                knownKeys.add(projectKey)
+                knownKeys.add(`sessions::${projectKey}`)
             }
             let changed = false
             for (const key of next.keys()) {
@@ -5472,24 +5571,23 @@ export function SessionList(props: {
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // Clean up reveal caps for groups that no longer exist.
     useEffect(() => {
         setSessionVisibleCounts(prev => {
             if (prev.size === 0) return prev
-            const knownKeys = new Set(allGroups.map(g => g.key))
             const next = new Map(prev)
             let changed = false
             for (const key of next.keys()) {
-                if (!knownKeys.has(key)) {
+                if (!projectSessionsByKey.has(key)) {
                     next.delete(key)
                     changed = true
                 }
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // The search control unmounts when the list empties; reset the expansion so
     // it cannot suppress header actions (or re-expand on its own when sessions
@@ -5499,6 +5597,9 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
+    const hasSessionRows = groups.length > 0 || runningSessionTotal > 0
+        || globalPinnedSessions.length > 0 || blockedSectionSessions.length > 0
+    const showMachineLoading = machineListState === 'loading' || (machineListState === 'refreshing' && !hasSessionRows)
     const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
@@ -5582,20 +5683,128 @@ export function SessionList(props: {
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
+    const searchResultRef = useRef<HTMLButtonElement | null>(null)
+    // undefined is untouched; null marks a selection that disappeared.
+    const searchResultKey = useRef<string | null | undefined>(undefined)
+    const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
+    const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
+    const searchResultsUnavailable = contentSearchActive
+        && (!contentSearchReady || contentSearchLoading || contentSearchError || !contentSearchResponse)
+    // Group leaders may be rendered solely to show where a match belongs.
+    const keyboardMatchIds = useMemo(() => {
+        if (!searchDialogOpen) return null
+        const queryMatchIds = normalizedQuery ? new Set(visibleSessions.map(session => session.id)) : null
+        const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
+        return new Set(matches.map(session => session.id))
+    }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
+    const getSearchRows = useCallback((includeContext = false) => {
+        const container = scrollContainerRef.current
+        if (!container) return []
+        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
+            .filter(row => {
+                if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
+                // A nested dialog temporarily hides the search dialog from assistive technology.
+                return !hiddenAncestor || !container.contains(hiddenAncestor)
+            })
+    }, [keyboardMatchIds])
+
+    const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
+        const row = rows[index] ?? null
+        if (searchResultRef.current !== row) {
+            searchResultRef.current?.removeAttribute('data-search-highlighted')
+            searchResultRef.current = row
+        }
+        if (row && !row.hasAttribute('data-search-highlighted')) row.setAttribute('data-search-highlighted', '')
+        setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
+    }, [])
+
+    useLayoutEffect(() => {
+        searchResultKey.current = undefined
+        enterResult.current = null
+        showSearchResult([], -1)
+    }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
+
+    // Reconcile after either scope renders new rows, including live metadata changes.
+    useLayoutEffect(() => {
+        if (!searchDialogOpen || typeof searchResultKey.current !== 'string') return
+        if (searchResultsUnavailable) {
+            showSearchResult([], -1)
+            return
+        }
+        const rows = getSearchRows()
+        const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
+        if (index < 0) searchResultKey.current = null
+        showSearchResult(rows, index)
+    })
+
+    const handleSearchKeyDown = (event: KeyboardEvent<HTMLElement>, focusedRow?: HTMLButtonElement) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
+        if (searchResultsUnavailable) return
+
+        // Use the same visible order and click behavior as the regular sidebar.
+        const rows = getSearchRows(Boolean(focusedRow))
+        if (rows.length === 0) return
+
+        event.preventDefault()
+        const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
+        if (event.key === 'Enter') {
+            if (event.repeat) return
+            enterResult.current = null
+            if (focusedRow) {
+                if (!rows.includes(focusedRow)) return
+                const key = focusedRow.dataset.searchResultKey
+                if (key) enterResult.current = { key, fromFocusedRow: true }
+                return
+            }
+            // A vanished match must not silently activate a different result.
+            if (index < 0 && searchResultKey.current !== undefined) return
+            const key = rows[index < 0 ? 0 : index].dataset.searchResultKey
+            if (key) enterResult.current = { key, fromFocusedRow: false }
+            return
+        }
+
+        const next = event.key === 'ArrowDown'
+            ? (index + 1) % rows.length
+            : (index < 0 ? rows.length - 1 : (index + rows.length - 1) % rows.length)
+        const row = rows[next]
+        searchResultKey.current = row.dataset.searchResultKey ?? null
+        showSearchResult(rows, next)
+        row.scrollIntoView?.({ block: 'nearest' })
+    }
+    const handleSearchKeyUp = (event: KeyboardEvent<HTMLElement>) => {
+        if (event.key !== 'Enter') return
+        const result = enterResult.current
+        enterResult.current = null
+        if (!result || (!result.fromFocusedRow && searchResultKey.current === null) || event.defaultPrevented || event.nativeEvent.isComposing
+            || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (searchResultsUnavailable) return
+
+        // Move focus only when Enter is released, after key repeats have stopped.
+        event.preventDefault()
+        const row = getSearchRows(result.fromFocusedRow).find(candidate => candidate.dataset.searchResultKey === result.key)
+        const sessionId = row?.dataset.sessionId
+        if (sessionId) {
+            props.onSelect(sessionId, contentTargetMessageIdBySessionId.get(sessionId),
+                contentSearchActive ? normalizedQuery : undefined)
+        }
+    }
     useTransientScrollbar(scrollContainerRef, 'left')
     useScrollSelectedSessionIntoView(scrollContainerRef, selectedSessionId)
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
     const pullStateRef = useRef<PullToRefreshState>('idle')
     const [isRefreshing, setIsRefreshing] = useState(false)
     const isRefreshingRef = useRef(false)
-    const onRefreshRef = useRef(props.onRefresh)
-    const scratchlistFilterEnabledRef = useRef(showScratchlistOnly)
-    const refetchScratchlistSessionIdsRef = useRef(refetchScratchlistSessionIds)
-    useEffect(() => {
-        onRefreshRef.current = props.onRefresh
-        scratchlistFilterEnabledRef.current = showScratchlistOnly
-        refetchScratchlistSessionIdsRef.current = refetchScratchlistSessionIds
-    }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
+    const refreshList = useEffectEvent(() => {
+        const refreshes = [Promise.resolve(props.onRefresh())]
+        if (showScratchlistOnly) refreshes.push(refetchScratchlistSessionIds())
+        if (listView.onlineMachinesOnly && machineListState !== 'loading' && machineListState !== 'refreshing' && props.onRetryMachines) {
+            void props.onRetryMachines()
+        }
+        return Promise.all(refreshes)
+    })
 
     // Visual-only tick on the session-list scroll rail showing where the open
     // session sits in the whole list. `pointer-events: none` so it never
@@ -5744,11 +5953,7 @@ export function SessionList(props: {
             }
             isRefreshingRef.current = true
             setIsRefreshing(true)
-            const refreshes = [Promise.resolve(onRefreshRef.current())]
-            if (scratchlistFilterEnabledRef.current) {
-                refreshes.push(refetchScratchlistSessionIdsRef.current())
-            }
-            void Promise.all(refreshes).finally(() => {
+            void refreshList().finally(() => {
                 isRefreshingRef.current = false
                 setIsRefreshing(false)
             })
@@ -6117,7 +6322,7 @@ export function SessionList(props: {
                 ? 'down'
                 : 'none'
 
-    return (
+    const list = (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
@@ -6131,7 +6336,7 @@ export function SessionList(props: {
                     // dialog closes and neither its row nor the jump pill is
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
-                    className="@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none"
+                    className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus
@@ -6143,7 +6348,7 @@ export function SessionList(props: {
                     // those two. `SessionListSearch` keeps its own handler for
                     // the standalone usage that has no row around it.
                     onBlur={(event) => {
-                        if (!searchExpanded) return
+                        if (!searchExpanded || searchDialogOpen || props.keepSearchExpanded) return
                         const related = event.relatedTarget as Element | null
                         if (related?.closest('[data-fue-callout]')) return
                         if (event.currentTarget.contains(related as Node | null)) return
@@ -6155,6 +6360,12 @@ export function SessionList(props: {
                             searchRef={setSearchNode}
                             value={searchQuery}
                             onChange={setSearchQuery}
+                            expanded={searchExpanded}
+                            onExpandedChange={setSearchExpanded}
+                            keepExpandedOnBlur={props.keepSearchExpanded}
+                            hideScopeTip={searchDialogOpen}
+                            onSearchKeyDown={searchDialogOpen ? handleSearchKeyDown : undefined}
+                            onSearchKeyUp={searchDialogOpen ? handleSearchKeyUp : undefined}
                             customStart={customStart}
                             customEnd={customEnd}
                             sessionActivityDates={sessionActivityDates}
@@ -6162,8 +6373,6 @@ export function SessionList(props: {
                                 setCustomStart(start)
                                 setCustomEnd(end)
                             }}
-                            expanded={searchExpanded}
-                            onExpandedChange={setSearchExpanded}
                             api={api}
                             searchMode={searchMode}
                             onSearchModeChange={setSearchMode}
@@ -6418,10 +6627,12 @@ export function SessionList(props: {
                     totalCount={allSessions.length}
                     value={activeMachineFilter}
                     onChange={setMachineFilter}
+                    showOnSmallScreens={searchDialogOpen}
                 />
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            <ReopenStatus />
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -6465,16 +6676,7 @@ export function SessionList(props: {
                 ) : null}
 
                 {props.sessions.length > 0 && scratchlistStatusError && showScratchlistOnly ? (
-                    <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-[var(--app-hint)]">
-                        {t('sessions.filter.error')}
-                        <button
-                            type="button"
-                            onClick={() => { void refetchScratchlistSessionIds() }}
-                            className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                        >
-                            {t('sessions.filter.retry')}
-                        </button>
-                    </div>
+                    <SessionFilterError message={t('sessions.filter.error')} onRetry={refetchScratchlistSessionIds} />
                 ) : null}
 
                 {props.sessions.length > 0 && contentSearchLoading ? (
@@ -6512,8 +6714,24 @@ export function SessionList(props: {
                     still suppressed "No sessions match your filters", leaving the
                     list blank with no explanation. The other terms here
                     (runningSessionTotal, globalPinnedSessions, blockedSectionSessions)
-                    all correspond to sections that really do render. */}
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                    all correspond to sections that really do render.
+                    2026-12-30 absorb: upstream's gate below replaced those explicit
+                    section checks with !hasSessionRows and already carries the fork's
+                    lens terms (showBlockedOnly, scratchlist), so the fork's duplicate
+                    gate was dropped rather than kept alongside it. */}
+                {props.sessions.length > 0 && showMachineLoading ? (
+                    <div role="status" className={cn('px-4 text-center text-sm text-[var(--app-hint)]', hasSessionRows ? 'py-2' : 'py-8')}>
+                        {t('loading.machines')}
+                    </div>
+                ) : null}
+                {props.sessions.length > 0 && (machineListState === 'error' || machineListState === 'stale') ? (
+                    <SessionFilterError
+                        message={t(machineListState === 'stale' ? 'sessions.filter.machinesStale' : 'sessions.filter.machinesError')}
+                        onRetry={props.onRetryMachines}
+                        compact={machineListState === 'stale'}
+                    />
+                ) : null}
+                {props.sessions.length > 0 && machineListState === 'ready' && !hasSessionRows && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady
@@ -6556,6 +6774,7 @@ export function SessionList(props: {
                                             session={s}
                                             onSelect={props.onSelect}
                                             onRequestDelete={setDeleteTarget}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -6574,6 +6793,7 @@ export function SessionList(props: {
                                             onOpenBoardItem={props.onOpenBoardItem}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
@@ -6642,6 +6862,7 @@ export function SessionList(props: {
                                             key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -6664,6 +6885,7 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
@@ -6735,5 +6957,80 @@ export function SessionList(props: {
                 destructive
             />
         </div>
+    )
+
+    const dialog = props.searchDialog
+    if (!dialog) return list
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open) dialog.onClose() }}>
+            <DialogContent
+                ref={searchDialogRef}
+                data-session-search-dialog
+                className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col p-1"
+                // Row menus are fixed to viewport coordinates even inside the dialog.
+                style={{ inset: 0, margin: 'auto', transform: 'none', translate: 'none' }}
+                aria-describedby={undefined}
+                onOpenAutoFocus={(event) => {
+                    const input = searchDialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')
+                    if (!input) return
+                    event.preventDefault()
+                    input.focus()
+                }}
+                onKeyDownCapture={(event) => {
+                    const target = event.target
+                    if (event.key === 'Enter' && target instanceof HTMLButtonElement && target.dataset.searchResultKey
+                        && target.closest('[role="dialog"]') === event.currentTarget) {
+                        handleSearchKeyDown(event, target)
+                        event.preventDefault()
+                    }
+                }}
+                onKeyUp={(event) => {
+                    const target = event.target
+                    if (target instanceof HTMLButtonElement && target.dataset.searchResultKey
+                        && target.closest('[role="dialog"]') === event.currentTarget) handleSearchKeyUp(event)
+                }}
+                onKeyDown={(event) => {
+                    if (!matchesSessionSearchShortcut(event, dialog.shortcut)
+                        || !isGlobalChatShortcutInScope(event.nativeEvent)
+                        || !(event.target instanceof Element)
+                        || event.target.closest('[role="dialog"]') !== event.currentTarget) return
+                    if (event.repeat) {
+                        event.preventDefault()
+                        return
+                    }
+                    if (!isChatShortcutEvent(event.nativeEvent)) return
+                    event.preventDefault()
+                    setSearchMode(mode => mode === 'metadata' ? 'content' : 'metadata')
+                    event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+                }}
+                onCloseAutoFocus={(event) => {
+                    event.preventDefault()
+                    dialog.onCloseAutoFocus()
+                }}
+                onEscapeKeyDown={(event) => {
+                    if (event.isComposing || event.keyCode === 229) {
+                        event.preventDefault()
+                        return
+                    }
+                    const selector = '[data-session-list-action-menu]'
+                    const focusedMenu = (event.target instanceof Element ? event.target.closest(selector) : null)
+                        ?? document.activeElement?.closest(selector)
+                    const menu = focusedMenu && searchDialogRef.current?.contains(focusedMenu)
+                        ? focusedMenu : searchDialogRef.current?.querySelector(selector)
+                    const menuId = menu?.getAttribute('data-session-list-action-menu')
+                    if (!menuId) return
+                    event.preventDefault()
+                    // The menu's document listener dismisses it on this same keydown.
+                    const trigger = searchDialogRef.current?.querySelector<HTMLElement>(
+                        `[aria-controls="${CSS.escape(menuId)}"]`
+                    )
+                    queueMicrotask(() => trigger?.focus({ preventScroll: true }))
+                }}
+            >
+                <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
+                <p role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement">{searchResultAnnouncement}</p>
+                {list}
+            </DialogContent>
+        </Dialog>
     )
 }

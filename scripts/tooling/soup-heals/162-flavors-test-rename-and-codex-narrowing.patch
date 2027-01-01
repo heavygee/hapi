@@ -1,0 +1,47 @@
+# Two fork tests the absorb left behind, in shared/src/flavors.test.ts.
+# Cut against the COMPOSED TIP (e0cbeebf366c), which is where heals run.
+#
+# 1. The fork's museai test still called getLaunchPermissionModesForFlavor.
+#    Upstream renamed it getLaunchablePermissionModesForFlavor, so the test
+#    died on a ReferenceError rather than an assertion — it had not been
+#    checking anything since the rename arrived.
+#
+# 2. 'every launchable mode is offered; launch equals offer except where a
+#    flavor narrows it' enumerates the flavours allowed to narrow (agy, dsh).
+#    Heal 153 made codex narrow — 'safe-yolo' is fork-only (ledger A1), stays
+#    selectable on an EXISTING codex session, and is kept out of the NEW-session
+#    catalogue — without declaring it here. codex is added to the enumeration.
+#
+#    Declared, not weakened. The invariant still holds for every other flavour,
+#    and the narrowing is now stated in the one place the test already provides
+#    for it. The alternative was dropping safe-yolo from codex entirely, which
+#    is what upstream did (#2576) — that would have removed a fork capability
+#    on existing sessions to satisfy a test about new ones.
+#
+# Verified on the composed tip: shared 1042 pass, 0 fail; typecheck 0.
+diff --git a/shared/src/flavors.test.ts b/shared/src/flavors.test.ts
+index 834794b5f..9bf28d378 100644
+--- a/shared/src/flavors.test.ts
++++ b/shared/src/flavors.test.ts
+@@ -72,7 +72,7 @@ describe('flavor registry', () => {
+ 
+     test('museai is creatable so spawn-peer can launch it as a first-class flavor', () => {
+         expect(CREATABLE_AGENT_FLAVORS).toContain('museai')
+-        expect([...getLaunchPermissionModesForFlavor('museai')]).toEqual([
++        expect([...getLaunchablePermissionModesForFlavor('museai')]).toEqual([
+             'default', 'read-only', 'safe-yolo', 'yolo'
+         ])
+     })
+@@ -186,7 +186,11 @@ describe('launch permission catalog', () => {
+             for (const mode of launchable) {
+                 expect(getPermissionModesForFlavor(flavor)).toContain(mode)
+             }
+-            if (flavor === 'agy' || flavor === 'dsh') continue
++            // codex narrows too: 'safe-yolo' is fork-only (ledger A1) and stays
++            // selectable on an EXISTING codex session while being kept out of
++            // the NEW-session catalogue. The narrowing is declared here, where
++            // this test already provides for it, rather than weakened away.
++            if (flavor === 'agy' || flavor === 'dsh' || flavor === 'codex') continue
+             expect(launchable).toEqual([...getPermissionModesForFlavor(flavor)])
+         }
+         // DSH's spawn presets are launcher-only; nothing is offered, so nothing

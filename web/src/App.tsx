@@ -18,7 +18,7 @@ import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePush
 import { usePageZoomGuard } from '@/hooks/usePageZoomGuard'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
-import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider, useAppContext } from '@/lib/app-context'
 import { installOperatorDockSttJwtFetch } from '@/lib/operator-dock-stt-auth'
@@ -44,6 +44,7 @@ import { ReconnectingBanner } from '@/components/ReconnectingBanner'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
 import { TopFleetBanners } from '@/components/TopFleetBanners'
 import { LoadingState } from '@/components/LoadingState'
+import { CodexQuestionSubmissionProvider } from '@/components/ToolCard/CodexQuestionSubmission'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider, usePwaUpdateContext } from '@/lib/pwa-update-context'
 import { fetchThroughAuthProxy } from '@/api/authProxy'
@@ -316,7 +317,7 @@ function AppInner() {
         // what the replay just delivered. First connects and long gaps arrive
         // with resumed=false and take the resync path.
         if (invalidationKeys.length === 0) {
-            return
+            return invalidationKeys
         }
 
         // Increment token to track this specific connection
@@ -332,7 +333,7 @@ function AppInner() {
             startSync()
         }
         const invalidations = [
-            ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+            ...invalidationKeys.map((queryKey) => resyncAppQuery(queryClient, queryKey)),
             refreshAllAgyCatalogs(queryClient)
         ]
         // Gap reconnects cannot prove continuity for in-place tool-call merges
@@ -352,6 +353,7 @@ function AppInner() {
                     endSync()
                 }
             })
+        return invalidationKeys
     }, [api, queryClient, refreshHubHealth, selectedSessionId, startSync, endSync, reportSseConnect])
 
     const handleSseDisconnect = useCallback((reason: string) => {
@@ -636,7 +638,9 @@ function AppInner() {
                 } as CSSProperties}>
                     {/* PWA + runner skew live only in TopFleetBanners — do not remount here (#381). */}
                     <div className="flex min-h-0 flex-1 flex-col">
-                        <Outlet />
+                        <CodexQuestionSubmissionProvider key={baseUrl}>
+                            <Outlet />
+                        </CodexQuestionSubmissionProvider>
                     </div>
                 </div>
                 <ToastContainer />

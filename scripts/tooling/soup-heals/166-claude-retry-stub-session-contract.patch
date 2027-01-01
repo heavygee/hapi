@@ -1,0 +1,52 @@
+# claudeRemoteLauncher.retry.test.ts timed out at 15s; the launcher was never
+# given a chance to reach the resume error the test asserts on.
+#
+# The absorb added new session calls to the launcher (hasUnmaterializedFreshId,
+# beginUnmaterializedFreshStart, noteResumeTranscriptFound,
+# noteTranscriptMaterialized, acceptContextReset). This test's stub is fork-only
+# — the file does not exist in origin/main — so nothing updated it with them.
+# Every launch attempt therefore died on
+#
+#   TypeError: session.hasUnmaterializedFreshId is not a function
+#
+# which isUnrecoverableClaudeResumeError() does not classify, so the loop
+# respawned with backoff until the 15s budget expired. Probe before the fix:
+# 13 consecutive CATCH lines, all cls=TypeError unrec=false. After: exactly one,
+# cls=Error unrec=true, carrying the background-agent message.
+#
+# This is the second time this stub has gone stale the same way (see its own
+# getMetadata note), so the missing names were enumerated against every
+# session.* the launcher calls rather than just the one that happened to throw:
+# setPermissionMode and pushKeepAlive were absent too, on paths this test does
+# not reach today.
+#
+# Not a yield: the unrecoverable-resume handling is fork-only (absent from
+# upstream entirely) and is byte-identical in both tips. Nothing upstream
+# competed with it.
+#
+# Cut against the composed tip (4f2d46715).
+diff --git a/cli/src/claude/claudeRemoteLauncher.retry.test.ts b/cli/src/claude/claudeRemoteLauncher.retry.test.ts
+index f688c2ecf..e92e1c176 100644
+--- a/cli/src/claude/claudeRemoteLauncher.retry.test.ts
++++ b/cli/src/claude/claudeRemoteLauncher.retry.test.ts
+@@ -105,6 +105,20 @@ function createSessionStub() {
+         expandSkillReference: (message: string) => message,
+         getClaudeResumeSessionId: () => 'sess-1',
+         armResumeGuard: () => {},
++        // Same shape as the getMetadata note above: the launcher gained these
++        // session calls while this fork-only stub stayed still, so every
++        // attempt died on a TypeError that isUnrecoverableClaudeResumeError()
++        // does not classify. The loop respawned until the test timed out,
++        // never reaching the resume error this test asserts on.
++        // false = "no fresh id awaiting a transcript", which is what a stub
++        // that never began an unmaterialized fresh start should report.
++        hasUnmaterializedFreshId: () => false,
++        beginUnmaterializedFreshStart: () => {},
++        noteResumeTranscriptFound: () => {},
++        noteTranscriptMaterialized: () => {},
++        acceptContextReset: () => {},
++        setPermissionMode: () => {},
++        pushKeepAlive: () => {},
+     };
+     return { session, events };
+ }

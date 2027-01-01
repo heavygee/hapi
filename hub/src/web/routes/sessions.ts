@@ -1,53 +1,4 @@
-import { compareSessionSummaries } from '@hapi/protocol'
-import {
-    ATTACHED_JOB_STALE_MS,
-    AcknowledgeModelErrorRequestSchema,
-    AttachedJobPatchSchema,
-    AttachedJobSchema,
-    isAttachedJobStale,
-    AttachedJobUpsertSchema,
-    BridgeModelErrorRequestSchema,
-    SessionReadStateRequestSchema,
-    CursorMigrateToAcpRequestSchema,
-    DeleteUploadRequestSchema,
-    ForkConversationRequestSchema,
-    ForkPreviewRequestSchema,
-    BranchConversationRequestSchema,
-    ImplementCodexPlanRequestSchema,
-    InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
-    isLiveLifecycleState,
-    isPermissionModeAllowedForFlavor,
-    LinkIssueRequestSchema,
-    RenameSessionRequestSchema,
-    resolveMaxUploadBytes,
-    SetSessionPinnedRequestSchema,
-    ResumeSessionRequestSchema,
-    RewindConversationRequestSchema,
-    SCRATCHLIST_MAX_ENTRIES,
-    ScratchlistEntryCreateRequestSchema,
-    ScratchlistEntryUpdateRequestSchema,
-    SessionCollaborationModeRequestSchema,
-    SessionCopilotAgentModeRequestSchema,
-    SessionMuseaiModeRequestSchema,
-    SessionEffortRequestSchema,
-    SessionModelReasoningEffortRequestSchema,
-    SessionServiceTierRequestSchema,
-    SessionModelRequestSchema,
-    SessionPermissionModeRequestSchema,
-    SetExternalRefsRequestSchema,
-    UpsertExternalRefRequestSchema,
-    upsertGithubPrIntoExternalRefs,
-    UpdateSessionSummaryRequestSchema,
-    supportsModelChange,
-    supportsEffort,
-    SetSessionBlockedAckRequestSchema,
-    usesEffortWithModelChange,
-    usesModelReasoningEffort,
-    toSessionSummary,
-    UPLOAD_CHUNK_MAX_BYTES,
-    UploadFileRequestSchema
-} from '@hapi/protocol'
+import { compareSessionSummaries, ATTACHED_JOB_STALE_MS, AcknowledgeModelErrorRequestSchema, AttachedJobPatchSchema, AttachedJobSchema, isAttachedJobStale, AttachedJobUpsertSchema, BridgeModelErrorRequestSchema, SessionReadStateRequestSchema, CursorMigrateToAcpRequestSchema, DeleteUploadRequestSchema, ForkConversationRequestSchema, ForkPreviewRequestSchema, BranchConversationRequestSchema, ImplementCodexPlanRequestSchema, InitChunkedUploadRequestSchema, getPermissionModesForFlavor, isLiveLifecycleState, isPermissionModeAllowedForFlavor, LinkIssueRequestSchema, getPermissionModesForSession, canArchiveSession, isPermissionModeAvailableForSession, RenameSessionRequestSchema, resolveMaxUploadBytes, SetSessionPinnedRequestSchema, ResumeSessionRequestSchema, RewindConversationRequestSchema, SCRATCHLIST_MAX_ENTRIES, ScratchlistEntryCreateRequestSchema, ScratchlistEntryUpdateRequestSchema, SessionCollaborationModeRequestSchema, SessionCopilotAgentModeRequestSchema, SessionMuseaiModeRequestSchema, SessionEffortRequestSchema, SessionModelReasoningEffortRequestSchema, SessionServiceTierRequestSchema, SessionModelRequestSchema, SessionPermissionModeRequestSchema, SetExternalRefsRequestSchema, UpsertExternalRefRequestSchema, upsertGithubPrIntoExternalRefs, UpdateSessionSummaryRequestSchema, supportsModelChange, supportsEffort, SetSessionBlockedAckRequestSchema, usesEffortWithModelChange, usesModelReasoningEffort, toSessionSummary, UPLOAD_CHUNK_MAX_BYTES, UploadFileRequestSchema } from '@hapi/protocol'
 import { RPC_METHODS, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { parseIssueUrl, DeleteArchivedSessionsRequestSchema } from '@hapi/protocol/schemas'
 import type { SlashCommand } from '@hapi/protocol/apiTypes'
@@ -67,7 +18,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { readOptionalJsonBody, requireSessionFromParam, requireSyncEngine } from './guards'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -79,6 +30,7 @@ const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
 
 export type SessionsRouteOptions = {
     isGithubPrAwarenessEnabled?: () => boolean
+    getSessionScheduleCursor?: (namespace: string) => string | undefined
 }
 
 function defaultGithubPrAwarenessEnabled(): boolean {
@@ -265,13 +217,17 @@ export function createSessionsRoutes(
         if (limit !== null) {
             sessionRecords = sessionRecords.slice(0, limit)
         }
-        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionRecords.map((session) => session.id))
-        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionRecords.map((session) => session.id))
+        const sessionIds = sessionRecords.map((session) => session.id)
+        // Read the cursor before the schedule aggregates in the same synchronous turn.
+        // An await between them would allow a broadcast to split the snapshot.
+        const sessionScheduleCursor = options.getSessionScheduleCursor?.(namespace)
+        const now = Date.now()
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionIds, now)
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionIds, now)
         // Watermark BEFORE reading jobs. If a mutation lands between read and
         // allocate, SSE gets version V with the new value while this response
         // would return the older value labeled V+1 — useSSE then rejects the
         // real patch as stale. Allocate first so concurrent emits always win.
-        const sessionIds = sessionRecords.map((session) => session.id)
         const attachedJobVersions = new Map(
             sessionIds.map((id) => [id, engine.allocateAttachedJobVersion(id)])
         )
@@ -289,7 +245,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
+        return c.json({ sessions, sessionScheduleCursor, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     app.get('/sessions/scratchlist-status', (c) => {
@@ -810,16 +766,28 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const body = await c.req.json().catch(() => null)
-        const parsed = body ? ResumeSessionRequestSchema.safeParse(body) : { success: true as const, data: {} }
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ResumeSessionRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
 
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
+            // The body carries the session's current mode (the web resumes an
+            // inactive session with it); the engine resolves it onto a
+            // launchable mode before spawn. An echo of that stored mode stays
+            // acceptable after the CLI stopped advertising it (agy `auto`) —
+            // the engine downgrades the launch onto a launchable mode.
             const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            const storedMode = sessionResult.session.permissionMode
+                ?? sessionResult.session.metadata?.preferredPermissionMode
+            const isStoredEcho = permissionMode === storedMode
+            if (!isStoredEcho && !isPermissionModeAvailableForSession(permissionMode, {
+                flavor,
+                agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
+            })) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
         }
@@ -1168,16 +1136,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim()) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = ForkConversationRequestSchema.safeParse(body)
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ForkConversationRequestSchema.safeParse(body.value)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -1284,14 +1245,16 @@ export function createSessionsRoutes(
         // it, so a retry has to re-run cleanup instead of answering
         // alreadyArchived from the metadata it already wrote (tiann/hapi#916).
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+            || sessionResult.session.metadata?.startedFromRunner === true
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+        if (!canArchiveSession(sessionResult.session)
             && !(runnerOwned && lifecycleState === 'archived')) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
@@ -1449,24 +1412,10 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        // Codex #34 P2 (round 13): `c.req.json().catch(() => ({}))` silently
-        // converts malformed JSON into an empty object — which then passes
-        // CursorMigrateToAcpRequestSchema (all fields optional) and runs
-        // the migration with DESTRUCTIVE defaults (keepSource defaults to
-        // remove-after-flip). An operator who intended `{"keepSource": true}`
-        // but sent a truncated body would see the legacy store removed
-        // anyway. Distinguish "no body at all" (defaults are fine) from
-        // "malformed JSON" (reject with 400).
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim().length > 0) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body ?? {})
+        // Defaults remove the legacy store, so they must only apply when no body was sent.
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
         }
@@ -1564,12 +1513,18 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const availability = {
+            flavor,
+            // The list belongs to the running agy process: the next one starts
+            // without Auto and advertises its own modes.
+            agyAvailableModes: sessionResult.session.active ? sessionResult.session.metadata?.agyAvailableModes : undefined
+        }
+        const allowedModes = getPermissionModesForSession(availability)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!isPermissionModeAvailableForSession(mode, availability)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         if (mode === 'safe-yolo' && sessionResult.session.metadata?.capabilities?.concurrentClients) {

@@ -111,6 +111,8 @@ export function findClaudeSessionFileSync(
     sessionId: string,
     opts: {
         projectDir: string;
+        /** Workspace-resolved projects root. Defaults to process CLAUDE_CONFIG_DIR. */
+        projectsDir?: string;
         sessionFiles?: Map<string, string>;
         onFileMoved?: (newPath: string, knownPath: string) => void;
     }
@@ -119,7 +121,7 @@ export function findClaudeSessionFileSync(
     if (isFileSync(known)) {
         return known;
     }
-    const projectsDir = getClaudeProjectsDir();
+    const projectsDir = opts.projectsDir ?? getClaudeProjectsDir();
     let newest: { path: string; mtimeMs: number } | null = null;
     let projectNames: string[];
     try {

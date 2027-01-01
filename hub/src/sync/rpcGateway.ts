@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { getPermissionDecisionAcknowledgement, type PermissionDecisionResponse } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode } from '@hapi/protocol/types'
-import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
+import { isObject } from '@hapi/protocol'
+import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED, DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
     UsageQueryResultSchema,
     UsageQuerySettingsResponseSchema,
@@ -80,7 +82,7 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
 import { getConfiguredSessionStartTimeoutMs } from '../config/sessionStartTimeout'
-import type { RpcRegistry } from '../socket/rpcRegistry'
+import { rpcKey, type RpcRegistry, type RpcScope } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
@@ -135,19 +137,53 @@ export class RunnerStopRpcError extends Error {
 }
 
 export class PermissionRequestNotFoundError extends Error {
-    constructor(requestId: string) {
+    constructor(readonly requestId: string) {
         super(`Permission request is no longer active: ${requestId}`)
         this.name = 'PermissionRequestNotFoundError'
     }
 }
 
+// The runner rejects with these reasons in cli/src/codex/shared/asyncQuestions.ts;
+// a duplicate submission and an empty answer are not generic rejections.
+const CODEX_QUESTION_ALREADY_SUBMITTED = 'Question already submitted or unavailable'
+const CODEX_QUESTION_ANSWER_REQUIRED = 'An answer is required'
+
+export class PermissionDecisionRejectedError extends Error {
+    constructor(action: 'answer' | 'dismissal', reason?: string) {
+        super(reason ?? `The agent rejected the ${action}`)
+        this.name = 'PermissionDecisionRejectedError'
+    }
+}
+
+export class PermissionQuestionReissuedError extends Error {
+    constructor() {
+        super('Question was reissued')
+        this.name = 'PermissionQuestionReissuedError'
+    }
+}
+
 export class PermissionResponseRejectedError extends Error {}
 
-function assertPermissionResponseAccepted(response: unknown, requestId: string): void {
-    if (!response || typeof response !== 'object') return
-    const error = (response as Record<string, unknown>).error
-    if (error === PERMISSION_REQUEST_NOT_FOUND_MESSAGE) throw new PermissionRequestNotFoundError(requestId)
-    if (typeof error === 'string') throw new PermissionResponseRejectedError(error)
+function assertPermissionDecisionAccepted(requestId: string, response: unknown, action: 'answer' | 'dismissal'): void {
+    if (!isObject(response) || typeof response.error !== 'string') return
+    if (response.error === PERMISSION_REQUEST_NOT_FOUND_MESSAGE) {
+        throw new PermissionRequestNotFoundError(requestId)
+    }
+    // HTTP success closes Codex async forms before the agent publishes completion.
+    if (requestId.startsWith(CODEX_ASYNC_QUESTION_REQUEST_PREFIX)) {
+        if (response.error === CODEX_QUESTION_REISSUED) {
+            throw new PermissionQuestionReissuedError()
+        }
+        // Older runners report an already consumed question with this message.
+        if (response.error === 'Request already resolved or submitted') {
+            throw new PermissionRequestNotFoundError(requestId)
+        }
+        if (response.error === CODEX_QUESTION_ALREADY_SUBMITTED || response.error === CODEX_QUESTION_ANSWER_REQUIRED) {
+            throw new PermissionDecisionRejectedError(action, response.error)
+        }
+        throw new PermissionDecisionRejectedError(action)
+    }
+    throw new PermissionResponseRejectedError(response.error)
 }
 
 export type RpcCommandResponse = CommandResponse
@@ -202,30 +238,40 @@ export class RpcGateway {
         mode?: PermissionMode,
         allowTools?: string[],
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
-        answers?: Record<string, string[]> | Record<string, { answers: string[] }>
-    ): Promise<void> {
+        answers?: Record<string, string[]> | Record<string, { answers: string[] }>,
+        instanceId?: string
+    ): Promise<PermissionDecisionResponse['acknowledgement']> {
         const response = await this.sessionRpc(sessionId, RPC_METHODS.Permission, {
             id: requestId,
             approved: true,
             mode,
             allowTools,
             decision,
-            answers
+            answers,
+            instanceId
         })
-        assertPermissionResponseAccepted(response, requestId)
+        assertPermissionDecisionAccepted(requestId, response, 'answer')
+        return requestId.startsWith(CODEX_ASYNC_QUESTION_REQUEST_PREFIX)
+            ? getPermissionDecisionAcknowledgement(response, requestId, instanceId)
+            : undefined
     }
 
     async denyPermission(
         sessionId: string,
         requestId: string,
-        decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
-    ): Promise<void> {
+        decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
+        instanceId?: string
+    ): Promise<PermissionDecisionResponse['acknowledgement']> {
         const response = await this.sessionRpc(sessionId, RPC_METHODS.Permission, {
             id: requestId,
             approved: false,
-            decision
+            decision,
+            instanceId
         })
-        assertPermissionResponseAccepted(response, requestId)
+        assertPermissionDecisionAccepted(requestId, response, 'dismissal')
+        return requestId.startsWith(CODEX_ASYNC_QUESTION_REQUEST_PREFIX)
+            ? getPermissionDecisionAcknowledgement(response, requestId, instanceId)
+            : undefined
     }
 
     async abortSession(sessionId: string): Promise<void> {
@@ -357,6 +403,9 @@ export class RpcGateway {
         resumeSessionAt?: string,
         museaiMode?: MuseaiOperatingMode,
         /**
+         * Defaults to approved; false makes a missing directory a confirmed
+         * pre-launch error.
+         *
          * Explicit override for the runner's auto-create default. Needed for
          * a resume carrying `existingSessionId` whose prior launch never
          * actually started (no native thread, no messages) - the runner
@@ -370,7 +419,7 @@ export class RpcGateway {
         | {
             type: 'error'
             message: string
-            code?: 'agent_unavailable' | 'outside_workspace_roots'
+            code?: 'agent_unavailable' | 'outside_workspace_roots' | 'directory_creation_required'
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
@@ -449,6 +498,7 @@ export class RpcGateway {
                         message: obj.isResume === true
                             ? `The workspace for this session no longer exists: ${obj.directory}. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then resume again, or archive this session.`
                             : `Directory creation requires approval: ${obj.directory}`,
+                        code: 'directory_creation_required',
                         childStarted: false,
                     }
                 }
@@ -470,6 +520,12 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
+            // rpcCall throws this only before emitWithAck. A reconnect can put
+            // the machine online before its spawn handler is registered.
+            if (error instanceof RpcTargetMissingError) {
+                return { type: 'error', message: error.message, childStarted: false }
+            }
+            // A lost acknowledgement after dispatch is still ambiguous.
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
     }
@@ -986,7 +1042,7 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('session', sessionId, `${sessionId}:${method}`, params, timeoutMs, signal)
     }
 
     private async machineRpc(
@@ -996,20 +1052,26 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('machine', machineId, `${machineId}:${method}`, params, timeoutMs, signal)
     }
 
-    /** True when a live /cli socket owns the RPC method (hub-side provenance signal). */
-    hasLiveHandler(method: string): boolean {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+    /**
+     * True when a live /cli socket owns the RPC method (hub-side provenance
+     * signal). Fork-only; absent upstream. Takes scope+targetId since #3093
+     * scoped the registry keys -- a flat `id:method` string can no longer
+     * match anything, so the old signature would have reported every handler
+     * as dead rather than failing loudly.
+     */
+    hasLiveHandler(scope: RpcScope, targetId: string, method: string): boolean {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, method))
         if (!socketId) {
             return false
         }
         return this.io.of('/cli').sockets.has(socketId)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+    private async rpcCall(scope: RpcScope, targetId: string, method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, method))
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }

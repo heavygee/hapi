@@ -1,13 +1,7 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
 
-import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
-import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
-import {
-    MarkdownTextPrimitive,
-    unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
-    useIsMarkdownCodeBlock,
-    type CodeHeaderProps,
-} from '@assistant-ui/react-markdown'
+import { type ComponentPropsWithoutRef, type ComponentType, type MouseEvent, type ReactNode, Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
+import { MarkdownTextPrimitive, unstable_memoizeMarkdownComponents as memoizeMarkdownComponents, useIsMarkdownCodeBlock, type CodeHeaderProps, type MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
@@ -43,7 +37,6 @@ import { markExplicitSessionNavigationIntent } from '@/lib/explicitSessionNaviga
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 
-import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
 // Session file being previewed; relative links/images resolve against its directory.
 // fileSearch carries the preview's browsing context (origin/tab/query) so Back still returns to it.
@@ -603,7 +596,8 @@ function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
     )
 }
 
-function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessionId: string }) {
+export function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessionId: string }) {
+    const { targetSessionId, ...anchorProps } = props
     const navigate = useNavigate()
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
     // Preserve Vite BASE_URL for copy / open-in-new-tab (SPA click uses navigate).

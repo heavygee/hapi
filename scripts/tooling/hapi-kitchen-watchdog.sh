@@ -161,23 +161,84 @@ try: print((json.load(open('$HOLD_FILE')).get('reason') or '').strip())
 except Exception: print('')
 " 2>/dev/null)"
 fi
-fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining"
+# 2026-12-31: `remaining` SATURATES. It counts unresolved conflicts, which hit
+# zero roughly halfway through a remat — the owner then spends hours on
+# typecheck/test fallout that this fingerprint cannot see at all. Observed
+# exactly that: conflicts reached 0 at 15:07, the owner worked until ~15:50
+# taking web from 208 type errors to 0, and every check in between logged
+# "unchanged" and climbed the idle ladder as though nothing was happening.
+#
+# So add a signal that keeps moving for as long as anyone is editing: the
+# newest mtime of any tracked file in the remat worktree. It changes on every
+# save, costs one `find`, and needs no cooperation from the owner.
+work_mtime=0
+if [[ -n "$remat_wt" && -d "$remat_wt" ]]; then
+    work_mtime="$(find "$remat_wt" -type f -newer "$remat_wt/.git" -not -path '*/node_modules/*' -not -path '*/.git/*' -printf '%T@\n' 2>/dev/null \
+        | sort -rn | head -1 | cut -d. -f1)"
+    [[ -z "$work_mtime" ]] && work_mtime=0
+fi
+# The remat worktree is not the only place the owner works. The 2026-12-31
+# absorb was repaired in a SEPARATE worktree cut from the rolled-back tip, and
+# every heal was committed and pushed to fork main — while this watchdog
+# reported "no progress for 40m" the whole time, because it was watching a
+# directory nobody was touching. Fork main's tip is flavour-agnostic evidence
+# that work is landing, wherever it is being done.
+main_tip="$(git -C "$PRIMARY" rev-parse --short refs/heads/main 2>/dev/null || echo none)"
+fingerprint="rc=$rc|reason=$reason|hold=$hold_reason|remaining=$remaining|work=$work_mtime|main=$main_tip"
 
-prev_fingerprint=""; prev_rung=""
+prev_fingerprint=""; prev_rung=""; prev_hold_set_at=""; prev_moved_at=""
 if [[ -r "$STATE_FILE" ]]; then
     prev_fingerprint="$(sed -n '1p' "$STATE_FILE")"
     prev_rung="$(sed -n '2p' "$STATE_FILE")"
+    prev_hold_set_at="$(sed -n '3p' "$STATE_FILE")"
+    prev_moved_at="$(sed -n '4p' "$STATE_FILE")"
 fi
 
+# 2026-12-31: ladder on TIME SINCE PROGRESS, not hold age.
+#
+# Keyed on age_h, the ladder had two holes that between them produced near
+# total silence:
+#   (1) the first rung was 2h, so stopping work bought two hours of quiet;
+#   (2) worse, once a hold aged past the last threshold the rung STOPPED
+#       CHANGING, and `rung != prev_rung` is what breaks silence — so a hold
+#       worked on for a few hours and then abandoned pinged NEVER AGAIN.
+# The operator had to prompt manually three times in one night because of
+# this. Hold age is not the question; "has anything moved lately" is.
+now_epoch="$(date -u +%s)"
+moved_at="$now_epoch"
+if [[ -n "$prev_moved_at" && "$prev_fingerprint" == "$fingerprint" ]]; then
+    moved_at="$prev_moved_at"      # unchanged since last check — carry the clock
+fi
+idle_min=$(( (now_epoch - moved_at) / 60 ))
+
 rung=0
-for threshold in 2 8 24; do
-    [[ "$age_h" -ge "$threshold" ]] && rung=$threshold
+# 2026-12-31: 30 -> 120 left a 90-MINUTE silence after the first nudge, which is
+# how an owner who was told once and then stopped went unnoticed for two hours.
+# Tighten the early rungs; the long tail is unchanged.
+for threshold in 30 60 120 240 480 1440; do
+    (( idle_min >= threshold )) && rung=$threshold
 done
 
 notify_operator=0
 should_ping=0
 if [[ -z "$prev_fingerprint" ]]; then
     # First time this dirty state is seen at all — say so once.
+    should_ping=1
+elif [[ -n "$hold_set_at" && "$hold_set_at" != "$prev_hold_set_at" ]]; then
+    # 2026-12-30: a BRAND-NEW hold must announce itself immediately.
+    #
+    # Before this branch, a new hold inherited the stale fingerprint of the
+    # PREVIOUS dirty episode, so it fell into the "state MOVED" arm below and
+    # was silenced — then waited for the 2h rung. Net effect: a fresh hold got
+    # two hours of guaranteed silence. Observed exactly that on 12-30: the
+    # remat hold was set at 21:34, the watchdog saw it correctly at 21:47 and
+    # five times after ("DIRTY ... remaining=66"), and never pinged the owner,
+    # who stopped work believing the kitchen would poke them.
+    #
+    # The `-z "$prev_fingerprint"` arm above was MEANT to cover this, but only
+    # fires when no state file exists at all — i.e. never, once the watchdog
+    # has run once. Hold identity (set_at), not fingerprint presence, is what
+    # distinguishes "a new hold appeared" from "the hold I track moved".
     should_ping=1
 elif [[ "$fingerprint" != "$prev_fingerprint" ]]; then
     # State MOVED. The header says progress deserves silence, and the first
@@ -191,24 +252,31 @@ elif [[ "$fingerprint" != "$prev_fingerprint" ]]; then
     # breaks silence, and a hold that is genuinely progressing re-earns its
     # quiet every time it moves.
     should_ping=0
-elif [[ "$rung" != "$prev_rung" ]]; then
-    # Age crossed 2h / 8h / 24h with NOTHING having moved. That is the signal.
+elif (( rung > ${prev_rung:-0} )); then
+    # Strictly INCREASING only. `!=` also fired when the ladder dropped back to
+    # 0, i.e. on progress — the exact nagging this design exists to avoid. In
+    # practice the "state MOVED" arm above catches real progress first, so that
+    # was unreachable, but a guard that depends on an earlier branch to stay
+    # correct is one refactor away from being wrong.
+    # Nothing has moved for 30m / 2h / 8h / 24h. That is the signal. 30m is the
+    # first rung on purpose: the timer runs every 20m, so an owner who stopped
+    # hears about it within ~30-50m instead of the old 2h floor.
     should_ping=1
-    [[ "$rung" -ge 24 ]] && notify_operator=1
+    (( rung >= 1440 )) && notify_operator=1
 fi
 
-printf '%s\n%s\n' "$fingerprint" "$rung" > "$STATE_FILE" 2>/dev/null || true
+printf '%s\n%s\n%s\n%s\n' "$fingerprint" "$rung" "$hold_set_at" "$moved_at" > "$STATE_FILE" 2>/dev/null || true
 
 if [[ "$should_ping" -eq 0 ]]; then
     if [[ "$fingerprint" != "$prev_fingerprint" ]]; then
         echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — state MOVED since the last check, ladder reset, staying quiet"
     else
-        echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — unchanged, already escalated at rung ${prev_rung}h, staying quiet"
+        echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining — unchanged, already escalated at rung ${prev_rung}m (idle ${idle_min}m), staying quiet"
     fi
     exit 1
 fi
 
-msg="**Kitchen is DIRTY and you own it.** hapi-kitchen-status exits ${rc} (${reason}). Hold age **${age_h}h**, unresolved conflicts **${remaining}**.
+msg="**Kitchen is DIRTY and you own it.** hapi-kitchen-status exits ${rc} (${reason}). Hold age **${age_h}h**, **no progress for ${idle_min}m**, unresolved conflicts **${remaining}**.
 
 \`\`\`
 ${status_line}
@@ -265,7 +333,7 @@ send_ping() {
 if command -v hapi-ping-peer >/dev/null 2>&1; then
     send_ping "$owner" "$msg" \
         || { echo "kitchen-watchdog: ping to $owner FAILED" >&2; exit 2; }
-    echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining rung=${rung}h — pinged $owner [$owner_src]"
+    echo "kitchen-watchdog: DIRTY ($reason) age=${age_h}h remaining=$remaining rung=${rung}m idle=${idle_min}m — pinged $owner [$owner_src]"
 
     # Owner-only forever is how 41 hours passes without a human smelling it.
     # At the 24h rung, escalate to the seat that reports to the operator.

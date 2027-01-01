@@ -262,7 +262,8 @@ layers:
   # Caught ONLY because the layer owner supplied a verify marker
   # (GARDEN_BUILD = 'r3f-v14-hands-inbox') and it was absent from the bundle.
   # Local ref has since been pointed at origin; the underlying preference for a
-  # stale local ref over the pushed branch affects EVERY layer and is filed.
+  # stale local ref over the pushed branch affects EVERY layer and is filed as
+  # heavygee/hapi#426.
   #
   # RE-ENABLE once the owner re-thins onto >= 098ee48f2 and merge-tree is clean.
   #
@@ -2618,9 +2619,63 @@ layers:
   # read as this layer's fingerprint was simply the live tip's own value — it
   # matched both and discriminated neither.
   # Worktree: ~/coding/hapi/worktrees/blocker-resolution-rethin
-  - branch: driver/2966-blocker-resolution
-    sentinel: migrateFromV43ToV44
-    sentinel_path: hub/src/store/index.ts
+  #
+  # USURPED 2026-12-30 — MIGRATION NUMBER ONLY. Not a drop. Operator rule: we
+  # drop a layer only when upstream has already landed it, or upstream shipped a
+  # competing version (then we YIELD and tell the operator AND the authoring
+  # session so they can capitulate or challenge). Otherwise WE ALWAYS INCLUDE.
+  #
+  # What collided: this layer numbers 42->43 (idx_messages_session_created_at,
+  # footer recovery) and 43->44 (sessions.last_notify_message_id, introduced by
+  # cd76bcdec). Upstream's 12-27 drain shipped a DIFFERENT 42->43 — `ALTER TABLE
+  # messages ADD COLUMN joined_turn`. Upstream owns the NUMBER; this layer keeps
+  # the FEATURE and must be re-cut above it.
+  #
+  # Fleet exposure, measured on the live 6.2 GB hub DB (not inferred):
+  #   user_version = 44, idx_messages_session_created_at PRESENT, joined_turn ABSENT
+  # The version-gated runner sees 44 >= 43 and skips upstream's migration forever,
+  # so hub code would read a column that never arrives.
+  #
+  # Already mitigated by tooling/meta: ensureJoinedTurnColumn() in
+  # hub/src/store/messages.ts, called from the tolerate-ahead block in
+  # hub/src/store/index.ts — same idempotent shape as the existing
+  # ensureMessageDeliveryStateColumn (which exists for the identical situation at
+  # user_version 28). Proven on a .backup copy of the live DB: column added in
+  # 19ms across 2,565,912 rows, second call a 0ms no-op, footer index and
+  # user_version untouched. That guard stays correct after the renumber lands.
+  #
+  # OWED BY THIS LAYER'S OWNER: re-cut with migrations renumbered above upstream's
+  # 43 (i.e. 43->44, 44->45) so it stops claiming 43. Notified: /sessions/c85ebc18
+  # (live successor holding the #2967 chip; the original authoring seat is a
+  # Cursor flavour and is out of contact until 2027-01-07).
+  #
+  # NOTE: the Variant-A prose above ("persists NOTHING — no column") is STALE.
+  # cd76bcdec added sessions.last_notify_message_id; this layer does persist.
+  # PARKED 2026-12-31 — NOT DROPPED. Awaiting re-cut with renumbered migrations.
+  #
+  # The sentinel below (migrateFromV43ToV44) is correctly MISSING: the 12-27
+  # absorb yielded migration number 42->43 to upstream's `ADD COLUMN
+  # joined_turn`, so this layer's own 42->43 / 43->44 pair is no longer in the
+  # base. hapi-sentinel-check caught exactly that and rolled the tip back —
+  # working as designed, not a false positive.
+  #
+  # Composing it as-is would reintroduce a colliding v43. Weakening the sentinel
+  # to something still present would be a lie: the sentinel exists to detect
+  # this precise "composed but behaviour absent" class. So the entry is parked
+  # whole, and comes back unchanged the moment the layer is re-cut.
+  #
+  # Owed by: /sessions/c85ebc18 (live successor holding the #2967 chip) —
+  # renumber to 43->44 (footer index) and 44->45 (last_notify_message_id),
+  # converging on #2999's ensureLastNotifyMessageIdColumn helper form.
+  # Blocking on: operator's land-vs-recut call, escalated by meta PR watcher
+  # /sessions/1e32daba covering #2967 AND #2999 together.
+  # Fleet is protected meanwhile by ensureJoinedTurnColumn() in
+  # hub/src/store/messages.ts (idempotent; proven on a copy of the live DB).
+  # UNPARK: restore these three lines verbatim once the re-cut lands.
+  #
+  # - branch: driver/2966-blocker-resolution
+  #   sentinel: migrateFromV43ToV44
+  #   sentinel_path: hub/src/store/index.ts
 
   # 2026-12-17 tunwg: the fetchImpl seam + the pin bump that the #2966-era review
   # left queued. Two things in one layer because they touch the same module.
@@ -2837,6 +2892,13 @@ layers:
   # driver worktree as of this edit — same caveat as every prior round
   # here: verification happens at rebuild time, against the ACTUAL
   # serving tree, not this comment.
+  #
+  # tiann/hapi#2983 merged 2026-12-27 (squash f2d59f1c0). RETIRE WHEN:
+  # f2d59f1c0 is an ancestor of the driver tip -- i.e. after a soup
+  # rebase absorbs a post-2026-12-27 upstream/main. Until then this
+  # layer is the ONLY path this code reaches the fleet; verified NOT
+  # redundant 2026-12-27 via `git merge-base --is-ancestor f2d59f1c0
+  # <driver tip>` (false at that check).
   - branch: driver/session-canonical-project-key
     sentinel: ACCEPTED RESIDUAL (declined on #2983)
     sentinel_path: cli/src/utils/worktreeEnv.ts
@@ -2963,6 +3025,20 @@ layers:
     sentinel: folds members under their leader and opens them on request
     sentinel_path: web/src/components/SessionList.groups.test.tsx
 
+  # grokbot ACP flavor (Grok Bot — unofficial grokbot-t3-bridge, NOT xAI's
+  # Grok/"Grok Build" which is the existing `grok` flavor). Fork-dogfood-first
+  # per tiann/hapi#2067 (operator: not gated on upstream maintainer acceptance).
+  # Touches cli/hub/shared/web — not web-only, needs hapi-restart-hub after
+  # compose. Worktree: ~/coding/hapi/worktrees/grokbot-acp-flavor
+  # Re-cut 2026-12-29 (Meta tooling finding): feat/grokbot-acp-flavor was cut
+  # from fork main, ~95 layers behind driver/integration — merge-tree showed
+  # 98 conflicts. Re-grafted as a thin driver/* branch cherry-picked onto the
+  # driver tip (1d9fe18d7); merge-tree against that tip is now clean.
+  # Tip: d5ac54e83 (origin/driver/grokbot-acp-flavor)
+  - branch: driver/grokbot-acp-flavor
+    sentinel: Grok Bot
+    sentinel_path: web/src/components/AgentFlavorIcon.tsx
+
   # Open-session mark on the session-list scroll rail — RESTORED 2026-12-22.
   # Operator-reported as "broken / not present"; it was in the DOM the whole
   # time, as an UNSTYLED <span>.
@@ -3023,3 +3099,28 @@ layers:
   # - branch: driver/open-tick-restore
   #   sentinel: session-list-open-tick
   #   sentinel_path: web/src/index.css
+
+  # tiann/hapi#3224 — voice-mode gesture + mode indicator. DELIBERATE SUBSET:
+  # this is a dogfood graft for the operator's Quest check, NOT the shipping
+  # artifact. The feature also has a Ctrl/Cmd+Shift+A shortcut and a settings
+  # hint; both are OMITTED here and ship via heavygee/hapi#429 → upstream. They
+  # are not abandoned — do not read the soup as the source of truth for this
+  # feature.
+  # Why omitted rather than deferred: the whole chat-shortcuts subsystem is
+  # ABSENT from the driver tip — web/src/lib/chatShortcuts.ts and the
+  # pre-existing mod+shift+d / mod+shift+s defaults included, not just the new
+  # action. Possibly the same long-standing loss the #1272 entry above records
+  # (upstream's ComposerButtons.tsx rewrites, "#2620 chat shortcuts",
+  # pre-dating the 2026-12 absorb) — NOT confirmed as the same loss, only the
+  # same shape. Carrying that subsystem in as a prerequisite would make this a
+  # fat layer unrelated to the feature, so the keyboard half was dropped
+  # instead: a headset has no keyboard and the Quest test does not exercise it.
+  # Hand-written onto the tip, not cherry-picked, because the source branch's
+  # commits touch files that do not exist here. Web-only → remat --build-web.
+  # merge-base with driver/integration is exactly 1d9fe18d7; merge-tree clean.
+  # Tip: 8ff405e77 (driver/3224-voice-interaction-polish)
+  # Sentinel is the indicator component: it is the half that survives this
+  # graft, and the gesture is worthless without it.
+  - branch: driver/3224-voice-interaction-polish
+    sentinel: DictationModeIcon
+    sentinel_path: web/src/components/AssistantChat/ComposerButtons.tsx

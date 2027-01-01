@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const harness = vi.hoisted(() => ({
     spawn: vi.fn(async (_opts: unknown) => {}),
-    claudeCheckSession: vi.fn(() => true)
+    claudeCheckSession: vi.fn((_id?: string) => true)
 }))
 
 vi.mock('node:fs', () => ({
@@ -35,10 +35,6 @@ vi.mock('@/utils/bunRuntime', () => ({
 
 vi.mock('@/utils/spawnWithTerminalGuard', () => ({
     spawnWithTerminalGuard: harness.spawn
-}))
-
-vi.mock('@/constants/uploadPaths', () => ({
-    getHapiBlobsDir: () => '/tmp/hapi-blobs'
 }))
 
 vi.mock('@/utils/shellEscape', () => ({
@@ -77,8 +73,7 @@ describe('claudeLocal model arguments', () => {
         expect(getSpawnArgs()).toEqual([
             '--append-system-prompt', 'HAPI system prompt',
             '--model', 'claude-opus-4-1',
-            '--settings', '/tmp/hooks.json',
-            '--add-dir', '/tmp/hapi-blobs'
+            '--settings', '/tmp/hooks.json'
         ])
     })
 
@@ -145,6 +140,83 @@ describe('claudeLocal resume probe (#1933)', () => {
             'c66b46bc-7647-491a-9cd4-06ba640b9910',
             '/workspace'
         )
+    })
+
+    it('does not treat a picker --resume search as a transcript id', async () => {
+        harness.claudeCheckSession.mockReturnValue(false)
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/workspace',
+            hookSettingsPath: '/tmp/hooks.json',
+            claudeArgs: ['--resume', 'release-plan']
+        })
+
+        expect(harness.spawn).toHaveBeenCalled()
+        expect(harness.claudeCheckSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['-r', (id: string) => ['-r', id, '--fork-session']],
+        ['--resume=', (id: string) => [`--resume=${id}`, '--fork-session']]
+    ] as const)('retries an unmaterialized local fork from %s instead of probing the child', async (_label, argsFor) => {
+        const source = 'aaaaaaaa-1111-4111-8111-111111111111'
+        const child = 'bbbbbbbb-2222-4222-8222-222222222222'
+        harness.claudeCheckSession.mockImplementation((id?: string) => id === source)
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: child,
+            path: '/workspace',
+            hookSettingsPath: '/tmp/hooks.json',
+            claudeArgs: [...argsFor(source)]
+        })
+
+        expect(harness.spawn).toHaveBeenCalled()
+        expect(harness.claudeCheckSession).toHaveBeenCalledWith(source, '/workspace')
+        expect(harness.claudeCheckSession).not.toHaveBeenCalledWith(child, '/workspace')
+    })
+
+    it('starts a local fresh id without --resume when its transcript is still missing', async () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        harness.claudeCheckSession.mockReturnValue(false)
+        const onUnmaterializedFreshStart = vi.fn()
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: fresh,
+            path: '/workspace',
+            hookSettingsPath: '/tmp/hooks.json',
+            allowUnmaterializedFresh: true,
+            onUnmaterializedFreshStart
+        })
+
+        expect(harness.spawn).toHaveBeenCalled()
+        expect(getSpawnArgs()).not.toContain('--resume')
+        expect(onUnmaterializedFreshStart).toHaveBeenCalledTimes(1)
+    })
+
+    it('resumes a local fresh id once its transcript exists', async () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        harness.claudeCheckSession.mockReturnValue(true)
+        const onResumeTranscriptFound = vi.fn()
+        const onUnmaterializedFreshStart = vi.fn()
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: fresh,
+            path: '/workspace',
+            hookSettingsPath: '/tmp/hooks.json',
+            allowUnmaterializedFresh: true,
+            onResumeTranscriptFound,
+            onUnmaterializedFreshStart
+        })
+
+        expect(getSpawnArgs()).toContain('--resume')
+        expect(getSpawnArgs()).toContain(fresh)
+        expect(onResumeTranscriptFound).toHaveBeenCalledWith(fresh)
+        expect(onUnmaterializedFreshStart).not.toHaveBeenCalled()
     })
 })
 

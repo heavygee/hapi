@@ -204,6 +204,23 @@
 # cleaned up — the count is a forcing function, not a decoration.
 
 quarantine:
+  - id: "web:on-demand grammars includes required HTML embeddings and preserves nested Markdown highlighting"
+    owner: "heavygee"
+    issue: 433
+    # INERT TODAY, and recorded as such rather than left to imply protection:
+    # flaky-quarantine-gate.sh is quarantine-aware for `cli` ONLY, so a web
+    # entry excuses nothing at either gate. Kept because the entry is true and
+    # because web-awareness is the obvious next step for that gate; see #433.
+    #
+    # Token-scope mismatch, not a timeout — the received grammarState differs
+    # from the expected scope chain, which is what a partially-loaded grammar
+    # set produces. Keyed on grammarState rather than on a specific scope name:
+    # the scope that differs is not stable between runs, and a signature that
+    # only matches some occurrences is worse than none (rule 2 would then BLOCK
+    # on the same flake while claiming to know it).
+    signature: 'shiki-loader.test.ts && grammarState'
+    added: "2026-12-31"
+    expires: "2027-01-14"
   # Both entries below share ONE root cause (#365): the remat's --verify step
   # runs the full suites on an 8-CPU box that is simultaneously serving the hub
   # and runner, and `cli` configures no vitest worker cap, so it defaults to

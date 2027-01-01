@@ -1,3 +1,4 @@
+import { requireGrokExecutable } from './grokCommand'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -7,17 +8,18 @@ import { z } from 'zod'
 import { ApiClient } from '@/api/api'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState, MachineMetadata, Metadata, Session } from '@/api/types'
-import { getInstalledCliMtimeMs, notifyRunnerSessionStarted } from '@/runner/controlClient'
 import { isVersionHandoffDisabledByEnv } from '@/runner/versionHandoff'
 import { durableTargetGeneration, readUpgradeTarget } from '@/upgrade/upgradeTarget'
 import { readRunnerState, readSettings } from '@/persistence'
 import { getHapiRunnerProcessIdentity, getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils'
+import { getInstalledCliMtimeMs, notifyRunnerSessionStarted, startedCliMtimeMs as processStartedCliMtimeMs } from '@/runner/controlClient'
 import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
 import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
+
 import { discoverGitCommonDir, readWorktreeEnv } from '@/utils/worktreeEnv'
 import { getArchivedFork, getNativeIdFields } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
@@ -208,6 +210,7 @@ export function buildSessionMetadata(options: {
         path: options.workingDirectory,
         host: process.env.HAPI_HOSTNAME || os.hostname(),
         version: packageJson.version,
+        startedCliMtimeMs: processStartedCliMtimeMs,
         os: os.platform(),
         machineId: options.machineId,
         homeDir: os.homedir(),
@@ -268,6 +271,18 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
         if (metadata[field] !== undefined) preserved[field] = metadata[field]
     }
     if (metadata.claudeSessionIdHistory !== undefined) preserved.claudeSessionIdHistory = metadata.claudeSessionIdHistory
+    // Fresh SessionStart can persist an id before the first transcript exists.
+    // Dropping this on reopen would make the hub treat that id as a missing
+    // resume target and refuse to spawn.
+    if (metadata.claudeAwaitingTranscript !== undefined) {
+        preserved.claudeAwaitingTranscript = metadata.claudeAwaitingTranscript
+    }
+    if (metadata.claudePendingForkSourceId !== undefined) {
+        preserved.claudePendingForkSourceId = metadata.claudePendingForkSourceId
+    }
+    if (metadata.claudePendingForkResumeAt !== undefined) {
+        preserved.claudePendingForkResumeAt = metadata.claudePendingForkResumeAt
+    }
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.codexUsage !== undefined) preserved.codexUsage = metadata.codexUsage
@@ -723,6 +738,9 @@ export async function bootstrapExistingSession(options: {
     if (getArchivedFork(options.flavor) === 'codex-runner' && sessionInfo.metadata?.codexArchivedFork) {
         throw new Error(`HAPI session ${options.sessionId} has a pending archived fork; retry that fork before resuming the source`)
     }
+    // Fail before the startup webhook, or the caller sees a successful reopen
+    // followed by a crashed session.
+    if (options.flavor === 'grok') requireGrokExecutable(sessionInfo.metadata?.grokCommand)
     // #1911 M1 belt: match hub merge-preserve scope — only hub-authored archive.
     // CLI self-archive (archivedBy=cli) must still reopen; hub clears before spawn
     // for intentional revive. CAS closed hub-side (success+preserve + ack EXIT).

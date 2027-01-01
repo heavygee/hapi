@@ -1,0 +1,336 @@
+# Restores the chat keyboard-shortcut feature, which the absorb left INERT.
+#
+# HappyComposer imported useChatShortcuts, formatChatShortcut,
+# isChatShortcutEvent, isGlobalChatShortcutInScope and matchesChatShortcut —
+# and called none of them. Main has 13 call sites; the tip had 0. Send,
+# permission cycle, plan mode, model cycle and effort cycle/increase/decrease
+# all silently did nothing, with the unused imports the only evidence the
+# feature had ever existed. Nothing failed, nothing logged.
+#
+# Brought back with it, because the handler needs them:
+#   * getNextEffortOption (a local in main, dropped here)
+#   * getCursorReasoningOptions + cursorReasoningLevels in
+#     lib/cursorModelOptions.ts — the ONLY export missing from that file
+#     relative to main
+#   * the defaultModelReasoningEffort prop, and SessionChat supplying it from
+#     resolveCodexModel so codex cycles from its reported default
+#
+# And one more excision the port exposed: SessionChat passed
+# modelReasoningEffort for codex||opencode only, while the
+# onModelReasoningEffortChange gate twenty lines below kept codex||opencode||
+# dsh. dsh could therefore RECEIVE an effort change but never saw its current
+# value, so every cycle restarted from undefined. Main carries a
+# supportsModelReasoningEffort predicate covering all three; the fork had the
+# two halves disagreeing.
+#
+# NOT included: upstream's voiceLabel shortcut suffix (composer.labelWithShortcut)
+# — cosmetic, no test, and this heal is already wide.
+diff --git a/web/src/components/AssistantChat/HappyComposer.tsx b/web/src/components/AssistantChat/HappyComposer.tsx
+index 6857c5a0b..a659ce268 100644
+--- a/web/src/components/AssistantChat/HappyComposer.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.tsx
+@@ -35,6 +35,7 @@ import { useNarrowViewport } from '@/hooks/useNarrowViewport'
+ import { CloseIcon } from '@/components/icons'
+ import { isLongMessage, type LongPaste } from '@/lib/longMessage'
+ import { isDictateHotkeyBlockedTarget, shouldInvokeComposerDictateShortcut } from '@/lib/composerDictateShortcut'
++import { getCursorReasoningOptions } from '@/lib/cursorModelOptions'
+ import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+ import { formatChatShortcut, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
+ import { isRichComposerMentionsEnabled, resolveComposerPlaceholderKey } from '@/lib/composerSegments'
+@@ -240,6 +241,20 @@ export function resolveVisibleModelEffortSelectedValue(args: {
+     return selectedVisibleVariant ?? cursorDrillDownDefaultVariant ?? model
+ }
+ 
++function getNextEffortOption<T extends { value: string | null }>(
++    options: readonly T[], current: string | null | undefined, action: 'cycle' | 'decrease' | 'increase',
++): T | undefined {
++    const levels = action === 'cycle' ? options : options.filter((option) => option.value !== null)
++    if (levels.length < 2) return undefined
++    const currentIndex = levels.findIndex((option) => option.value === (current ?? null))
++    if (action === 'cycle') return levels[(currentIndex + 1) % levels.length]
++    // When a provider does not report its default level, choose the explicit limit in the requested direction.
++    if (currentIndex < 0) return action === 'decrease' ? levels[0] : levels.at(-1)
++
++    const nextIndex = action === 'decrease' ? currentIndex - 1 : currentIndex + 1
++    return levels[nextIndex] ?? levels[currentIndex]
++}
++
+ export function ModelEffortSettingsSection(props: {
+     agentFlavor?: string | null
+     options: Array<{ value: string; label: string }>
+@@ -341,6 +356,7 @@ export function HappyComposer(props: {
+     museaiMode?: MuseaiOperatingMode
+     model?: string | null
+     modelReasoningEffort?: string | null
++    defaultModelReasoningEffort?: string | null
+     effort?: string | null
+     active?: boolean
+     allowSendWhenInactive?: boolean
+@@ -469,6 +485,7 @@ export function HappyComposer(props: {
+         museaiMode: rawMuseaiMode,
+         model: rawModel,
+         modelReasoningEffort: rawModelReasoningEffort,
++        defaultModelReasoningEffort,
+         effort: rawEffort,
+         active = true,
+         allowSendWhenInactive = false,
+@@ -540,6 +557,7 @@ export function HappyComposer(props: {
+     const displayedServiceTier = getDisplayedCodexServiceTier(serviceTier)
+ 
+     const api = useAui()
++    const shortcuts = useChatShortcuts()
+     const { composerEnterBehavior } = useComposerEnterBehavior()
+     void codexUsage
+     const composerText = useAuiState((s) => s.composer.text)
+@@ -1967,6 +1985,89 @@ export function HappyComposer(props: {
+     // Pi keeps its model/effort controls live mid-turn (#1442) — the generic
+     // disable rule (controlsDisabled) would lock them for the entire turn.
+     const modelEffortControlsDisabled = agentFlavor === 'pi' ? configurationControlsDisabled : controlsDisabled
++
++    // Restored 2026-12-31. The absorb dropped every call site of the chat
++    // shortcuts in this file while leaving the four imports behind, so the whole
++    // keyboard feature — send, permission cycle, plan mode, model cycle, effort
++    // cycle/increase/decrease — was inert with nothing to show it had ever
++    // worked. This is upstream's handler, verbatim apart from the comment.
++    useEffect(() => {
++        const handleGlobalKeyDown = (event: KeyboardEvent) => {
++            if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)
++                || isDictateHotkeyBlockedTarget(event.target)) return
++
++            if (matchesChatShortcut(event, shortcuts.planMode)) {
++                if (controlsDisabled) return
++                if (showCollaborationSettings) {
++                    event.preventDefault()
++                    handleCollaborationChange(collaborationMode === 'plan' ? 'default' : 'plan')
++                } else if (showCopilotAgentModeSettings) {
++                    event.preventDefault()
++                    handleCopilotAgentModeChange(copilotAgentMode === 'plan' ? 'interactive' : 'plan')
++                } else if (showPermissionSettings && permissionModes.includes('plan')) {
++                    const nextMode = permissionMode === 'plan' ? permissionModes.find((mode) => mode !== 'plan') : 'plan'
++                    if (!nextMode) return
++                    event.preventDefault()
++                    handlePermissionChange(nextMode)
++                }
++                return
++            }
++
++            // Pi requires provider-qualified IDs. Its model picker handles that selection.
++            if (matchesChatShortcut(event, shortcuts.model) && agentFlavor !== 'pi'
++                && onModelChange && supportsModelChange(agentFlavor)) {
++                event.preventDefault()
++                onModelChange(getNextModelForFlavor(agentFlavor, model, availableModelOptions))
++                haptic('light')
++                return
++            }
++            if (modelEffortControlsDisabled) return
++            const effortAction = matchesChatShortcut(event, shortcuts.effort) ? 'cycle'
++                : matchesChatShortcut(event, shortcuts.effortDecrease) ? 'decrease'
++                    : matchesChatShortcut(event, shortcuts.effortIncrease) ? 'increase' : null
++            if (!effortAction) return
++
++            const changeEffort = <T extends { value: string | null }>(
++                options: readonly T[], current: string | null | undefined, apply: (value: T['value']) => void,
++            ) => {
++                const next = getNextEffortOption(options, current, effortAction)
++                if (!next) return
++                event.preventDefault()
++                if (next.value !== current) apply(next.value)
++            }
++
++            if (showModelReasoningEffortSettings) {
++                // Codex cycles through concrete levels, starting at the reported default when unset.
++                const options = agentFlavor === 'codex'
++                    ? codexReasoningEffortOptions.filter((option) => option.value !== null)
++                    : codexReasoningEffortOptions
++                const current = effortAction === 'cycle' && agentFlavor !== 'codex'
++                    ? modelReasoningEffort
++                    : modelReasoningEffort ?? defaultModelReasoningEffort
++                changeEffort(options, current, handleModelReasoningEffortChange)
++            } else if (showEffortSettings) {
++                const current = agentFlavor === 'pi' && !effort
++                    ? getHighestThinkingLevel(selectedPiModel?.thinkingLevelMap)
++                    : effort
++                changeEffort(claudeEffortOptions, current, handleEffortChange)
++            } else if (showModelEffortSettings && modelEffortOptions) {
++                const current = resolveVisibleModelEffortSelectedValue({ options: modelEffortOptions, selectedModelVariant, model })
++                const options = agentFlavor === 'cursor'
++                    ? getCursorReasoningOptions(modelEffortOptions, current)
++                    : modelEffortOptions
++                changeEffort(options, current, handleModelEffortChange)
++            }
++        }
++
++        window.addEventListener('keydown', handleGlobalKeyDown)
++        return () => window.removeEventListener('keydown', handleGlobalKeyDown)
++    }, [shortcuts, agentFlavor, onModelChange, model, availableModelOptions, haptic, modelEffortControlsDisabled,
++        controlsDisabled, showCollaborationSettings, collaborationMode, handleCollaborationChange,
++        showCopilotAgentModeSettings, copilotAgentMode, handleCopilotAgentModeChange,
++        showPermissionSettings, permissionModes, permissionMode, handlePermissionChange,
++        showModelReasoningEffortSettings, codexReasoningEffortOptions, modelReasoningEffort, defaultModelReasoningEffort, handleModelReasoningEffortChange,
++        showEffortSettings, effort, selectedPiModel, claudeEffortOptions, handleEffortChange,
++        showModelEffortSettings, modelEffortOptions, selectedModelVariant, handleModelEffortChange])
+     const modelValueLabel = useMemo(() => {
+         if (isNarrowViewport) return undefined
+         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 9a9ce9db9..eebf29d4c 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import { flushSync } from 'react-dom'
+ import { Link, useNavigate } from '@tanstack/react-router'
+ import { useQueryClient } from '@tanstack/react-query'
++import { resolveCodexModel } from '@/lib/codexModelCapabilities'
+ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+ import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
+ import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
+@@ -1439,6 +1440,20 @@ function SessionChatInner(props: SessionChatProps) {
+             ? buildAgyComposerModelOptions(agyModelsState.availableModels)
+             : undefined
+     ), [agentFlavor, agyModelsState.availableModels])
++    // Restored 2026-12-31: the absorb dropped agy's effort catalog, so the
++    // effort control was offered for agy even when the selected model
++    // advertises no adjustable efforts. Derived exactly as main does.
++    const agyChoices = useMemo(() => getAgyModelChoices(
++        agyModelsState.availableModels.length > 0
++            ? agyModelsState.availableModels
++            : AGY_MODEL_PRESETS.map((modelId) => ({ modelId, name: AGY_MODEL_LABELS[modelId] }))
++    ), [agyModelsState.availableModels])
++    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === props.session.model)
++        ?? agyChoices.find((choice) => choice.modelId === splitAgyModelSelection(props.session.model).model)
++    const agyEffortOptions = agySelectedChoice?.supportedEfforts.map((level) => ({
++        value: level,
++        name: level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
++    })) ?? []
+     const piModelsState = usePiModels({
+         api: props.api,
+         sessionId: props.session.id,
+@@ -2771,7 +2786,16 @@ function SessionChatInner(props: SessionChatProps) {
+                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
+                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
+                         model={props.session.model}
+-                        modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' ? props.session.modelReasoningEffort : undefined}
++                        // dsh was dropped from this list by the absorb while the
++                        // onModelReasoningEffortChange gate below kept it, so dsh could
++                        // receive an effort change but never saw its current value —
++                        // every cycle started from undefined.
++                        modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' || agentFlavor === 'dsh'
++                            ? props.session.modelReasoningEffort
++                            : undefined}
++                        defaultModelReasoningEffort={agentFlavor === 'codex'
++                            ? resolveCodexModel(codexModelsState.models, props.session.model)?.defaultReasoningEffort
++                            : undefined}
+                         effort={props.session.effort}
+                         agentFlavor={agentFlavor}
+                         concurrentClients={props.session.metadata?.capabilities?.concurrentClients}
+@@ -2823,7 +2847,9 @@ function SessionChatInner(props: SessionChatProps) {
+                                     : undefined
+                         }
+                         availableEffortOptions={
+-                            agentFlavor === 'grok' && grokEffortState.options.length > 0
++                            agentFlavor === 'agy'
++                                ? agyEffortOptions
++                                : agentFlavor === 'grok' && grokEffortState.options.length > 0
+                                 ? grokEffortState.options
+                                 : undefined
+                         }
+@@ -2913,6 +2939,22 @@ function SessionChatInner(props: SessionChatProps) {
+                                             ? (props.session.active && !controlledByUser
+                                                 ? handleModelChange
+                                                 : undefined)
++                                        // Restored 2026-12-31: the absorb collapsed these three
++                                        // branches into the unconditional fallback below, so a
++                                        // user-controlled (local) session kept offering a model
++                                        // switcher the agent does not honour.
++                                        : agentFlavor === 'claude'
++                                            ? (props.session.active && controlledByUser
++                                                ? undefined
++                                                : handleModelChange)
++                                        : agentFlavor === 'kimi'
++                                            ? (props.session.active && controlledByUser
++                                                ? undefined
++                                                : handleModelChange)
++                                        : agentFlavor === 'opencode'
++                                            ? (props.session.active && controlledByUser
++                                                ? undefined
++                                                : handleModelChange)
+                                         : handleModelChange
+                         }
+                         onModelEffortChange={
+@@ -2933,7 +2975,22 @@ function SessionChatInner(props: SessionChatProps) {
+                                 : undefined
+                         }
+                         onEffortChange={
+-                            agentFlavor === 'grok'
++                            agentFlavor === 'agy'
++                                ? (props.session.active && !controlledByUser && agyEffortOptions.length > 0
++                                    ? handleEffortChange
++                                    : undefined)
++                                // copilot and kimi: upstream gates these on
++                                // copilotEffortOptions / kimiEffortOptions, which this
++                                // tree does not have at all — so there is no catalog to
++                                // offer and the control must stay hidden rather than
++                                // present an empty picker.
++                                : agentFlavor === 'copilot' || agentFlavor === 'kimi'
++                                ? undefined
++                                : agentFlavor === 'claude'
++                                ? (props.session.active && controlledByUser
++                                    ? undefined
++                                    : handleEffortChange)
++                                : agentFlavor === 'grok'
+                                 ? (props.session.active && !controlledByUser && grokEffortState.options.length > 0
+                                     ? handleEffortChange
+                                     : undefined)
+diff --git a/web/src/lib/cursorModelOptions.ts b/web/src/lib/cursorModelOptions.ts
+index 6e30afaed..ba0391bbe 100644
+--- a/web/src/lib/cursorModelOptions.ts
++++ b/web/src/lib/cursorModelOptions.ts
+@@ -5,7 +5,9 @@ import {
+     findBestCliSkuForAcpWire,
+     isCursorAcpCatalogModelId,
+     isCursorAcpWireModelId as isSharedCursorAcpWireModelId,
+-    isCursorAutoModelId
++    isCursorAutoModelId,
++    parseCursorSkuParamHints,
++    PI_THINKING_LEVELS
+ } from '@hapi/protocol'
+ import type { CursorModelSummary } from '@/types/api'
+ 
+@@ -93,6 +95,37 @@ export function parseCursorWireParams(modelId: string): Record<string, string> {
+     return params
+ }
+ 
++const cursorReasoningLevels: readonly string[] = [...PI_THINKING_LEVELS, 'ultra']
++
++export function getCursorReasoningOptions(
++    options: readonly { value: string }[], current: string | null | undefined,
++): { value: string }[] {
++    if (!current) return []
++    const isWire = isCursorAcpWireModelId(current)
++    const parse = isWire ? parseCursorWireParams : parseCursorSkuParamHints
++    const readVariant = (value: string) => {
++        const { effort, reasoning, ...settings } = parse(value)
++        const level = effort ?? reasoning
++        const rank = cursorReasoningLevels.indexOf(level === 'extra-high' ? 'xhigh' : level === 'none' ? 'off' : level)
++        return { rank, settings }
++    }
++    const selected = readVariant(current)
++    if (selected.rank < 0) return []
++
++    const variants = new Map([[selected.rank, { value: current }]])
++    const settings = Object.entries(selected.settings)
++    for (const option of options) {
++        if (isCursorAcpWireModelId(option.value) !== isWire) continue
++        const candidate = readVariant(option.value)
++        if (candidate.rank < 0 || variants.has(candidate.rank)) continue
++        if (Object.keys(candidate.settings).length !== settings.length) continue
++        if (settings.every(([key, value]) => candidate.settings[key] === value)) {
++            variants.set(candidate.rank, option)
++        }
++    }
++    return [...variants].sort(([left], [right]) => left - right).map(([, option]) => option)
++}
++
+ /** Raw label for a variant row. No fast/effort/reasoning formatting. */
+ export function cursorVariantLabel(modelId: string): string {
+     const variant = cursorModelVariantId(modelId)

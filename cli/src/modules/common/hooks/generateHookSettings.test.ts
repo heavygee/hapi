@@ -1,10 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
     buildAgyHooksJson,
     buildHookSettings,
+    buildReadRule,
+    buildReadRules,
     cleanupHookSettingsFile,
     generateHookSettingsFile
 } from '@/modules/common/hooks/generateHookSettings';
@@ -52,7 +63,7 @@ describe('buildHookSettings PTY approvals', () => {
 
 describe('buildHookSettings local approvals', () => {
     it('adds a long-lived PermissionRequest hook and observation-only lifecycle hooks', () => {
-        const settings = buildHookSettings('forward-cmd', undefined, false, false, undefined, true);
+        const settings = buildHookSettings('forward-cmd', undefined, false, false, undefined, undefined, true);  // includePreToolUse is now 7th: the absorb moved it after upstream's readableDirectories
         expect(settings.hooks.PermissionRequest?.[0].matcher).toBe('*');
         expect(settings.hooks.PostToolUse).toBeDefined();
         expect(settings.hooks.PostToolUseFailure).toBeDefined();
@@ -261,3 +272,53 @@ describe('buildAgyHooksJson', () => {
         expect('PreInvocation' in group).toBe(false);
     });
 });
+describe('buildHookSettings readable directories', () => {
+    let root: string
+
+    beforeEach(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'hapi-read-rules-')))
+    })
+
+    afterEach(() => {
+        rmSync(root, { recursive: true, force: true })
+    })
+
+    it('grants read-only access and nothing else', () => {
+        const directory = join(root, 'hapi-blobs')
+        const settings = buildHookSettings('forward-cmd', undefined, true, true, [directory])
+        expect(settings.permissions).toEqual({ allow: [buildReadRule(directory)] })
+    })
+
+    it('also covers the real location when the parent is a symlink', () => {
+        mkdirSync(join(root, 'real'))
+        symlinkSync(join(root, 'real'), join(root, 'link'), 'junction')
+        expect(buildReadRules(join(root, 'link', 'hapi-blobs'))).toEqual([
+            buildReadRule(join(root, 'link', 'hapi-blobs')),
+            buildReadRule(join(root, 'real', 'hapi-blobs'))
+        ])
+    })
+
+    it('does not follow a symlink in place of the directory itself', () => {
+        mkdirSync(join(root, 'elsewhere'))
+        const directory = join(root, 'hapi-blobs')
+        symlinkSync(join(root, 'elsewhere'), directory, 'junction')
+        expect(buildReadRules(directory)).toEqual([buildReadRule(directory)])
+    })
+
+    it('keeps the literal rule when the parent cannot be resolved', () => {
+        const directory = join(root, 'missing', 'hapi-blobs')
+        expect(buildReadRules(directory)).toEqual([buildReadRule(directory)])
+    })
+
+    it('omits permissions when no directory is given', () => {
+        expect(buildHookSettings('forward-cmd')).not.toHaveProperty('permissions')
+    })
+
+    it.each([
+        ['/var/folders/l2/abc/T/hapi-blobs', 'Read(//var/folders/l2/abc/T/hapi-blobs/**)'],
+        ['/tmp/hapi-blobs/', 'Read(//tmp/hapi-blobs/**)'],
+        ['C:\\Users\\me\\AppData\\Local\\Temp\\hapi-blobs', 'Read(//c/Users/me/AppData/Local/Temp/hapi-blobs/**)']
+    ])('anchors %s as an absolute rule', (directory, rule) => {
+        expect(buildReadRule(directory)).toBe(rule)
+    })
+})

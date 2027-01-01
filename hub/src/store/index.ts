@@ -2,12 +2,13 @@ import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { Metadata } from '@hapi/protocol/types'
 
 import { MachineStore } from './machineStore'
 import { MessageStore } from './messageStore'
 // Union, not a side-pick: the fork's ensureMessageDeliveryStateColumn and
 // upstream's three new imports are both live here.
-import { addMessage, ensureMessageDeliveryStateColumn } from './messages'
+import { addMessage, ensureJoinedTurnColumn, ensureMessageDeliveryStateColumn } from './messages'
 import { decodeMessageContent } from './contentCodec'
 import { isUserInputMessage } from './sessionUserActivity'
 import { clearCachedStatements } from './statementCache'
@@ -84,7 +85,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 44
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -196,6 +197,10 @@ export class Store {
         // has already gone stale twice). Wake columns for #1489 are additive and
         // must exist even when user_version is already ahead.
         ensureMessageDeliveryStateColumn(this.db)
+        // joined_turn: fleet DBs reached user_version 44 under the #2967 layer's
+        // numbering, so upstream's version-gated 42->43 ADD COLUMN is skipped
+        // forever. Idempotent, and a no-op once the renumber lands.
+        ensureJoinedTurnColumn(this.db)
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -239,7 +244,7 @@ export class Store {
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean; activityAt?: number }
+        options?: { agentDelivered?: boolean; joinedTurn?: boolean; activityAt?: number }
     ): { updatedAt: number; consumed: number } {
         const activityAt = options?.activityAt ?? invokedAt
         return this.db.transaction(() => {
@@ -384,7 +389,7 @@ export class Store {
     abortOpenCodeClearOperation(
         sessionId: string,
         replacementSessionId: string,
-        metadata: unknown,
+        metadata: Metadata,
         expectedVersion: number,
         namespace: string,
         expected?: { replacementSessionId: string; state: string; requireInactive?: boolean }
@@ -400,9 +405,39 @@ export class Store {
                 || operation.state !== expected.state)) {
                 return { result: 'version-mismatch' as const }
             }
-            const result = this.sessions.updateSessionMetadata(sessionId, metadata, expectedVersion, namespace, { touchUpdatedAt: false })
-            if (result.result === 'success') this.messages.moveUninvokedMessages(replacementSessionId, sessionId)
+            if (!current || !metadata.opencodeClearOperation) return { result: 'error' as const }
+            if (current.metadataVersion !== expectedVersion) {
+                return { result: 'version-mismatch' as const, version: current.metadataVersion, value: current.metadata }
+            }
+
+            const movedMessages = this.messages.moveUninvokedMessages(replacementSessionId, sessionId)
+            const result = this.sessions.updateSessionMetadata(sessionId, {
+                ...metadata,
+                opencodeClearOperation: {
+                    ...metadata.opencodeClearOperation,
+                    abortInvalidationPending: movedMessages > 0 ? true : undefined
+                }
+            }, expectedVersion, namespace, { touchUpdatedAt: false })
+            if (result.result !== 'success') throw new Error('Could not persist the OpenCode clear abort')
             return result
+        })()
+    }
+
+    takeOpenCodeClearAbortInvalidation(sessionId: string, replacementSessionId: string, namespace: string): boolean {
+        return this.db.transaction(() => {
+            const current = this.sessions.getSessionByNamespace(sessionId, namespace)
+            const metadata = current?.metadata as Metadata | null | undefined
+            const operation = metadata?.opencodeClearOperation
+            if (!current || operation?.state !== 'aborted'
+                || operation.replacementSessionId !== replacementSessionId
+                || !operation.abortInvalidationPending) return false
+
+            const result = this.sessions.updateSessionMetadata(sessionId, {
+                ...metadata,
+                opencodeClearOperation: { ...operation, abortInvalidationPending: undefined }
+            }, current.metadataVersion, namespace, { touchUpdatedAt: false })
+            if (result.result !== 'success') throw new Error('Could not claim the OpenCode clear abort invalidation')
+            return true
         })()
     }
 
@@ -533,11 +568,7 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
-            // #2967 exact footer recovery by (session_id, created_at, seq).
-            // Peer confirmed_at omitted (#2992). Fleet / live hub is at v42.
             42: () => this.migrateFromV42ToV43(),
-            // #2967 footer source-message identity for same-at clipped replacements.
-            43: () => this.migrateFromV43ToV44(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -933,6 +964,7 @@ export class Store {
                 invoked_at INTEGER,
                 received_at INTEGER,
                 agent_delivered INTEGER,
+                joined_turn INTEGER,
                 swept_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
@@ -1772,28 +1804,13 @@ export class Store {
         }
     }
 
-    /**
-     * v42→v43: composite index for exact footer recovery by created_at (#2967).
-     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
-     * PRAGMA user_version = 42;
-     */
+    /** Whether a prompt joined a running turn, for receipts to tell whose turn a reply belongs to. NULL: consumed before this. */
     private migrateFromV42ToV43(): void {
-        this.ensureMessagesSessionCreatedAtIndex()
-    }
-
-    /**
-     * v43→v44: persist the source message id of the stored footer (#2967).
-     * Same `created_at` plus a clipped note is not identity; the message id is.
-     * Rollback: SQLite cannot DROP COLUMN portably; recreate from v43 instead.
-     */
-    private migrateFromV43ToV44(): void {
-        const columns = this.getSessionColumnNames()
-        if (columns.size === 0) return
-        if (!columns.has('last_notify_message_id')) {
-            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_message_id TEXT')
+        const columns = this.getMessageColumnNames()
+        if (columns.size > 0 && !columns.has('joined_turn')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
         }
     }
-
 
     private getSessionColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>

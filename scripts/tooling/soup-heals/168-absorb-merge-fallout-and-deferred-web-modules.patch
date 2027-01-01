@@ -1,0 +1,1374 @@
+# Tip-forward absorb: merge fallout + deferred web modules.
+#
+# CUT AGAINST THE POST-HEAL COMPOSED TIP (bd39d7892), NOT the merge commit.
+# The first version of this heal was cut against the raw post-merge tree and
+# was silently skipped every run ("apply -3 failed; tip-forward does not
+# heal_fail"), because heals 1..167 rewrite these same files before this one
+# runs. A heal's context is the composed tip, and a heal that misses it fails
+# SILENTLY rather than stopping the remat.
+#
+# Banked here rather than left in the merge because the remat resets the WIP
+# on every run and rerere replays only CONFLICTED hunks. These repairs sit in
+# cleanly-merged regions, so they evaporated with the WIP twice already.
+#
+# 1. Deferred web modules restored -- the grouping-deferral block is over, the
+#    absorb brought the consumers in. Enumerated by SWEEPING origin/main for
+#    main-present/tip-absent paths under web/src, not found one failed build
+#    at a time: the build died on ToolCard/codexPatch, a DYNAMIC import that
+#    typecheck cannot see, and the sweep found nine more including
+#    routes/settings/shortcuts.tsx, which is production code.
+#
+# 2. hub/src/store/messages.ts: ensureJoinedTurnColumn WRITTEN. store/index.ts
+#    already called and imported it, with a comment explaining that fleet DBs
+#    reached user_version 44 so upstream's version-gated 42->43 ADD COLUMN is
+#    skipped forever -- but the function existed in NEITHER parent. Dropping
+#    the call would have left live fleet DBs without a column that every
+#    message insert names.
+#
+# 3. provenanceDiagnostics (+test): the fork-only hasLiveRpcHandler threaded
+#    with scope+targetId. #3093 scoped the registry keys, so the old flat
+#    `${id}:${method}` string could never match -- it would have reported
+#    every handler as dead rather than failing loudly.
+#
+# 4. rpcRegistry.test.ts rewritten to the CAPITULATED #3093 semantics
+#    (last-write-wins, scoped keys), keeping fork-only hasMethod coverage;
+#    fleetUpgrade / machineCache tests moved to the 3-arg register + rpcKey;
+#    codexRemoteLauncher.test.ts -> pushIsolated (#3128, also capitulated).
+#
+# 5. shared/src/slashCommands.ts: museai key, demanded by upstream's new
+#    `satisfies Record<AgentFlavor, ...>`. Empty array is the exact prior
+#    behaviour (getBuiltinSlashCommands fell through to `?? []`), not a stub.
+#
+# 6. Fork tests given props that became required (sendSettlement,
+#    tailRevision) and SessionStatusPanel's two new fixture fields;
+#    SessionChat re-imports apiErrorMessage; router.tsx's
+#    handleLoadNewerMessages widened to the widened prop rather than narrowing
+#    the prop back and dropping the new call shapes.
+#
+# VERIFIED AT THIS CONTEXT: typecheck clean across five packages AND
+# `bun run build` in web/ succeeds. The build is the check that matters here
+# -- typecheck was clean while the dynamic import was still missing.
+diff --git a/cli/src/codex/codexRemoteLauncher.test.ts b/cli/src/codex/codexRemoteLauncher.test.ts
+index e67a72489..03c98b7c9 100644
+--- a/cli/src/codex/codexRemoteLauncher.test.ts
++++ b/cli/src/codex/codexRemoteLauncher.test.ts
+@@ -1254,7 +1254,11 @@ function createSessionStub(
+         if (isolateMessages) {
+             queue.pushIsolated(message, mode);
+         } else if (index === 0 && messages.length > 1) {
+-            queue.pushIsolateAndClear(message, mode);
++            // #3128 (capitulated 2026-12-31): upstream removed
++            // pushIsolateAndClear because /compact and /clear emptied the queue
++            // before enqueueing themselves. Only the isolate mattered here --
++            // this helper is still filling the queue, so the clear was a no-op.
++            queue.pushIsolated(message, mode);
+         } else {
+             queue.push(message, mode);
+         }
+diff --git a/hub/src/socket/rpcRegistry.test.ts b/hub/src/socket/rpcRegistry.test.ts
+index a0da68efb..49c8718c5 100644
+--- a/hub/src/socket/rpcRegistry.test.ts
++++ b/hub/src/socket/rpcRegistry.test.ts
+@@ -1,35 +1,74 @@
+ import { describe, expect, it } from 'bun:test'
+-import { RpcRegistry } from './rpcRegistry'
++import { RpcRegistry, rpcKey } from './rpcRegistry'
+ 
+ function fakeSocket(id: string) {
+     return { id } as any
+ }
+ 
++const SPAWN = 'spawn-happy-session'
++
++/**
++ * Upstream #3093 replaced the fork's first-wins `register` (returned a boolean,
++ * refused to overwrite another socket's method) with last-write-wins plus a
++ * `hasAccess` predicate re-asked on every lookup, and scoped the keys via
++ * rpcKey(). The fork capitulated on 2026-12-31 (config/open-yields.yaml,
++ * id: rpc-registry-first-wins), so the old first-wins assertions are gone
++ * rather than merely adjusted -- they asserted the opposite rule.
++ *
++ * What remains fork-only is `hasMethod`, kept because authorization and
++ * membership are now different questions: getSocketIdForMethod can return null
++ * for an entry that still exists.
++ */
+ describe('RpcRegistry', () => {
+-    it('refuses overwrite while another socket owns the method', () => {
++    it('last write wins: a second authorized socket takes the method', () => {
+         const reg = new RpcRegistry()
+-        const a = fakeSocket('sock-a')
+-        const b = fakeSocket('sock-b')
+-        expect(reg.register(a, 'machine-1:spawn-happy-session')).toBe(true)
+-        expect(reg.register(b, 'machine-1:spawn-happy-session')).toBe(false)
+-        expect(reg.getSocketIdForMethod('machine-1:spawn-happy-session')).toBe('sock-a')
++        const key = rpcKey('machine', 'machine-1', SPAWN)
++        reg.register(fakeSocket('sock-a'), key, () => true)
++        reg.register(fakeSocket('sock-b'), key, () => true)
++        expect(reg.getSocketIdForMethod(key)).toBe('sock-b')
+     })
+ 
+-    it('allows re-register after the owner unregisters', () => {
++    it('refuses an unauthorized registration outright, leaving no entry', () => {
+         const reg = new RpcRegistry()
+-        const a = fakeSocket('sock-a')
+-        const b = fakeSocket('sock-b')
+-        expect(reg.register(a, 'machine-1:spawn-happy-session')).toBe(true)
+-        reg.unregisterAll(a)
+-        expect(reg.register(b, 'machine-1:spawn-happy-session')).toBe(true)
+-        expect(reg.getSocketIdForMethod('machine-1:spawn-happy-session')).toBe('sock-b')
++        const key = rpcKey('machine', 'machine-1', SPAWN)
++        reg.register(fakeSocket('sock-a'), key, () => false)
++        expect(reg.hasMethod(key)).toBe(false)
++        expect(reg.getSocketIdForMethod(key)).toBeNull()
+     })
+ 
+-    it('allows the same socket to re-register its own method', () => {
++    it('stops resolving when access lapses, but keeps the entry', () => {
+         const reg = new RpcRegistry()
++        const key = rpcKey('session', 'session-1', SPAWN)
++        let allowed = true
++        reg.register(fakeSocket('sock-a'), key, () => allowed)
++        expect(reg.getSocketIdForMethod(key)).toBe('sock-a')
++
++        allowed = false
++        expect(reg.getSocketIdForMethod(key)).toBeNull()
++        // The registration itself is untouched -- this is the distinction
++        // hasMethod exists to express.
++        expect(reg.hasMethod(key)).toBe(true)
++    })
++
++    it('scopes keys so a session and a machine sharing an id do not collide', () => {
++        const reg = new RpcRegistry()
++        const asSession = rpcKey('session', 'same-id', SPAWN)
++        const asMachine = rpcKey('machine', 'same-id', SPAWN)
++        reg.register(fakeSocket('sock-session'), asSession, () => true)
++        reg.register(fakeSocket('sock-machine'), asMachine, () => true)
++        expect(reg.getSocketIdForMethod(asSession)).toBe('sock-session')
++        expect(reg.getSocketIdForMethod(asMachine)).toBe('sock-machine')
++    })
++
++    it('releases a socket\'s methods on unregisterAll', () => {
++        const reg = new RpcRegistry()
++        const key = rpcKey('machine', 'machine-1', SPAWN)
+         const a = fakeSocket('sock-a')
+-        expect(reg.register(a, 'm')).toBe(true)
+-        expect(reg.register(a, 'm')).toBe(true)
+-        expect(reg.getSocketIdForMethod('m')).toBe('sock-a')
++        reg.register(a, key, () => true)
++        reg.unregisterAll(a)
++        expect(reg.hasMethod(key)).toBe(false)
++
++        reg.register(fakeSocket('sock-b'), key, () => true)
++        expect(reg.getSocketIdForMethod(key)).toBe('sock-b')
+     })
+ })
+diff --git a/hub/src/store/messages.ts b/hub/src/store/messages.ts
+index e59b4190e..abe07ab79 100644
+--- a/hub/src/store/messages.ts
++++ b/hub/src/store/messages.ts
+@@ -2336,3 +2336,23 @@ export function ensureMessageDeliveryStateColumn(db: Database): void {
+         db.exec("ALTER TABLE messages ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
+     }
+ }
++
++/**
++ * Same defence for joined_turn. Fleet DBs reached user_version 44 under the
++ * #2967 layer's numbering, so upstream's version-gated 42->43 ADD COLUMN is
++ * skipped forever and those DBs would never get the column -- every message
++ * insert names joined_turn, so it is not optional. Idempotent, and a no-op
++ * once the renumber lands.
++ *
++ * Left behind by an earlier absorb: store/index.ts already called AND imported
++ * this, with a comment explaining why it is needed, but the function existed
++ * in neither parent, so the hub did not compile. Writing it is the repair;
++ * deleting the call would have left live fleet DBs without the column.
++ */
++export function ensureJoinedTurnColumn(db: Database): void {
++    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
++    if (cols.length === 0) return
++    if (!cols.some((col) => col.name === 'joined_turn')) {
++        db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
++    }
++}
+diff --git a/hub/src/sync/fleetUpgrade.test.ts b/hub/src/sync/fleetUpgrade.test.ts
+index 95a0e64eb..84117b04d 100644
+--- a/hub/src/sync/fleetUpgrade.test.ts
++++ b/hub/src/sync/fleetUpgrade.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it, mock } from 'bun:test'
+ import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import { Store } from '../store'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { TransientArtifactBuildError } from '../upgrade/cliArtifact'
+ import {
+     resetFleetUpgradePolicyForTests,
+@@ -14,7 +14,8 @@ import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        () => true,
+     )
+ }
+ 
+diff --git a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
+index 73d161249..8e7c0fbd6 100644
+--- a/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
++++ b/hub/src/sync/fleetUpgradeSchedule.engine.test.ts
+@@ -5,7 +5,7 @@
+ import { describe, expect, it, beforeEach, afterEach, mock } from 'bun:test'
+ import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import { Store } from '../store'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { SyncEngine } from './syncEngine'
+ import type { HubUpgradeOffer } from '@hapi/protocol/upgradeChannel'
+ import {
+@@ -29,7 +29,8 @@ import { join } from 'node:path'
+ function registerLiveSelfUpgrade(registry: RpcRegistry, machineId: string): void {
+     registry.register(
+         { id: `sock-${machineId}` } as never,
+-        `${machineId}:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++        rpcKey('machine', machineId, MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++        () => true,
+     )
+ }
+ 
+diff --git a/hub/src/sync/machineCache.liveCapabilities.test.ts b/hub/src/sync/machineCache.liveCapabilities.test.ts
+index 521baaa4d..5fba8a80e 100644
+--- a/hub/src/sync/machineCache.liveCapabilities.test.ts
++++ b/hub/src/sync/machineCache.liveCapabilities.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from 'bun:test'
+ import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+ import type { Machine } from '@hapi/protocol/types'
+-import { RpcRegistry } from '../socket/rpcRegistry'
++import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
+ import { EventPublisher } from './eventPublisher'
+ import { MachineCache } from './machineCache'
+ import { Store } from '../store'
+@@ -31,7 +31,8 @@ describe('MachineCache live capabilities', () => {
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            `Teemo:${MACHINE_CAPABILITIES.CursorChatStoreStatus}`,
++            rpcKey('machine', 'Teemo', MACHINE_CAPABILITIES.CursorChatStoreStatus),
++            () => true,
+         )
+ 
+         const machine = cache.getMachine('Teemo') as Machine
+@@ -58,7 +59,8 @@ describe('MachineCache live capabilities', () => {
+ 
+         registry.register(
+             { id: 'sock-1' } as never,
+-            `cold:${MACHINE_CAPABILITIES.RunnerSelfUpgrade}`,
++            rpcKey('machine', 'cold', MACHINE_CAPABILITIES.RunnerSelfUpgrade),
++            () => true,
+         )
+ 
+         const refreshed = cache.refreshMachine('cold')
+diff --git a/hub/src/sync/provenanceDiagnostics.test.ts b/hub/src/sync/provenanceDiagnostics.test.ts
+index d4b14991c..40fa2f58d 100644
+--- a/hub/src/sync/provenanceDiagnostics.test.ts
++++ b/hub/src/sync/provenanceDiagnostics.test.ts
+@@ -76,7 +76,7 @@ describe('buildProvenanceDiagnostics', () => {
+                 activeAt: 1,
+                 seq: 1,
+             }),
+-            hasLiveRpcHandler: (method) => method === `machine-1:${RPC_METHODS.SpawnHappySession}`,
++            hasLiveRpcHandler: (scope, targetId, method) => scope === 'machine' && targetId === 'machine-1' && method === RPC_METHODS.SpawnHappySession,
+             now: () => 100,
+         })
+ 
+@@ -90,7 +90,7 @@ describe('buildProvenanceDiagnostics', () => {
+             sessions: [makeSession()],
+             machines: [],
+             getStoredMachine: () => null,
+-            hasLiveRpcHandler: (method) => method === `session-1:${RPC_METHODS.KillSession}`,
++            hasLiveRpcHandler: (scope, targetId, method) => scope === 'session' && targetId === 'session-1' && method === RPC_METHODS.KillSession,
+             now: () => 100,
+         })
+ 
+diff --git a/hub/src/sync/provenanceDiagnostics.ts b/hub/src/sync/provenanceDiagnostics.ts
+index 57a6655ec..ee787b574 100644
+--- a/hub/src/sync/provenanceDiagnostics.ts
++++ b/hub/src/sync/provenanceDiagnostics.ts
+@@ -14,12 +14,13 @@ import type {
+ import type { ProvenanceMessageScanOptions } from '@hapi/protocol/provenanceMessageAudit'
+ import type { Machine, Session } from './syncEngine'
+ import type { StoredMachine } from '../store/types'
++import type { RpcScope } from '../socket/rpcRegistry'
+ 
+ type BuildProvenanceDiagnosticsInput = {
+     sessions: Session[]
+     machines: Machine[]
+     getStoredMachine: (machineId: string) => StoredMachine | null
+-    hasLiveRpcHandler: (method: string) => boolean
++    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
+     unverifiedPeerMessages?: UnverifiedPeerMessageRow[]
+     messageScan?: ProvenanceMessageScanMeta | null
+     now?: () => number
+@@ -39,11 +40,11 @@ function numberOrNull(value: unknown): number | null {
+ 
+ function buildSessionRow(
+     session: Session,
+-    hasLiveRpcHandler: (method: string) => boolean
++    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
+ ): SessionProvenanceRow {
+     const meta = metadataRecord(session.metadata)
+     const lifecycleState = stringOrNull(meta?.lifecycleState)
+-    const hasKillSessionRpc = hasLiveRpcHandler(`${session.id}:${RPC_METHODS.KillSession}`)
++    const hasKillSessionRpc = hasLiveRpcHandler('session', session.id, RPC_METHODS.KillSession)
+     const issues: ProvenanceIssueCode[] = []
+ 
+     if (session.active && !hasKillSessionRpc) {
+@@ -69,9 +70,9 @@ function buildSessionRow(
+ function buildMachineRow(
+     machine: Machine,
+     stored: StoredMachine | null,
+-    hasLiveRpcHandler: (method: string) => boolean
++    hasLiveRpcHandler: (scope: RpcScope, targetId: string, method: string) => boolean
+ ): MachineProvenanceRow {
+-    const hasSpawnRpc = hasLiveRpcHandler(`${machine.id}:${RPC_METHODS.SpawnHappySession}`)
++    const hasSpawnRpc = hasLiveRpcHandler('machine', machine.id, RPC_METHODS.SpawnHappySession)
+     const hasRunnerProof = Boolean(stored?.runnerProofHash)
+     const capabilitySkew = isMachineCapabilitySkewed(machine.metadata?.capabilities)
+     const cliBinaryStale = cliBinaryUpdatedOnDisk(machine.metadata)
+diff --git a/shared/src/slashCommands.ts b/shared/src/slashCommands.ts
+index c90d64eb1..fa9934312 100644
+--- a/shared/src/slashCommands.ts
++++ b/shared/src/slashCommands.ts
+@@ -104,6 +104,12 @@ export const BUILTIN_SLASH_COMMANDS = {
+         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
+         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
+     ],
++    // Fork-only flavor, absent from main's AGENT_FLAVORS. This absorb brought
++    // main's `satisfies Record<AgentFlavor, ...>`, which our side did not have,
++    // and that is what surfaced the missing key. Empty is not a placeholder: it
++    // is the exact prior behaviour, since getBuiltinSlashCommands fell through
++    // to `?? []` while the key was absent.
++    museai: [],
+ } as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
+ 
+ // metadata.flavor is a free-form string, so an unknown agent can reach this.
+diff --git a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx b/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
+index 444f6c4fa..9d2c3dc05 100644
+--- a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
++++ b/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
+@@ -371,6 +371,7 @@ function renderThread(initial: Partial<ThreadProps> = {}) {
+                     session={{ metadata: {} } as Session}
+                     sessionId="window-paging-session"
+                     metadata={null}
++                    tailRevision={0}
+                     disabled={false}
+                     onRefresh={vi.fn()}
+                     isSyncingTail={false}
+diff --git a/web/src/components/SessionChat.branch-gating.test.tsx b/web/src/components/SessionChat.branch-gating.test.tsx
+index c0edafa95..de1adbcbe 100644
+--- a/web/src/components/SessionChat.branch-gating.test.tsx
++++ b/web/src/components/SessionChat.branch-gating.test.tsx
+@@ -78,7 +78,7 @@ function shell(session: Session): ReactNode {
+             <AppContextProvider value={{ api, token: 'test', baseUrl: '' }}>
+                 <I18nProvider>
+                     <ToastProvider>
+-                        <SessionChat
++                        <SessionChat sendSettlement={null}
+                         api={api}
+                         session={session}
+                         messages={[]}
+diff --git a/web/src/components/SessionChat.codex-question.test.tsx b/web/src/components/SessionChat.codex-question.test.tsx
+index 175809575..181178cef 100644
+--- a/web/src/components/SessionChat.codex-question.test.tsx
++++ b/web/src/components/SessionChat.codex-question.test.tsx
+@@ -92,7 +92,7 @@ function setup(fromCache = false) {
+     const queryClient = createQueryClient()
+     const app = () => <QueryClientProvider client={queryClient}><I18nProvider><App /></I18nProvider></QueryClientProvider>
+     const renderChat = (agentState: Session['agentState'], pendingRequestId?: string) => (
+-        <SessionChat
++        <SessionChat sendSettlement={null}
+             api={shell.api as unknown as ApiClient}
+             session={{ id: 'session-1', active: true, agentState } as Session}
+             messages={messages}
+diff --git a/web/src/components/SessionChat.config-visibility.test.tsx b/web/src/components/SessionChat.config-visibility.test.tsx
+new file mode 100644
+index 000000000..c97d1c4e6
+--- /dev/null
++++ b/web/src/components/SessionChat.config-visibility.test.tsx
+@@ -0,0 +1,188 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { cleanup, render } from '@testing-library/react'
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
++import type { ReactNode } from 'react'
++import type { ApiClient } from '@/api/client'
++import type { Session } from '@/types/api'
++import { I18nProvider } from '@/lib/i18n-context'
++import { ToastProvider } from '@/lib/toast-context'
++import { SessionChat } from './SessionChat'
++
++type ComposerProps = {
++    onModelChange?: unknown
++    onEffortChange?: unknown
++    onModelReasoningEffortChange?: unknown
++}
++
++const state = vi.hoisted(() => ({ captured: null as ComposerProps | null }))
++
++vi.mock('@tanstack/react-router', async (importOriginal) => ({
++    ...(await importOriginal<Record<string, unknown>>()),
++    useNavigate: () => async () => {}
++}))
++
++vi.mock('@/components/AssistantChat/HappyComposer', () => ({
++    HappyComposer: (props: ComposerProps) => {
++        state.captured = props
++        return null
++    }
++}))
++
++class ResizeObserverStub {
++    observe() {}
++    unobserve() {}
++    disconnect() {}
++}
++if (typeof globalThis.ResizeObserver === 'undefined') {
++    ;(globalThis as Record<string, unknown>).ResizeObserver = ResizeObserverStub
++}
++if (typeof Element.prototype.scrollTo !== 'function') {
++    Element.prototype.scrollTo = function scrollTo() {}
++}
++
++const ok = (extra: Record<string, unknown> = {}) => ({ success: true, ...extra })
++
++const api = {
++    getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
++    getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
++    getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getMachineAgyModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getMachineClaudeModels: vi.fn(async () => ok({ availableModels: [] })),
++    getSessionOpencodeModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getSessionOpencodeReasoningEffortOptions: vi.fn(async () => ok({ options: [], currentValue: null })),
++    getSessionGrokModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getSessionGrokReasoningEffortOptions: vi.fn(async () => ok({ options: [], currentValue: null })),
++    getSessionCopilotModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getSessionCopilotReasoningEffortOptions: vi.fn(async () => ok({ options: [], currentValue: null })),
++    getSessionKimiModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getSessionKimiReasoningEffortOptions: vi.fn(async () => ok({ options: [], currentValue: null })),
++    getSessionDshModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    getMachineDshModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    callPiEndpoint: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),
++    fetchTranscriptionProviders: vi.fn(async () => [])
++} as unknown as ApiClient
++
++function makeSession(flavor: string | null, local: boolean, shared = false): Session {
++    return {
++        id: 'ses-visibility',
++        active: true,
++        thinking: false,
++        activeTurnStartedAt: null,
++        metadata: {
++            flavor,
++            capabilities: shared ? { concurrentClients: true } : undefined
++        },
++        agentState: { controlledByUser: local, requests: {}, completedRequests: {} }
++    } as unknown as Session
++}
++
++function shell(session: Session): ReactNode {
++    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
++    return (
++        <QueryClientProvider client={queryClient}>
++            <I18nProvider>
++                <ToastProvider>
++                    <SessionChat sendSettlement={null}
++                        api={api}
++                        session={session}
++                        messages={[]}
++                        messagesWarning={null}
++                        hasMoreMessages={false}
++                        isSyncingTail={false}
++                        isCatchingUpFromCache={false}
++                        cachedTailFirstFrame={false}
++                        isLoadingMoreMessages={false}
++                        isSending={false}
++                        viewMode="tail"
++                        messagesVersion={0}
++                        historyVersion={0}
++                        tailRevision={0}
++                        onBack={() => {}}
++                        onRefresh={() => {}}
++                        onLoadMore={async () => 'terminal-stop' as never}
++                        onCancelLoadMore={() => {}}
++                        onSend={async () => false}
++                        onViewModeChange={() => {}}
++                        onJumpToTail={() => {}}
++                    />
++                </ToastProvider>
++            </I18nProvider>
++        </QueryClientProvider>
++    )
++}
++
++afterEach(() => {
++    cleanup()
++    state.captured = null
++})
++
++const FLAVORS = [
++    'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
++    'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
++] as const
++
++type Op = 'model' | 'effort' | 'modelReasoningEffort'
++const PROP: Record<Op, keyof ComposerProps> = {
++    model: 'onModelChange',
++    effort: 'onEffortChange',
++    modelReasoningEffort: 'onModelReasoningEffortChange'
++}
++
++// Visibility on HEAD with an active session and empty catalogs. `true` means
++// the composer receives a handler, so the control is offered.
++const HEAD_VISIBLE: Record<Op, Record<string, boolean>> = {
++    model: {
++        agy: true, claude: true, codex: true, dsh: true, copilot: true,
++        cursor: false, gemini: true, grok: true, kimi: true, opencode: true,
++        pi: true, unknown: true, null: true
++    },
++    effort: {
++        agy: false, claude: true, codex: true, dsh: true, copilot: false,
++        cursor: true, gemini: true, grok: false, kimi: false, opencode: true,
++        pi: true, unknown: true, null: true
++    },
++    modelReasoningEffort: {
++        agy: false, claude: false, codex: true, dsh: true, copilot: false,
++        cursor: false, gemini: false, grok: false, kimi: false, opencode: false,
++        pi: false, unknown: false, null: false
++    }
++}
++
++// Flavors that lose the control while a single local client drives the session.
++const HEAD_LOCAL_HIDDEN: Record<Op, ReadonlySet<string>> = {
++    model: new Set(['codex', 'cursor', 'grok', 'copilot', 'claude', 'kimi', 'opencode']),
++    effort: new Set(['agy', 'grok', 'copilot', 'kimi', 'claude']),
++    modelReasoningEffort: new Set(['codex', 'opencode', 'dsh'])
++}
++
++function isVisible(op: Op): boolean {
++    const handler = state.captured?.[PROP[op]]
++    return handler !== undefined && handler !== null
++}
++
++describe('SessionChat config control visibility', () => {
++    for (const op of ['model', 'effort', 'modelReasoningEffort'] as const) {
++        it(`pins ${op} visibility for every flavor and local state`, async () => {
++            for (const flavor of FLAVORS) {
++                const key = String(flavor)
++                for (const local of [false, true]) {
++                    render(shell(makeSession(flavor, local)))
++                    const want = HEAD_VISIBLE[op][key] && !(local && HEAD_LOCAL_HIDDEN[op].has(key))
++                    expect(isVisible(op), `${op} flavor=${key} local=${local}`).toBe(want)
++                    cleanup()
++                    state.captured = null
++                }
++            }
++        })
++
++        it(`keeps ${op} visible for a shared session even when controlledByUser is true`, async () => {
++            for (const flavor of FLAVORS) {
++                const key = String(flavor)
++                render(shell(makeSession(flavor, true, true)))
++                expect(isVisible(op), `${op} flavor=${key} shared`).toBe(HEAD_VISIBLE[op][key])
++                cleanup()
++                state.captured = null
++            }
++        })
++    }
++})
+diff --git a/web/src/components/SessionChat.model-effort-controls.test.tsx b/web/src/components/SessionChat.model-effort-controls.test.tsx
+new file mode 100644
+index 000000000..056880cb9
+--- /dev/null
++++ b/web/src/components/SessionChat.model-effort-controls.test.tsx
+@@ -0,0 +1,194 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { cleanup, render } from '@testing-library/react'
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
++import type { ReactNode } from 'react'
++import type { ApiClient } from '@/api/client'
++import type { Session } from '@/types/api'
++import { I18nProvider } from '@/lib/i18n-context'
++import { ToastProvider } from '@/lib/toast-context'
++import { SessionChat } from './SessionChat'
++
++vi.mock('@tanstack/react-router', async (importOriginal) => ({
++    ...(await importOriginal<Record<string, unknown>>()),
++    useNavigate: () => async () => {}
++}))
++
++// SessionChat hands these straight to HappyComposer, whose toolbar hides the
++// value buttons when their callbacks are absent. Capture the props so the test
++// asserts the wiring without the composer's catalog-dependent labels.
++const captured = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }))
++vi.mock('@/components/AssistantChat/HappyComposer', () => ({
++    HappyComposer: (props: Record<string, unknown>) => {
++        captured.props = props
++        return null
++    }
++}))
++
++vi.mock('@/hooks/queries/useClaudeModels', () => ({
++    useClaudeModels: () => ({ availableModels: [] })
++}))
++vi.mock('@/hooks/queries/useKimiModelsForSession', () => ({
++    useKimiModelsForSession: () => ({ availableModels: [] })
++}))
++vi.mock('@/hooks/queries/useKimiReasoningEffortOptions', () => ({
++    useKimiReasoningEffortOptions: () => []
++}))
++vi.mock('@/hooks/queries/useOpencodeModels', () => ({
++    useOpencodeModels: () => ({ availableModels: [], currentModelId: null, isLoading: false, error: null })
++}))
++vi.mock('@/hooks/queries/useOpencodeReasoningEffortOptions', () => ({
++    useOpencodeReasoningEffortOptions: () => ({ options: [], currentValue: null, isLoading: false, error: null })
++}))
++vi.mock('@/hooks/queries/usePiModels', () => ({
++    usePiModels: () => ({
++        availableModels: [{ provider: 'test', modelId: 'pi-model', name: 'Pi Model' }],
++        currentModelId: 'pi-model',
++        isLoading: false,
++        error: null
++    })
++}))
++
++class ResizeObserverStub {
++    observe() {}
++    unobserve() {}
++    disconnect() {}
++}
++if (typeof globalThis.ResizeObserver === 'undefined') {
++    ;(globalThis as Record<string, unknown>).ResizeObserver = ResizeObserverStub
++}
++if (typeof Element.prototype.scrollTo !== 'function') {
++    Element.prototype.scrollTo = function scrollTo() {}
++}
++
++function makeSession(opts: { flavor: string; controlledByUser?: boolean; shared?: boolean; active?: boolean }): Session {
++    return {
++        id: 'ses-mc',
++        active: opts.active ?? true,
++        thinking: false,
++        activeTurnStartedAt: null,
++        metadata: {
++            path: '/tmp/project',
++            host: 'localhost',
++            flavor: opts.flavor,
++            ...(opts.shared ? { capabilities: { concurrentClients: true } } : {})
++        },
++        agentState: {
++            controlledByUser: opts.controlledByUser ?? false,
++            requests: {},
++            completedRequests: {}
++        }
++    } as unknown as Session
++}
++
++function renderChat(session: Session): void {
++    const api = {
++        forkConversation: vi.fn(),
++        rewindConversation: vi.fn(),
++        forkPreview: vi.fn(),
++        fetchTranscriptionProviders: vi.fn(async () => [])
++    } as unknown as ApiClient
++    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
++    const node = (
++        <QueryClientProvider client={queryClient}>
++            <I18nProvider>
++                <ToastProvider>
++                    <SessionChat sendSettlement={null}
++                        api={api}
++                        session={session}
++                        messages={[]}
++                        messagesWarning={null}
++                        hasMoreMessages={false}
++                        isSyncingTail={false}
++                        isCatchingUpFromCache={false}
++                        cachedTailFirstFrame={false}
++                        isLoadingMoreMessages={false}
++                        isSending={false}
++                        viewMode="tail"
++                        messagesVersion={0}
++                        historyVersion={0}
++                        tailRevision={0}
++                        onBack={() => {}}
++                        onRefresh={() => {}}
++                        onLoadMore={async () => 'terminal-stop' as never}
++                        onCancelLoadMore={() => {}}
++                        onSend={async () => false}
++                        onViewModeChange={() => {}}
++                        onJumpToTail={() => {}}
++                    />
++                </ToastProvider>
++            </I18nProvider>
++        </QueryClientProvider>
++    ) as ReactNode
++    render(node)
++}
++
++function capturedProps(): { onModelChange?: unknown; onEffortChange?: unknown; onModelReasoningEffortChange?: unknown; piModels?: unknown } {
++    return (captured.props ?? {}) as {
++        onModelChange?: unknown
++        onEffortChange?: unknown
++        onModelReasoningEffortChange?: unknown
++        piModels?: unknown
++    }
++}
++
++describe('SessionChat locally driven model and effort controls', () => {
++    afterEach(() => {
++        cleanup()
++        captured.props = null
++    })
++
++    it('hides the model and effort controls for a locally driven Claude session', () => {
++        renderChat(makeSession({ flavor: 'claude', controlledByUser: true }))
++        const props = capturedProps()
++        expect(props.onModelChange).toBeUndefined()
++        expect(props.onEffortChange).toBeUndefined()
++    })
++
++    it('hides the model control for a locally driven Kimi session', () => {
++        renderChat(makeSession({ flavor: 'kimi', controlledByUser: true }))
++        expect(capturedProps().onModelChange).toBeUndefined()
++    })
++
++    it('hides the model control for a locally driven OpenCode session', () => {
++        renderChat(makeSession({ flavor: 'opencode', controlledByUser: true }))
++        expect(capturedProps().onModelChange).toBeUndefined()
++    })
++
++    it('still shows the model and effort controls when the session is not locally driven', () => {
++        renderChat(makeSession({ flavor: 'claude', controlledByUser: false }))
++        const props = capturedProps()
++        expect(props.onModelChange).toBeTypeOf('function')
++        expect(props.onEffortChange).toBeTypeOf('function')
++    })
++
++    it('still shows the model and effort controls when concurrent clients are enabled', () => {
++        renderChat(makeSession({ flavor: 'claude', controlledByUser: true, shared: true }))
++        const props = capturedProps()
++        expect(props.onModelChange).toBeTypeOf('function')
++        expect(props.onEffortChange).toBeTypeOf('function')
++    })
++
++    it('still shows the Pi model control for a locally driven session', () => {
++        renderChat(makeSession({ flavor: 'pi', controlledByUser: true }))
++        const props = capturedProps()
++        expect(props.onModelChange).toBeTypeOf('function')
++        expect(props.piModels).toBeDefined()
++    })
++
++    it('keeps the model and effort controls for an inactive Claude session', () => {
++        renderChat(makeSession({ flavor: 'claude', controlledByUser: true, active: false }))
++        const props = capturedProps()
++        expect(props.onModelChange).toBeTypeOf('function')
++        expect(props.onEffortChange).toBeTypeOf('function')
++    })
++
++    it('keeps the model control for an inactive Kimi session', () => {
++        renderChat(makeSession({ flavor: 'kimi', controlledByUser: true, active: false }))
++        expect(capturedProps().onModelChange).toBeTypeOf('function')
++    })
++
++    it('keeps the model control for an inactive OpenCode session', () => {
++        renderChat(makeSession({ flavor: 'opencode', controlledByUser: true, active: false }))
++        expect(capturedProps().onModelChange).toBeTypeOf('function')
++    })
++})
+diff --git a/web/src/components/SessionChat.shortcuts.test.tsx b/web/src/components/SessionChat.shortcuts.test.tsx
+index 72b94bcd9..4f4dcb5b9 100644
+--- a/web/src/components/SessionChat.shortcuts.test.tsx
++++ b/web/src/components/SessionChat.shortcuts.test.tsx
+@@ -48,7 +48,7 @@ it('cycles DSH reasoning effort from the value applied to the session', async ()
+             id: 'dsh-session', active: true, thinking: false, modelReasoningEffort: effort,
+             metadata: { flavor: 'dsh', path: '/work', host: 'test' },
+         } as Session
+-        return <SessionChat
++        return <SessionChat sendSettlement={null}
+             {...cachedTailFirstFrameProps}
+             api={api}
+             session={session}
+@@ -127,7 +127,7 @@ it.each([false, true])('focuses a refreshed question and preserves its draft whe
+     const loadMessageContext = vi.fn(async () => false)
+     const chat = (requestId?: string, current = session, checkingSession = false) => (
+         <QueryClientProvider client={client}>
+-            <I18nProvider><ToastProvider><SessionChat
++            <I18nProvider><ToastProvider><SessionChat sendSettlement={null}
+                 {...cachedTailFirstFrameProps}
+                 api={api} session={current} checkingSession={checkingSession}
+                 messages={messages} messagesWarning={null} hasMoreMessages={false}
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 3f246a5c0..7d32533a7 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -8,7 +8,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+ import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
+ import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
+ import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
+-import { ApiError, type ApiClient } from '@/api/client'
++import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
+ import type {
+     AgyModelSummary,
+     AttachmentMetadata,
+diff --git a/web/src/components/SessionFilesPanel.tsx b/web/src/components/SessionFilesPanel.tsx
+new file mode 100644
+index 000000000..faf00ffbd
+--- /dev/null
++++ b/web/src/components/SessionFilesPanel.tsx
+@@ -0,0 +1,54 @@
++import { createContext, useContext, useEffect, useState } from 'react'
++
++/**
++ * Viewport width at which the session files/file routes open as a resizable
++ * third column next to the chat instead of replacing it. Below this the
++ * sessions sidebar + chat + files panel cannot all fit comfortably, so the
++ * files routes keep their full-pane behavior.
++ */
++export const SESSION_FILES_PANEL_QUERY = '(min-width: 1200px)'
++
++export const SESSION_FILES_PANEL_RESIZE = {
++    storageKey: 'hapi-files-panel-width',
++    minWidth: 320,
++    maxWidth: 900,
++    defaultWidth: 480,
++    side: 'right',
++} as const
++
++export function useSessionFilesPanelAvailable(): boolean {
++    const [matches, setMatches] = useState(() => (
++        typeof window !== 'undefined'
++        && typeof window.matchMedia === 'function'
++        && window.matchMedia(SESSION_FILES_PANEL_QUERY).matches
++    ))
++
++    useEffect(() => {
++        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
++            return
++        }
++        const mql = window.matchMedia(SESSION_FILES_PANEL_QUERY)
++        const update = () => setMatches(mql.matches)
++        update()
++        mql.addEventListener('change', update)
++        return () => mql.removeEventListener('change', update)
++    }, [])
++
++    return matches
++}
++
++type SessionFilesPanelState = {
++    /** Files panel is open beside the chat (consumed by the chat header toggle). */
++    open: boolean
++    /** Content is rendered inside the side panel rather than as a full pane. */
++    inPanel: boolean
++    close: () => void
++}
++
++const SessionFilesPanelContext = createContext<SessionFilesPanelState | null>(null)
++
++export const SessionFilesPanelProvider = SessionFilesPanelContext.Provider
++
++export function useSessionFilesPanel(): SessionFilesPanelState | null {
++    return useContext(SessionFilesPanelContext)
++}
+diff --git a/web/src/components/SessionStatusPanel.test.tsx b/web/src/components/SessionStatusPanel.test.tsx
+new file mode 100644
+index 000000000..4e842abe0
+--- /dev/null
++++ b/web/src/components/SessionStatusPanel.test.tsx
+@@ -0,0 +1,45 @@
++import { act, cleanup, render, screen } from '@testing-library/react'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type { SessionStatusSubagent } from '@/chat/sessionStatus'
++import { SessionStatusPanel } from './SessionStatusPanel'
++
++vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
++
++afterEach(() => { cleanup(); vi.useRealTimers() })
++
++function panel(subagent: Partial<SessionStatusSubagent>) {
++    return render(<SessionStatusPanel data={{ goal: null, tasks: [], terminals: [], undiscoveredTerminalCount: 0, possibleTerminalCommands: [], subagents: [{
++        id: 'child', title: 'Recovered agent', detail: null, state: 'running', startedAt: null, endedAt: null, ...subagent
++    }] }} />)
++}
++
++describe('SessionStatusPanel elapsed time', () => {
++    it.each([
++        { state: 'running' as const, startedAt: null, endedAt: null },
++        { state: 'error' as const, startedAt: 1_000, endedAt: null }
++    ])('omits unknown duration without a ticking timer: %j', subagent => {
++        vi.useFakeTimers(); vi.setSystemTime(60_000)
++        panel(subagent)
++        expect(screen.getByText(`session.status.subagent.${subagent.state}`, { exact: true })).toBeTruthy()
++        expect(vi.getTimerCount()).toBe(0)
++    })
++
++    it('keeps a known failed duration fixed', () => {
++        vi.useFakeTimers(); vi.setSystemTime(60_000)
++        panel({ state: 'error', startedAt: 1_000, endedAt: 2_000 })
++        const status = screen.getByText(/session.status.subagent.error · /)
++        const before = status.textContent
++        act(() => { vi.advanceTimersByTime(60_000) })
++        expect(status.textContent).toBe(before)
++        expect(vi.getTimerCount()).toBe(0)
++    })
++
++    it('continues updating a known active duration', () => {
++        vi.useFakeTimers(); vi.setSystemTime(60_000)
++        panel({ startedAt: 1_000 })
++        const status = screen.getByText(/session.status.subagent.running · /)
++        const before = status.textContent
++        act(() => { vi.advanceTimersByTime(1_000) })
++        expect(status.textContent).not.toBe(before)
++    })
++})
+diff --git a/web/src/components/ToolCard/codexPatch.test.tsx b/web/src/components/ToolCard/codexPatch.test.tsx
+new file mode 100644
+index 000000000..44bcd27d7
+--- /dev/null
++++ b/web/src/components/ToolCard/codexPatch.test.tsx
+@@ -0,0 +1,61 @@
++import { fireEvent, render, screen, within } from '@testing-library/react'
++import { describe, expect, it } from 'vitest'
++import type { ApiClient } from '@/api/client'
++import type { ToolCallBlock } from '@/chat/types'
++import { ToolCard } from '@/components/ToolCard/ToolCard'
++import { I18nProvider } from '@/lib/i18n-context'
++
++const diff = '@@ -1 +1 @@\n-const retries = 2;\n+const retries = 3;\n'
++const path = '/workspace/client/retry.ts'
++
++function renderPatch(changes: unknown) {
++    const block: ToolCallBlock = {
++        kind: 'tool-call', id: 'patch', localId: null, createdAt: 1, children: [],
++        tool: {
++            name: 'CodexPatch', id: 'patch', input: { changes }, state: 'completed',
++            createdAt: 1, startedAt: 1, completedAt: 2, execStartedAt: null, execCompletedAt: null, description: null,
++        },
++    }
++    return render(
++        <I18nProvider><ToolCard api={{} as ApiClient} sessionId="session" metadata={null}
++            terminalToolDisplayMode="detailed" disabled={false} onDone={() => {}} block={block} /></I18nProvider>
++    )
++}
++
++describe('CodexPatch', () => {
++    it.each([
++        { [path]: { type: 'update', unified_diff: diff } },
++        [{ path, kind: { type: 'update', move_path: null }, diff }],
++    ])('shows one attributed hunk inline and in details', (changes) => {
++        renderPatch(changes)
++        const check = (view: Pick<typeof screen, 'getByText'>) => {
++            const file = within(view.getByText(path).parentElement!)
++            expect(file.getByText('-const retries = 2;').className).toContain('--app-diff-removed-bg')
++            expect(file.getByText('+const retries = 3;').className).toContain('--app-diff-added-bg')
++        }
++        check(screen)
++        fireEvent.click(screen.getByRole('button', { name: /Apply changes/ }))
++        check(within(screen.getByRole('dialog')))
++    })
++
++    it('keeps files with the same basename separate and leaves opaque changes as paths', () => {
++        renderPatch({
++            'a/index.ts': { type: 'update', unified_diff: diff },
++            'b/index.ts': { type: 'update', unified_diff: '@@ -7 +7 @@\n--- marker\n+++ marker' },
++            'c/index.ts': { kind: { type: 'add' }, diff: 'literal content' },
++        })
++        const other = within(screen.getByText('b/index.ts').parentElement!)
++        expect(other.queryByText('-const retries = 2;')).toBeNull()
++        expect(other.getByText('--- marker').className).toContain('--app-diff-removed-bg')
++        expect(other.getByText('+++ marker').className).toContain('--app-diff-added-bg')
++        expect(screen.getByText('c/index.ts').parentElement!.textContent).toBe('c/index.ts')
++    })
++
++    it('opens path-only details when no diff was supplied', () => {
++        renderPatch({ [path]: { type: 'update' } })
++        fireEvent.click(screen.getByRole('button', { name: /Apply changes/ }))
++        const dialog = screen.getByRole('dialog')
++        expect(within(dialog).getByText(path)).toBeInTheDocument()
++        expect(dialog.querySelector('pre')).toBeNull()
++    })
++})
+diff --git a/web/src/components/ToolCard/codexPatch.ts b/web/src/components/ToolCard/codexPatch.ts
+new file mode 100644
+index 000000000..d9dd6bc1a
+--- /dev/null
++++ b/web/src/components/ToolCard/codexPatch.ts
+@@ -0,0 +1,22 @@
++import { isObject } from '@hapi/protocol'
++
++function patchDiff(change: unknown): string | null {
++    if (!isObject(change)) return null
++    // Legacy patch events carry unified_diff. App-server "diff" is a hunk
++    // for updates, but the literal file contents for additions and deletions.
++    const kind = isObject(change.kind) ? change.kind.type : change.type
++    if (kind !== 'update') return null
++    const diff = change.unified_diff ?? change.diff
++    return typeof diff === 'string' && diff.trim() ? diff : null
++}
++
++export function codexPatchFiles(input: unknown): { path: string; diff: string | null }[] {
++    if (!isObject(input) || !isObject(input.changes)) return []
++    if (Array.isArray(input.changes)) {
++        return input.changes.flatMap(change =>
++            isObject(change) && typeof change.path === 'string' && change.path
++                ? [{ path: change.path, diff: patchDiff(change) }]
++                : [])
++    }
++    return Object.entries(input.changes).map(([path, change]) => ({ path, diff: patchDiff(change) }))
++}
+diff --git a/web/src/components/assistant-ui/markdown-emphasis.test.tsx b/web/src/components/assistant-ui/markdown-emphasis.test.tsx
+new file mode 100644
+index 000000000..942b2ba26
+--- /dev/null
++++ b/web/src/components/assistant-ui/markdown-emphasis.test.tsx
+@@ -0,0 +1,33 @@
++// Regression for tiann/hapi#1697: on Android system fonts, weight 600 can
++// render identical to 400, so emphasis must use 700 and headings must not
++// fall back to body size.
++import { describe, expect, it } from 'vitest'
++import { render } from '@testing-library/react'
++import React from 'react'
++import { defaultComponents } from '@/components/assistant-ui/markdown-text'
++
++const components = defaultComponents as Record<string, React.ComponentType<{ children?: React.ReactNode }>>
++
++describe('markdown emphasis', () => {
++    for (const tag of ['strong', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
++        it(`${tag} renders bold (700), not semibold`, () => {
++            const Component = components[tag]
++            const { container } = render(<Component>x</Component>)
++            const className = container.firstElementChild?.className ?? ''
++            expect(className).toContain('font-bold')
++            expect(className).not.toContain('font-semibold')
++        })
++    }
++
++    it('h1-h6 are sized above body text in descending order', () => {
++        let previous = Infinity
++        for (const tag of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
++            const Component = components[tag]
++            const { container } = render(<Component>x</Component>)
++            const size = Number(container.firstElementChild?.className.match(/text-\[([\d.]+)em\]/)?.[1])
++            expect(size, tag).toBeGreaterThan(1)
++            expect(size, tag).toBeLessThan(previous)
++            previous = size
++        }
++    })
++})
+diff --git a/web/src/hooks/useChatShortcuts.ts b/web/src/hooks/useChatShortcuts.ts
+new file mode 100644
+index 000000000..2322d9563
+--- /dev/null
++++ b/web/src/hooks/useChatShortcuts.ts
+@@ -0,0 +1,44 @@
++import { useSyncExternalStore } from 'react'
++import { CHAT_SHORTCUTS_STORAGE_KEY, DEFAULT_CHAT_SHORTCUTS, parseChatShortcuts, type ChatShortcuts } from '@/lib/chatShortcuts'
++
++const CHANGE_EVENT = 'hapi-chat-shortcuts-change'
++let snapshot = { raw: null as string | null, shortcuts: DEFAULT_CHAT_SHORTCUTS as ChatShortcuts }
++let unsaved: ChatShortcuts | null = null
++
++function getSnapshot(): ChatShortcuts {
++    if (unsaved) return unsaved
++    try {
++        const raw = localStorage.getItem(CHAT_SHORTCUTS_STORAGE_KEY)
++        if (raw !== snapshot.raw) snapshot = { raw, shortcuts: parseChatShortcuts(raw) }
++    } catch {
++        return DEFAULT_CHAT_SHORTCUTS
++    }
++    return snapshot.shortcuts
++}
++
++function subscribe(onChange: () => void): () => void {
++    const onStorage = (event: StorageEvent) => {
++        if (event.key === CHAT_SHORTCUTS_STORAGE_KEY || event.key === null) onChange()
++    }
++    window.addEventListener(CHANGE_EVENT, onChange)
++    window.addEventListener('storage', onStorage)
++    return () => {
++        window.removeEventListener(CHANGE_EVENT, onChange)
++        window.removeEventListener('storage', onStorage)
++    }
++}
++
++export function setChatShortcuts(shortcuts: ChatShortcuts): void {
++    try {
++        if (shortcuts === DEFAULT_CHAT_SHORTCUTS) localStorage.removeItem(CHAT_SHORTCUTS_STORAGE_KEY)
++        else localStorage.setItem(CHAT_SHORTCUTS_STORAGE_KEY, JSON.stringify(shortcuts))
++        unsaved = null
++    } catch {
++        unsaved = shortcuts
++    }
++    window.dispatchEvent(new Event(CHANGE_EVENT))
++}
++
++export function useChatShortcuts(): ChatShortcuts {
++    return useSyncExternalStore(subscribe, getSnapshot, () => DEFAULT_CHAT_SHORTCUTS)
++}
+diff --git a/web/src/lib/sessionGroups.test.ts b/web/src/lib/sessionGroups.test.ts
+new file mode 100644
+index 000000000..d938b3040
+--- /dev/null
++++ b/web/src/lib/sessionGroups.test.ts
+@@ -0,0 +1,121 @@
++import { describe, expect, it } from 'vitest'
++import type { SessionSummary } from '@/types/api'
++import { layoutSessionGroups, summarizeGroupMembers } from './sessionGroups'
++
++function makeSession(id: string, overrides: Partial<SessionSummary> & { groupLeaderId?: string } = {}): SessionSummary {
++    const { groupLeaderId, ...rest } = overrides
++    return {
++        id,
++        active: false,
++        thinking: false,
++        activeAt: 0,
++        updatedAt: 0,
++        createdAt: 0,
++        pinned: false,
++        globalPinned: false,
++        metadata: { path: '/repo', groupLeaderId },
++        backgroundTaskCount: 0,
++        pendingRequestsCount: 0,
++        attachedJob: null,
++        attachedJobUpdatedAt: 0,
++        ...rest,
++    } as SessionSummary
++}
++
++const ids = (sessions: SessionSummary[] | undefined) => sessions?.map(session => session.id)
++
++describe('layoutSessionGroups', () => {
++    it('nests members under their leader and leaves other sessions at the top level', () => {
++        const sessions = [
++            makeSession('leader'),
++            makeSession('m1', { groupLeaderId: 'leader' }),
++            makeSession('solo'),
++            makeSession('m2', { groupLeaderId: 'leader' }),
++        ]
++
++        const layout = layoutSessionGroups(sessions, sessions)
++
++        expect(ids(layout.topLevel)).toEqual(['leader', 'solo'])
++        expect(ids(layout.membersByLeader.get('leader'))).toEqual(['m1', 'm2'])
++        expect(layout.leaderIdByMember.get('m2')).toBe('leader')
++    })
++
++    it('nests a member that lives in another directory or machine', () => {
++        const sessions = [
++            makeSession('leader'),
++            makeSession('m1', { metadata: { path: '/elsewhere', machineId: 'other', groupLeaderId: 'leader' } }),
++        ]
++
++        expect(ids(layoutSessionGroups(sessions, sessions).topLevel)).toEqual(['leader'])
++    })
++
++    it('keeps a member as an ordinary row when its leader is not in the list', () => {
++        const sessions = [makeSession('m1', { groupLeaderId: 'deleted' })]
++
++        const layout = layoutSessionGroups(sessions, sessions)
++
++        expect(ids(layout.topLevel)).toEqual(['m1'])
++        expect(layout.membersByLeader.size).toBe(0)
++    })
++
++    it('brings back a filtered-out leader as the container of a matching member', () => {
++        const leader = makeSession('leader')
++        const member = makeSession('m1', { groupLeaderId: 'leader' })
++        const solo = makeSession('solo')
++
++        const layout = layoutSessionGroups([leader, member, solo], [member])
++
++        expect(ids(layout.topLevel)).toEqual(['leader'])
++        expect(ids(layout.membersByLeader.get('leader'))).toEqual(['m1'])
++    })
++
++    it('shows only the members that passed the filter', () => {
++        const leader = makeSession('leader')
++        const m1 = makeSession('m1', { groupLeaderId: 'leader' })
++        const m2 = makeSession('m2', { groupLeaderId: 'leader' })
++
++        const layout = layoutSessionGroups([leader, m1, m2], [leader, m2])
++
++        expect(ids(layout.membersByLeader.get('leader'))).toEqual(['m2'])
++    })
++
++    it('leaves a globally pinned member in the pinned section', () => {
++        const sessions = [makeSession('leader'), makeSession('m1', { groupLeaderId: 'leader', globalPinned: true })]
++
++        const layout = layoutSessionGroups(sessions, sessions)
++
++        expect(ids(layout.topLevel)).toEqual(['leader', 'm1'])
++        expect(layout.membersByLeader.size).toBe(0)
++    })
++
++    it('does not nest under a session that is itself a member', () => {
++        const sessions = [
++            makeSession('leader'),
++            makeSession('m1', { groupLeaderId: 'leader' }),
++            makeSession('stray', { groupLeaderId: 'm1' }),
++        ]
++
++        const layout = layoutSessionGroups(sessions, sessions)
++
++        expect(ids(layout.topLevel)).toEqual(['leader', 'stray'])
++        expect(ids(layout.membersByLeader.get('leader'))).toEqual(['m1'])
++    })
++})
++
++describe('summarizeGroupMembers', () => {
++    it('counts members waiting on the operator, working, and unread', () => {
++        const members = [
++            makeSession('waiting', { active: true, pendingRequestsCount: 1, thinking: true }),
++            makeSession('working', { active: true, thinking: true }),
++            // Between turns with open tool calls.
++            makeSession('tools', { active: true, derivedToolWork: true }),
++            makeSession('unread'),
++            makeSession('quiet'),
++            // Requests left on a stopped session cannot be answered.
++            makeSession('stopped', { pendingRequestsCount: 2 }),
++        ]
++
++        expect(summarizeGroupMembers(members, session => session.id === 'unread' || session.id === 'waiting'))
++            .toEqual({ waiting: 1, working: 2, unread: 2 })
++    })
++})
+diff --git a/web/src/router.tsx b/web/src/router.tsx
+index c1a5cc980..b90c2ab48 100644
+--- a/web/src/router.tsx
++++ b/web/src/router.tsx
+@@ -1854,8 +1854,15 @@ function SessionPage() {
+     // Must stay above the `if (!session)` early return below: declaring it
+     // after that branch changes the hook count once session data resolves.
+     const handleLoadNewerMessages = useCallback(async (
+-        resolvePreserveMessageId?: () => string | null
++        // This absorb widened the prop to accept a plain id or null as well as
++        // a resolver. useMessages.loadNewer still takes a resolver only, so
++        // normalise here rather than narrowing the prop back and dropping the
++        // new call shapes on the floor.
++        preserveMessageId?: string | (() => string | null | undefined) | null
+     ): Promise<boolean> => {
++        const resolvePreserveMessageId = typeof preserveMessageId === 'function'
++            ? () => preserveMessageId() ?? null
++            : () => preserveMessageId ?? null
+         const outcome = await loadNewerMessages(resolvePreserveMessageId)
+         return outcome.kind !== 'stopped'
+     }, [loadNewerMessages])
+diff --git a/web/src/routes/settings/shortcuts.tsx b/web/src/routes/settings/shortcuts.tsx
+new file mode 100644
+index 000000000..4c39c6be8
+--- /dev/null
++++ b/web/src/routes/settings/shortcuts.tsx
+@@ -0,0 +1,103 @@
++import { useState, type KeyboardEvent } from 'react'
++import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
++import { setChatShortcuts, useChatShortcuts } from '@/hooks/useChatShortcuts'
++import {
++    CHAT_SHORTCUT_ACTIONS, DEFAULT_CHAT_SHORTCUTS, formatChatShortcut, getChatShortcut,
++    isAssignableChatShortcut, isChatShortcutEvent, isComposerOnlyChatShortcut, type ChatShortcutAction,
++} from '@/lib/chatShortcuts'
++import { useTranslation } from '@/lib/use-translation'
++
++const buttonClass = 'min-h-9 rounded-md border border-[var(--app-border)] px-2 py-1 text-sm hover:bg-[var(--app-subtle-bg)]'
++
++export default function SettingsShortcutsPage() {
++    const { t } = useTranslation()
++    const shortcuts = useChatShortcuts()
++    const [recording, setRecording] = useState<ChatShortcutAction | null>(null)
++    const [error, setError] = useState('')
++    const actionLabel = (action: ChatShortcutAction) => t(`settings.shortcuts.action.${action}`)
++
++    function stopRecording() {
++        setRecording(null)
++        setError('')
++    }
++
++    function recordShortcut(event: KeyboardEvent<HTMLButtonElement>, action: ChatShortcutAction) {
++        if (recording !== action || !isChatShortcutEvent(event.nativeEvent)) return
++        if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) return
++        event.preventDefault()
++        event.stopPropagation()
++        if (event.key === 'Escape') {
++            stopRecording()
++            return
++        }
++        if (['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) return
++
++        const shortcut = getChatShortcut(event)
++        if (!isAssignableChatShortcut(shortcut)) {
++            setError(t('settings.shortcuts.invalid'))
++            return
++        }
++        const conflict = CHAT_SHORTCUT_ACTIONS.find((other) => other !== action && shortcuts[other] === shortcut)
++        if (conflict) {
++            setError(t('settings.shortcuts.conflict', { action: actionLabel(conflict) }))
++            return
++        }
++        setChatShortcuts({ ...shortcuts, [action]: shortcut })
++        stopRecording()
++    }
++
++    return (
++        <SettingsPageContent>
++            <SettingsSection title={t('settings.chat.title')}>
++                {CHAT_SHORTCUT_ACTIONS.map((action) => {
++                    const shortcut = shortcuts[action]
++                    const active = recording === action
++                    const value = active ? t('settings.shortcuts.record') : shortcut ? formatChatShortcut(shortcut) : t('settings.shortcuts.unassigned')
++                    const effortDescription = action === 'effort' || action === 'effortDecrease' || action === 'effortIncrease'
++                        ? t(`settings.shortcuts.description.${action}`)
++                        : ''
++                    const scopeDescription = shortcut && isComposerOnlyChatShortcut(shortcut) ? t('settings.shortcuts.composerOnly') : ''
++                    return (
++                        <SettingsRow key={action} label={actionLabel(action)} description={[effortDescription, scopeDescription].filter(Boolean).join(' ')} trailing={(
++                            <div className="flex flex-wrap justify-end gap-1.5">
++                                <button
++                                    type="button"
++                                    className={`${buttonClass} ${active ? 'border-[var(--app-link)] text-[var(--app-link)]' : ''}`}
++                                    aria-label={`${actionLabel(action)} · ${value}`}
++                                    aria-pressed={active}
++                                    onClick={(event) => {
++                                        if (active) {
++                                            stopRecording()
++                                            return
++                                        }
++                                        event.currentTarget.focus()
++                                        setError('')
++                                        setRecording(action)
++                                    }}
++                                    onBlur={stopRecording}
++                                    onKeyDown={(event) => recordShortcut(event, action)}
++                                >
++                                    {shortcut && !active ? <kbd>{value}</kbd> : value}
++                                </button>
++                                <button
++                                    type="button"
++                                    className={`${buttonClass} disabled:opacity-40`}
++                                    aria-label={`${t('settings.shortcuts.clear')} · ${actionLabel(action)}`}
++                                    disabled={!shortcut}
++                                    onClick={() => setChatShortcuts({ ...shortcuts, [action]: null })}
++                                >
++                                    {t('settings.shortcuts.clear')}
++                                </button>
++                            </div>
++                        )}>
++                            {active && error ? <p role="alert" className="mt-1 text-xs text-[var(--app-danger)]">{error}</p> : null}
++                        </SettingsRow>
++                    )
++                })}
++            </SettingsSection>
++            <button type="button" className={buttonClass} onClick={() => setChatShortcuts(DEFAULT_CHAT_SHORTCUTS)}>
++                {t('settings.shortcuts.reset')}
++            </button>
++        </SettingsPageContent>
++    )
++}

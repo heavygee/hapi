@@ -97,6 +97,12 @@ describe('ApiClient error mapping', () => {
         expect(apiErrorMessage(error, 'fallback')).toBe('Path is not a Git repository: /tmp/nope')
     })
 
+    it('requests the online machine list without a cached fallback', async () => {
+        fetchMock.mockResolvedValueOnce(Response.json({ machines: [] }))
+        await new ApiClient('test-token').getMachines()
+        expect(fetchMock).toHaveBeenCalledWith('/api/machines', expect.objectContaining({ cache: 'no-store' }))
+    })
+
     it('passes an optional maxBytes bound to session file reads', async () => {
         fetchMock.mockResolvedValueOnce(
             new Response(JSON.stringify({ success: true, content: '' }), { status: 200 })
