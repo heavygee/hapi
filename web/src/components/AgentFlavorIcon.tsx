@@ -39,6 +39,24 @@ function PiLogo() {
     )
 }
 
+// Grok Bot (grokbot-t3-bridge) is an unofficial reverse-engineered bridge —
+// neither xAI's Grok (the existing `grok` flavor) nor Cursor's own branding
+// is ours to reuse here, so this is a plain geometric "bot" glyph distinct
+// from both.
+function GrokBotLogo() {
+    return (
+        <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="4" y="8" width="16" height="11" rx="3" />
+            <path d="M12 8V4" />
+            <circle cx="12" cy="3" r="1.1" fill="currentColor" stroke="none" />
+            <circle cx="8.5" cy="13" r="1.3" fill="currentColor" stroke="none" />
+            <circle cx="15.5" cy="13" r="1.3" fill="currentColor" stroke="none" />
+            <path d="M9 17h6" />
+            <path d="M2 11.5h2M20 11.5h2" />
+        </svg>
+    )
+}
+
 const UNKNOWN_FLAVOR_BADGE = {
     label: 'Un',
     colors: 'bg-[var(--app-secondary-bg)] text-[var(--app-hint)]',
@@ -100,6 +118,18 @@ export function AgentFlavorIcon({
                 className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
             >
                 <PiLogo />
+            </span>
+        )
+    }
+
+    if (normalized === 'grokbot') {
+        return (
+            <span
+                aria-hidden="true"
+                data-testid={dataTestId}
+                className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
+            >
+                <GrokBotLogo />
             </span>
         )
     }

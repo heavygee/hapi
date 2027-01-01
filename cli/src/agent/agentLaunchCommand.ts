@@ -14,6 +14,7 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     museai: 'museai-acp',
     gemini: 'gemini',
     grok: 'grok',
+    grokbot: 'grokbot-acp',
     kimi: 'kimi',
     opencode: 'opencode',
     pi: 'pi',
@@ -28,6 +29,7 @@ export function getAgentLaunchCommand(
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
     if (flavor === 'museai') return env.HAPI_MUSEAI_ACP_PATH?.trim() || DEFAULT_COMMANDS.museai
+    if (flavor === 'grokbot') return env.HAPI_GROKBOT_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.grokbot
     return DEFAULT_COMMANDS[flavor]
 }
 
