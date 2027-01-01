@@ -1439,6 +1439,20 @@ function SessionChatInner(props: SessionChatProps) {
             ? buildAgyComposerModelOptions(agyModelsState.availableModels)
             : undefined
     ), [agentFlavor, agyModelsState.availableModels])
+    // Restored 2026-12-31: the absorb dropped agy's effort catalog, so the
+    // effort control was offered for agy even when the selected model
+    // advertises no adjustable efforts. Derived exactly as main does.
+    const agyChoices = useMemo(() => getAgyModelChoices(
+        agyModelsState.availableModels.length > 0
+            ? agyModelsState.availableModels
+            : AGY_MODEL_PRESETS.map((modelId) => ({ modelId, name: AGY_MODEL_LABELS[modelId] }))
+    ), [agyModelsState.availableModels])
+    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === props.session.model)
+        ?? agyChoices.find((choice) => choice.modelId === splitAgyModelSelection(props.session.model).model)
+    const agyEffortOptions = agySelectedChoice?.supportedEfforts.map((level) => ({
+        value: level,
+        name: level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
+    })) ?? []
     const piModelsState = usePiModels({
         api: props.api,
         sessionId: props.session.id,
@@ -2816,7 +2830,9 @@ function SessionChatInner(props: SessionChatProps) {
                                     : undefined
                         }
                         availableEffortOptions={
-                            agentFlavor === 'grok' && grokEffortState.options.length > 0
+                            agentFlavor === 'agy'
+                                ? agyEffortOptions
+                                : agentFlavor === 'grok' && grokEffortState.options.length > 0
                                 ? grokEffortState.options
                                 : undefined
                         }
@@ -2906,6 +2922,22 @@ function SessionChatInner(props: SessionChatProps) {
                                             ? (props.session.active && !controlledByUser
                                                 ? handleModelChange
                                                 : undefined)
+                                        // Restored 2026-12-31: the absorb collapsed these three
+                                        // branches into the unconditional fallback below, so a
+                                        // user-controlled (local) session kept offering a model
+                                        // switcher the agent does not honour.
+                                        : agentFlavor === 'claude'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
+                                        : agentFlavor === 'kimi'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
+                                        : agentFlavor === 'opencode'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
                                         : handleModelChange
                         }
                         onModelEffortChange={
@@ -2926,7 +2958,22 @@ function SessionChatInner(props: SessionChatProps) {
                                 : undefined
                         }
                         onEffortChange={
-                            agentFlavor === 'grok'
+                            agentFlavor === 'agy'
+                                ? (props.session.active && !controlledByUser && agyEffortOptions.length > 0
+                                    ? handleEffortChange
+                                    : undefined)
+                                // copilot and kimi: upstream gates these on
+                                // copilotEffortOptions / kimiEffortOptions, which this
+                                // tree does not have at all — so there is no catalog to
+                                // offer and the control must stay hidden rather than
+                                // present an empty picker.
+                                : agentFlavor === 'copilot' || agentFlavor === 'kimi'
+                                ? undefined
+                                : agentFlavor === 'claude'
+                                ? (props.session.active && controlledByUser
+                                    ? undefined
+                                    : handleEffortChange)
+                                : agentFlavor === 'grok'
                                 ? (props.session.active && !controlledByUser && grokEffortState.options.length > 0
                                     ? handleEffortChange
                                     : undefined)
