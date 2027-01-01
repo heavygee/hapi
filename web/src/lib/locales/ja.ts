@@ -522,7 +522,7 @@ export default {
   'dialog.archive.cleaning': 'クリーンアップを確認中…',
   'dialog.archive.cleanupDescription': 'セッションを切断しました。アーカイブとバックグラウンドのクリーンアップを確認しています。このウィンドウは閉じても構いません。アーカイブは続行されます。',
   'dialog.archive.error': 'アーカイブを確認できませんでした',
-  'dialog.archiveAll.description': '「{name}」内の {n} 件のセッションをアーカイブしますか？',
+  'dialog.archiveAll.description': '「{name}」内のアクティブなセッションをすべてアーカイブしますか？セッションは切断されます。',
   'dialog.archiveAll.failed': '{total} 件中 {n} 件のセッションをアーカイブできませんでした。',
   'dialog.reopen.errorTitle': 'セッションを再開できませんでした',
   'dialog.sessionFork.title': 'セッションをフォーク',

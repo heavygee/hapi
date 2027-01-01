@@ -30,6 +30,9 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-session-header-metadata',
     'hapi.filePreview.markdownMode.v1',
     // Chat and composer
+    // Customised chat shortcuts (upstream #2620/#2963). A user preference, so
+    // it transfers like the rest of this section.
+    'hapi-chat-shortcuts',
     'hapi-composer-enter-behavior',
     'hapi-composer-toolbar-layout',
     'hapi.composer.richMentions',

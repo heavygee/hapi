@@ -626,7 +626,7 @@ export default {
   'dialog.archive.cleaning': 'Підтвердження очищення…',
   'dialog.archive.cleanupDescription': 'Сеанс розірвано. Підтвердження архіву та очищення фону. Ви можете закрити це вікно; архівування буде продовжено.',
   'dialog.archive.error': 'Архів не підтверджено',
-  'dialog.archiveAll.description': 'Архівувати сеанси в «{name}»? Кількість: {n}.',
+  'dialog.archiveAll.description': 'Архівувати всі активні сеанси в «{name}»? Їх буде від’єднано.',
   'dialog.archiveAll.failed': '{n} із {total} сеансів не заархівовано.',
   'dialog.dissolveGroup.description': 'Архівувати активні сеанси в групі «{name}»? Кількість: {n}.',
   'dialog.dissolveGroup.working': 'Досі працюють: {n}.',
