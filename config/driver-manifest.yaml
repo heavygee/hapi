@@ -2277,6 +2277,35 @@ layers:
   # Sentinel stays museaiSideChatId (composed-tree presence, already in tip).
   # New behavior marker: runMuseaiHapiTool in cli/src/museai/utils/museaiHapiTools.ts.
   # Untested by the author: the Swift/Android mode-catalog changes ride along.
+  #
+  # CORRECTION 2027-01-02 17:xx — the retip note ABOVE describes work that never
+  # reached this branch. The note landed on main (ff536664b) but the branch stayed
+  # at cde3ae097 from 2026-12-11, so every compose since has composed the OLD
+  # museai layer. Jessica's session was told "spawn_peer and archive_peer are not
+  # available here" for weeks and no rebuild, republish or session restart could
+  # have changed it. A documented retip is not a retip: the check that would have
+  # caught this is `git merge-base --is-ancestor 600c1e7f5 <branch>`, which
+  # returned false for both the branch and every composed tip.
+  # Also note 600c1e7f5 lives on feat/museai-acp-flavor, NOT driver/…; the two
+  # names differ by one word and that is the whole bug.
+  # Actually retipped now: 5f907d73b on driver tip fcef9a6f3837 (1 commit /
+  # 30 files vs merge-base). Delta 600c1e7f5^..aee469e7d applied 3-way.
+  # Verified feat is a functional SUPERSET before taking it: session.ts /
+  # runMuseai.ts / session.permission.test.ts are byte-identical between the
+  # branches (Yolo mode + prototype setter already present), and the 33 launcher
+  # lines that read as deleted are duplicated approval wiring that feat
+  # centralises into peerToolRuntime() — still calling permissionHandler.askUser.
+  # feat's gate is STRONGER: needsApproval() covers every tool except list_peers
+  # generically, where the old layer named only inspect_peer/ping_peer.
+  # Hunk-level (not file-level) take on startHappyServer.ts and
+  # buildHapiMcpBridge.ts: 600c1e7f5 predates today's absorb, so a file take
+  # would have reverted the search_content manual-approval fix. Verified present.
+  # Heal 168's `museai: []` stanza REMOVED in the same change: heals apply after
+  # layers, so it would have added a duplicate key beside this layer's real
+  # catalog, and the last key wins — silently disabling every museai slash
+  # command. `git apply --check --include=shared/src/slashCommands.ts` confirmed
+  # it would still have applied.
+  # typecheck 0; cli 8055 (2 clean full runs); web 7184; shared 1050.
   - branch: driver/museai-acp-flavor
     sentinel: museaiSideChatId
     sentinel_path: cli/src/museai/session.ts

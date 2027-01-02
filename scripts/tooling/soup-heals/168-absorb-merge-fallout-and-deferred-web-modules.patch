@@ -35,6 +35,14 @@
 #    fleetUpgrade / machineCache tests moved to the 3-arg register + rpcKey;
 #    codexRemoteLauncher.test.ts -> pushIsolated (#3128, also capitulated).
 #
+# 5. [REMOVED 2027-01-02] shared/src/slashCommands.ts museai key. The
+#    museai layer now supplies a REAL slash catalog, and heals apply AFTER
+#    layers, so this stanza would have re-added `museai: []` as a DUPLICATE
+#    key beside it. Duplicate keys in an object literal resolve to the LAST
+#    one, so every museai slash command would have silently stopped working
+#    with no error and no failing test. Verified it would still apply:
+#    `git apply --check --include=shared/src/slashCommands.ts` returned 0
+#    against the recut layer. Original note follows.
 # 5. shared/src/slashCommands.ts: museai key, demanded by upstream's new
 #    `satisfies Record<AgentFlavor, ...>`. Empty array is the exact prior
 #    behaviour (getBuiltinSlashCommands fell through to `?? []`), not a stub.
@@ -336,23 +344,6 @@ index 57a6655ec..ee787b574 100644
      const hasRunnerProof = Boolean(stored?.runnerProofHash)
      const capabilitySkew = isMachineCapabilitySkewed(machine.metadata?.capabilities)
      const cliBinaryStale = cliBinaryUpdatedOnDisk(machine.metadata)
-diff --git a/shared/src/slashCommands.ts b/shared/src/slashCommands.ts
-index c90d64eb1..fa9934312 100644
---- a/shared/src/slashCommands.ts
-+++ b/shared/src/slashCommands.ts
-@@ -104,6 +104,12 @@ export const BUILTIN_SLASH_COMMANDS = {
-         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
-         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
-     ],
-+    // Fork-only flavor, absent from main's AGENT_FLAVORS. This absorb brought
-+    // main's `satisfies Record<AgentFlavor, ...>`, which our side did not have,
-+    // and that is what surfaced the missing key. Empty is not a placeholder: it
-+    // is the exact prior behaviour, since getBuiltinSlashCommands fell through
-+    // to `?? []` while the key was absent.
-+    museai: [],
- } as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
- 
- // metadata.flavor is a free-form string, so an unknown agent can reach this.
 diff --git a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx b/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
 index 444f6c4fa..9d2c3dc05 100644
 --- a/web/src/components/AssistantChat/HappyThread.window-paging.test.tsx
