@@ -28,9 +28,16 @@ REAL_GH="${HAPI_REAL_GH:-/usr/bin/gh}"
 PR="${1:-}"
 shift || true
 REPO=""
+DRY_RUN=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) REPO="${2:-}"; shift 2 ;;
+        # Preview the verdict WITHOUT burning the lane B grant. The grant is
+        # single-use and was consumed on every PASS, including a standalone
+        # check — so "let me just confirm it's clean before merging" silently
+        # spent the operator's authorisation and the merge that followed was
+        # refused for having none. That happened on #3028 and cost a re-grant.
+        --dry-run|--preview) DRY_RUN=1; shift ;;
         *) shift ;;
     esac
 done
@@ -517,7 +524,9 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 # single-use: consume the lane B token so one grant cannot merge twice — wherever it was granted
 # (standalone preview PASS also consumes — see header WARNING).
 # Dogfood-ready path has no laneb token to consume (label-as-intent).
-if [ "$REPO" = "$UPSTREAM_REPO" ] && [ "${LANEB_VIA_DOGFOOD:-0}" -ne 1 ]; then
+if [ "$DRY_RUN" = "1" ]; then
+    echo "  note: --dry-run — lane B grant NOT consumed; re-run without it to merge" >&2
+elif [ "$REPO" = "$UPSTREAM_REPO" ] && [ "${LANEB_VIA_DOGFOOD:-0}" -ne 1 ]; then
     if [ -n "${LANEB_GRANT_HOST:-}" ]; then
         if ssh -o ConnectTimeout=5 -o BatchMode=yes "$LANEB_GRANT_HOST" \
             "test -f '$TOKDIR/$PR.auth'" 2>/dev/null; then
