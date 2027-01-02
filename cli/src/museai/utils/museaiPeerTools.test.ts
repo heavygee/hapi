@@ -25,6 +25,9 @@ describe('prependMuseaiPeerToolInstructions', () => {
         expect(text.endsWith('Ping the overseer')).toBe(true)
         expect(text).toContain('mcp__hapi__ping_peer')
         expect(text).toContain('spawn_peer')
+        expect(text).toContain('archive_peer')
+        expect(text).toContain('display_image')
+        expect(text).not.toContain('spawn_peer and archive_peer are not available here')
     })
 
     it('leaves slash commands and local_coding prompts unchanged', () => {
@@ -55,7 +58,7 @@ describe('parseMuseaiPeerToolCalls', () => {
         ])
     })
 
-    it('rejects spawn, archive, and malformed calls without treating them as sends', () => {
+    it('accepts spawn and archive calls, and rejects malformed or unknown calls', () => {
         const text = [
             '<muse_tool name="mcp__hapi__spawn_peer">{"directory":"/tmp","message":"go"}</muse_tool>',
             '<muse_tool name="archive_peer">{"sessionIdPrefix":"abc"}</muse_tool>',
@@ -64,8 +67,10 @@ describe('parseMuseaiPeerToolCalls', () => {
         ].join('\n')
         const calls = parseMuseaiPeerToolCalls(text)
         expect(calls.map((call) => call.name)).toEqual(['spawn_peer', 'archive_peer', 'ping_peer', 'write_file'])
-        expect(calls.every((call) => call.error)).toBe(true)
+        expect(calls[0]?.error).toBeNull()
+        expect(calls[1]?.error).toBeNull()
         expect(calls[2]?.error).toMatch(/JSON/)
+        expect(calls[3]?.error).toMatch(/write_file/)
     })
 
     it('returns no calls when the reply has no tool tags', () => {
@@ -140,7 +145,8 @@ describe('runMuseaiPeerToolCalls', () => {
         expect(list).toHaveBeenCalledWith({ limit: 30, includeInactive: false, callerSessionId: 'self-session' })
         expect(ping).toHaveBeenCalledWith({
             sessionIdPrefix: 'peer-1',
-            message: 'Decision recorded.'
+            message: 'Decision recorded.',
+            authenticatedSourceSessionId: 'self-session'
         })
         expect(results).toEqual([
             { name: 'list_peers', ok: true, text: 'peer list' },
@@ -206,24 +212,46 @@ describe('runMuseaiPeerToolCalls', () => {
         expect(ping).toHaveBeenCalledWith({
             sessionIdPrefix: 'peer-1',
             message: 'Hello',
-            wake: true
+            wake: true,
+            authenticatedSourceSessionId: 'self-session'
         })
     })
 
-    it('does not run a rejected tool call', async () => {
-        const ping = vi.fn(async () => 'Accepted')
+    it('runs spawn_peer when the permission mode auto-approves it', async () => {
+        const spawn = vi.fn(async () => 'Spawned peer-2')
         const results = await runMuseaiPeerToolCalls(
             parseMuseaiPeerToolCalls('<muse_tool name="spawn_peer">{"directory":"/tmp","message":"go"}</muse_tool>'),
             {
                 permissionMode: 'yolo',
                 callerSessionId: 'self-session',
-                approve: async () => true,
+                approve: async () => false,
                 listPeers: async () => 'unused',
                 inspectPeer: async () => 'unused',
-                pingPeer: ping
+                pingPeer: async () => 'unused',
+                runTool: spawn
             }
         )
-        expect(ping).not.toHaveBeenCalled()
+        expect(spawn).toHaveBeenCalledWith('spawn_peer', { directory: '/tmp', message: 'go' })
+        expect(results).toEqual([
+            { name: 'spawn_peer', ok: true, text: 'Spawned peer-2' }
+        ])
+    })
+
+    it('does not spawn a peer when approval is denied', async () => {
+        const spawn = vi.fn(async () => 'Spawned peer-2')
+        const results = await runMuseaiPeerToolCalls(
+            parseMuseaiPeerToolCalls('<muse_tool name="spawn_peer">{"directory":"/tmp","message":"go"}</muse_tool>'),
+            {
+                permissionMode: 'default',
+                callerSessionId: 'self-session',
+                approve: async () => false,
+                listPeers: async () => 'unused',
+                inspectPeer: async () => 'unused',
+                pingPeer: async () => 'unused',
+                runTool: spawn
+            }
+        )
+        expect(spawn).not.toHaveBeenCalled()
         expect(results[0]?.ok).toBe(false)
         expect(results[0]?.text).toMatch(/spawn_peer/)
     })

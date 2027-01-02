@@ -182,8 +182,21 @@ describe('shouldRunMuseaiSubscribedPeerTools', () => {
             handledSeqs: new Set(),
             handledTexts: new Set(),
             promptInFlight: false,
-            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e'
+            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e',
+            operatingMode: 'cloud_muse'
         })).toBe(true)
+    })
+
+    it('does not replay adapter MCP tags after the session is in local_coding', () => {
+        expect(shouldRunMuseaiSubscribedPeerTools({
+            message,
+            baselineSeq: 15300,
+            handledSeqs: new Set(),
+            handledTexts: new Set(),
+            promptInFlight: false,
+            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e',
+            operatingMode: 'local_coding'
+        })).toBe(false)
     })
 
     it('does not replay messages that existed before the subscription started', () => {
@@ -193,7 +206,8 @@ describe('shouldRunMuseaiSubscribedPeerTools', () => {
             handledSeqs: new Set(),
             handledTexts: new Set(),
             promptInFlight: false,
-            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e'
+            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e',
+            operatingMode: 'cloud_muse'
         })).toBe(false)
     })
 
@@ -204,7 +218,8 @@ describe('shouldRunMuseaiSubscribedPeerTools', () => {
             handledSeqs: new Set(),
             handledTexts: new Set([message.text]),
             promptInFlight: false,
-            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e'
+            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e',
+            operatingMode: 'cloud_muse'
         })).toBe(false)
     })
 
@@ -215,7 +230,8 @@ describe('shouldRunMuseaiSubscribedPeerTools', () => {
             handledSeqs: new Set(),
             handledTexts: new Set(),
             promptInFlight: true,
-            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e'
+            boundSideChatId: '26c59d5a-8dec-458d-8525-93d257463b2e',
+            operatingMode: 'cloud_muse'
         })).toBe(false)
     })
 
@@ -226,7 +242,8 @@ describe('shouldRunMuseaiSubscribedPeerTools', () => {
             handledSeqs: new Set(),
             handledTexts: new Set(),
             promptInFlight: false,
-            boundSideChatId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+            boundSideChatId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            operatingMode: 'cloud_muse'
         })).toBe(false)
     })
 })

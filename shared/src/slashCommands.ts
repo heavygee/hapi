@@ -82,6 +82,17 @@ export const BUILTIN_SLASH_COMMANDS = {
     // The bridge advertises no slash-command catalog over ACP; a listed one
     // would reach Grok Bot as plain text.
     grokbot: [],
+    museai: [
+        { name: 'shells', description: 'List background shells with command, status, and duration', source: 'builtin' },
+        { name: 'memory', description: 'List loaded project instructions; /memory reload to refresh', source: 'builtin' },
+        { name: 'sessions', description: 'List recently saved sessions for this directory', source: 'builtin' },
+        { name: 'mode', description: 'Switch mode: /mode local_coding | cloud_muse', source: 'builtin' },
+        { name: 'status', description: 'Show mode, approval policy, warm pool and login state', source: 'builtin' },
+        { name: 'compact', description: 'Compact context now, keeping a handoff summary on a fresh thread', source: 'builtin' },
+        { name: 'clear', description: 'Clear context and plan and switch to a fresh thread', source: 'builtin' },
+        { name: 'clear-pool', description: 'Delete warm threads and rebuild the pool', source: 'builtin' },
+        { name: 'help', description: 'List available slash commands', source: 'builtin' },
+    ],
     // Antigravity (`agy acp`) advertises its full command + skill catalog over
     // ACP `available_commands_update`; keep its core built-ins here as the
     // offline fallback before the session's first ACP update arrives.
@@ -107,12 +118,6 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
     ],
-    // Fork-only flavor, absent from main's AGENT_FLAVORS. This absorb brought
-    // main's `satisfies Record<AgentFlavor, ...>`, which our side did not have,
-    // and that is what surfaced the missing key. Empty is not a placeholder: it
-    // is the exact prior behaviour, since getBuiltinSlashCommands fell through
-    // to `?? []` while the key was absent.
-    museai: [],
 } as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
 
 // metadata.flavor is a free-form string, so an unknown agent can reach this.

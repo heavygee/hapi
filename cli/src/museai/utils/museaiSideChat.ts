@@ -28,10 +28,21 @@ export function parseMuseaiSideChatBinding(line: string): MuseaiSideChatBinding 
 }
 
 export function museaiSideChatTitle(currentTitle: string, sessionLabel: string | null | undefined): string {
-    const base = currentTitle.trim() || 'museai-acp'
     const label = sessionLabel?.trim()
-    if (!label || base.includes(' · ')) return base
-    return `${base} · ${label}`.slice(0, 120)
+    if (label) return label.slice(0, 120)
+    return currentTitle.trim() || 'museai-acp'
+}
+
+export function museaiSideChatListed(
+    title: string,
+    id: string,
+    includeIds: readonly string[] = [],
+    includeTitles: readonly string[] = []
+): boolean {
+    if (title.startsWith('museai-acp ')) return true
+    if (includeIds.includes(id)) return true
+    if (includeTitles.includes(title)) return true
+    return false
 }
 
 export function pickMuseaiSideChatAfterTurn(
@@ -73,7 +84,9 @@ try:
             sid = item.get("session_id") or item.get("id")
             if not sid or item.get("is_thread") is not True or item.get("is_primary") is True:
                 continue
-            if not title.startswith("museai-acp "):
+            include_ids = set(str(value) for value in (req.get("includeIds") or []) if value)
+            include_titles = set(str(value) for value in (req.get("includeTitles") or []) if value)
+            if not title.startswith("museai-acp ") and str(sid) not in include_ids and title not in include_titles:
                 continue
             updated = item.get("updated_at_ms")
             rows.append({
@@ -166,8 +179,15 @@ export async function lookupMuseaiSideChat(id: string): Promise<{ id: string; ti
     return { id: record.id, title: typeof record.title === 'string' ? record.title : '' }
 }
 
-export async function listMuseaiSideChats(): Promise<MuseaiSideChatRecord[]> {
-    const rows = await callSideChatHelper({ op: 'list' })
+export async function listMuseaiSideChats(options: {
+    includeIds?: readonly string[]
+    includeTitles?: readonly string[]
+} = {}): Promise<MuseaiSideChatRecord[]> {
+    const rows = await callSideChatHelper({
+        op: 'list',
+        includeIds: [...(options.includeIds ?? [])],
+        includeTitles: [...(options.includeTitles ?? [])]
+    })
     if (!Array.isArray(rows)) return []
     return rows.filter((row): row is MuseaiSideChatRecord => {
         return !!row && typeof row === 'object' && typeof (row as MuseaiSideChatRecord).id === 'string'

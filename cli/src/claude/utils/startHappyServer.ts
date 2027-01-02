@@ -173,6 +173,16 @@ type StartHappyServerOptions = {
     };
     /** Current session approval mode. Ferry uses this to decide whether a transfer must be confirmed. */
     permissionMode?: string;
+<<<<<<< HEAD
+=======
+    /** Live permission mode. Ferry prefers this over the mode captured when the server started. */
+    getPermissionMode?: () => string | undefined;
+    /**
+     * Restrict the server to an explicit subset of HAPI tools. Omit to keep
+     * the historical behavior where launchers choose through the other flags.
+     */
+    enabledTools?: readonly HapiMcpToolName[];
+>>>>>>> 600c1e7f5 (feat(museai): land uncommitted Muse.ai HAPI-tool integration work)
 };
 
 function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
@@ -461,7 +471,8 @@ function createHapiMcpServer(
     enabledTools: ReadonlySet<string>,
     authorizeDisplayLinksToken: (provided: unknown) => void,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
-    permissionMode?: string
+    permissionMode?: string,
+    getPermissionMode?: () => string | undefined
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -1398,7 +1409,7 @@ registerTool('spawn_peer', {
         }, async (args: Record<string, unknown>) => {
             return await handleFerryTool(name as FerryToolName, args, {
                 workingDirectory: workingDirectory ?? skillLookup?.workingDirectory,
-                permissionMode,
+                permissionMode: getPermissionMode?.() ?? permissionMode,
             });
         });
     }
@@ -1663,7 +1674,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enabledTools,
             (provided) => displayLinksCredentials.authorizeProvided(provided),
             options.onChangeTitle,
-            options.permissionMode
+            options.permissionMode,
+            options.getPermissionMode
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);

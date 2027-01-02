@@ -370,7 +370,7 @@ final class NewSessionModel {
 
     var permission: PermissionUI {
         let agent = form.agent
-        if agent == .pi || agent == .dsh || agent == .museai {
+        if agent == .pi || agent == .dsh {
             return .managed
         }
         if NewSessionLogic.usesNativePermissionSelect(agent) {
