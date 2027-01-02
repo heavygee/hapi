@@ -11,6 +11,18 @@ import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
+import { RPC_METHODS } from '@hapi/protocol'
+import { mergeSlashCommands } from '@hapi/protocol/slashCommands'
+import { listSlashCommands, type ListSlashCommandsResponse } from '@/modules/common/slashCommands'
+import {
+    MUSEAI_SLASH_COMMANDS,
+    museaiSlashCommandCatalog,
+    museaiSlashCommandsFromAdvertised
+} from './utils/museaiSlashCommands'
+import { collectMuseaiArtifacts } from './utils/museaiArtifacts'
+import { museaiLoginReady, museaiLoginStatusMessage } from './utils/museaiLogin'
+import { runMuseaiHapiTool } from './utils/museaiHapiTools'
+import { formatMuseaiPeerToolInstructions } from './utils/museaiPeerTools'
 import { createMuseaiBackend } from './utils/museaiAcpBackend'
 import { buildMuseaiPromptContent } from './utils/museaiPromptContent'
 import { ferryMuseaiAttachments, formatMuseaiDeliveredAttachments } from './utils/museaiAttachmentFerry'
@@ -120,6 +132,11 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private turnAssistantText = ''
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
+    private advertisedSlashCommands: Array<{ name: string; description?: string }> = []
+    private alignedSideChatTitle: string | null = null
+    private instructedSideChatId: string | null = null
+    private instructionPromptInFlight = false
+    private loginNoticeSent = false
 
     constructor(
         private readonly session: MuseaiSession,
@@ -182,11 +199,21 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         // gating matches the other flavors: buildHapiMcpBridge drops
         // list_peers from the auto-approved shortlist when disabled.
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(this.session.client, {
-            enableChangeTitle: false,
-            skillLookup: { workingDirectory: this.session.path, flavor: 'museai' }
+            enableChangeTitle: true,
+            skillLookup: { workingDirectory: this.session.path, flavor: 'museai' },
+            workingDirectory: this.session.path,
+            getPermissionMode: () => this.session.getPermissionMode(),
+            onChangeTitle: (title) => {
+                void this.alignBoundSideChatTitle(title)
+            }
         })
         this.happyServer = happyServer
         this.acpMcpServers = toAcpMcpServers(mcpServers)
+        this.session.client.rpcHandlerManager.registerHandler(
+            RPC_METHODS.ListSlashCommands,
+            async () => await this.handleListSlashCommands()
+        )
+        this.publishSlashCommands(MUSEAI_SLASH_COMMANDS.map((command) => command.name))
 
         await this.establishBackend({ respawn: false })
 
@@ -551,6 +578,8 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     })
                 }
             }
+            await this.alignBoundSideChatTitle()
+            await this.offerPeerInstructionsOnSideChat()
             if (prompt[0]?.type === 'text') {
                 prompt = [
                     {
@@ -593,6 +622,14 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             try {
                 await this.promptAndRunPeerTools(backend, acpSessionId, prompt)
                 await this.rematchSideChatAfterTurn(turnStartedAt)
+                await this.alignBoundSideChatTitle()
+                this.rememberHandledPeerText(this.turnAssistantText)
+                await collectMuseaiArtifacts({
+                    text: this.turnAssistantText,
+                    sessionPath: this.session.path,
+                    session: this.session,
+                    onNotice: (message) => this.session.sendSessionEvent({ type: 'message', message })
+                })
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[museai-acp] prompt failed', { message })
@@ -697,15 +734,14 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         try {
             const found = await lookupMuseaiSideChat(sideChatId)
             title = found?.title ?? null
-            const label = this.session.client.getMetadata()?.name
-                ?? this.session.client.getMetadata()?.promptTitle
-                ?? null
+            const label = this.currentSideChatLabel()
             if (title) {
                 const nextTitle = museaiSideChatTitle(title, label)
                 if (nextTitle !== title) {
                     await renameMuseaiSideChat(sideChatId, nextTitle)
                     title = nextTitle
                 }
+                this.alignedSideChatTitle = title
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
@@ -721,9 +757,122 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private currentSideChatLabel(): string | null {
+        return this.session.client.getMetadata()?.name
+            ?? this.session.client.getMetadata()?.promptTitle
+            ?? null
+    }
+
+    private async alignBoundSideChatTitle(nextLabel?: string): Promise<void> {
+        if (!this.boundSideChatId) return
+        try {
+            const found = await lookupMuseaiSideChat(this.boundSideChatId)
+            const title = found?.title ?? null
+            const label = nextLabel?.trim() || this.currentSideChatLabel()
+            if (!title) return
+            const nextTitle = museaiSideChatTitle(title, label)
+            if (nextTitle !== title) {
+                await renameMuseaiSideChat(this.boundSideChatId, nextTitle)
+                this.session.recordSideChat(this.boundSideChatId, nextTitle)
+                this.alignedSideChatTitle = nextTitle
+            } else {
+                this.alignedSideChatTitle = title
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat rename failed', { message })
+        }
+    }
+
+    private publishSlashCommands(names: string[]): void {
+        this.session.client.updateMetadata((metadata) => ({
+            ...metadata,
+            slashCommands: names
+        }))
+    }
+
+    private recordAvailableCommands(commands: Array<{ name: string; description?: string }>): void {
+        this.advertisedSlashCommands = museaiSlashCommandsFromAdvertised(commands)
+        this.publishSlashCommands(
+            (this.advertisedSlashCommands.length > 0
+                ? this.advertisedSlashCommands
+                : MUSEAI_SLASH_COMMANDS
+            ).map((command) => command.name)
+        )
+    }
+
+    private async handleListSlashCommands(): Promise<ListSlashCommandsResponse> {
+        const advertised = this.advertisedSlashCommands.length > 0
+            ? this.advertisedSlashCommands
+            : (this.backend?.getAvailableCommands(this.acpSessionId) ?? [])
+        const live = museaiSlashCommandCatalog(advertised)
+        const discovered = await listSlashCommands('museai', this.session.path).catch(() => [])
+        return {
+            success: true,
+            commands: mergeSlashCommands([...live, ...discovered])
+        }
+    }
+
+    private peerToolRuntime(round: number, prefix: string) {
+        return createMuseaiPeerToolRuntime({
+            permissionMode: this.session.getPermissionMode(),
+            callerSessionId: this.session.client.sessionId,
+            approve: async (toolName, args) => {
+                if (!this.permissionHandler) return false
+                const answer = await this.permissionHandler.askUser(
+                    `${prefix}-${Date.now()}-${round}`,
+                    toolName,
+                    args
+                )
+                return answer.decision === 'approved' || answer.decision === 'approved_for_session'
+            },
+            runTool: async (name, args) => await runMuseaiHapiTool(name, args, {
+                session: this.session,
+                workingDirectory: this.session.path,
+                permissionMode: this.session.getPermissionMode(),
+                onTitleChanged: async (title) => {
+                    await this.alignBoundSideChatTitle(title)
+                }
+            })
+        })
+    }
+
+    private async offerPeerInstructionsOnSideChat(): Promise<void> {
+        if (this.session.getOperatingMode() !== 'cloud_muse') return
+        if (!this.backend || !this.acpSessionId || !this.boundSideChatId) return
+        if (this.instructedSideChatId === this.boundSideChatId || this.promptInFlight) return
+        this.instructedSideChatId = this.boundSideChatId
+        this.promptInFlight = true
+        this.instructionPromptInFlight = true
+        this.turnAssistantText = ''
+        try {
+            await this.backend.prompt(
+                this.acpSessionId,
+                [{
+                    type: 'text',
+                    text: `${formatMuseaiPeerToolInstructions()}\n\nKeep these HAPI tools available for later turns in this chat, including turns that start on the Muse side. Reply with OK.`
+                }],
+                (message) => this.handleAgentMessage(message)
+            )
+            this.rememberHandledPeerText(this.turnAssistantText)
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn('[museai-acp] side chat tool instructions failed', { message })
+            this.instructedSideChatId = null
+        } finally {
+            this.instructionPromptInFlight = false
+            this.promptInFlight = false
+            this.drainPendingSubscribeMessages()
+        }
+    }
+
     private async rematchSideChatAfterTurn(turnStartedAt: number): Promise<void> {
         try {
-            const chats = await listMuseaiSideChats()
+            const label = this.currentSideChatLabel()
+            const chats = await listMuseaiSideChats({
+                includeIds: this.boundSideChatId ? [this.boundSideChatId] : [],
+                includeTitles: [label, this.alignedSideChatTitle].filter((value): value is string => !!value)
+            })
             const picked = pickMuseaiSideChatAfterTurn(chats, this.boundSideChatId, turnStartedAt - 1000)
             if (picked && picked.id !== this.boundSideChatId) {
                 await this.bindSideChat(picked.id)
@@ -804,7 +953,18 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             operatingMode: this.currentOperatingMode ?? this.opts.operatingMode
         })
         this.watchSideChats(backend)
+        backend.setAvailableCommandsUpdateListener((_sessionId, commands) => {
+            this.recordAvailableCommands(commands)
+        })
         this.backend = backend
+        if (!this.loginNoticeSent) {
+            this.loginNoticeSent = true
+            const notice = museaiLoginStatusMessage(museaiLoginReady())
+            if (notice) {
+                this.session.sendSessionEvent({ type: 'message', message: notice })
+                this.messageBuffer.addMessage(notice, 'status')
+            }
+        }
         this.acpSessionId = null
         backend.onStderrError((error) => {
             logger.debug('[museai-acp] stderr error', error)
@@ -1070,19 +1230,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             this.rememberHandledPeerText(this.turnAssistantText)
             const calls = parseMuseaiPeerToolCalls(toolText)
             if (calls.length === 0) return
-            const results = await runMuseaiPeerToolCalls(calls, createMuseaiPeerToolRuntime({
-                permissionMode: this.session.getPermissionMode(),
-                callerSessionId: this.session.client.sessionId,
-                approve: async (toolName, args) => {
-                    if (!this.permissionHandler) return false
-                    const answer = await this.permissionHandler.askUser(
-                        `museai-peer-${Date.now()}-${round}`,
-                        toolName,
-                        args
-                    )
-                    return answer.decision === 'approved' || answer.decision === 'approved_for_session'
-                }
-            }))
+            const results = await runMuseaiPeerToolCalls(calls, this.peerToolRuntime(round, 'museai-peer'))
             for (const result of results) {
                 this.session.sendSessionEvent({
                     type: 'message',
@@ -1210,10 +1358,18 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private async handleSubscribedAssistantMessage(message: MuseaiSubscribeMessage): Promise<void> {
         if (this.handledSubscribeSeqs.has(message.seq)) return
         this.handledSubscribeSeqs.add(message.seq)
+        if (this.handledSubscribeTexts.has(message.text.trim())) return
+        await this.offerPeerInstructionsOnSideChat()
         if (!this.promptInFlight && !this.handledSubscribeTexts.has(message.text.trim())) {
             this.session.sendSessionEvent({
                 type: 'message',
                 message: message.text
+            })
+            void collectMuseaiArtifacts({
+                text: message.text,
+                sessionPath: this.session.path,
+                session: this.session,
+                onNotice: (notice) => this.session.sendSessionEvent({ type: 'message', message: notice })
             })
         }
         if (!shouldRunMuseaiSubscribedPeerTools({
@@ -1222,7 +1378,8 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             handledSeqs: new Set(),
             handledTexts: this.handledSubscribeTexts,
             promptInFlight: this.promptInFlight,
-            boundSideChatId: this.boundSideChatId
+            boundSideChatId: this.boundSideChatId,
+            operatingMode: this.session.getOperatingMode()
         })) {
             return
         }
@@ -1236,19 +1393,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             for (let round = 0; round < MUSEAI_PEER_TOOL_ROUND_LIMIT; round++) {
                 const calls = parseMuseaiPeerToolCalls(text)
                 if (calls.length === 0) return
-                const results = await runMuseaiPeerToolCalls(calls, createMuseaiPeerToolRuntime({
-                    permissionMode: this.session.getPermissionMode(),
-                    callerSessionId: this.session.client.sessionId,
-                    approve: async (toolName, args) => {
-                        if (!this.permissionHandler) return false
-                        const answer = await this.permissionHandler.askUser(
-                            `museai-peer-sub-${Date.now()}-${round}`,
-                            toolName,
-                            args
-                        )
-                        return answer.decision === 'approved' || answer.decision === 'approved_for_session'
-                    }
-                }))
+                const results = await runMuseaiPeerToolCalls(calls, this.peerToolRuntime(round, 'museai-peer-sub'))
                 for (const result of results) {
                     this.session.sendSessionEvent({
                         type: 'message',
@@ -1275,6 +1420,10 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(message: AgentMessage): void {
+        if (this.instructionPromptInFlight) {
+            if (message.type === 'text' && !message.live) this.turnAssistantText += message.text
+            return
+        }
         const converted = convertAgentMessage(message)
         if (converted) this.session.sendAgentMessage(converted)
 
@@ -1312,10 +1461,18 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 }
                 break
             case 'usage':
+                break
             case 'reasoning':
+                if (message.text) this.messageBuffer.addMessage(message.text, 'assistant')
+                break
             case 'tool_call':
+                this.messageBuffer.addMessage(message.title ?? message.name, 'assistant')
+                break
             case 'tool_result':
+                break
             case 'plan':
+                this.messageBuffer.addMessage('Plan updated', 'status')
+                break
             case 'round_summary':
                 break
             default: {

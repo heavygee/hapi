@@ -36,6 +36,20 @@ describe('getBuiltinSlashCommands', () => {
         expect(getBuiltinSlashCommands('kimi')).toEqual([])
     })
 
+    it('lists the Muse adapter slash catalog instead of Claude builtins', () => {
+        expect(getBuiltinSlashCommands('museai').map((command) => command.name)).toEqual([
+            'shells',
+            'memory',
+            'sessions',
+            'mode',
+            'status',
+            'compact',
+            'clear',
+            'clear-pool',
+            'help'
+        ])
+    })
+
     it('includes debug only in Cursor permission modes', () => {
         expect(getPermissionModesForFlavor('cursor')).toContain('debug')
         expect(getPermissionModesForFlavor('claude')).not.toContain('debug')

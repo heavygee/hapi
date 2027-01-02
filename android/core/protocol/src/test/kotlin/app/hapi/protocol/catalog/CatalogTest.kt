@@ -78,7 +78,10 @@ class CatalogTest {
         )
         // Pi has no runtime permission switching.
         assertTrue(PermissionModes.forFlavor("pi").isEmpty())
-        assertTrue(PermissionModes.forFlavor("museai").isEmpty())
+        assertEquals(
+            listOf("default", "read-only", "safe-yolo", "yolo"),
+            PermissionModes.forFlavor("museai").map { it.wireId }
+        )
         // Unknown / null flavors fall back to the Claude list.
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor(null))
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor("mystery-agent"))

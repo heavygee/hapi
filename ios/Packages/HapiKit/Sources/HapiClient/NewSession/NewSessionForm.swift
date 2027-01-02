@@ -127,7 +127,7 @@ public enum NewSessionLogic {
     /// through the same native select (web `usesNativePermissionSelect`,
     /// `web/src/lib/codexFamilyPermissionAgents.ts`).
     public static func usesNativePermissionSelect(_ flavor: AgentFlavor) -> Bool {
-        flavor == .claude || flavor == .grok || usesCodexFamilyPermissionModes(flavor)
+        flavor == .claude || flavor == .grok || flavor == .museai || usesCodexFamilyPermissionModes(flavor)
     }
 
     /// `resolveHapiYoloPermissionMode` (`shared/src/agentConfig.ts`) — the
@@ -137,7 +137,8 @@ public enum NewSessionLogic {
         case .claude, .grok: return .bypassPermissions
         case .agy: return .alwaysProceed
         case .codex, .copilot, .cursor, .gemini, .kimi, .opencode: return .yolo
-        case .dsh, .museai, .pi, .other: return nil
+        case .museai: return .yolo
+        case .dsh, .pi, .other: return nil
         }
     }
 
@@ -191,7 +192,7 @@ public enum NewSessionLogic {
             modelReasoningEffort: (sendsReasoningEffort && form.modelReasoningEffort != "default")
                 ? form.modelReasoningEffort
                 : nil,
-            yolo: (agent == .dsh || agent == .museai || usesNativePermissionSelect(agent)) ? nil : form.yolo,
+            yolo: (agent == .dsh || usesNativePermissionSelect(agent)) ? nil : form.yolo,
             permissionMode: usesNativePermissionSelect(agent) ? form.permissionMode : nil,
             sessionType: form.sessionType,
             worktreeName: (form.sessionType == .worktree && !trimmedWorktreeName.isEmpty)

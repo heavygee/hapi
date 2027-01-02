@@ -165,8 +165,12 @@ export function shouldRunMuseaiSubscribedPeerTools(input: {
     handledTexts: Set<string>
     promptInFlight: boolean
     boundSideChatId: string | null
+    operatingMode?: string
 }): boolean {
     const { message } = input
+    // local_coding already executes MCP tags in the adapter. Replaying those
+    // tags here runs the cloud_muse allowlist and duplicates successful calls.
+    if (input.operatingMode !== 'cloud_muse') return false
     if (message.role !== 'assistant' || !message.final) return false
     if (message.seq <= input.baselineSeq) return false
     if (input.handledSeqs.has(message.seq)) return false

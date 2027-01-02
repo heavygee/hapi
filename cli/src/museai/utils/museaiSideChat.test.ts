@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+    museaiSideChatListed,
     museaiSideChatTitle,
     parseMuseaiSideChatBinding,
     pickMuseaiSideChatAfterTurn
@@ -23,14 +24,28 @@ describe('parseMuseaiSideChatBinding', () => {
 })
 
 describe('museaiSideChatTitle', () => {
-    it('keeps the adapter title and adds the HAPI session name', () => {
+    it('names the Muse side chat with the HAPI session name', () => {
         expect(museaiSideChatTitle('museai-acp 2026-12-10 15:54:43', 'Jessica @ muse.ai'))
-            .toBe('museai-acp 2026-12-10 15:54:43 · Jessica @ muse.ai')
+            .toBe('Jessica @ muse.ai')
     })
 
-    it('does not append the session name twice', () => {
-        expect(museaiSideChatTitle('museai-acp 2026-12-10 15:54:43 · Jessica @ muse.ai', 'Jessica @ muse.ai'))
-            .toBe('museai-acp 2026-12-10 15:54:43 · Jessica @ muse.ai')
+    it('renames the side chat when the HAPI session name changes', () => {
+        expect(museaiSideChatTitle('Jessica @ muse.ai', 'Jessica ferry'))
+            .toBe('Jessica ferry')
+    })
+
+    it('keeps the adapter title when the HAPI session has no name', () => {
+        expect(museaiSideChatTitle('museai-acp 2026-12-10 15:54:43', null))
+            .toBe('museai-acp 2026-12-10 15:54:43')
+    })
+})
+
+describe('museaiSideChatListed', () => {
+    it('keeps adapter-titled chats and already aligned HAPI names', () => {
+        expect(museaiSideChatListed('museai-acp 2026-12-10 15:54:43', 'chat-1')).toBe(true)
+        expect(museaiSideChatListed('Jessica @ muse.ai', 'chat-1', [], ['Jessica @ muse.ai'])).toBe(true)
+        expect(museaiSideChatListed('Jessica @ muse.ai', 'chat-1', ['chat-1'])).toBe(true)
+        expect(museaiSideChatListed('unrelated chat', 'chat-2')).toBe(false)
     })
 })
 

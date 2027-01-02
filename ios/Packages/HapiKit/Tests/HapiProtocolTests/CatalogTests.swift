@@ -98,6 +98,7 @@ struct CatalogTests {
         #expect(permissionModes(forFlavor: "cursor") == [.default, .plan, .ask, .debug, .autoReview, .yolo])
         // Pi has no runtime permission switching (always auto-approve).
         #expect(permissionModes(forFlavor: "pi") == [])
+        #expect(permissionModes(forFlavor: "museai") == [.default, .readOnly, .safeYolo, .yolo])
     }
 
     @Test func modeAllowanceFollowsTheFlavorSets() {

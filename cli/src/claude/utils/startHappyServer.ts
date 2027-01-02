@@ -147,6 +147,8 @@ type StartHappyServerOptions = {
     };
     /** Current session approval mode. Ferry uses this to decide whether a transfer must be confirmed. */
     permissionMode?: string;
+    /** Live permission mode. Ferry prefers this over the mode captured when the server started. */
+    getPermissionMode?: () => string | undefined;
     /**
      * Restrict the server to an explicit subset of HAPI tools. Omit to keep
      * the historical behavior where launchers choose through the other flags.
@@ -214,7 +216,8 @@ function createHapiMcpServer(
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
-    permissionMode?: string
+    permissionMode?: string,
+    getPermissionMode?: () => string | undefined
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -897,7 +900,7 @@ function createHapiMcpServer(
         }, async (args: Record<string, unknown>) => {
             return await handleFerryTool(name as FerryToolName, args, {
                 workingDirectory: workingDirectory ?? skillLookup?.workingDirectory,
-                permissionMode,
+                permissionMode: getPermissionMode?.() ?? permissionMode,
             });
         });
     }
@@ -1015,7 +1018,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             options.workingDirectory,
             enabledTools,
             options.onChangeTitle,
-            options.permissionMode
+            options.permissionMode,
+            options.getPermissionMode
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);

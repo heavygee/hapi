@@ -59,6 +59,8 @@ export interface HapiMcpBridgeOptions {
     };
     /** Optional subset of HAPI MCP tools to register and expose to the agent. */
     enabledTools?: readonly HapiMcpToolName[];
+    permissionMode?: string;
+    getPermissionMode?: () => string | undefined;
 }
 
 /**
@@ -93,6 +95,8 @@ export async function buildHapiMcpBridge(
         onChangeTitle: options.onChangeTitle,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
+        permissionMode: options.permissionMode,
+        getPermissionMode: options.getPermissionMode,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})
     });
     // Stamp the hub row id so orphanReap can find MCP helpers after the agent

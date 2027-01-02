@@ -24,7 +24,7 @@ agent's integration; their supported syntax varies by agent.
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
-| Muse.ai | `hapi museai` | ACP (`museai-acp`, community adapter) | — | ✓ | Bridged ACP `request_permission` (spawn pins `MUSEAI_APPROVAL_MODE=ask`) | ✓* |
+| Muse.ai | `hapi museai` | ACP (`museai-acp`, community adapter) | — | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
@@ -388,17 +388,30 @@ approves later permission requests on that session, including `ping_peer` and
 `inspect_peer`. A mid-session change applies to the running session. Local tool
 calls still go through HAPI's standard `session/request_permission` UI unless the
 permission mode auto-approves them. In `cloud_muse`, a turn driven
-by HAPI can call `list_peers`, `inspect_peer`, and `ping_peer`. If the adapter
-stream cuts a tool tag short, HAPI reads the finished reply from the Muse side
-chat before deciding that no call was made. While the HAPI session is active,
-it also holds one Muse `chat.subscribe` stream on the bound side chat, so a
-finished assistant reply written there, including the live delta stream, can
-run the same peer calls and send the result back into that chat. A repeated
-delivery of the same side-chat event is ignored, so the assembled reply stays
-the text Muse actually wrote. `ping_peer` and
-`inspect_peer` ask first unless the session permission mode auto-approves them.
-`spawn_peer` and `archive_peer` are not offered on that path. A ping counts as
-delivered only when the tool result says the hub accepted it. Image/audio prompt attachments
+by HAPI can call the HAPI session tools: `list_peers`, `search_peers`,
+`inspect_peer`, `ping_peer`, `spawn_peer`, `archive_peer`, `change_title`,
+`link_pr`, `display_image`, `display_video`, `display_media`, `session_job`,
+`session_waiting`, `skill_lookup`, `search_content`, and the ferry tools.
+The same path can list Muse goals, tasks, library, mail, spaces, and memory.
+If the adapter stream cuts a tool tag short, HAPI reads the finished reply from
+the Muse side chat before deciding that no call was made. While the HAPI
+session is active, it also holds one Muse `chat.subscribe` stream on the bound
+side chat, so a finished assistant reply written there, including the live
+delta stream, can run the same calls and send the result back into that chat.
+That side-chat runner stays on `cloud_muse`. In `local_coding` the adapter
+already executes the MCP tags, and replaying them would run the narrower
+cloud allowlist and send successful calls a second time.
+A repeated delivery of the same side-chat event is ignored, so the assembled
+reply stays the text Muse actually wrote. Sensitive calls ask first unless the
+session permission mode auto-approves them. A ping counts as delivered only
+when the tool result says the hub accepted it, and the ping is attributed to
+the Muse session that sent it. The composer slash menu lists the adapter
+commands `/shells`, `/memory`, `/sessions`, `/mode`, `/status`, `/compact`,
+`/clear`, `/clear-pool`, and `/help`, plus any later commands the adapter
+advertises. `local_coding` tool calls, edit diffs, and plan updates appear in
+the HAPI transcript. Files Muse names as `sandbox://` or `/media/raw/` are
+downloaded into `.hapi-muse-artifacts` in the session directory, and images
+or media are shown in the chat. Image/audio prompt attachments
 are not supported (`promptCapabilities.image/audio` are false). A file attached
 to a Muse message is copied into a place that session can read: `cloud_muse`
 receives it under `workspace/handoffs/inbound/hapi-attachments/`, and
@@ -406,10 +419,12 @@ receives it under `workspace/handoffs/inbound/hapi-attachments/`, and
 delivered paths. Personal single-account use only — do not run parallel Muse
 sessions against one quota. Archive and reopen restore the same HAPI session
 through the stored Muse ACP id. The adapter creates a Muse side chat for that
-session, titled like `museai-acp 2026-12-10 15:54:43`. HAPI records that side
-chat id and title on the session, and names the side chat with the HAPI session
-name so the two can be matched. Reloading the ACP session opens a new side chat;
-the previous side chat id stays on the session as the earlier match.
+session. HAPI records that side chat id and title on the session, and names
+the side chat with the HAPI session name. A later HAPI rename updates the
+Muse side chat title to match. Reloading the ACP session opens a new side chat;
+the previous side chat id stays on the session as the earlier match. Model
+switching, effort, steer, fork, rewind, and cost display stay unavailable
+while the adapter does not expose them.
 
 Muse workspace files move through the HAPI artifact ferry. Nothing moves unless
 an agent or the operator asks. `hapi ferry list|export|deliver|import` and the

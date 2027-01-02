@@ -75,6 +75,17 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'usage', description: 'Show session usage metrics', source: 'builtin' },
     ],
     kimi: [],
+    museai: [
+        { name: 'shells', description: 'List background shells with command, status, and duration', source: 'builtin' },
+        { name: 'memory', description: 'List loaded project instructions; /memory reload to refresh', source: 'builtin' },
+        { name: 'sessions', description: 'List recently saved sessions for this directory', source: 'builtin' },
+        { name: 'mode', description: 'Switch mode: /mode local_coding | cloud_muse', source: 'builtin' },
+        { name: 'status', description: 'Show mode, approval policy, warm pool and login state', source: 'builtin' },
+        { name: 'compact', description: 'Compact context now, keeping a handoff summary on a fresh thread', source: 'builtin' },
+        { name: 'clear', description: 'Clear context and plan and switch to a fresh thread', source: 'builtin' },
+        { name: 'clear-pool', description: 'Delete warm threads and rebuild the pool', source: 'builtin' },
+        { name: 'help', description: 'List available slash commands', source: 'builtin' },
+    ],
     // Antigravity (`agy acp`) advertises its full command + skill catalog over
     // ACP `available_commands_update`; keep its core built-ins here as the
     // offline fallback before the session's first ACP update arrives.

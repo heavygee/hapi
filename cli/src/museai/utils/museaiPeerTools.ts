@@ -11,7 +11,51 @@ import {
 } from '@/modules/pingPeer/pingPeer'
 import type { PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode'
 
-const ALLOWED_PEER_TOOLS = new Set(['list_peers', 'inspect_peer', 'ping_peer'])
+const ALLOWED_PEER_TOOLS = new Set([
+    'list_peers',
+    'inspect_peer',
+    'ping_peer',
+    'spawn_peer',
+    'archive_peer',
+    'search_peers',
+    'search_content',
+    'change_title',
+    'link_pr',
+    'display_image',
+    'display_video',
+    'display_media',
+    'session_job',
+    'session_waiting',
+    'skill_lookup',
+    'ferry_list',
+    'ferry_export',
+    'ferry_import',
+    'ferry_deliver',
+    'muse_goals',
+    'muse_tasks',
+    'muse_library',
+    'muse_mail',
+    'muse_spaces',
+    'muse_memory'
+])
+
+const ALWAYS_ASK_TOOLS = new Set([
+    'inspect_peer',
+    'ping_peer',
+    'spawn_peer',
+    'archive_peer',
+    'display_image',
+    'display_video',
+    'display_media',
+    'link_pr',
+    'ferry_list',
+    'ferry_export',
+    'ferry_import',
+    'ferry_deliver',
+    'session_job',
+    'session_waiting',
+    'change_title'
+])
 const TOOL_TAG = /<muse_tool\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*>([\s\S]*?)<\/muse_tool\s*>/g
 
 export type MuseaiPeerToolCall = {
@@ -37,19 +81,44 @@ export type MuseaiPeerToolRuntime = {
         message: string
         deliveryMode?: PeerDeliveryMode
         wake?: boolean
+        authenticatedSourceSessionId?: string
     }) => Promise<string>
+    runTool?: (name: string, args: Record<string, unknown>) => Promise<string>
 }
 
 export function formatMuseaiPeerToolInstructions(): string {
     return [
-        'HAPI peer tools are available on this turn. Use them only when the operator has asked you to reach another agent, or when the current request cannot be completed without doing so.',
+        'HAPI tools are available on this turn. Use them when the operator asks, or when the current request cannot be completed without them.',
         'Emit one tag per call, then stop and wait for the result. Do not say a message was delivered unless the result says the hub accepted it.',
         'Available calls:',
         '<muse_tool name="mcp__hapi__list_peers">{"limit":30}</muse_tool>',
+        '<muse_tool name="mcp__hapi__search_peers">{"query":"<text>"}</muse_tool>',
         '<muse_tool name="mcp__hapi__inspect_peer">{"sessionIdPrefix":"<session-id>","messageLimit":30}</muse_tool>',
         '<muse_tool name="mcp__hapi__ping_peer">{"sessionIdPrefix":"<session-id>","message":"<text>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__spawn_peer">{"directory":"<path>","message":"<remit>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__archive_peer">{"sessionIdPrefix":"<session-id>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__change_title">{"title":"<title>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__link_pr">{"url":"https://github.com/<owner>/<repo>/pull/<n>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__display_image">{"path":"<absolute-path>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__display_video">{"path":"<absolute-path>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__display_media">{"path":"<absolute-path>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__session_job">{"action":"list"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__session_waiting">{"action":"set","reason":"<reason>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__skill_lookup">{"name":"<skill>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__search_content">{"query":"<text>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__ferry_list">{"path":"workspace/"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__ferry_export">{"path":"workspace/<file>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__ferry_import">{"source":"<local-path>"}</muse_tool>',
+        '<muse_tool name="mcp__hapi__ferry_deliver">{"source":"<local-path>","dest":"<local-path>"}</muse_tool>',
+        '<muse_tool name="muse_goals">{}</muse_tool>',
+        '<muse_tool name="muse_tasks">{}</muse_tool>',
+        '<muse_tool name="muse_library">{}</muse_tool>',
+        '<muse_tool name="muse_mail">{}</muse_tool>',
+        '<muse_tool name="muse_spaces">{}</muse_tool>',
+        '<muse_tool name="muse_memory">{"query":"<text>"}</muse_tool>',
         'ping_peer may also take deliveryMode auto, queue, or steer, and wake true or false. inspect_peer first when the target is unfamiliar.',
-        'spawn_peer and archive_peer are not available here. A file written in the Muse workspace is not a message to another agent.'
+        'session_job action=set is refused. Use list, update, or clear.',
+        'A file written in the Muse workspace is not a message to another agent.'
     ].join('\n')
 }
 
@@ -130,11 +199,17 @@ export function parseMuseaiPeerToolCalls(text: string): MuseaiPeerToolCall[] {
 }
 
 function needsApproval(toolName: string, permissionMode: string | undefined): boolean {
-    return resolveToolAutoApprovalDecision(
+    if (resolveToolAutoApprovalDecision(
         permissionMode as PermissionMode | undefined,
         toolName,
         toolName
-    ) === null
+    ) !== null) {
+        return false
+    }
+    if (permissionMode === 'yolo' || permissionMode === 'safe-yolo' || permissionMode === 'always-proceed') {
+        return false
+    }
+    return ALWAYS_ASK_TOOLS.has(toolName) || permissionMode === 'default' || permissionMode === undefined
 }
 
 function stringArg(args: Record<string, unknown>, key: string): string | undefined {
@@ -164,19 +239,19 @@ export async function runMuseaiPeerToolCalls(
                 results.push({ name: call.name, ok: true, text })
                 continue
             }
-            if (call.name === 'inspect_peer' || call.name === 'ping_peer') {
-                if (needsApproval(call.name, runtime.permissionMode)) {
-                    const approved = await runtime.approve(call.name, call.arguments)
-                    if (!approved) {
-                        results.push({
-                            name: call.name,
-                            ok: false,
-                            text: call.name === 'ping_peer'
-                                ? 'ping_peer was not approved, so no message was sent.'
-                                : 'inspect_peer was not approved, so the peer was not read.'
-                        })
-                        continue
-                    }
+            if (needsApproval(call.name, runtime.permissionMode) && call.name !== 'list_peers') {
+                const approved = await runtime.approve(call.name, call.arguments)
+                if (!approved) {
+                    results.push({
+                        name: call.name,
+                        ok: false,
+                        text: call.name === 'ping_peer'
+                            ? 'ping_peer was not approved, so no message was sent.'
+                            : call.name === 'inspect_peer'
+                                ? 'inspect_peer was not approved, so the peer was not read.'
+                                : `${call.name} was not approved, so it was not run.`
+                    })
+                    continue
                 }
             }
             if (call.name === 'inspect_peer') {
@@ -206,10 +281,18 @@ export async function runMuseaiPeerToolCalls(
                     ...(deliveryMode === 'auto' || deliveryMode === 'queue' || deliveryMode === 'steer'
                         ? { deliveryMode }
                         : {}),
-                    ...(call.arguments.wake === true ? { wake: true } : {})
+                    ...(call.arguments.wake === true ? { wake: true } : {}),
+                    ...(runtime.callerSessionId ? { authenticatedSourceSessionId: runtime.callerSessionId } : {})
                 })
                 results.push({ name: call.name, ok: true, text })
+                continue
             }
+            if (runtime.runTool) {
+                const text = await runtime.runTool(call.name, call.arguments)
+                results.push({ name: call.name, ok: true, text })
+                continue
+            }
+            results.push({ name: call.name, ok: false, text: `${call.name} is not available on this Muse turn.` })
         } catch (error) {
             const message = error instanceof PingPeerError || error instanceof Error
                 ? error.message
@@ -232,11 +315,13 @@ export function createMuseaiPeerToolRuntime(input: {
     permissionMode: string | undefined
     callerSessionId: string | undefined
     approve: (toolName: string, args: Record<string, unknown>) => Promise<boolean>
+    runTool?: (name: string, args: Record<string, unknown>) => Promise<string>
 }): MuseaiPeerToolRuntime {
     return {
         permissionMode: input.permissionMode,
         callerSessionId: input.callerSessionId,
         approve: input.approve,
+        runTool: input.runTool,
         listPeers: async ({ limit, includeInactive, callerSessionId }) => {
             const sessions = await listPeerSessions({
                 limit: peerListFetchLimit(limit, { excludeCaller: true }),
