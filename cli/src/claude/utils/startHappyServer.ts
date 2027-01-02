@@ -173,16 +173,8 @@ type StartHappyServerOptions = {
     };
     /** Current session approval mode. Ferry uses this to decide whether a transfer must be confirmed. */
     permissionMode?: string;
-<<<<<<< HEAD
-=======
     /** Live permission mode. Ferry prefers this over the mode captured when the server started. */
     getPermissionMode?: () => string | undefined;
-    /**
-     * Restrict the server to an explicit subset of HAPI tools. Omit to keep
-     * the historical behavior where launchers choose through the other flags.
-     */
-    enabledTools?: readonly HapiMcpToolName[];
->>>>>>> 600c1e7f5 (feat(museai): land uncommitted Muse.ai HAPI-tool integration work)
 };
 
 function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {

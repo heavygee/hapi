@@ -246,7 +246,8 @@ export async function runMuseaiHapiTool(
         const response = await upsertSessionExternalRef(context.session.client.sessionId, ref)
         if (!response.ok) throw new Error(response.error ?? `HTTP ${response.status}`)
         const persisted = response.externalRefs?.some((candidate) =>
-            isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
+            candidate.kind === 'github_pr'
+            && isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).host)
             && candidate.role === ref.role
         )
         if (!persisted) throw new Error('Hub did not persist the PR link')

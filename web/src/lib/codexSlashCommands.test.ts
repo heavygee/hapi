@@ -42,6 +42,8 @@ describe('getBuiltinSlashCommands', () => {
 
     it('returns no builtins for an unknown agent id', () => {
         expect(getBuiltinSlashCommands('not-an-agent')).toEqual([])
+    })
+
     it('lists the Muse adapter slash catalog instead of Claude builtins', () => {
         expect(getBuiltinSlashCommands('museai').map((command) => command.name)).toEqual([
             'shells',
