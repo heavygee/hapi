@@ -497,9 +497,9 @@ describe('startHappyServer skill_lookup', () => {
             'display_image',
             'display_video',
             'display_media',
-            'search_content',
             'list_peers',
             'search_peers',
+            'search_content',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -1178,15 +1178,15 @@ describe('startHappyServer change_title', () => {
     })
 })
 describe('toClaudeAllowedHapiMcpTools', () => {
-    it('keeps local-path and peer tools registered but out of Claude --allowedTools', () => {
+    it('keeps local-path, peer, and search_content tools registered but out of Claude --allowedTools', () => {
         expect(toClaudeAllowedHapiMcpTools([
             'change_title',
             'display_image',
             'display_video',
             'display_media',
             'list_peers',
-            'search_content',
             'search_peers',
+            'search_content',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -1197,7 +1197,6 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'mcp__hapi__change_title',
             'mcp__hapi__display_image',
             'mcp__hapi__list_peers',
-            'mcp__hapi__search_content',
             'mcp__hapi__search_peers',
             'mcp__hapi__session_job',
             'mcp__hapi__session_waiting',
@@ -1205,6 +1204,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
         expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
+        expect(toClaudeAllowedHapiMcpTools(['search_content'])).not.toContain('mcp__hapi__search_content')
     })
 })
 
@@ -1281,27 +1281,27 @@ describe('startHappyServer peer tools kill switch', () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS
         const { toolNames } = await startServer({
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         })
-        expect(toolNames).toEqual(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'])
+        expect(toolNames).toEqual(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'])
         const tools = await client!.listTools()
-        expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
     })
 
     it('does not let the allowlist bypass HAPI_DISABLE_PEER_TOOLS', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1'
         await expect(startServer({
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         })).rejects.toThrow('startHappyServer requires at least one enabled tool')
     })
     it('registers peer tools by default', async () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS
         const { toolNames } = await startServer()
-        expect(toolNames).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(toolNames).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
-        expect(names).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(names).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
     })
 
     it('omits peer tools from registration and toolNames when HAPI_DISABLE_PEER_TOOLS is set', async () => {
@@ -1316,7 +1316,6 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_image',
             'display_video',
             'display_media',
-            'search_content',
             'session_job',
             'session_waiting',
         ])
@@ -1324,6 +1323,7 @@ describe('startHappyServer peer tools kill switch', () => {
         const names = tools.tools.map((tool) => tool.name)
         expect(names).not.toContain('list_peers')
         expect(names).not.toContain('search_peers')
+        expect(names).not.toContain('search_content')
         expect(names).not.toContain('ping_peer')
         expect(names).not.toContain('inspect_peer')
         expect(names).not.toContain('spawn_peer')
@@ -1740,21 +1740,7 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-
-        // UPSTREAM_DEFAULT_TOOLS is tiann/hapi's set and is correct AS WRITTEN
-        // upstream — do not add fork tools to it. FORK_ONLY_TOOLS carries the
-        // delta separately so the two never blur.
-        //
-        // *** FORK-ONLY BELOW — MUST NOT TRAVEL UPSTREAM ***
-        // `search_content` does not exist in tiann/hapi (fork-only, added
-        // d0bcac38e). Upstream's copy of this assertion omits it correctly.
-        // Pushing FORK_ONLY_TOOLS or the fork delta to tiann/hapi would be
-        // wrong there, and the leak scanner has no opinion on this file — so
-        // this comment is the only thing standing between it and an upstream
-        // branch. Verified 2026-12-24 that `search_content` is the ONLY
-        // fork-only tool: `registerTool` names diffed main vs upstream/main
-        // give fork 12, upstream 11, difference exactly one.
-        const UPSTREAM_DEFAULT_TOOLS = [
+        expect(names).toEqual([
             'change_title',
             'display_image',
             'display_media',
@@ -1762,54 +1748,23 @@ describe('startHappyServer default tool budget', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'search_peers',
             'session_job',
             'session_waiting',
             'spawn_peer'
-        ]
-        const FORK_ONLY_TOOLS = ['search_content']
-        expect(names).toEqual([...UPSTREAM_DEFAULT_TOOLS, ...FORK_ONLY_TOOLS].sort())
+        ])
 
         const totalDescriptionChars = tools.tools.reduce(
             (sum, tool) => sum + (tool.description?.length ?? 0),
             0
         )
-        // Measured 7924 at time of writing. Budget, not a floor: a materially
-        // longer description or a genuine new default tool should raise this
-        // number deliberately — bump the constant in the same commit, with a
-        // comment saying why — rather than let it drift unnoticed.
-        //
-        // Split upstream's budget from the fork delta deliberately: an upstream
-        // bump of UPSTREAM_DESCRIPTION_BUDGET then merges cleanly instead of
-        // conflicting with a fork-local number, and the cost of the fork-only
-        // tool stays legible rather than hidden inside one larger constant.
-        const UPSTREAM_DESCRIPTION_BUDGET = 8200
-        // MEASURED 2026-12-24 (dated deliberately — see below): the live total
-        // is 8655 against the 8850 these two constants allow, so the real margin
-        // is 195 chars, roughly one sentence. Budget accordingly.
-        //
-        //   8655  measured total
-        //  - 583  SEARCH_CONTENT_DESCRIPTION (the fork-only delta)
-        //  =8072  the SHARED set — i.e. upstream's own current cost
-        //
-        // Upstream's comment above says "Measured 7924 at time of writing" and is
-        // STALE by 148 chars. Confirmed by diffing the implementation: the only
-        // fork/upstream differences are the searchContent import and the
-        // fork-only description itself, so every shared description is
-        // byte-identical. Upstream grew; the fork did not diverge.
-        //
-        // THEREFORE DO NOT RAISE THIS CONSTANT TO BUY MARGIN. The tightness is
-        // upstream's — 8072 of its own 8200 — and absorbing that into the fork
-        // bucket would mislabel upstream's drift as fork cost, which is exactly
-        // the blurring this split exists to prevent. 650 is sized to the 583 it
-        // actually covers. If the gate needs headroom, UPSTREAM_DESCRIPTION_BUDGET
-        // is the number that should move, and that is an upstream conversation.
-        //
-        // The dates are the point: "at time of writing" with no date cannot tell
-        // you it has gone stale. This one can.
-        const FORK_ONLY_DESCRIPTION_BUDGET = 650
-        expect(totalDescriptionChars).toBeLessThanOrEqual(
-            UPSTREAM_DESCRIPTION_BUDGET + FORK_ONLY_DESCRIPTION_BUDGET
-        )
+        // Measured 7924 at #3029 (11 tools). search_content adds this PR's
+        // 12th default tool — measured 8295 with its description trimmed to
+        // 371 chars. Budget, not a floor: a materially longer description or
+        // a genuine new default tool should raise this number deliberately —
+        // bump the constant in the same commit, with a comment saying why —
+        // rather than let it drift unnoticed.
+        expect(totalDescriptionChars).toBeLessThanOrEqual(8600)
     })
 })

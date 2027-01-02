@@ -1,4 +1,6 @@
 import chalk from 'chalk'
+import { stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
+import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { initializeToken } from '@/ui/tokenInit'
 import {
     SearchContentError,
@@ -24,6 +26,7 @@ ${chalk.bold('Usage:')}
   hapi search-content <query>
   hapi search-content <query> --limit 50
   hapi search-content <query> --session-id <uuid>
+  hapi search-content -- -1
 
 ${chalk.bold('Notes:')}
   Uses CLI_API_TOKEN → JWT (same as search-peers / ping-peer). Never hand-mint a JWT —
@@ -38,44 +41,59 @@ ${chalk.bold('Env:')}
 
 export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs {
     const result: ParsedSearchContentArgs = { help: false }
+    let endOfOptions = false
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i]!
-        if (arg === '--help' || arg === '-h') {
+        if (!endOfOptions && arg === '--') {
+            endOfOptions = true
+            continue
+        }
+        if (!endOfOptions && (arg === '--help' || arg === '-h')) {
             result.help = true
             continue
         }
-        if (arg === '--limit') {
-            const value = args[++i]
-            if (!value) {
+        if (!endOfOptions && arg === '--limit') {
+            const value = args[i + 1]
+            // A following flag (e.g. `--limit --session-id x`) is a missing
+            // value, not the value — don't consume it as one.
+            if (!value || value.startsWith('-')) {
                 throw new SearchContentError('bad_args', '--limit requires a number')
             }
+            i++
             result.limit = Number(value)
             continue
         }
-        if (arg.startsWith('--limit=')) {
+        if (!endOfOptions && arg.startsWith('--limit=')) {
             result.limit = Number(arg.slice('--limit='.length))
             continue
         }
-        if (arg === '--session-id') {
-            const value = args[++i]
-            if (!value) {
+        if (!endOfOptions && arg === '--session-id') {
+            const value = args[i + 1]
+            // A following flag (e.g. `--session-id --limit 10`) is a missing
+            // value, not the value — don't consume it as a literal session id.
+            if (!value || value.startsWith('-')) {
                 throw new SearchContentError('bad_args', '--session-id requires a uuid')
             }
+            i++
             result.sessionId = value
             continue
         }
-        if (arg.startsWith('--session-id=')) {
+        if (!endOfOptions && arg.startsWith('--session-id=')) {
             result.sessionId = arg.slice('--session-id='.length)
             continue
         }
-        if (arg.startsWith('-')) {
-            throw new SearchContentError('bad_args', `unexpected flag: ${arg}`)
+        if (!endOfOptions && arg.startsWith('-')) {
+            throw new SearchContentError(
+                'bad_args',
+                'unexpected flag before --; put dash-prefixed queries after -- (e.g. hapi search-content -- -1)'
+            )
         }
         if (result.query === undefined) {
             result.query = arg
             continue
         }
+        // Allow multi-word queries without forcing quotes when shell already splits.
         result.query = `${result.query} ${arg}`
     }
 
@@ -93,13 +111,22 @@ export async function handleSearchContentCommand(args: string[]): Promise<void> 
         return
     }
 
-    await initializeToken()
-
     const query = parsed.query?.trim() ?? ''
     if (!query) {
         showHelp()
         throw new SearchContentError('bad_args', 'missing query; usage: hapi search-content <query>')
     }
+
+    // Refuse before credential prompts when the runner kill-switch is on.
+    // searchSessionContent still re-checks for non-CLI callers.
+    if (isPeerToolsDisabled()) {
+        throw new SearchContentError(
+            'disabled',
+            'peer session tools are disabled on this machine (HAPI_DISABLE_PEER_TOOLS is set)'
+        )
+    }
+
+    await initializeToken()
 
     const limit = parsed.limit ?? 50
     const result = await searchSessionContent({
@@ -117,13 +144,16 @@ export const searchContentCommand: CommandDefinition = {
         try {
             await handleSearchContentCommand(commandArgs)
         } catch (error) {
+            // The message can carry hub-provided text (e.g. a backend error
+            // body) — strip terminal controls before it reaches stderr, same
+            // as the untrusted fields in the formatted results above.
             if (isSearchContentError(error)) {
-                console.error(chalk.red('hapi search-content:'), error.message)
+                console.error(chalk.red('hapi search-content:'), stripTerminalControls(error.message))
                 failSearchContent(error)
             }
             console.error(
                 chalk.red('hapi search-content:'),
-                error instanceof Error ? error.message : 'Unknown error'
+                stripTerminalControls(error instanceof Error ? error.message : 'Unknown error')
             )
             failSearchContent(error)
         }
