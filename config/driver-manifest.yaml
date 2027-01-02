@@ -2258,6 +2258,25 @@ layers:
   # Upstream PR branch: feat/museai-acp-flavor
   # Worktrees: ~/coding/hapi-worktrees/1210-8270 (feat) + worktrees/museai-acp-soup (tip)
   # Re-tip: finished flavor after archive/reopen and side-chat matching.
+  # Retip 2027-01-02 — Muse.ai HAPI-tool integration (operator-directed, for
+  # spawn_peer from cloud_muse side chats). RE-CUT as a THIN layer: the prior
+  # tip cde3ae097 was already a full ancestor of the soup, and the author's
+  # feat/museai-acp-flavor measures 117 files vs the tip — over the 40-file
+  # tip-forward cap, i.e. it would have been skipped silently the way
+  # driver/grokbot-acp-flavor was for three days. Cherry-picked only the two
+  # new commits (600c1e7f5 + the aee469e7d ExternalRef fix) onto tip 6dc49b6c3:
+  # 30 files / 2 commits, 0 conflicts, typecheck clean on five packages.
+  # Resolved on the way in, both silent-if-missed:
+  #   - shared/src/slashCommands.ts gained a REAL museai catalog, so heal 168's
+  #     `museai: []` stub had to go: duplicate keys in an object literal mean
+  #     the LAST wins, and the empty one would have disabled every museai slash
+  #     command with no error and no failing test.
+  #   - startHappyServer.ts's `enabledTools` now exists upstream (#2312); the
+  #     commit re-declared it against an older base. Kept upstream's, kept the
+  #     genuinely-new getPermissionMode.
+  # Sentinel stays museaiSideChatId (composed-tree presence, already in tip).
+  # New behavior marker: runMuseaiHapiTool in cli/src/museai/utils/museaiHapiTools.ts.
+  # Untested by the author: the Swift/Android mode-catalog changes ride along.
   - branch: driver/museai-acp-flavor
     sentinel: museaiSideChatId
     sentinel_path: cli/src/museai/session.ts
