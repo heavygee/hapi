@@ -1,0 +1,24 @@
+# `hapi --help` SILENTLY LOSES ITS TWO SEARCH COMMANDS.
+#
+# cliHelp.ts lists the Sessions/peers commands. The merge resolves this file
+# cleanly — the tip's help text wins as a whole — which quietly drops the two
+# lines for search-peers and search-content. Both commands still EXIST and
+# still work; they just stop being discoverable, which is the worst version of
+# this failure: nothing errors, no test covers help-text contents, and the
+# only symptom is a user who never learns the command is there.
+#
+# Caught by diffing a rerere replay against the resolved tree rather than by
+# anything failing. Restores both lines after the merge.
+diff --git b/cli/src/commands/cliHelp.ts a/cli/src/commands/cliHelp.ts
+index daa5a6a5f..e3084d96c 100644
+--- b/cli/src/commands/cliHelp.ts
++++ a/cli/src/commands/cliHelp.ts
+@@ -30,6 +30,8 @@ ${chalk.bold('Sessions / peers:')}
+   hapi codex-desktop setup   Automatically sync ChatGPT Codex sessions on macOS
+   hapi ping-peer         Message another session (prefer MCP ping_peer in-session)
+   hapi inspect-peer      Read another session (no resume)
++  hapi search-peers      Find peers by keyword beyond list recency
++  hapi search-content    Search transcript text across the fleet
+   hapi set-mode          Change a session's permission mode
+   hapi ack-blocked       Clear this session's own self-reported block
+   hapi spawn-peer        Create a peer session and deliver a remit

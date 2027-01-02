@@ -1,0 +1,70 @@
+# DUPLICATE search_content REGISTRATION — rerere cannot see this one.
+#
+# Both sides of the tip-forward merge contribute a `searchContentInputSchema`
+# + `registerTool('search_content')` block to happyMcpStdioBridge.ts, in
+# different places in the file. Git merges both in CLEANLY — there is no
+# textual overlap, so no conflict, so no rerere preimage and no replayable
+# resolution. The composed tree then has the same const declared twice:
+#
+#   error TS2451: Cannot redeclare block-scoped variable 'searchContentInputSchema'
+#
+# and registers the tool twice. Every compose reintroduces it.
+#
+# The two blocks are NOT equivalent, so this drops the right one. The kept
+# block validates `query` with isWithinSearchContentQueryBudget (code points);
+# the removed one used .min(2)/.max(200), which count UTF-16 code units — a
+# single astral emoji is 2 units but 1 character, so it was accepted as a
+# "2-character" query that the hub then rejects. The kept block also documents
+# that sessionId must be a full hub session id, not a prefix.
+#
+# Verified by replaying the merge from PREV_TIP with rerere enabled: all 22
+# recorded resolutions staged, and this block came back.
+diff --git b/cli/src/codex/happyMcpStdioBridge.ts a/cli/src/codex/happyMcpStdioBridge.ts
+index fa1441631..c8dd985fe 100644
+--- b/cli/src/codex/happyMcpStdioBridge.ts
++++ a/cli/src/codex/happyMcpStdioBridge.ts
+@@ -856,44 +856,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
+       );
+     }
+ 
+-    const searchContentInputSchema: z.ZodTypeAny = z.object({
+-      query: z.string().trim().min(2).max(200).describe(
+-        'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
+-      ),
+-      sessionId: z.string().min(1).optional().describe(
+-        'Optional hub session id to scope search to one conversation.'
+-      ),
+-      limit: z.number().int().min(1).max(100).optional().describe(
+-        'Max matches to return (default 50, hub max 100).'
+-      ),
+-    });
+-
+-    if (toolNames.has('search_content')) {
+-      server.registerTool<any, any>(
+-        'search_content',
+-        {
+-          description:
+-            'Search transcript text across HAPI sessions on the same hub/namespace. Uses session CLI credentials — never hand-mint a JWT. Auth/backend failures are errors, never empty lists. Prefer distinctive nouns (trigram FTS).',
+-          title: 'Search Session Transcripts',
+-          inputSchema: searchContentInputSchema,
+-        },
+-        async (args: Record<string, unknown>) => {
+-          try {
+-            const client = await ensureHttpClient();
+-            const response = await client.callTool({ name: 'search_content', arguments: args });
+-            return response as any;
+-          } catch (error) {
+-            return {
+-              content: [
+-                { type: 'text' as const, text: `Failed to search content: ${error instanceof Error ? error.message : String(error)}` },
+-              ],
+-              isError: true,
+-            };
+-          }
+-        }
+-      );
+-    }
+-
+     const searchPeersInputSchema: z.ZodTypeAny = z.object({
+       query: z.string().trim().min(1).max(256).describe(
+         'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.'
